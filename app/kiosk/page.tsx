@@ -102,14 +102,14 @@ export default function KioskPage() {
             // Reset to home after 3 seconds
             startAutoReset(3000);
         } catch (err: any) {
-            console.error('[Kiosk Action Error]', err);
-            // Handle checklist validation error
+            // Handle checklist validation error gracefully without throwing console red flags
             if (err.message?.includes('Incomplete Checklist')) {
                 setChecklistError({
                     count: 0, // We could extract this if needed
                     message: err.message
                 });
             } else {
+                console.error('[Kiosk Action Error]', err);
                 toast.error(err.message || "Action failed");
             }
         } finally {

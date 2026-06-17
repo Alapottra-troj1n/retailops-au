@@ -138,12 +138,16 @@ export async function POST(request: NextRequest) {
         // Checklist check for CLOCK_OUT
         if (nextEventType === 'CLOCK_OUT') {
             const tz = await getBusinessTimezone(authUser.business_id);
-            const today = getDateInTimezone(now, tz);
+            let targetDate = getDateInTimezone(now, tz);
+            if (lastLog && lastLog.event_type !== 'CLOCK_OUT' && lastLog.timestamp) {
+                targetDate = getDateInTimezone(lastLog.timestamp, tz);
+            }
+            
             const { data: shift } = await supabase
                 .from('Shift')
                 .select('*')
                 .eq('employee_id', authUser.employee_id)
-                .eq('shift_date', today)
+                .eq('shift_date', targetDate)
                 .eq('shift_status', 'published')
                 .limit(1)
                 .maybeSingle();
@@ -172,7 +176,7 @@ export async function POST(request: NextRequest) {
                 }
 
                 // 2. Ordering checklist
-                const { blocked: orderBlocked, pendingCount: orderPendingCount, pendingCategories } = await validateClockOutOrdering(shift.shift_id, authUser.business_id, today, supabase);
+                const { blocked: orderBlocked, pendingCount: orderPendingCount, pendingCategories } = await validateClockOutOrdering(shift.shift_id, authUser.business_id, targetDate, supabase);
                 if (orderBlocked) {
                     if (authUser.user_id) {
                         notifyOrderStatus(
