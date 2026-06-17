@@ -4,21 +4,28 @@ import { getBusinessTimezone } from '@/lib/auth';
 import { EventType } from '@/types/database';
 
 /**
- * Sends notifications to owner and all managers when an employee clocks in/out
+ * Sends notifications to owner and (optionally) managers when an employee clocks in/out
  * 
  * @param employeeId - The employee who clocked in/out
  * @param eventType - The attendance event (CLOCK_IN, CLOCK_OUT, etc.)
  * @param timestamp - When the event occurred
  * @param businessId - The business this employee belongs to
  * @param deviceInfo - Optional device info (e.g., "Kiosk", "Mobile")
+ * @param isManualAdminAction - If true, skip ALL notifications (admin/owner manually clocked out the employee)
  */
 export async function notifyAttendanceEvent(
   employeeId: string,
   eventType: EventType,
   timestamp: string,
   businessId: string,
-  deviceInfo?: string | null
+  deviceInfo?: string | null,
+  isManualAdminAction?: boolean
 ) {
+  // If this is a manual admin/owner clock action, suppress all notifications
+  if (isManualAdminAction) {
+    return;
+  }
+
   // Only notify for CLOCK_IN and CLOCK_OUT events
   if (eventType !== 'CLOCK_IN' && eventType !== 'CLOCK_OUT') {
     return;
@@ -39,12 +46,32 @@ export async function notifyAttendanceEvent(
       return;
     }
 
-    // 2. Fetch owner for this business (excluding managers for now)
-    const { data: recipients, error: recipError } = await supabase
+    // 2. Fetch the business setting: should managers get attendance notifications?
+    const { data: business } = await supabase
+      .from('Business')
+      .select('notify_managers_attendance')
+      .eq('business_id', businessId)
+      .single();
+
+    const notifyManagers = business?.notify_managers_attendance ?? false;
+
+    // 3. Fetch recipients based on settings
+    //    - Always include owners
+    //    - Include managers only if the global toggle is ON
+    let recipientQuery = supabase
       .from('User')
       .select('user_id')
-      .eq('business_id', businessId)
-      .eq('role', 'owner');
+      .eq('business_id', businessId);
+
+    if (notifyManagers) {
+      // Owner AND Manager
+      recipientQuery = recipientQuery.in('role', ['owner', 'manager']);
+    } else {
+      // Owner only
+      recipientQuery = recipientQuery.eq('role', 'owner');
+    }
+
+    const { data: recipients, error: recipError } = await recipientQuery;
 
     if (recipError) {
       console.error(`[Attendance Notifications] Failed to fetch recipients`, recipError);
@@ -52,19 +79,19 @@ export async function notifyAttendanceEvent(
     }
 
     if (!recipients || recipients.length === 0) {
-      console.warn(`[Attendance Notifications] No owner/managers found for business ${businessId}`);
+      console.warn(`[Attendance Notifications] No recipients found for business ${businessId}`);
       return;
     }
 
     const recipientUserIds = recipients.map(r => r.user_id);
 
-    // 3. Format the event type for display
+    // 4. Format the event type for display
     const eventLabel = eventType === 'CLOCK_IN' ? 'clocked in' : 'clocked out';
 
-    // 3.5 Get timezone
+    // 4.5 Get timezone
     const tz = await getBusinessTimezone(businessId);
 
-    // 4. Format timestamp using business timezone
+    // 5. Format timestamp using business timezone
     const eventDate = new Date(timestamp);
     const timeStr = eventDate.toLocaleTimeString('en-AU', {
       timeZone: tz,
@@ -74,7 +101,7 @@ export async function notifyAttendanceEvent(
     });
     const dateStr = eventDate.toLocaleDateString('en-AU', { timeZone: tz });
 
-    // 5. Build detailed message
+    // 6. Build detailed message
     const employeeName = `${employee.first_name || ''} ${employee.last_name || ''}`.trim();
     const roleInfo = employee.role_title ? ` | ${employee.role_title}` : '';
     const deviceMsg = deviceInfo ? ` (${deviceInfo})` : '';
@@ -82,7 +109,7 @@ export async function notifyAttendanceEvent(
     const title = `Employee ${eventLabel.toUpperCase()}`;
     const message = `${employee.employee_id} | ${employeeName}${roleInfo} ${eventLabel} at ${timeStr} on ${dateStr}${deviceMsg}`;
 
-    // 6. Create notification with explicit link_url instead of entity_id
+    // 7. Create notification with explicit link_url instead of entity_id
     // This avoids UUID parsing errors if entity_id in the DB is strictly a UUID column.
     await createNotification({
       business_id: businessId,
