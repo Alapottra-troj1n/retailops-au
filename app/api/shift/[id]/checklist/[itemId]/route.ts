@@ -48,12 +48,8 @@ export async function PATCH(
         const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
 
         if (shift.shift_status === 'published') {
-            if (nowBusinessTimestamp > shift.end_time) {
-                return errorResponse('Cannot update checklist tasks after the shift has completed.', 400);
-            }
-
             if (nowBusinessTimestamp >= shift.start_time) {
-                // Check if attempting structural edits (only status/reason are allowed after shift starts)
+                // Check if attempting structural edits (only status/reason are allowed after shift starts, even after it ends)
                 if (
                     body.task_text !== undefined ||
                     body.instructions !== undefined ||

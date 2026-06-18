@@ -11,6 +11,7 @@ import { Link2, CheckCircle, XCircle, MonitorSmartphone, Calendar, Bell, CreditC
 import Link from "next/link";
 import { NotificationSettings } from "@/components/settings/notification-settings";
 import { PushPermissionCard } from "@/components/settings/push-permission-card";
+import { ManagerAttendanceSetting } from "@/components/settings/manager-attendance-setting";
 
 export default function OwnerSettingsPage() {
     const queryClient = useQueryClient();
@@ -143,8 +144,9 @@ export default function OwnerSettingsPage() {
             </div>
 
             {/* Notification Preferences */}
-            <div className="mb-6">
+            <div className="mb-6 space-y-6">
                 <NotificationSettings />
+                <ManagerAttendanceSetting />
             </div>
 
             {/* Public Holidays */}

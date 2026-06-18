@@ -44,6 +44,7 @@ import {
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 
 const CATEGORIES = [
     { id: 'morning', label: 'Morning' },
@@ -79,6 +80,34 @@ export default function ChecklistsPage() {
     const [editTemplateName, setEditTemplateName] = useState("");
     const [editTemplateCategory, setEditTemplateCategory] = useState("morning");
     const [editTemplateDescription, setEditTemplateDescription] = useState("");
+
+    const realtimeConfigs = useMemo(() => {
+        const configs = [
+            {
+                table: 'ChecklistTemplate',
+                queryKeys: [['checklist-templates']]
+            },
+            {
+                table: 'ShiftTypeTemplateDefault',
+                queryKeys: [['shift-type-templates']]
+            }
+        ];
+
+        if (selectedTemplateId) {
+            configs.push({
+                table: 'ChecklistTemplate',
+                queryKeys: [['checklist-template', selectedTemplateId]]
+            });
+            configs.push({
+                table: 'ChecklistTemplateItem',
+                queryKeys: [['checklist-template', selectedTemplateId]]
+            });
+        }
+
+        return configs;
+    }, [selectedTemplateId]);
+
+    useRealtimeInvalidator(realtimeConfigs);
 
     const { data: mappings = [], isLoading: isLoadingMappings } = useQuery({
         queryKey: ["shift-type-templates"],
@@ -410,10 +439,10 @@ export default function ChecklistsPage() {
 
     return (
         <DashboardLayout role="owner" pageTitle="Checklists" pageDescription="Manage shift task templates">
-            <div className="flex h-[calc(100vh-180px)] gap-6 overflow-hidden">
+            <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-180px)] min-h-[calc(100vh-180px)] gap-6 lg:overflow-hidden">
 
                 {/* Left Panel: Template List */}
-                <div className="w-80 flex flex-col bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl overflow-hidden shadow-sm">
+                <div className="w-full lg:w-80 shrink-0 flex flex-col bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl overflow-hidden shadow-sm h-[400px] lg:h-auto">
                     <div className="p-4 border-b border-[hsl(var(--border))] space-y-4">
                         <div className="flex items-center justify-between">
                             <h2 className="font-bold text-lg flex items-center gap-2">
@@ -526,16 +555,16 @@ export default function ChecklistsPage() {
                 </div>
 
                 {/* Right Panel: Editor / Mappings */}
-                <div className="flex-1 bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl overflow-hidden shadow-sm flex flex-col">
+                <div className="w-full lg:flex-1 bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl overflow-hidden shadow-sm flex flex-col min-h-[600px] lg:min-h-0">
                     <Tabs defaultValue="editor" className="flex flex-col h-full">
-                        <div className="px-6 border-b border-[hsl(var(--border))] flex items-center justify-between h-16 shrink-0">
-                            <TabsList className="bg-[hsl(var(--muted))]/50 rounded-xl p-1 h-10 border border-[hsl(var(--border))]">
-                                <TabsTrigger value="editor" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-4">
-                                    <LayoutGrid size={14} className="mr-2" />
+                        <div className="px-4 sm:px-6 border-b border-[hsl(var(--border))] flex items-center h-16 shrink-0 overflow-x-auto no-scrollbar">
+                            <TabsList className="bg-[hsl(var(--muted))]/50 rounded-xl p-1 h-10 border border-[hsl(var(--border))] w-max shrink-0 flex-nowrap">
+                                <TabsTrigger value="editor" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-4 whitespace-nowrap shrink-0">
+                                    <LayoutGrid size={14} className="mr-2 shrink-0" />
                                     Template Editor
                                 </TabsTrigger>
-                                <TabsTrigger value="defaults" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-4">
-                                    <Clock size={14} className="mr-2" />
+                                <TabsTrigger value="defaults" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-4 whitespace-nowrap shrink-0">
+                                    <Clock size={14} className="mr-2 shrink-0" />
                                     Shift Type Defaults
                                 </TabsTrigger>
                             </TabsList>
@@ -566,7 +595,7 @@ export default function ChecklistsPage() {
                             ) : selectedTemplate ? (
                                 <div className="flex-1 flex flex-col overflow-hidden animate-in fade-in slide-in-from-right-4 duration-300">
                                     {/* Header */}
-                                    <div className="p-6 border-b border-[hsl(var(--border))] flex items-center justify-between shrink-0">
+                                    <div className="p-4 sm:p-6 border-b border-[hsl(var(--border))] flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0">
                                         <div>
                                             <div className="flex items-center gap-3 mb-1">
                                                 <h2 className="text-2xl font-black">{selectedTemplate.name}</h2>
@@ -609,7 +638,7 @@ export default function ChecklistsPage() {
 
                                     {/* Task List */}
                                     <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
-                                        <div className="flex items-center justify-between mb-6">
+                                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
                                             <h3 className="font-black text-sm uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
                                                 Shift Tasks ({selectedTemplate.items?.length || 0})
                                             </h3>
@@ -635,51 +664,53 @@ export default function ChecklistsPage() {
                                                                             ref={provided.innerRef}
                                                                             {...provided.draggableProps}
                                                                             className={cn(
-                                                                                "group flex items-center gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all",
+                                                                                "group flex flex-col sm:flex-row gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all",
                                                                                 snapshot.isDragging && "shadow-xl bg-white border-[hsl(var(--brand))] scale-[1.02] z-50"
                                                                             )}
                                                                         >
-                                                                            <div
-                                                                                {...provided.dragHandleProps}
-                                                                                className="cursor-grab active:cursor-grabbing text-[hsl(var(--muted-foreground))] opacity-20 group-hover:opacity-100 transition-opacity"
-                                                                            >
-                                                                                <GripVertical size={18} />
+                                                                            <div className="flex items-start gap-3 w-full sm:w-auto sm:flex-1">
+                                                                                <div
+                                                                                    {...provided.dragHandleProps}
+                                                                                    className="cursor-grab active:cursor-grabbing text-[hsl(var(--muted-foreground))] opacity-20 group-hover:opacity-100 transition-opacity mt-1 sm:mt-0"
+                                                                                >
+                                                                                    <GripVertical size={18} />
+                                                                                </div>
+
+                                                                                <div className="flex-1">
+                                                                                    <input
+                                                                                        className="w-full bg-transparent border-none font-bold text-sm focus:ring-0 p-0 placeholder:opacity-50"
+                                                                                        defaultValue={item.task_text}
+                                                                                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                        onBlur={(e) => {
+                                                                                            if (e.target.value !== item.task_text) {
+                                                                                                updateItemMutation.mutate({
+                                                                                                    id: selectedTemplate.template_id,
+                                                                                                    itemId: item.item_id,
+                                                                                                    data: { task_text: e.target.value }
+                                                                                                });
+                                                                                            }
+                                                                                        }}
+                                                                                    />
+                                                                                    <input
+                                                                                        className="w-full bg-transparent border-none text-[11px] text-[hsl(var(--muted-foreground))] font-medium focus:ring-0 p-0 placeholder:opacity-30 mt-0.5"
+                                                                                        placeholder="Add instructions (optional)..."
+                                                                                        defaultValue={item.instructions || ""}
+                                                                                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                        onBlur={(e) => {
+                                                                                            if (e.target.value !== (item.instructions || "")) {
+                                                                                                updateItemMutation.mutate({
+                                                                                                    id: selectedTemplate.template_id,
+                                                                                                    itemId: item.item_id,
+                                                                                                    data: { instructions: e.target.value || null }
+                                                                                                });
+                                                                                            }
+                                                                                        }}
+                                                                                    />
+                                                                                </div>
                                                                             </div>
 
-                                                                            <div className="flex-1">
-                                                                                <input
-                                                                                    className="w-full bg-transparent border-none font-bold text-sm focus:ring-0 p-0 placeholder:opacity-50"
-                                                                                    defaultValue={item.task_text}
-                                                                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                    onBlur={(e) => {
-                                                                                        if (e.target.value !== item.task_text) {
-                                                                                            updateItemMutation.mutate({
-                                                                                                id: selectedTemplate.template_id,
-                                                                                                itemId: item.item_id,
-                                                                                                data: { task_text: e.target.value }
-                                                                                            });
-                                                                                        }
-                                                                                    }}
-                                                                                />
-                                                                                <input
-                                                                                    className="w-full bg-transparent border-none text-[11px] text-[hsl(var(--muted-foreground))] font-medium focus:ring-0 p-0 placeholder:opacity-30 mt-0.5"
-                                                                                    placeholder="Add instructions (optional)..."
-                                                                                    defaultValue={item.instructions || ""}
-                                                                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                    onBlur={(e) => {
-                                                                                        if (e.target.value !== (item.instructions || "")) {
-                                                                                            updateItemMutation.mutate({
-                                                                                                id: selectedTemplate.template_id,
-                                                                                                itemId: item.item_id,
-                                                                                                data: { instructions: e.target.value || null }
-                                                                                            });
-                                                                                        }
-                                                                                    }}
-                                                                                />
-                                                                            </div>
-
-                                                                            <div className="flex items-center gap-6 shrink-0">
-                                                                                <div className="flex flex-col items-center gap-1">
+                                                                            <div className="flex items-center justify-between sm:justify-end gap-6 shrink-0 pl-8 sm:pl-0 border-t border-[hsl(var(--border))] sm:border-0 pt-3 sm:pt-0">
+                                                                                <div className="flex items-center sm:flex-col sm:items-center gap-2 sm:gap-1">
                                                                                     <span className="text-[9px] font-black uppercase text-[hsl(var(--muted-foreground))]">Required</span>
                                                                                     <Switch
                                                                                         checked={item.is_required}
@@ -696,7 +727,7 @@ export default function ChecklistsPage() {
                                                                                 <Button
                                                                                     variant="ghost"
                                                                                     size="icon"
-                                                                                    className="h-8 w-8 rounded-full text-[hsl(var(--danger))] opacity-0 group-hover:opacity-100 transition-opacity"
+                                                                                    className="h-8 w-8 rounded-full text-[hsl(var(--danger))] sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                                                                                     onClick={() => {
                                                                                         setTaskToDelete({
                                                                                             id: selectedTemplate.template_id,
@@ -736,7 +767,7 @@ export default function ChecklistsPage() {
 
                         <TabsContent value="defaults" className="flex-1 overflow-y-auto p-6 m-0 custom-scrollbar">
                             <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-                                <div className="bg-[hsl(var(--brand-light))]/30 p-8 rounded-4xl border border-[hsl(var(--brand-light))] shadow-sm flex items-center gap-6">
+                                <div className="bg-[hsl(var(--brand-light))]/30 p-6 sm:p-8 rounded-4xl border border-[hsl(var(--brand-light))] shadow-sm flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4 sm:gap-6">
                                     <div className="bg-[hsl(var(--brand))] p-4 rounded-2xl shadow-xl shadow-[hsl(var(--brand))]/20 shrink-0">
                                         <Settings2 size={32} className="text-white" />
                                     </div>
@@ -750,7 +781,7 @@ export default function ChecklistsPage() {
 
                                 <div className="bg-white p-6 rounded-3xl border border-[hsl(var(--border))] shadow-sm space-y-4">
                                     <h4 className="text-xs font-black uppercase text-slate-400 tracking-wider">Configure Custom Shift Type</h4>
-                                    <div className="flex gap-3">
+                                    <div className="flex flex-col sm:flex-row gap-3">
                                         <Input
                                             placeholder="Enter new shift type name (e.g. Night, Holiday, Stock Count)..."
                                             value={newShiftTypeName}

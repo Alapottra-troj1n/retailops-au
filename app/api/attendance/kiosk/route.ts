@@ -116,12 +116,17 @@ export async function POST(request: NextRequest) {
         let rosteredShift = null;
         if (event_type === 'CLOCK_OUT') {
             const tz = await getBusinessTimezone(employee.business_id);
-            const today = getDateInTimezone(body.timestamp || localTimestamp, tz);
+            const requestTime = body.timestamp || localTimestamp;
+            let targetDate = getDateInTimezone(requestTime, tz);
+            if (lastLog && lastLog.event_type !== 'CLOCK_OUT' && lastLog.timestamp) {
+                targetDate = getDateInTimezone(lastLog.timestamp, tz);
+            }
+            
             const { data: shift } = await supabase
                 .from('Shift')
                 .select('*')
                 .eq('employee_id', employee.employee_id)
-                .eq('shift_date', today)
+                .eq('shift_date', targetDate)
                 .eq('shift_status', 'published')
                 .limit(1)
                 .maybeSingle();
@@ -151,7 +156,7 @@ export async function POST(request: NextRequest) {
                 }
 
                 // 2. Ordering checklist
-                const { blocked: orderBlocked, pendingCount: orderPendingCount, pendingCategories } = await validateClockOutOrdering(shift.shift_id, employee.business_id, today, supabase);
+                const { blocked: orderBlocked, pendingCount: orderPendingCount, pendingCategories } = await validateClockOutOrdering(shift.shift_id, employee.business_id, targetDate, supabase);
                 if (orderBlocked) {
                     if (employee.user_id) {
                         notifyOrderStatus(
@@ -236,7 +241,7 @@ export async function POST(request: NextRequest) {
                     const hasOrdering = await detectShiftHasOrdering(shift.shift_id, supabase);
                     if (hasOrdering) {
                         // Generate tasks for today (idempotent)
-                        await generateDailyOrderTasks(employee.business_id, today, supabase, shift.shift_id);
+                        await generateDailyOrderTasks(employee.business_id, today, supabase, shift.shift_id, employee.user_id);
                         // Notify employee
                         await notifyOrderStatus(
                             employee.user_id!,

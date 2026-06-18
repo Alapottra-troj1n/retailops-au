@@ -5,30 +5,39 @@ import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiGet, apiPatch } from "@/lib/api-client";
+import { apiGet, apiPatch, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
 import { ArrowLeft, Loader2, ClipboardCheck, Lock, AlertTriangle } from "lucide-react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ProductOrderCard } from "@/components/order-guide/ProductOrderCard";
 import { OrderingInstructionModal } from "@/components/order-guide/OrderingInstructionModal";
 import { OrderGuideItem, DailyOrderTask, OrderSupplier } from "@/types/database";
 import { useAuth } from "@/hooks/use-auth";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
+import { useMemo } from "react";
 
 export default function EmployeeCategoryOrdering({ params }: { params: Promise<{ categoryId: string }> }) {
     const queryClient = useQueryClient();
     const { user: authUser } = useAuth();
+    const isManagerOrOwner = authUser && (authUser.role === "manager" || authUser.role === "owner");
+    const searchParams = useSearchParams();
 
     // Unwrapping Next.js params using React.use
     const resolvedParams = use(params);
     const categoryId = resolvedParams.categoryId;
 
     const todayStr = new Date().toISOString().split("T")[0];
+    const dateParam = searchParams.get("date");
+    const queryDate = dateParam || (authUser?.role === "employee" ? todayStr : "all");
 
-    const backHref = authUser?.role === "owner"
-        ? "/owner/orders"
-        : authUser?.role === "manager"
-        ? "/manager/orders"
-        : "/employee/orders";
+    const backHref = React.useMemo(() => {
+        const dateQuery = dateParam ? `?date=${dateParam}` : "";
+        if (authUser?.role === "owner") return `/owner/orders${dateQuery}`;
+        if (authUser?.role === "manager") return `/manager/orders${dateQuery}`;
+        return `/employee/orders${dateQuery}`;
+    }, [authUser?.role, dateParam]);
 
     // Instruction modal state
     const [selectedInstruction, setSelectedInstruction] = useState<{
@@ -37,10 +46,23 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         supplier: OrderSupplier | null;
     } | null>(null);
 
+    const [taskToDeleteId, setTaskToDeleteId] = useState<string | null>(null);
+
+    const realtimeConfigs = useMemo(() => [
+        {
+            table: 'DailyOrderTask',
+            queryKeys: [
+                ['daily-orders-category', categoryId, queryDate]
+            ]
+        }
+    ], [categoryId, queryDate]);
+
+    useRealtimeInvalidator(realtimeConfigs);
+
     // Fetch tasks/products for this category today
     const { data: categoryData, isLoading, refetch } = useQuery<any>({
-        queryKey: ["daily-orders-category", categoryId, todayStr],
-        queryFn: () => apiGet(`/daily-orders?date=${todayStr}&category_id=${categoryId}`),
+        queryKey: ["daily-orders-category", categoryId, queryDate],
+        queryFn: () => apiGet(`/daily-orders?date=${queryDate}&category_id=${categoryId}`),
     });
 
     // Fetch employee clock status
@@ -62,8 +84,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         mutationFn: ({ taskId, updates }: { taskId: string; updates: Partial<DailyOrderTask> }) =>
             apiPatch(`/daily-orders/${taskId}`, updates),
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, todayStr] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, queryDate] });
             queryClient.invalidateQueries({ queryKey: ["daily-orders-today", todayStr] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
         },
         onError: (err: any) => {
             toast.error(err.message || "Failed to save stock check");
@@ -78,13 +101,32 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         },
         onSuccess: () => {
             toast.success("All items updated successfully!");
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, todayStr] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, queryDate] });
             queryClient.invalidateQueries({ queryKey: ["daily-orders-today", todayStr] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
         },
         onError: (err: any) => {
             toast.error(err.message || "Failed to update items");
         },
     });
+
+    // Delete checklist task mutation
+    const deleteTaskMutation = useMutation({
+        mutationFn: (taskId: string) => apiDelete(`/daily-orders/${taskId}`),
+        onSuccess: () => {
+            toast.success("Checklist item deleted successfully");
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, queryDate] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-today", todayStr] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
+        },
+        onError: (err: any) => {
+            toast.error(err.message || "Failed to delete checklist item");
+        },
+    });
+
+    const handleDeleteTask = async (taskId: string) => {
+        await deleteTaskMutation.mutateAsync(taskId);
+    };
 
     const handleUpdateTask = async (taskId: string, updates: Partial<DailyOrderTask>) => {
         await updateTaskMutation.mutateAsync({ taskId, updates });
@@ -121,6 +163,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const categoryTasks: any[] = categoryData?.tasks || [];
     const categoryInfo = categoryTasks[0]?.category;
     const catName = categoryInfo?.category_name || "Ordering Category";
+
+    const taskToDelete = categoryTasks.find((t) => t.order_task_id === taskToDeleteId);
+    const productToDeleteName = taskToDelete?.item?.product_name || "this item";
 
     // Compliance check for Liquor
     const isLiquor = catName.toLowerCase().includes("liquor");
@@ -186,11 +231,23 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         );
     }
 
+    const pageDescription = queryDate === "all"
+        ? "Perform inventory stock checks and log order placements across all dates."
+        : queryDate === todayStr
+        ? "Perform inventory stock checks and log order placements for today."
+        : `Perform inventory stock checks and log order placements for ${queryDate}.`;
+
+    const emptyMessage = queryDate === "all"
+        ? "No products assigned for ordering across all dates."
+        : queryDate === todayStr
+        ? "No products assigned for ordering today."
+        : `No products assigned for ordering on ${queryDate}.`;
+
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
             pageTitle={`Order Checklist: ${catName}`}
-            pageDescription={`Perform inventory stock checks and log order placements for today.`}
+            pageDescription={pageDescription}
         >
             <div className="space-y-6 max-w-4xl">
                 {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
@@ -228,7 +285,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 ) : categoryTasks.length === 0 ? (
                     <Card className="text-center py-12">
                         <CardContent>
-                            <p className="text-muted-foreground font-semibold">No products assigned for ordering today.</p>
+                            <p className="text-muted-foreground font-semibold">{emptyMessage}</p>
                         </CardContent>
                     </Card>
                 ) : (
@@ -248,6 +305,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 }
                                 isUpdating={updateTaskMutation.isPending && updateTaskMutation.variables?.taskId === task.order_task_id}
                                 disabled={!isClockedIn}
+                                showDateBadge={queryDate === "all"}
+                                onDeleteTask={isManagerOrOwner ? () => setTaskToDeleteId(task.order_task_id) : undefined}
                             />
                         ))}
                     </div>
@@ -268,6 +327,39 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     />
                 )}
             </div>
+
+            <Dialog open={!!taskToDeleteId} onOpenChange={(open) => !open && setTaskToDeleteId(null)}>
+                <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
+                    <DialogHeader className="mb-4">
+                        <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">Delete Checklist Item?</DialogTitle>
+                        <DialogDescription className="text-sm text-muted-foreground mt-2">
+                            Are you sure you want to delete <strong className="text-foreground">"{productToDeleteName}"</strong> from today's ordering checklist? This action cannot be undone.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
+                        <Button variant="outline" onClick={() => setTaskToDeleteId(null)} className="rounded-xl font-semibold">
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="danger"
+                            className="rounded-xl font-semibold"
+                            onClick={async () => {
+                                if (taskToDeleteId) {
+                                    try {
+                                        await handleDeleteTask(taskToDeleteId);
+                                        setTaskToDeleteId(null);
+                                    } catch (err) {
+                                        // Mutation onError handles this, but we catch to avoid unhandled rejection warning
+                                    }
+                                }
+                            }}
+                            loading={deleteTaskMutation.isPending}
+                        >
+                            Delete Item
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </DashboardLayout>
     );
 }

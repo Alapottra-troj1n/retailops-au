@@ -1,5 +1,5 @@
 import { SupabaseClient } from '@supabase/supabase-js';
-import { DailyOrderTaskInsert, OrderGuideItem, StockStatus } from '@/types/database';
+import { DailyOrderTaskInsert, OrderGuideItem, StockStatus, ShiftChecklistItemInsert } from '@/types/database';
 import { createNotification } from '@/lib/notifications';
 
 /**
@@ -79,16 +79,25 @@ export async function detectShiftHasOrdering(
  *
  * Optionally links tasks to a specific shift_id.
  */
+export interface GenerateOrderTasksResult {
+    created: number;
+    skipped: number;
+    templateCreated: boolean;
+    templateName: string | null;
+    shiftsAssigned: number;
+}
+
 export async function generateDailyOrderTasks(
     businessId: string,
     date: string,          // 'YYYY-MM-DD'
     supabase: SupabaseClient,
-    shiftId?: string
-): Promise<{ created: number; skipped: number }> {
+    shiftId?: string,
+    createdById?: string,
+    forceCategoryIds?: string[]   // Optional: bypass order_days check for these category IDs
+): Promise<GenerateOrderTasksResult> {
     try {
         const dayName = getDayAbbreviation(new Date(date));
 
-        // Load all active categories with their active products
         const { data: categories, error: catError } = await supabase
             .from('OrderCategory')
             .select(`
@@ -98,8 +107,6 @@ export async function generateDailyOrderTasks(
                 items:OrderGuideItem(
                     item_id,
                     supplier_id,
-                    order_frequency,
-                    order_days,
                     min_stock_qty,
                     max_stock_qty,
                     default_order_qty,
@@ -111,17 +118,18 @@ export async function generateDailyOrderTasks(
 
         if (catError) throw catError;
         if (!categories || categories.length === 0) {
-            return { created: 0, skipped: 0 };
+            return { created: 0, skipped: 0, templateCreated: false, templateName: null, shiftsAssigned: 0 };
         }
 
         const tasksToInsert: DailyOrderTaskInsert[] = [];
 
         for (const cat of categories) {
-            const items = (cat.items as any[]) || [];
+            const isForced = forceCategoryIds?.includes(cat.category_id);
+            if (!isForced && !shouldOrderToday(cat, dayName)) continue;
 
+            const items = (cat.items as any[]) || [];
             for (const item of items) {
                 if (!item.is_active) continue;
-                if (!shouldOrderToday(item, cat, dayName)) continue;
 
                 // We set supplier_id to null because the database constraint DailyOrderTask_supplier_id_fkey
                 // references the empty/unused Supplier table instead of OrderSupplier.
@@ -147,7 +155,7 @@ export async function generateDailyOrderTasks(
         }
 
         if (tasksToInsert.length === 0) {
-            return { created: 0, skipped: 0 };
+            return { created: 0, skipped: 0, templateCreated: false, templateName: null, shiftsAssigned: 0 };
         }
 
         // Check which tasks already exist for this business and date
@@ -177,8 +185,167 @@ export async function generateDailyOrderTasks(
 
         const skipped = tasksToInsert.length - newTasks.length;
 
+        // --- Checklist Template Automation ---
+        let templateCreated = false;
+        let finalTemplateName: string | null = null;
+        let shiftsAssigned = 0;
+
+        try {
+            const templateName = `Ordering Checklist - ${date}`;
+            let templateId: string;
+
+            const { data: existingTemplate, error: findTplErr } = await supabase
+                .from('ChecklistTemplate')
+                .select('template_id')
+                .eq('business_id', businessId)
+                .eq('name', templateName)
+                .eq('category', 'ordering')
+                .limit(1)
+                .maybeSingle();
+
+            if (findTplErr) throw findTplErr;
+
+            finalTemplateName = templateName;
+
+            if (existingTemplate) {
+                templateId = existingTemplate.template_id;
+            } else {
+                let creatorId = createdById;
+                if (!creatorId) {
+                    const { data: defaultUser } = await supabase
+                        .from('User')
+                        .select('user_id')
+                        .eq('business_id', businessId)
+                        .limit(1)
+                        .maybeSingle();
+                    creatorId = defaultUser?.user_id || '';
+                }
+
+                if (creatorId) {
+                    const { data: newTemplate, error: createTplErr } = await supabase
+                        .from('ChecklistTemplate')
+                        .insert({
+                            business_id: businessId,
+                            name: templateName,
+                            category: 'ordering',
+                            description: `Automatically generated ordering checklist for ${date}`,
+                            is_active: true,
+                            created_by: creatorId,
+                            sort_order: 999,
+                        })
+                        .select('template_id')
+                        .single();
+
+                    if (createTplErr) throw createTplErr;
+                    if (!newTemplate) throw new Error('Failed to create new ChecklistTemplate');
+                    templateId = newTemplate.template_id;
+                    templateCreated = true;
+                } else {
+                    console.warn('[OrderGuideEngine] Skipping checklist template generation: No valid creator user found.');
+                    templateId = '';
+                }
+            }
+
+            if (templateId) {
+                let templateItemId: string;
+                const taskText = "Complete Today's Ordering Checklist";
+
+                const { data: existingItem, error: findItemErr } = await supabase
+                    .from('ChecklistTemplateItem')
+                    .select('item_id')
+                    .eq('template_id', templateId)
+                    .eq('task_text', taskText)
+                    .limit(1)
+                    .maybeSingle();
+
+                if (findItemErr) throw findItemErr;
+
+                if (existingItem) {
+                    templateItemId = existingItem.item_id;
+                } else {
+                    const { data: newItem, error: createItemErr } = await supabase
+                        .from('ChecklistTemplateItem')
+                        .insert({
+                            template_id: templateId,
+                            business_id: businessId,
+                            task_text: taskText,
+                            instructions: "Go to Today's Orders dashboard to enter stock counts and mark items as ordered.",
+                            is_required: true,
+                            is_active: true,
+                            sort_order: 1,
+                        })
+                        .select('item_id')
+                        .single();
+
+                    if (createItemErr) throw createItemErr;
+                    if (!newItem) throw new Error('Failed to create ChecklistTemplateItem');
+                    templateItemId = newItem.item_id;
+                }
+
+                const { data: shifts, error: shiftsErr } = await supabase
+                    .from('Shift')
+                    .select('shift_id, shift_type')
+                    .eq('business_id', businessId)
+                    .eq('shift_date', date)
+                    .eq('shift_status', 'published');
+
+                if (shiftsErr) throw shiftsErr;
+
+                if (shifts && shifts.length > 0) {
+                    const morningShifts = shifts.filter(s => {
+                        const type = s.shift_type ? s.shift_type.toLowerCase() : '';
+                        return type.includes('morning') || type.includes('open') || type.includes('day') || type.includes('order');
+                    });
+
+                    if (morningShifts.length > 0) {
+                        const shiftItemsToInsert: ShiftChecklistItemInsert[] = [];
+
+                        for (const shift of morningShifts) {
+                            const { data: existingShiftItem, error: shiftItemErr } = await supabase
+                                .from('ShiftChecklistItem')
+                                .select('checklist_item_id')
+                                .eq('shift_id', shift.shift_id)
+                                .eq('source_item_id', templateItemId)
+                                .limit(1)
+                                .maybeSingle();
+
+                            if (shiftItemErr) throw shiftItemErr;
+
+                            if (!existingShiftItem) {
+                                shiftItemsToInsert.push({
+                                    shift_id: shift.shift_id,
+                                    business_id: businessId,
+                                    task_text: taskText,
+                                    instructions: "Go to Today's Orders dashboard to enter stock counts and mark items as ordered.",
+                                    is_required: true,
+                                    sort_order: 1,
+                                    status: 'pending',
+                                    reason: null,
+                                    completed_by: null,
+                                    completed_at: null,
+                                    source_template_id: templateId,
+                                    source_item_id: templateItemId,
+                                });
+                            }
+                        }
+
+                        if (shiftItemsToInsert.length > 0) {
+                            const { error: batchErr } = await supabase
+                                .from('ShiftChecklistItem')
+                                .insert(shiftItemsToInsert);
+
+                            if (batchErr) throw batchErr;
+                            shiftsAssigned = shiftItemsToInsert.length;
+                        }
+                    }
+                }
+            }
+        } catch (autoErr) {
+            console.error('[OrderGuideEngine] Auto checklist template generation failed:', autoErr);
+        }
+
         console.log(`[OrderGuideEngine] Generated ${created} tasks for ${date} (${skipped} already existed)`);
-        return { created, skipped };
+        return { created, skipped, templateCreated, templateName: finalTemplateName, shiftsAssigned };
     } catch (err) {
         console.error('[OrderGuideEngine] generateDailyOrderTasks error:', err);
         throw err;
@@ -315,29 +482,13 @@ function getDayAbbreviation(date: Date): string {
 }
 
 /**
- * Determines if a product should be ordered today based on its frequency
- * and the category's order_days fallback.
+ * Determines if a category should be ordered today based on its scheduled order days.
+ * If no specific order days are set, it defaults to true (meaning order daily).
  */
 function shouldOrderToday(
-    item: Pick<OrderGuideItem, 'order_frequency' | 'order_days'>,
     category: { order_days: string[] | null },
     todayAbbr: string
 ): boolean {
-    switch (item.order_frequency) {
-        case 'daily':
-            return true;
-        case 'manual':
-            return false;
-        case 'specific_days': {
-            const days = item.order_days ?? category.order_days ?? [];
-            return days.includes(todayAbbr);
-        }
-        case 'weekly': {
-            // For weekly items, respect the product's or category's order_days
-            const days = item.order_days ?? category.order_days ?? [];
-            return days.length > 0 ? days.includes(todayAbbr) : true;
-        }
-        default:
-            return false;
-    }
+    const days = category.order_days ?? [];
+    return days.length === 0 || days.includes(todayAbbr);
 }

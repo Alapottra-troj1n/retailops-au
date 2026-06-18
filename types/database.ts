@@ -54,6 +54,8 @@ export interface Business {
   created_at: string;
   updated_at: string | null;
   timezone: string | null;
+  /** Global toggle: allow managers/supervisors to receive attendance clock notifications */
+  notify_managers_attendance: boolean;
 }
 
 export interface User {

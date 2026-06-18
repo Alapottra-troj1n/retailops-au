@@ -160,12 +160,14 @@ export async function POST(request: NextRequest) {
 
             createdLogs.push(log);
 
-            // Notify owner and managers of attendance event (async)
+            // Skip notifications for manual admin/owner clock actions
             notifyAttendanceEvent(
                 employee_id,
                 event_type as EventType,
                 newTimestamp,
-                authUser.business_id
+                authUser.business_id,
+                null,
+                true // isManualAdminAction — suppress all notifications
             ).catch(err => console.error('Failed to send attendance notification:', err));
         }
 
