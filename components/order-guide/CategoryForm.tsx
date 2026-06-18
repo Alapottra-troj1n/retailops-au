@@ -72,6 +72,9 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
     const [sortOrder, setSortOrder] = useState(initialData.sort_order || 0);
 
     const [errors, setErrors] = useState<Record<string, string>>({});
+    const [scheduleType, setScheduleType] = useState<"daily" | "specific">(() => {
+        return !initialData.order_days || initialData.order_days.length === 0 ? "daily" : "specific";
+    });
 
     const handleDayToggle = (day: string) => {
         setOrderDays((prev) =>
@@ -87,6 +90,10 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
             newErrors.category_name = "Category name is required";
         }
 
+        if (scheduleType === "specific" && orderDays.length === 0) {
+            newErrors.order_days = "Please select at least one day for specific days schedule";
+        }
+
         if (Object.keys(newErrors).length > 0) {
             setErrors(newErrors);
             return;
@@ -96,7 +103,7 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
             category_name: name,
             default_supplier_id: supplierId || null,
             default_ordering_method: method || null,
-            order_days: orderDays.length > 0 ? orderDays : null,
+            order_days: scheduleType === "daily" ? null : orderDays,
             cutoff_time: hasCutoff ? `${cutoffTime}:00` : null,
             responsible_role: role,
             is_active: isActive,
@@ -179,6 +186,7 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
                         disabled={isLoading}
                         className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
                     >
+                        <option value="employee">Employee</option>
                         <option value="manager">Manager</option>
                         <option value="owner">Owner Only (e.g. Liquor)</option>
                     </select>
@@ -274,30 +282,74 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
                     )}
                 </div>
 
-                {/* Order Days */}
+                {/* Ordering Schedule Type */}
                 <div className="space-y-2 md:col-span-2">
-                    <Label className="text-sm font-semibold">Default Order Days</Label>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                        {DAYS_OF_WEEK.map((day) => {
-                            const isSelected = orderDays.includes(day);
-                            return (
-                                <button
-                                    key={day}
-                                    type="button"
-                                    onClick={() => handleDayToggle(day)}
-                                    disabled={isLoading}
-                                    className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all ${
-                                        isSelected
-                                            ? "bg-[hsl(var(--brand))] text-white shadow-sm"
-                                            : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]/80"
-                                    }`}
-                                >
-                                    {day}
-                                </button>
-                            );
-                        })}
+                    <Label className="text-sm font-semibold">Ordering Schedule</Label>
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setScheduleType("daily");
+                                setOrderDays([]);
+                            }}
+                            disabled={isLoading}
+                            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all border ${
+                                scheduleType === "daily"
+                                    ? "bg-[hsl(var(--brand))] text-white border-[hsl(var(--brand))]"
+                                    : "bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))] hover:bg-muted/10"
+                            }`}
+                        >
+                            Daily
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setScheduleType("specific");
+                                if (orderDays.length === 0) {
+                                    setOrderDays(["Mon"]);
+                                }
+                            }}
+                            disabled={isLoading}
+                            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all border ${
+                                scheduleType === "specific"
+                                    ? "bg-[hsl(var(--brand))] text-white border-[hsl(var(--brand))]"
+                                    : "bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))] hover:bg-muted/10"
+                            }`}
+                        >
+                            Specific Days
+                        </button>
                     </div>
                 </div>
+
+                {/* Specific Days checklist, visible only when scheduleType is 'specific' */}
+                {scheduleType === "specific" && (
+                    <div className="space-y-2 md:col-span-2 animate-in fade-in duration-200">
+                        <Label className="text-sm font-semibold">Select Order Days</Label>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                            {DAYS_OF_WEEK.map((day) => {
+                                const isSelected = orderDays.includes(day);
+                                return (
+                                    <button
+                                        key={day}
+                                        type="button"
+                                        onClick={() => handleDayToggle(day)}
+                                        disabled={isLoading}
+                                        className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all ${
+                                            isSelected
+                                                ? "bg-[hsl(var(--brand))] text-white shadow-sm"
+                                                : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]/80"
+                                        }`}
+                                    >
+                                        {day}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {errors.order_days && (
+                            <p className="text-xs text-danger mt-1">{errors.order_days}</p>
+                        )}
+                    </div>
+                )}
 
                 {/* Sort Order */}
                 <div className="space-y-2">

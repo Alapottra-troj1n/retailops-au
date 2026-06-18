@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
+import { useQueryClient } from "@tanstack/react-query";
 
 interface ImportResult {
     success: boolean;
@@ -31,6 +32,7 @@ interface ImportResult {
 
 export default function SpreadsheetImport() {
     const { user } = useAuth();
+    const queryClient = useQueryClient();
     const basePath = user?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
     const [file, setFile] = useState<File | null>(null);
     const [sheetUrl, setSheetUrl] = useState("");
@@ -64,6 +66,13 @@ export default function SpreadsheetImport() {
                 results: res.results,
                 summary: res.summary,
             });
+            
+            // Invalidate caches to make imports realtime
+            queryClient.invalidateQueries({ queryKey: ["order-categories"] });
+            queryClient.invalidateQueries({ queryKey: ["order-suppliers"] });
+            queryClient.invalidateQueries({ queryKey: ["order-category-detail"] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders"] });
+
             toast.success("Spreadsheet uploaded successfully!");
         } catch (err: any) {
             console.error(err);
@@ -95,6 +104,13 @@ export default function SpreadsheetImport() {
                 results: res.results,
                 summary: res.summary,
             });
+
+            // Invalidate caches to make imports realtime
+            queryClient.invalidateQueries({ queryKey: ["order-categories"] });
+            queryClient.invalidateQueries({ queryKey: ["order-suppliers"] });
+            queryClient.invalidateQueries({ queryKey: ["order-category-detail"] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders"] });
+
             toast.success("Google Sheets imported successfully!");
         } catch (err: any) {
             console.error(err);

@@ -29,7 +29,7 @@ import {
     MoveLeft,
 } from "lucide-react";
 import Link from "next/link";
-import { OrderGuideItem, OrderSupplier, OrderingMethod, OrderFrequency } from "@/types/database";
+import { OrderGuideItem, OrderSupplier, OrderingMethod } from "@/types/database";
 import { useAuth } from "@/hooks/use-auth";
 
 const DAYS_OF_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -67,8 +67,6 @@ function ProductFormModal({
     const [maxStock, setMaxStock] = useState(initialData.max_stock_qty !== undefined ? initialData.max_stock_qty.toString() : "5");
     const [defaultOrder, setDefaultOrder] = useState(initialData.default_order_qty !== null && initialData.default_order_qty !== undefined ? initialData.default_order_qty.toString() : "");
     const [unit, setUnit] = useState(initialData.unit || "box");
-    const [freq, setFreq] = useState<OrderFrequency>(initialData.order_frequency || "daily");
-    const [orderDays, setOrderDays] = useState<string[]>(initialData.order_days || []);
     const [supplierId, setSupplierId] = useState(initialData.supplier_id || "");
     const [method, setMethod] = useState<OrderingMethod | "">(initialData.ordering_method || "");
     const [instruction, setInstruction] = useState(initialData.ordering_instruction || "");
@@ -76,12 +74,6 @@ function ProductFormModal({
     const [isActive, setIsActive] = useState(initialData.is_active !== false);
 
     const [errors, setErrors] = useState<Record<string, string>>({});
-
-    const handleDayToggle = (day: string) => {
-        setOrderDays((prev) =>
-            prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
-        );
-    };
 
     const handleFormSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -112,8 +104,6 @@ function ProductFormModal({
             max_stock_qty: Number(maxStock),
             default_order_qty: defaultOrder !== "" ? Number(defaultOrder) : null,
             unit,
-            order_frequency: freq,
-            order_days: freq === "specific_days" ? orderDays : null,
             supplier_id: supplierId || null,
             ordering_method: method || null,
             ordering_instruction: instruction || null,
@@ -271,51 +261,7 @@ function ProductFormModal({
                             </select>
                         </div>
 
-                        {/* Order Frequency */}
-                        <div className="space-y-1.5">
-                            <Label htmlFor="frequency" className="text-xs font-semibold">
-                                Check Frequency
-                            </Label>
-                            <select
-                                id="frequency"
-                                value={freq}
-                                onChange={(e) => setFreq(e.target.value as OrderFrequency)}
-                                disabled={isLoading}
-                                className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
-                            >
-                                <option value="daily">Every day</option>
-                                <option value="specific_days">Specific days of week</option>
-                                <option value="weekly">Weekly</option>
-                                <option value="manual">Manual only (Ad-Hoc)</option>
-                            </select>
-                        </div>
 
-                        {/* Specific days multiselect */}
-                        {freq === "specific_days" && (
-                            <div className="space-y-1.5 md:col-span-2">
-                                <Label className="text-xs font-semibold">Choose Checklist Days</Label>
-                                <div className="flex flex-wrap gap-1.5 pt-1">
-                                    {DAYS_OF_WEEK.map((day) => {
-                                        const isSelected = orderDays.includes(day);
-                                        return (
-                                            <button
-                                                key={day}
-                                                type="button"
-                                                onClick={() => handleDayToggle(day)}
-                                                disabled={isLoading}
-                                                className={`px-3 py-1 rounded text-xs font-semibold transition-all ${
-                                                    isSelected
-                                                        ? "bg-[hsl(var(--brand))] text-white shadow-sm"
-                                                        : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]/80"
-                                                }`}
-                                            >
-                                                {day}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        )}
 
                         {/* Ordering Instruction override */}
                         <div className="space-y-1.5 md:col-span-2">
@@ -628,7 +574,6 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                 <th className="p-4 w-28 text-center">Min Stock</th>
                                                 <th className="p-4 w-28 text-center">Max Stock</th>
                                                 <th className="p-4">Supplier Override</th>
-                                                <th className="p-4">Schedule</th>
                                                 <th className="p-4 text-center w-24">Active</th>
                                                 <th className="p-4 text-right pr-6 w-32">Actions</th>
                                             </tr>
@@ -636,7 +581,7 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                         <tbody className="divide-y text-sm">
                                             {itemsList.length === 0 ? (
                                                 <tr>
-                                                    <td colSpan={7} className="text-center p-8 text-muted-foreground">
+                                                    <td colSpan={6} className="text-center p-8 text-muted-foreground">
                                                         <PackageOpen className="h-8 w-8 mx-auto mb-2 text-muted-foreground" />
                                                         No products in this category. Click Add Product to get started.
                                                     </td>
@@ -686,20 +631,6 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                             {/* Supplier Override */}
                                                             <td className="p-4 font-semibold text-xs">
                                                                 {getSupplierName(item.supplier_id)}
-                                                            </td>
-
-                                                            {/* Order Frequency */}
-                                                            <td className="p-4 text-xs font-semibold">
-                                                                <div className="capitalize">{item.order_frequency.replace("_", " ")}</div>
-                                                                {item.order_frequency === "specific_days" && item.order_days && (
-                                                                    <div className="flex gap-0.5 mt-1 flex-wrap">
-                                                                        {item.order_days.map((d) => (
-                                                                            <span key={d} className="bg-muted px-1 rounded text-[10px]">
-                                                                                {d}
-                                                                            </span>
-                                                                        ))}
-                                                                    </div>
-                                                                )}
                                                             </td>
 
                                                             {/* Active Status */}
