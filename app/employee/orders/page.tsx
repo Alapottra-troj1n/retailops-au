@@ -1,28 +1,92 @@
 "use client";
 
-import React from "react";
+import React, { useState, useMemo } from "react";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
-import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, AlertTriangle, Lock } from "lucide-react";
+import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, AlertTriangle, Lock, Trash2 } from "lucide-react";
 import { CategoryCard } from "@/components/order-guide/CategoryCard";
 import { useAuth } from "@/hooks/use-auth";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 
 export default function EmployeeOrdersDashboard() {
     const router = useRouter();
+    const searchParams = useSearchParams();
     const queryClient = useQueryClient();
     const { user: authUser } = useAuth();
     const isManagerOrOwner = authUser && (authUser.role === "manager" || authUser.role === "owner");
     const todayStr = new Date().toISOString().split("T")[0];
 
-    // Fetch daily orders for today
+    const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+
+    // Filter states
+    const [dateFilter, setDateFilter] = useState<string>(() => {
+        const urlDate = searchParams.get("date");
+        if (urlDate) return urlDate === "all" ? "" : urlDate;
+        return authUser?.role === "employee" ? todayStr : "";
+    });
+    const [categoryFilter, setCategoryFilter] = useState<string>(() => {
+        return searchParams.get("category_id") || "all";
+    });
+    const [statusFilter, setStatusFilter] = useState<string>(() => {
+        return searchParams.get("status") || "all";
+    });
+
+    const realtimeConfigs = useMemo(() => [
+        {
+            table: 'DailyOrderTask',
+            queryKeys: [
+                ['daily-orders-list', dateFilter, categoryFilter, statusFilter]
+            ]
+        },
+        {
+            table: 'OrderCategory',
+            queryKeys: [
+                ['daily-orders-list', dateFilter, categoryFilter, statusFilter],
+                ['order-categories-active']
+            ]
+        }
+    ], [dateFilter, categoryFilter, statusFilter]);
+
+    useRealtimeInvalidator(realtimeConfigs);
+
+    const updateFilters = (newDate: string, newCategory: string, newStatus: string) => {
+        const params = new URLSearchParams();
+        if (newDate) {
+            params.set("date", newDate);
+        } else {
+            params.set("date", "all");
+        }
+        if (newCategory && newCategory !== "all") {
+            params.set("category_id", newCategory);
+        }
+        if (newStatus && newStatus !== "all") {
+            params.set("status", newStatus);
+        }
+        router.replace(`${window.location.pathname}?${params.toString()}`);
+    };
+
+    // Fetch dynamic category list for manager/owner filtering dropdown
+    const { data: categoriesList = [] } = useQuery<any[]>({
+        queryKey: ["order-categories-active"],
+        queryFn: () => apiGet("/order-categories?is_active=true"),
+        enabled: !!isManagerOrOwner,
+    });
+
+    // Fetch daily orders with current filters
+    const queryParams = new URLSearchParams();
+    if (dateFilter) queryParams.append("date", dateFilter);
+    if (categoryFilter && categoryFilter !== "all") queryParams.append("category_id", categoryFilter);
+    if (statusFilter && statusFilter !== "all") queryParams.append("status", statusFilter);
+
     const { data: reportData, isLoading, refetch } = useQuery<any>({
-        queryKey: ["daily-orders-today", todayStr],
-        queryFn: () => apiGet(`/daily-orders?date=${todayStr}`),
+        queryKey: ["daily-orders-list", dateFilter, categoryFilter, statusFilter],
+        queryFn: () => apiGet(`/daily-orders?${queryParams.toString()}`),
     });
 
     // Fetch employee clock status
@@ -54,10 +118,22 @@ export default function EmployeeOrdersDashboard() {
             } else {
                 toast.success(`Successfully generated ${created} ordering task(s) for today!`);
             }
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-today"] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
         },
         onError: (err: any) => {
             toast.error(err.message || "Failed to generate ordering tasks");
+        },
+    });
+
+    // Mutation to delete generated order tasks for the selected date
+    const deleteTasksMutation = useMutation({
+        mutationFn: () => apiDelete(`/daily-orders?date=${dateFilter || "all"}`),
+        onSuccess: () => {
+            toast.success(dateFilter ? `Successfully deleted all ordering tasks for ${dateFilter}.` : "Successfully deleted all ordering tasks.");
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
+        },
+        onError: (err: any) => {
+            toast.error(err.message || "Failed to delete ordering tasks");
         },
     });
 
@@ -70,13 +146,16 @@ export default function EmployeeOrdersDashboard() {
     ).length;
     const completionPercent = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
 
-    const routerBack = () => router.back();
 
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
-            pageTitle="Today's Orders"
-            pageDescription={`Replenishment checklist for ${todayStr}. Verify counts and confirm supplier order placement.`}
+            pageTitle={isManagerOrOwner ? "Checklist Items" : "Today's Orders"}
+            pageDescription={
+                isManagerOrOwner
+                    ? "Replenishment checklist items across all dates. Filter by date, category, or status."
+                    : `Replenishment checklist for ${todayStr}. Verify counts and confirm supplier order placement.`
+            }
         >
             <div className="space-y-6">
                 {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
@@ -87,9 +166,84 @@ export default function EmployeeOrdersDashboard() {
                         </p>
                     </div>
                 )}
-                <Button variant="ghost" size="sm" onClick={() => router.back()} className="text-muted-foreground hover:text-foreground -mb-2 w-fit gap-1">
-                    <ArrowLeft className="h-4 w-4" /> Back
-                </Button>
+                {authUser?.role !== "employee" && (
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                            const target = authUser?.role === "owner"
+                                ? "/owner/order-guide"
+                                : "/manager/order-guide";
+                            router.push(target);
+                        }}
+                        className="text-muted-foreground hover:text-foreground -mb-2 w-fit gap-1"
+                    >
+                        <ArrowLeft className="h-4 w-4" /> Back
+                    </Button>
+                )}
+
+                {/* Filters Row (Managers/Owners Only) */}
+                {isManagerOrOwner && (
+                    <Card className="border border-[hsl(var(--border))]">
+                        <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            {/* Date Filter */}
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-bold text-muted-foreground uppercase">Filter by Date</label>
+                                <input
+                                    type="date"
+                                    value={dateFilter}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDateFilter(val);
+                                        updateFilters(val, categoryFilter, statusFilter);
+                                    }}
+                                    className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]"
+                                />
+                            </div>
+
+                            {/* Category Filter */}
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-bold text-muted-foreground uppercase">Filter by Category</label>
+                                <select
+                                    value={categoryFilter}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setCategoryFilter(val);
+                                        updateFilters(dateFilter, val, statusFilter);
+                                    }}
+                                    className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]"
+                                >
+                                    <option value="all">All Categories</option>
+                                    {categoriesList.map((cat: any) => (
+                                        <option key={cat.category_id} value={cat.category_id}>
+                                            {cat.category_name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            {/* Status Filter */}
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-bold text-muted-foreground uppercase">Filter by Status</label>
+                                <select
+                                    value={statusFilter}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setStatusFilter(val);
+                                        updateFilters(dateFilter, categoryFilter, val);
+                                    }}
+                                    className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]"
+                                >
+                                    <option value="all">All Statuses</option>
+                                    <option value="pending">Pending</option>
+                                    <option value="ordered">Ordered</option>
+                                    <option value="not_required">Not Required</option>
+                                    <option value="issue">Issue</option>
+                                </select>
+                            </div>
+                        </CardContent>
+                    </Card>
+                )}
                 {/* Global Progress Bar */}
                 {totalTasks > 0 && (hasOrderingResponsibility || isManagerOrOwner) && (
                     <Card className="border border-[hsl(var(--border))]">
@@ -106,8 +260,8 @@ export default function EmployeeOrdersDashboard() {
                                     />
                                 </div>
                             </div>
-                            <div className="flex gap-2 shrink-0">
-                                {isManagerOrOwner && (
+                            <div className="flex gap-2 shrink-0 flex-wrap">
+                                {authUser && (
                                     <Button
                                         variant="outline"
                                         size="sm"
@@ -117,6 +271,18 @@ export default function EmployeeOrdersDashboard() {
                                     >
                                         <Plus className="h-3.5 w-3.5" />
                                         Update Checklist
+                                    </Button>
+                                )}
+                                {isManagerOrOwner && (
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => setIsDeleteDialogOpen(true)}
+                                        loading={deleteTasksMutation.isPending}
+                                        className="h-9 gap-1.5 font-semibold text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30"
+                                    >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        Delete Checklist
                                     </Button>
                                 )}
                                 <Button
@@ -144,7 +310,7 @@ export default function EmployeeOrdersDashboard() {
                             <Lock className="h-10 w-10 text-muted-foreground mx-auto" />
                             <h4 className="font-bold text-foreground">Access Restricted</h4>
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-                                You do not have a published rostered shift with ordering responsibility today. 
+                                You do not have a published rostered shift with ordering responsibility today.
                                 Only the assigned employee can view and complete the daily orders checklist.
                             </p>
                         </CardContent>
@@ -157,7 +323,7 @@ export default function EmployeeOrdersDashboard() {
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
                                 Tasks are automatically triggered when staff clock in for shifts assigned with ordering checklists.
                             </p>
-                            {isManagerOrOwner && (
+                            {authUser && (
                                 <Button
                                     onClick={() => generateTasksMutation.mutate()}
                                     loading={generateTasksMutation.isPending}
@@ -177,9 +343,10 @@ export default function EmployeeOrdersDashboard() {
                             const issueCount = cat.tasks.filter((t: any) => t.order_status === "issue").length;
 
                             const getCategoryHref = (categoryId: string) => {
-                                if (authUser?.role === "owner") return `/owner/orders/${categoryId}`;
-                                if (authUser?.role === "manager") return `/manager/orders/${categoryId}`;
-                                return `/employee/orders/${categoryId}`;
+                                const dateParam = dateFilter ? `?date=${dateFilter}` : "?date=all";
+                                if (authUser?.role === "owner") return `/owner/orders/${categoryId}${dateParam}`;
+                                if (authUser?.role === "manager") return `/manager/orders/${categoryId}${dateParam}`;
+                                return `/employee/orders/${categoryId}${dateParam}`;
                             };
 
                             return (
@@ -198,6 +365,36 @@ export default function EmployeeOrdersDashboard() {
                     </div>
                 )}
             </div>
+
+            <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+                <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
+                    <DialogHeader className="mb-4">
+                        <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">Delete Checklist?</DialogTitle>
+                        <DialogDescription className="text-sm text-muted-foreground mt-2">
+                            Are you sure you want to delete all generated ordering tasks for this date? This will permanently delete all stock counts and order references recorded for this date. This action cannot be undone.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
+                        <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)} className="rounded-xl font-semibold">
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="danger"
+                            className="rounded-xl font-semibold"
+                            onClick={() => {
+                                deleteTasksMutation.mutate(undefined, {
+                                    onSuccess: () => {
+                                        setIsDeleteDialogOpen(false);
+                                    }
+                                });
+                            }}
+                            loading={deleteTasksMutation.isPending}
+                        >
+                            Delete Checklist
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </DashboardLayout>
     );
 }

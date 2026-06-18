@@ -44,6 +44,7 @@ import {
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 
 const CATEGORIES = [
     { id: 'morning', label: 'Morning' },
@@ -79,6 +80,34 @@ export default function ChecklistsPage() {
     const [editTemplateName, setEditTemplateName] = useState("");
     const [editTemplateCategory, setEditTemplateCategory] = useState("morning");
     const [editTemplateDescription, setEditTemplateDescription] = useState("");
+
+    const realtimeConfigs = useMemo(() => {
+        const configs = [
+            {
+                table: 'ChecklistTemplate',
+                queryKeys: [['checklist-templates']]
+            },
+            {
+                table: 'ShiftTypeTemplateDefault',
+                queryKeys: [['shift-type-templates']]
+            }
+        ];
+
+        if (selectedTemplateId) {
+            configs.push({
+                table: 'ChecklistTemplate',
+                queryKeys: [['checklist-template', selectedTemplateId]]
+            });
+            configs.push({
+                table: 'ChecklistTemplateItem',
+                queryKeys: [['checklist-template', selectedTemplateId]]
+            });
+        }
+
+        return configs;
+    }, [selectedTemplateId]);
+
+    useRealtimeInvalidator(realtimeConfigs);
 
     const { data: mappings = [], isLoading: isLoadingMappings } = useQuery({
         queryKey: ["shift-type-templates"],

@@ -2,8 +2,10 @@
 
 import React from "react";
 import { Card, CardContent } from "@/components/ui/card";
-import { Clock, CheckCircle2, AlertCircle, HelpCircle } from "lucide-react";
+import { Clock, CheckCircle2, AlertCircle, HelpCircle, Timer } from "lucide-react";
 import Link from "next/link";
+import { useCutoffCountdown } from "@/hooks/use-cutoff-countdown";
+import { cn } from "@/lib/utils";
 
 interface CategoryCardProps {
     categoryId: string;
@@ -29,6 +31,24 @@ export function CategoryCard({
     const percent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
     const isCompleted = completedItems === totalItems && totalItems > 0;
     const hasIssues = issueCount > 0;
+
+    const cutoff = useCutoffCountdown(cutoffTime);
+
+    const cutoffColorClass = {
+        safe:    "text-green-600 dark:text-green-400",
+        warning: "text-amber-600 dark:text-amber-400",
+        urgent:  "text-red-600 dark:text-red-400 animate-pulse",
+        passed:  "text-muted-foreground line-through",
+        unknown: "text-muted-foreground",
+    }[cutoff.status];
+
+    const cutoffBgClass = {
+        safe:    "bg-green-50/60 dark:bg-green-950/10 border-green-200 dark:border-green-900/30",
+        warning: "bg-amber-50/60 dark:bg-amber-950/10 border-amber-200 dark:border-amber-900/30",
+        urgent:  "bg-red-50/60 dark:bg-red-950/10 border-red-200 dark:border-red-900/30",
+        passed:  "bg-muted/30 border-border",
+        unknown: "bg-muted/30 border-border",
+    }[cutoff.status];
 
     return (
         <Link href={href} className="block transition-all hover:scale-[1.01] active:scale-[0.99]">
@@ -63,7 +83,6 @@ export function CategoryCard({
                                 {completedItems} / {totalItems} items ({percent}%)
                             </span>
                         </div>
-                        {/* Custom modern progress bar if ui/progress is not fully configured, otherwise simple div */}
                         <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
                             <div
                                 className={`h-full rounded-full transition-all duration-300 ${
@@ -79,14 +98,30 @@ export function CategoryCard({
                     </div>
 
                     {/* Footer Info */}
-                    <div className="flex items-center justify-between pt-2 border-t text-xs text-[hsl(var(--muted-foreground))]">
-                        <div className="flex items-center gap-1.5">
-                            <Clock className="h-3.5 w-3.5" />
-                            <span>Cutoff: {cutoffTime ? cutoffTime.substring(0, 5) : "N/A"}</span>
+                    <div className="flex items-center justify-between pt-2 border-t">
+                        {/* Live Cutoff Countdown Badge */}
+                        <div className={cn(
+                            "flex items-center gap-1.5 px-2 py-1 rounded-md border text-xs font-semibold",
+                            cutoffBgClass,
+                            cutoffColorClass
+                        )}>
+                            {cutoff.status === 'urgent' ? (
+                                <Timer className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                                <Clock className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span>
+                                {cutoff.status === 'unknown'
+                                    ? `Cutoff: ${cutoffTime ? cutoffTime.substring(0, 5) : 'N/A'}`
+                                    : cutoff.status === 'passed'
+                                    ? `Cutoff passed (${cutoffTime ? cutoffTime.substring(0, 5) : ''})`
+                                    : `${cutoffTime ? cutoffTime.substring(0, 5) : ''} — ${cutoff.label}`
+                                }
+                            </span>
                         </div>
 
                         {hasIssues && (
-                            <span className="text-red-500 font-medium">
+                            <span className="text-red-500 font-medium text-xs">
                                 {issueCount} blocked item{issueCount > 1 ? "s" : ""}
                             </span>
                         )}
@@ -96,3 +131,4 @@ export function CategoryCard({
         </Link>
     );
 }
+

@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
-        const date       = searchParams.get('date') ?? format(new Date(), 'yyyy-MM-dd');
+        const date       = searchParams.get('date');
         const categoryId = searchParams.get('category_id');
         const status     = searchParams.get('status');
 
@@ -45,9 +45,11 @@ export async function GET(request: NextRequest) {
                 ordered_by_user:ordered_by(user_id, first_name, last_name)
             `)
             .eq('business_id', authUser.business_id)
-            .eq('order_date', date)
             .order('category_id', { ascending: true });
 
+        if (date && date !== 'all') {
+            query = query.eq('order_date', date);
+        }
         if (categoryId) query = query.eq('category_id', categoryId);
         if (status)     query = query.eq('order_status', status);
 
@@ -91,24 +93,67 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requireRole('owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));
-        const date    = body.date    ?? format(new Date(), 'yyyy-MM-dd');
-        const shiftId = body.shift_id ?? undefined;
+        const date             = body.date             ?? format(new Date(), 'yyyy-MM-dd');
+        const shiftId          = body.shift_id         ?? undefined;
+        const forceCategoryIds: string[] = Array.isArray(body.force_category_ids)
+            ? body.force_category_ids
+            : [];
 
         const supabase = await createClient();
         const result   = await generateDailyOrderTasks(
             authUser.business_id,
             date,
             supabase,
-            shiftId
+            shiftId,
+            authUser.user_id,
+            forceCategoryIds.length > 0 ? forceCategoryIds : undefined
         );
 
         return successResponse(result, `Generated ${result.created} task(s) for ${date}`);
     } catch (err) {
         console.error('[daily-orders POST]', err);
+        return errorResponse('Internal server error', 500);
+    }
+}
+
+/**
+ * DELETE /api/daily-orders
+ * Delete all generated DailyOrderTask rows for a given date.
+ * Access: Owner, Manager
+ *
+ * Query params:
+ *   date — 'YYYY-MM-DD' (defaults to today)
+ */
+export async function DELETE(request: NextRequest) {
+    try {
+        const authUser = await requireRole('owner', 'manager');
+        if (!authUser) return errorResponse('Unauthorized', 401);
+
+        const { searchParams } = new URL(request.url);
+        const date = searchParams.get('date') ?? format(new Date(), 'yyyy-MM-dd');
+
+        const supabase = await createClient();
+
+        let query = supabase
+            .from('DailyOrderTask')
+            .delete()
+            .eq('business_id', authUser.business_id);
+
+        if (date && date !== 'all') {
+            query = query.eq('order_date', date);
+        }
+
+        const { error } = await query;
+
+        if (error) return errorResponse(error.message, 400);
+
+        return successResponse(null, date === 'all' ? 'Deleted all ordering tasks' : `Deleted all ordering tasks for ${date}`);
+    } catch (err) {
+        console.error('[daily-orders DELETE]', err);
         return errorResponse('Internal server error', 500);
     }
 }

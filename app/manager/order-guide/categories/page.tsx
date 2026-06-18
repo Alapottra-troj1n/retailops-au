@@ -224,18 +224,22 @@ export default function CategoryManagement() {
                                             </div>
                                         </div>
 
-                                        {category.order_days && category.order_days.length > 0 && (
-                                            <div className="space-y-1 pt-1">
-                                                <div className="text-[10px] text-muted-foreground uppercase tracking-wide">Schedule</div>
-                                                <div className="flex flex-wrap gap-1">
-                                                    {category.order_days.map((day: string) => (
+                                        <div className="space-y-1 pt-1">
+                                            <div className="text-[10px] text-muted-foreground uppercase tracking-wide">Schedule</div>
+                                            <div className="flex flex-wrap gap-1">
+                                                {category.order_days && category.order_days.length > 0 ? (
+                                                    category.order_days.map((day: string) => (
                                                         <span key={day} className="bg-muted px-1.5 py-0.5 rounded text-[10px] text-foreground">
                                                             {day}
                                                         </span>
-                                                    ))}
-                                                </div>
+                                                    ))
+                                                ) : (
+                                                    <span className="bg-brand/10 px-1.5 py-0.5 rounded text-[10px] text-brand font-bold">
+                                                        Daily
+                                                    </span>
+                                                )}
                                             </div>
-                                        )}
+                                        </div>
 
                                         <div className="flex items-center justify-between gap-2 pt-3 border-t">
                                             <div className="flex items-center gap-1">

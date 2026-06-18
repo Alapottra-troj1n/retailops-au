@@ -7,26 +7,31 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { OrderGuideItem, DailyOrderTask, OrderStatus, StockStatus } from "@/types/database";
 import { calculateSuggestedQty } from "@/lib/order-guide-utils";
-import { HelpCircle, AlertTriangle, Check, Loader2 } from "lucide-react";
+import { HelpCircle, AlertTriangle, Check, Loader2, Trash2 } from "lucide-react";
 import { StockStatusBadge } from "./StockStatusBadge";
 import { OrderStatusBadge } from "./OrderStatusBadge";
+import { Badge } from "@/components/ui/badge";
 
 interface ProductOrderCardProps {
     item: OrderGuideItem;
     task: DailyOrderTask;
     onUpdateTask: (updates: Partial<DailyOrderTask>) => Promise<void>;
+    onDeleteTask?: () => void;
     onShowInstructions: () => void;
     isUpdating: boolean;
     disabled?: boolean;
+    showDateBadge?: boolean;
 }
 
 export function ProductOrderCard({
     item,
     task,
     onUpdateTask,
+    onDeleteTask,
     onShowInstructions,
     isUpdating,
-    disabled = false
+    disabled = false,
+    showDateBadge = false
 }: ProductOrderCardProps) {
     const [currentStock, setCurrentStock] = useState<string>(
         task.current_stock_qty !== null && task.current_stock_qty !== undefined
@@ -116,7 +121,14 @@ export function ProductOrderCard({
                 {/* Product Name, Min/Max info, Stock Status */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="space-y-1">
-                        <h4 className="font-bold text-base text-foreground">{item.product_name}</h4>
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="font-bold text-base text-foreground">{item.product_name}</h4>
+                            {showDateBadge && (
+                                <Badge variant="default" className="text-[10px] font-bold uppercase tracking-wider h-5 px-2">
+                                    {task.order_date}
+                                </Badge>
+                            )}
+                        </div>
                         <div className="flex items-center gap-3 text-xs text-muted-foreground font-medium">
                             <span>Min Stock: <strong className="text-foreground">{min}</strong></span>
                             <span>Max Target: <strong className="text-foreground">{max}</strong></span>
@@ -230,16 +242,31 @@ export function ProductOrderCard({
 
                 {/* Footer Action buttons */}
                 <div className="flex flex-col sm:flex-row justify-between items-center gap-3 pt-2">
-                    {/* View instructions */}
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={onShowInstructions}
-                        className="text-xs gap-1.5 h-8 font-medium w-full sm:w-auto"
-                    >
-                        <HelpCircle className="h-3.5 w-3.5" />
-                        How to Order
-                    </Button>
+                    {/* View instructions & Delete */}
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={onShowInstructions}
+                            className="text-xs gap-1.5 h-8 font-medium w-full sm:w-auto"
+                        >
+                            <HelpCircle className="h-3.5 w-3.5" />
+                            How to Order
+                        </Button>
+                        {onDeleteTask && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                    onDeleteTask();
+                                }}
+                                className="text-xs gap-1.5 h-8 font-medium text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30 w-full sm:w-auto"
+                            >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete
+                            </Button>
+                        )}
+                    </div>
 
                     {/* Action buttons */}
                     <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
