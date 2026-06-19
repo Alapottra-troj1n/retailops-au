@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 
 interface MobileNavProps {
-    role: "owner" | "manager" | "employee";
+    role: "owner" | "manager" | "supervisor" | "employee";
 }
 
 // Primary bottom-bar tabs (max 4, excluding "More")
@@ -41,6 +41,11 @@ const primaryNav = {
         { label: "Team", href: "/manager/team", icon: <Users size={20} /> },
         { label: "Roster", href: "/manager/roster", icon: <CalendarDays size={20} /> },
         { label: "Shifts", href: "/manager/shifts", icon: <CalendarDays size={20} /> },
+    ],
+    supervisor: [
+        { label: "Home", href: "/supervisor/dashboard", icon: <LayoutDashboard size={20} /> },
+        { label: "Roster", href: "/supervisor/roster", icon: <CalendarDays size={20} /> },
+        { label: "Attendance", href: "/supervisor/attendance", icon: <Clock size={20} /> },
     ],
     employee: [
         { label: "Home", href: "/employee/dashboard", icon: <LayoutDashboard size={20} /> },
@@ -74,6 +79,7 @@ const moreNav = {
         { label: "Approvals", href: "/manager/approvals", icon: <ShieldCheck size={20} /> },
         { label: "Settings", href: "/manager/settings", icon: <Settings size={20} /> },
     ],
+    supervisor: [],
     employee: [
         { label: "Today's Orders", href: "/employee/orders", icon: <Package size={20} /> },
         { label: "Attendance", href: "/employee/attendance", icon: <Clock size={20} /> },

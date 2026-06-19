@@ -59,6 +59,7 @@ export default function LoginPage() {
             const role = data.data?.role || data.data?.user?.role;
             if (role === "owner") router.push("/owner/dashboard");
             else if (role === "manager") router.push("/manager/dashboard");
+            else if (role === "supervisor") router.push("/supervisor/dashboard");
             else router.push("/employee/dashboard");
         } catch {
             toast.error("Something went wrong. Please try again.");

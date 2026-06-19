@@ -14,7 +14,7 @@ import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requireRole('owner', 'manager', 'supervisor', 'employee');
         if (!authUser) {
             return errorResponse('Unauthorized', 401);
         }
@@ -414,7 +414,7 @@ export async function POST(request: NextRequest) {
                 business_id: authUser.business_id,
                 user_id: authUserId,
                 status: authUserId ? 'active' : 'inactive',
-                role: invite_as === 'manager' ? 'manager' : 'employee',
+                role: invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee',
             })
             .select()
             .single();
@@ -456,16 +456,24 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Step 3.5: If manager and has auth user, create User record
-        if (authUserId && invite_as === 'manager') {
+        // Step 3.5: Managers and supervisors get a User record (system role lives in the User table).
+        if (authUserId && (invite_as === 'manager' || invite_as === 'supervisor')) {
             const { error: userError } = await supabase.from('User').insert({
                 user_id: authUserId,
                 business_id: authUser.business_id,
-                role: 'manager',
+                role: invite_as,
                 first_name,
                 last_name,
             });
-            if (userError) console.error('Manager User record creation failed:', userError.message);
+            // Surface this failure: without the User record the account stays a plain
+            // employee (can't see rosters / mark attendance as a supervisor).
+            if (userError) {
+                console.error('System role (User) record creation failed:', userError.message);
+                const adminClient = createAdminClient();
+                await adminClient.auth.admin.deleteUser(authUserId);
+                await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
+                return errorResponse(`Failed to assign ${invite_as} access: ${userError.message}`, 400);
+            }
         }
 
         // Step 4: Initialize Leave Balances

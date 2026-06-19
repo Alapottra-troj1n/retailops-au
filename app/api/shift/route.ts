@@ -15,7 +15,8 @@ import { copyTemplateTasksToShift } from '@/lib/checklist-engine';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        // Supervisors may VIEW shifts (read-only); creating/editing remains owner/manager.
+        const authUser = await requireRole('owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);

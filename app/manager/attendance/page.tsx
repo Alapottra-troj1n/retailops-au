@@ -7,6 +7,7 @@ import { DashboardLayout } from "@/components/layout";
 import { DataTable, Column } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/badge";
 import { apiGet } from "@/lib/api-client";
+import { useAuth } from "@/hooks/use-auth";
 import {
     groupAttendanceIntoSessions,
     GroupedAttendanceSession,
@@ -577,9 +578,13 @@ export default function ManagerAttendancePage() {
         setDetailRow(row);
     }, []);
 
+    // Supervisors share this attendance view with the same marking abilities.
+    const { user } = useAuth();
+    const layoutRole: "manager" | "supervisor" = user?.role === 'supervisor' ? 'supervisor' : 'manager';
+
     return (
         <DashboardLayout
-            role="manager"
+            role={layoutRole}
             pageTitle="Attendance"
             pageDescription="Review employee clock in/out records"
         >

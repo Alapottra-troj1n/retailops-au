@@ -31,7 +31,7 @@ export interface NavItem {
 }
 
 interface SidebarProps {
-    role: "owner" | "manager" | "employee";
+    role: "owner" | "manager" | "supervisor" | "employee";
     businessName?: string;
     isCollapsed?: boolean;
     onToggleCollapse?: () => void;
@@ -77,9 +77,16 @@ const employeeNav: NavItem[] = [
     { label: "Leave", href: "/employee/leave", icon: <Palmtree size={20} /> },
 ];
 
+const supervisorNav: NavItem[] = [
+    { label: "Dashboard", href: "/supervisor/dashboard", icon: <LayoutDashboard size={20} /> },
+    { label: "Roster", href: "/supervisor/roster", icon: <CalendarDays size={20} /> },
+    { label: "Attendance", href: "/supervisor/attendance", icon: <Clock size={20} /> },
+];
+
 const navMap = {
     owner: ownerNav,
     manager: managerNav,
+    supervisor: supervisorNav,
     employee: employeeNav,
 };
 

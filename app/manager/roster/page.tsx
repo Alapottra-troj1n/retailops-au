@@ -376,7 +376,15 @@ export default function ManagerRosterPage() {
         return Array.from(new Set([...baseTypes, ...activeTypes]));
     }, [shifts]);
 
+    const { user } = useAuth();
+    // Supervisors share the manager roster view but in read-only mode:
+    // they can browse the roster and open shifts to view details + checklist,
+    // but cannot create, edit, delete, publish, or assign tasks.
+    const readOnly = user?.role === 'supervisor';
+    const layoutRole: "manager" | "supervisor" = readOnly ? 'supervisor' : 'manager';
+
     const isEditingShiftLocked = useMemo(() => {
+        if (readOnly) return true; // Supervisors view shifts read-only.
         if (!editingShiftId) return false;
         const shift = shifts.find((s: any) => s.shift_id === editingShiftId);
         if (!shift) return false;
@@ -384,7 +392,7 @@ export default function ManagerRosterPage() {
         if (shift.shift_status === 'draft') return false;
         // Published shifts are locked if they have already started
         return new Date() >= new Date(shift.start_time);
-    }, [editingShiftId, shifts]);
+    }, [editingShiftId, shifts, readOnly]);
 
     const currentEditingShift = useMemo(() => {
         if (!editingShiftId) return null;
@@ -541,7 +549,6 @@ export default function ManagerRosterPage() {
     }, []);
 
     // Real-time listener
-    const { user } = useAuth();
     useEffect(() => {
         const supabase = createClient();
         const channel = supabase
@@ -964,6 +971,9 @@ export default function ManagerRosterPage() {
     };
 
     const openAddShift = (date: string, empId = "", shift: any = null) => {
+        // Supervisors can OPEN an existing shift to view it (read-only), but cannot
+        // open the blank "add shift" dialog.
+        if (readOnly && !shift) return;
         setSelectedDate(date);
         setShiftEmployee(empId);
 
@@ -1146,7 +1156,7 @@ export default function ManagerRosterPage() {
 
     return (
         <DashboardLayout
-            role="manager"
+            role={layoutRole}
             pageTitle="Roster Management"
             defaultCollapsed={true}
             pageDescription={`${rosterPeriod.charAt(0).toUpperCase() + rosterPeriod.slice(1)} Roster: ${rosterDates[0].toLocaleDateString("en-AU", { month: "short", day: "numeric" })} – ${rosterDates[rosterDates.length - 1].toLocaleDateString("en-AU", { month: "short", day: "numeric", year: "numeric" })}`}
@@ -1172,13 +1182,15 @@ export default function ManagerRosterPage() {
                             </button>
                         ))}
                     </div>
-                    <Button
-                        onClick={() => openAddShift(formatDate(new Date()))}
-                        disabled={isFetching || isFetchingRosters}
-                        className="hidden lg:flex shadow-lg shadow-[hsl(var(--brand))]/10"
-                    >
-                        <Plus size={16} className="mr-2" /> Add Shift
-                    </Button>
+                    {!readOnly && (
+                        <Button
+                            onClick={() => openAddShift(formatDate(new Date()))}
+                            disabled={isFetching || isFetchingRosters}
+                            className="hidden lg:flex shadow-lg shadow-[hsl(var(--brand))]/10"
+                        >
+                            <Plus size={16} className="mr-2" /> Add Shift
+                        </Button>
+                    )}
                 </div>
             }
         >
@@ -1374,7 +1386,7 @@ export default function ManagerRosterPage() {
                                                 </div>
                                             )}
                                         </Badge>
-                                        {currentRoster && (
+                                        {currentRoster && !readOnly && (
                                             <div className="flex items-center gap-2">
                                                 <Button
                                                     size="sm"
@@ -1417,7 +1429,7 @@ export default function ManagerRosterPage() {
                                 </div>
                             </div>
                         ) : (
-                            currentRoster && (
+                            currentRoster && !readOnly && (
                                 <Button
                                     size="sm"
                                     variant="outline"
@@ -1663,7 +1675,7 @@ export default function ManagerRosterPage() {
                                             <h3 className="text-[10px] sm:text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
                                                 {activeEmployees.length} {activeEmployees.length === 1 ? 'Employee' : 'Employees'}
                                             </h3>
-                                            {dayDrafts > 0 && !isPastDay && (
+                                            {dayDrafts > 0 && !isPastDay && !readOnly && (
                                                 <Button
                                                     size="sm"
                                                     className="h-7 text-[10px] font-black uppercase tracking-wider px-2 bg-green-600 hover:bg-green-700 text-white"
@@ -1779,6 +1791,7 @@ export default function ManagerRosterPage() {
                         </div>
 
                         {/* Floating Action Button (FAB) for adding shifts */}
+                        {!readOnly && (
                         <Button
                             onClick={() => openAddShift(formatDate(rosterDates[selectedDayIndex]), "")}
                             className="fixed bottom-24 right-6 size-10 lg:h-9 lg:w-auto p-0 lg:px-4 lg:py-2 gap-2 shadow-2xl shadow-[hsl(var(--brand))]/40 lg:shadow-md hover:shadow-lg transition-all lg:ml-2 rounded-full lg:rounded-lg z-50 lg:static"
@@ -1786,6 +1799,7 @@ export default function ManagerRosterPage() {
                             <Plus size={24} className="lg:w-4 lg:h-4" />
                             <span className="hidden lg:inline">Add Shift</span>
                         </Button>
+                        )}
                     </div>
                 ) : (
                     /* DESKTOP GRID VIEW */
@@ -2184,7 +2198,7 @@ export default function ManagerRosterPage() {
                         <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2">
                             <DialogHeader className="mb-4">
                                 <DialogTitle className="text-2xl font-bold flex items-center justify-between">
-                                    <span>{editingShiftId ? "Edit Shift" : "Add New Shift"}</span>
+                                    <span>{readOnly ? "View Shift" : editingShiftId ? "Edit Shift" : "Add New Shift"}</span>
                                     {editingShiftId && (
                                         <Badge variant="secondary" className={cn(
                                             "ml-2 text-[10px] font-black uppercase tracking-widest px-2 py-0.5",
@@ -2197,7 +2211,7 @@ export default function ManagerRosterPage() {
                                     )}
                                 </DialogTitle>
                                 <DialogDescription>
-                                    {editingShiftId ? "Update shift details or manage its checklist." : "Assign a shift to an employee."}
+                                    {readOnly ? "Viewing shift details and checklist (read-only)." : editingShiftId ? "Update shift details or manage its checklist." : "Assign a shift to an employee."}
                                 </DialogDescription>
                             </DialogHeader>
 
@@ -2401,7 +2415,7 @@ export default function ManagerRosterPage() {
 
                             <DialogFooter className="flex items-center justify-between sm:justify-between w-full pt-4 shrink-0 border-t border-slate-100/50 mt-4">
                                 <div className="flex items-center gap-2">
-                                    {editingShiftId && (
+                                    {editingShiftId && !readOnly && (
                                         <Button
                                             variant="outline"
                                             disabled={isEditingShiftLocked}
@@ -2414,7 +2428,9 @@ export default function ManagerRosterPage() {
                                     )}
                                 </div>
                                 <div className="flex items-center gap-2">
-                                    {!editingShiftId ? (
+                                    {readOnly ? (
+                                        <Button variant="outline" onClick={() => setAddShiftOpen(false)}>Close</Button>
+                                    ) : !editingShiftId ? (
                                          <>
                                              <Button variant="outline" onClick={() => setAddShiftOpen(false)} disabled={isSavingDraft || isSavingPublish || isSavingUpdate}>Cancel</Button>
                                              <Button
