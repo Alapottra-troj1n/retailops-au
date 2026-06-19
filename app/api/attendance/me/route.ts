@@ -256,7 +256,7 @@ export async function POST(request: NextRequest) {
                         const hasOrdering = await detectShiftHasOrdering(shift.shift_id, supabase);
                         if (hasOrdering) {
                             // Generate tasks for today (idempotent)
-                            await generateDailyOrderTasks(authUser.business_id, today, supabase, shift.shift_id);
+                            await generateDailyOrderTasks(authUser.business_id, today, supabase, shift.shift_id, authUser.user_id);
                             // Notify employee
                             await notifyOrderStatus(
                                 authUser.user_id!,

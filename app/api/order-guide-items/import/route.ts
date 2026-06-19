@@ -26,6 +26,7 @@ export async function POST(request: NextRequest) {
 
         const contentType = request.headers.get('content-type') ?? '';
         let workbook: XLSX.WorkBook;
+        let categoryNameOverride: string | null = null;
 
         // ── A: xlsx file upload ─────────────────────────────────
         if (contentType.includes('multipart/form-data')) {
@@ -37,6 +38,12 @@ export async function POST(request: NextRequest) {
             }
             const buffer = await file.arrayBuffer();
             workbook = XLSX.read(buffer, { type: 'buffer' });
+
+            // Override category name with the clean filename without extension
+            categoryNameOverride = file.name
+                .replace(/\.(xlsx|xls)$/i, '')
+                .replace(/[\s_-]+/g, ' ')
+                .trim();
         }
         // ── B: Google Sheets public URL ─────────────────────────
         else {
@@ -68,23 +75,34 @@ export async function POST(request: NextRequest) {
         const supabase   = await createClient();
         const sheetNames = workbook.SheetNames;
 
-        const results: {
-            category: string;
-            created: number;
-            skipped: number;
-            errors: string[];
-        }[] = [];
+        // Fetch all suppliers for this business once to perform robust in-memory matching
+        const { data: allSuppliers } = await supabase
+            .from('OrderSupplier')
+            .select('supplier_id, supplier_name')
+            .eq('business_id', authUser.business_id);
+
+        const results: Record<string, { successCount: number; errors: { row: number; error: string }[] }> = {};
+        let totalCreated = 0;
+        let totalSkipped = 0;
+        let totalErrors = 0;
 
         for (const sheetName of sheetNames) {
             const sheet   = workbook.Sheets[sheetName];
             const rows    = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-            const catName = sheetName.trim();
-            const errors: string[] = [];
+            const catName = categoryNameOverride || sheetName.trim();
+            const errors: { row: number; error: string }[] = [];
             let created = 0;
             let skipped = 0;
 
             if (rows.length === 0) {
-                results.push({ category: catName, created: 0, skipped: 0, errors: ['Sheet is empty'] });
+                if (results[catName]) {
+                    results[catName].errors.push({ row: 1, error: 'Sheet is empty' });
+                } else {
+                    results[catName] = {
+                        successCount: 0,
+                        errors: [{ row: 1, error: 'Sheet is empty' }]
+                    };
+                }
                 continue;
             }
 
@@ -103,7 +121,16 @@ export async function POST(request: NextRequest) {
                 .single();
 
             if (catError || !category) {
-                results.push({ category: catName, created: 0, skipped: 0, errors: [`Failed to create category: ${catError?.message}`] });
+                if (results[catName]) {
+                    results[catName].errors.push({ row: 1, error: `Failed to create category: ${catError?.message}` });
+                } else {
+                    results[catName] = {
+                        successCount: 0,
+                        errors: [{ row: 1, error: `Failed to create category: ${catError?.message}` }]
+                    };
+                }
+                totalSkipped += rows.length;
+                totalErrors += 1;
                 continue;
             }
 
@@ -113,10 +140,10 @@ export async function POST(request: NextRequest) {
                 const row     = rows[i];
                 const rowNum  = i + 2; // row 1 = header
 
-                const productName = String(row['product_name'] ?? row['Product Name'] ?? '').trim();
-                const unit        = String(row['unit']         ?? row['Unit']         ?? '').trim();
-                const minQty      = parseNumeric(row['min_stock_qty'] ?? row['Min Stock Qty'] ?? row['Min Qty']);
-                const maxQty      = parseNumeric(row['max_stock_qty'] ?? row['Max Stock Qty'] ?? row['Max Qty']);
+                const productName = getRowValue(row, ['product_name', 'product name', 'product']);
+                const unit        = getRowValue(row, ['unit']) || 'box';
+                const minQty      = getRowNumericValue(row, ['min_stock_qty', 'min stock qty', 'min_qty', 'min qty']);
+                const maxQty      = getRowNumericValue(row, ['max_stock_qty', 'max stock qty', 'max_qty', 'max qty']);
 
                 // Validate required fields
                 const rowErrors: string[] = [];
@@ -129,32 +156,50 @@ export async function POST(request: NextRequest) {
                 }
 
                 if (rowErrors.length > 0) {
-                    errors.push(`Row ${rowNum} (${productName || 'unnamed'}): ${rowErrors.join(', ')}`);
+                    errors.push({ row: rowNum, error: rowErrors.join(', ') });
                     skipped++;
                     continue;
                 }
 
-                // Resolve optional supplier by name
+                // Resolve optional supplier by name in-memory (robust to trailing/leading spaces in both sides)
                 let supplierId: string | null = null;
-                const supplierName = String(row['supplier'] ?? row['Supplier'] ?? '').trim();
-                if (supplierName) {
-                    const { data: supplier } = await supabase
-                        .from('OrderSupplier')
-                        .select('supplier_id')
-                        .eq('business_id', authUser.business_id)
-                        .ilike('supplier_name', supplierName)
-                        .maybeSingle();
-                    supplierId = supplier?.supplier_id ?? null;
+                const supplierName = getRowValue(row, ['supplier', 'supplier name', 'supplier_name']);
+                if (supplierName && allSuppliers) {
+                    const normalizedSearch = supplierName.toLowerCase().trim();
+                    const foundSupplier = allSuppliers.find(s => {
+                        const normalizedDbName = (s.supplier_name || '').toLowerCase().trim();
+                        return normalizedDbName === normalizedSearch;
+                    });
+                    
+                    if (foundSupplier) {
+                        supplierId = foundSupplier.supplier_id;
+                    } else {
+                        // Supplier doesn't exist in the database, create it automatically!
+                        const { data: newSupplier, error: insertError } = await supabase
+                            .from('OrderSupplier')
+                            .insert({
+                                business_id:   authUser.business_id,
+                                supplier_name: supplierName,
+                                is_active:     true,
+                            })
+                            .select('supplier_id, supplier_name')
+                            .single();
+
+                        if (!insertError && newSupplier) {
+                            supplierId = newSupplier.supplier_id;
+                            // Cache it in-memory so subsequent rows with the same supplier resolve instantly without duplicates
+                            allSuppliers.push({
+                                supplier_id:   newSupplier.supplier_id,
+                                supplier_name: newSupplier.supplier_name,
+                            });
+                        } else {
+                            console.error('[order-guide-items/import POST] Failed to auto-create supplier:', insertError?.message);
+                        }
+                    }
                 }
 
-                // Parse order_days e.g. "Mon,Wed,Fri"
-                const orderDaysRaw = String(row['order_days'] ?? row['Order Days'] ?? '').trim();
-                const orderDays    = orderDaysRaw
-                    ? orderDaysRaw.split(/[,;/]+/).map(d => d.trim()).filter(Boolean)
-                    : null;
-
-                const isActiveRaw = String(row['is_active'] ?? row['Active'] ?? 'true').trim().toLowerCase();
-                const isActive    = isActiveRaw !== 'false' && isActiveRaw !== 'no' && isActiveRaw !== '0';
+                const isActiveRaw = getRowValue(row, ['is_active', 'active', 'enabled']) || 'true';
+                const isActive    = isActiveRaw.toLowerCase() !== 'false' && isActiveRaw.toLowerCase() !== 'no' && isActiveRaw.toLowerCase() !== '0';
 
                 // Check if the item already exists to avoid using onConflict which requires a unique constraint
                 const { data: existingItem } = await supabase
@@ -173,13 +218,11 @@ export async function POST(request: NextRequest) {
                     product_name:         productName,
                     min_stock_qty:        minQty!,
                     max_stock_qty:        maxQty!,
-                    default_order_qty:    parseNumeric(row['default_order_qty'] ?? row['Default Order Qty']),
+                    default_order_qty:    getRowNumericValue(row, ['default_order_qty', 'default order qty', 'default_qty', 'default qty', 'default order']),
                     unit,
-                    order_frequency:      (String(row['order_frequency'] ?? row['Order Frequency'] ?? 'daily').trim().toLowerCase() as any) || 'daily',
-                    order_days:           orderDays,
-                    ordering_method:      String(row['ordering_method'] ?? row['Ordering Method'] ?? '').trim() || null,
-                    ordering_instruction: String(row['ordering_instruction'] ?? row['Ordering Instruction'] ?? '').trim() || null,
-                    comment:              String(row['comment'] ?? row['Comment'] ?? '').trim() || null,
+                    ordering_method:      getRowValue(row, ['ordering_method', 'ordering method', 'method']) || null,
+                    ordering_instruction: getRowValue(row, ['ordering_instruction', 'ordering instruction', 'instruction', 'instructions']) || null,
+                    comment:              getRowValue(row, ['comment', 'comments', 'notes', 'note']) || null,
                     is_active:            isActive,
                     sort_order:           i,
                 };
@@ -198,22 +241,36 @@ export async function POST(request: NextRequest) {
                 const { error: dbError } = await dbOp;
 
                 if (dbError) {
-                    errors.push(`Row ${rowNum} (${productName}): ${dbError.message}`);
+                    errors.push({ row: rowNum, error: dbError.message });
                     skipped++;
                 } else {
                     created++;
                 }
             }
 
-            results.push({ category: catName, created, skipped, errors });
+            if (results[catName]) {
+                results[catName].successCount += created;
+                results[catName].errors = [...results[catName].errors, ...errors];
+            } else {
+                results[catName] = {
+                    successCount: created,
+                    errors: errors
+                };
+            }
+            totalCreated += created;
+            totalSkipped += skipped;
+            totalErrors += errors.length;
         }
 
-        const totalCreated = results.reduce((s, r) => s + r.created, 0);
-        const totalSkipped = results.reduce((s, r) => s + r.skipped, 0);
+        const summary = {
+            categoriesCount: Object.keys(results).length,
+            itemsCount: totalCreated,
+            errorsCount: totalErrors
+        };
 
         return successResponse(
-            { results, totalCreated, totalSkipped },
-            `Import complete: ${totalCreated} item(s) imported across ${sheetNames.length} category(ies)`
+            { results, summary },
+            `Import complete: ${totalCreated} item(s) imported across ${Object.keys(results).length} category(ies)`
         );
     } catch (err) {
         console.error('[order-guide-items/import POST]', err);
@@ -222,6 +279,24 @@ export async function POST(request: NextRequest) {
 }
 
 // ── Helpers ───────────────────────────────────────────────────
+
+function getRowValue(row: Record<string, unknown>, targetKeys: string[]): string {
+    const normalizedTargets = targetKeys.map(k => k.toLowerCase().replace(/[\s_-]/g, ''));
+    for (const [key, val] of Object.entries(row)) {
+        const normKey = key.toLowerCase().replace(/[\s_-]/g, '');
+        if (normalizedTargets.includes(normKey)) {
+            return String(val ?? '').trim();
+        }
+    }
+    return '';
+}
+
+function getRowNumericValue(row: Record<string, unknown>, targetKeys: string[]): number | null {
+    const str = getRowValue(row, targetKeys);
+    if (str === '') return null;
+    const n = Number(str);
+    return isNaN(n) ? null : n;
+}
 
 function parseNumeric(val: unknown): number | null {
     if (val === null || val === undefined || val === '') return null;

@@ -60,8 +60,6 @@ export async function PATCH(
                 max_stock_qty:        max,
                 default_order_qty:    body.default_order_qty,
                 unit:                 body.unit,
-                order_frequency:      body.order_frequency,
-                order_days:           body.order_days,
                 ordering_method:      body.ordering_method,
                 ordering_instruction: body.ordering_instruction,
                 comment:              body.comment,

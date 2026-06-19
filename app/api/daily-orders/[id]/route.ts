@@ -113,7 +113,7 @@ export async function PATCH(
                 order_status:      body.order_status       ?? task.order_status,
                 comment_reason:    body.comment_reason     ?? task.comment_reason,
                 order_reference:   body.order_reference    ?? task.order_reference,
-                ordered_by:        isBeingActioned && authUser.role !== 'employee' ? authUser.user_id : task.ordered_by,
+                ordered_by:        isBeingActioned ? authUser.user_id : task.ordered_by,
                 ordered_at:        isBeingActioned ? new Date().toISOString() : task.ordered_at,
             })
             .eq('order_task_id', id)
@@ -126,6 +126,37 @@ export async function PATCH(
         return successResponse(updated, 'Order task updated');
     } catch (err) {
         console.error('[daily-orders/:id PATCH]', err);
+        return errorResponse('Internal server error', 500);
+    }
+}
+
+/**
+ * DELETE /api/daily-orders/[id]
+ * Delete a single DailyOrderTask.
+ * Access: Owner, Manager
+ */
+export async function DELETE(
+    request: NextRequest,
+    { params }: { params: Promise<{ id: string }> }
+) {
+    try {
+        const authUser = await requireRole('owner', 'manager');
+        if (!authUser) return errorResponse('Unauthorized', 401);
+
+        const { id } = await params;
+        const supabase = await createClient();
+
+        const { error } = await supabase
+            .from('DailyOrderTask')
+            .delete()
+            .eq('order_task_id', id)
+            .eq('business_id', authUser.business_id);
+
+        if (error) return errorResponse(error.message, 400);
+
+        return successResponse(null, 'Order task deleted successfully');
+    } catch (err) {
+        console.error('[daily-orders/:id DELETE]', err);
         return errorResponse('Internal server error', 500);
     }
 }

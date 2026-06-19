@@ -16,7 +16,6 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url);
         const categoryId = searchParams.get('category_id');
         const isActive   = searchParams.get('is_active');
-        const orderDay   = searchParams.get('order_day'); // e.g. 'Mon'
 
         const supabase = await createClient();
 
@@ -32,7 +31,6 @@ export async function GET(request: NextRequest) {
 
         if (categoryId) query = query.eq('category_id', categoryId);
         if (isActive !== null) query = query.eq('is_active', isActive === 'true');
-        if (orderDay)   query = query.contains('order_days', [orderDay]);
 
         const { data, error } = await query;
         if (error) return errorResponse(error.message, 400);
@@ -88,8 +86,6 @@ export async function POST(request: NextRequest) {
                 max_stock_qty:        max,
                 default_order_qty:    body.default_order_qty    ?? null,
                 unit:                 body.unit,
-                order_frequency:      body.order_frequency      ?? 'daily',
-                order_days:           body.order_days           ?? null,
                 ordering_method:      body.ordering_method      ?? null,
                 ordering_instruction: body.ordering_instruction ?? null,
                 comment:              body.comment              ?? null,
