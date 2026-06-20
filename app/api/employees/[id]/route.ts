@@ -209,8 +209,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // --- SYSTEM ROLE SYNCHRONIZATION ---
         // If 'role' was provided or can_order_liquor was changed, update it in the User table (restricted to employee/manager only)
         if (body.role !== undefined && beforeValue.user_id) {
-            // Validation: only allow manager or employee roles to be set via this endpoint
-            if (body.role !== 'employee' && body.role !== 'manager') {
+            // Validation: only allow employee, manager or supervisor roles via this endpoint
+            if (body.role !== 'employee' && body.role !== 'manager' && body.role !== 'supervisor') {
                 console.warn(`Attempted to set restricted role: ${body.role}`);
             } else {
                 let userRes = await supabase
@@ -246,16 +246,17 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
                         if (roleUpdateError) {
                             console.error('System user update failed:', roleUpdateError.message);
+                            return errorResponse(`Failed to update system access level: ${roleUpdateError.message}`, 400);
                         }
                     }
-                } else if (body.role === 'manager') {
-                    // If no User record exists, but we want to promote them to manager, create it
+                } else if (body.role === 'manager' || body.role === 'supervisor') {
+                    // If no User record exists, but we want to promote them to manager/supervisor, create it
                     const { error: roleCreateError } = await adminClient
                         .from('User')
                         .insert({
                             user_id: beforeValue.user_id,
                             business_id: beforeValue.business_id,
-                            role: 'manager',
+                            role: body.role,
                             first_name: beforeValue.first_name,
                             last_name: beforeValue.last_name,
                             can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
@@ -263,6 +264,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
                     if (roleCreateError) {
                         console.error('System role creation failed:', roleCreateError.message);
+                        return errorResponse(`Failed to assign system access level: ${roleCreateError.message}`, 400);
                     }
                 }
             }
@@ -355,18 +357,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                     return errorResponse(`Failed to link employee account: ${linkError.message}`, 400);
                 }
 
-                // Also if they are promoted to a manager role, create the User record
+                // Also if they are promoted to a manager/supervisor role, create the User record
                 const currentRole = body.role || 'employee';
-                if (currentRole === 'manager') {
+                if (currentRole === 'manager' || currentRole === 'supervisor') {
                     const { error: userError } = await adminClient.from('User').insert({
                         user_id: newUserId,
                         business_id: beforeValue.business_id,
-                        role: 'manager',
+                        role: currentRole,
                         first_name: beforeValue.first_name,
                         last_name: beforeValue.last_name,
                         can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
                     });
-                    if (userError) console.error('Manager User record creation failed:', userError.message);
+                    if (userError) console.error('System User record creation failed:', userError.message);
                 }
 
                 updatedEmployee = linkedEmp || updatedEmployee;

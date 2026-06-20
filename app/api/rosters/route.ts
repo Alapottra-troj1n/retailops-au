@@ -16,7 +16,8 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        // Supervisors may VIEW rosters (read-only); mutations remain owner/manager.
+        const authUser = await requireRole('owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);

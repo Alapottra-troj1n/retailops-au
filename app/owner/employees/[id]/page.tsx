@@ -404,13 +404,13 @@ export default function OwnerEmployeeDetailPage() {
                                                         <Input label="Last Name" showAsterisk value={data.last_name || ""} onChange={(e) => updateField("last_name", e.target.value)} />
                                                         <Input label="Email Address" showAsterisk type="email" value={data.email || ""} onChange={(e) => updateField("email", e.target.value)} />
                                                         {!employee.user_id && data.email && (
-                                                            <Input 
-                                                                label="Set Account Password" 
-                                                                showAsterisk 
-                                                                type="password" 
-                                                                placeholder="Min. 6 characters" 
-                                                                value={data.password || ""} 
-                                                                onChange={(e) => updateField("password", e.target.value)} 
+                                                            <Input
+                                                                label="Set Account Password"
+                                                                showAsterisk
+                                                                type="password"
+                                                                placeholder="Min. 6 characters"
+                                                                value={data.password || ""}
+                                                                onChange={(e) => updateField("password", e.target.value)}
                                                             />
                                                         )}
                                                         <Input label="Phone Number" value={data.phone || ""} onChange={(e) => updateField("phone", e.target.value)} />
@@ -579,6 +579,7 @@ export default function OwnerEmployeeDetailPage() {
                                                         >
                                                             <option value="employee">Employee</option>
                                                             <option value="manager">Manager</option>
+
                                                         </select>
                                                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[hsl(var(--muted-foreground))]">
                                                             <Shield size={14} />

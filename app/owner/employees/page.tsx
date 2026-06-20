@@ -59,7 +59,7 @@ export default function OwnerEmployeesPage() {
     const [invRole, setInvRole] = useState("");
     const [invEmploymentType, setInvEmploymentType] = useState("");
     const [invRate, setInvRate] = useState("");
-    const [invAs, setInvAs] = useState<"employee" | "manager">("employee");
+    const [invAs, setInvAs] = useState<"employee" | "manager" | "supervisor">("employee");
 
     // Bulk Invite state
     const [bulkInviteOpen, setBulkInviteOpen] = useState(false);
@@ -163,7 +163,10 @@ export default function OwnerEmployeesPage() {
             }
 
             const nextId = `${prefix}${formatEmpSuffix(maxSerial + 1)}`;
-            setManualData((prev: any) => ({ ...prev, employee_id: nextId }));
+            // Bail out if unchanged — returning prev keeps the same reference so React
+            // skips the re-render, preventing an infinite update loop (the `employees`
+            // array is a fresh reference each render).
+            setManualData((prev: any) => prev.employee_id === nextId ? prev : { ...prev, employee_id: nextId });
         }
     }, [manualAddOpen, user?.business?.business_name, employees]);
 
@@ -663,6 +666,7 @@ export default function OwnerEmployeesPage() {
                             >
                                 <option value="employee">Standard Staff</option>
                                 <option value="manager">Business Manager</option>
+                                <option value="supervisor">Supervisor</option>
                             </select>
                         </div>
 
@@ -890,6 +894,7 @@ export default function OwnerEmployeesPage() {
                                                     >
                                                         <option value="employee">Standard Employee</option>
                                                         <option value="manager">Business Manager</option>
+                                                        <option value="supervisor">Supervisor</option>
                                                     </select>
                                                 </div>
                                             </div>
@@ -1019,6 +1024,7 @@ export default function OwnerEmployeesPage() {
                                     >
                                         <option value="employee">Standard Staff Member</option>
                                         <option value="manager">Business Manager</option>
+                                        <option value="supervisor">Supervisor</option>
                                     </select>
                                     <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 group-hover:text-[hsl(var(--brand))] transition-colors">
                                         <ChevronDown size={18} />
@@ -1028,7 +1034,7 @@ export default function OwnerEmployeesPage() {
                                     <div className="h-4 w-4 rounded-full bg-blue-50 flex items-center justify-center text-blue-500">
                                         <Info size={10} />
                                     </div>
-                                    <p className="text-[10px] text-slate-500 italic">Managers can edit rosters and manage other team members</p>
+                                    <p className="text-[10px] text-slate-500 italic">Managers can edit rosters and manage team members. Supervisors can view all rosters and mark attendance manually.</p>
                                 </div>
                             </div>
                         </div>

@@ -36,7 +36,16 @@ export async function updateSession(request: NextRequest) {
     const isRootRoute = pathname === '/';
     const isOwnerRoute = pathname.startsWith('/owner');
     const isManagerRoute = pathname.startsWith('/manager');
+    const isSupervisorRoute = pathname.startsWith('/supervisor');
     const isEmployeeRoute = pathname.startsWith('/employee');
+
+    // Map a role to its home dashboard route.
+    const dashboardFor = (r?: string) =>
+        r === 'owner' ? '/owner/dashboard'
+            : r === 'manager' ? '/manager/dashboard'
+                : r === 'supervisor' ? '/supervisor/dashboard'
+                    : r === 'employee' ? '/employee/dashboard'
+                        : '/login';
 
     // Helper to perform redirects while ensuring updated session cookies are preserved
     const redirectWithCookies = (destination: string) => {
@@ -123,36 +132,26 @@ export async function updateSession(request: NextRequest) {
     // Intercept logged in users visiting the root/landing page
     if (isRootRoute) {
         if (user) {
-            const dashboard = resolvedRole === 'owner'
-                ? '/owner/dashboard'
-                : resolvedRole === 'manager'
-                    ? '/manager/dashboard'
-                    : '/employee/dashboard';
-            return redirectWithCookies(dashboard);
+            return redirectWithCookies(dashboardFor(resolvedRole));
         }
         return supabaseResponse;
     }
 
     // Protect dashboard routes and enforce role-based access
-    if (isOwnerRoute || isManagerRoute || isEmployeeRoute) {
+    if (isOwnerRoute || isManagerRoute || isSupervisorRoute || isEmployeeRoute) {
         if (!user) {
             return redirectWithCookies('/login');
         }
 
-        // Enforce role-based access
-        if (isOwnerRoute && resolvedRole !== 'owner') {
-            const fallback = resolvedRole === 'manager' ? '/manager/dashboard' : '/employee/dashboard';
-            return redirectWithCookies(resolvedRole ? fallback : '/login');
-        }
+        // Enforce role-based access. Owner may also access manager routes.
+        const allowed =
+            (isOwnerRoute && resolvedRole === 'owner') ||
+            (isManagerRoute && (resolvedRole === 'manager' || resolvedRole === 'owner')) ||
+            (isSupervisorRoute && resolvedRole === 'supervisor') ||
+            (isEmployeeRoute && resolvedRole === 'employee');
 
-        if (isManagerRoute && resolvedRole !== 'manager' && resolvedRole !== 'owner') {
-            const fallback = resolvedRole === 'owner' ? '/owner/dashboard' : '/employee/dashboard';
-            return redirectWithCookies(resolvedRole ? fallback : '/login');
-        }
-
-        if (isEmployeeRoute && resolvedRole !== 'employee') {
-            const fallback = resolvedRole === 'owner' ? '/owner/dashboard' : '/manager/dashboard';
-            return redirectWithCookies(resolvedRole ? fallback : '/login');
+        if (!allowed) {
+            return redirectWithCookies(resolvedRole ? dashboardFor(resolvedRole) : '/login');
         }
     }
 

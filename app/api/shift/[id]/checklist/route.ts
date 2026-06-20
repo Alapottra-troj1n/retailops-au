@@ -15,7 +15,7 @@ export async function GET(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requireRole('owner', 'manager', 'supervisor', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

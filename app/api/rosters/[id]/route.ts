@@ -17,7 +17,8 @@ interface RouteParams {
  */
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        // Supervisors may VIEW rosters (read-only); mutations remain owner/manager.
+        const authUser = await requireRole('owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

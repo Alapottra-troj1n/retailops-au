@@ -28,7 +28,7 @@ export type PaymentStatus = 'pending' | 'paid' | 'failed';
 
 export type AuditAction = 'INSERT' | 'UPDATE' | 'DELETE';
 
-export type UserRole = 'owner' | 'manager';
+export type UserRole = 'owner' | 'manager' | 'supervisor';
 export type EmployeeRole = 'employee' | 'manager';
 
 // ==================== ORDER GUIDE ENUMS ====================

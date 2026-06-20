@@ -75,9 +75,9 @@ export async function POST(request: NextRequest) {
                 employee_id: targetEmployeeId, // Added support for existing employee
             } = emp;
 
-            // Only owners can invite managers
-            if (invite_as === 'manager' && authUser.role !== 'owner') {
-                results.push({ email, success: false, error: 'Only owners can invite managers' });
+            // Only owners can invite managers or supervisors
+            if ((invite_as === 'manager' || invite_as === 'supervisor') && authUser.role !== 'owner') {
+                results.push({ email, success: false, error: 'Only owners can invite managers or supervisors' });
                 continue;
             }
 
@@ -211,7 +211,7 @@ export async function POST(request: NextRequest) {
                         employment_type: employment_type || null, business_id: authUser.business_id,
                         user_id: authUserId, status: 'invited', start_date: new Date().toISOString().split('T')[0],
                         dob: null, emergency_contact_name: null, emergency_contact_phone: null,
-                        role: invite_as === 'manager' ? 'manager' : 'employee',
+                        role: invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee',
                     });
 
                 if (empError) {
@@ -225,12 +225,13 @@ export async function POST(request: NextRequest) {
             // Skipping Rate History for now (Payroll Module)
 
             // Use stored role for existing employees, or the provided invite_as for new ones
-            const finalRole = existingEmployee?.role || (invite_as === 'manager' ? 'manager' : 'employee');
+            const finalRole = existingEmployee?.role || (invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee');
 
-            if (finalRole === 'manager') {
+            // Both managers and supervisors get a User record (role lives in the User table).
+            if (finalRole === 'manager' || finalRole === 'supervisor') {
                 await supabase.from('User').insert({
                     user_id: authUserId, business_id: authUser.business_id,
-                    role: 'manager', first_name, last_name,
+                    role: finalRole, first_name, last_name,
                 });
             }
 
