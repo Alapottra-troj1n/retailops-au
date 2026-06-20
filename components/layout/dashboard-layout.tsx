@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Sidebar } from "./sidebar";
 import { TopNav } from "./topnav";
+import { ImpersonationBanner } from "./impersonation-banner";
 import { motion } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
@@ -82,6 +83,7 @@ export function DashboardLayout({
                     isCollapsed ? "lg:ml-[72px]" : "lg:ml-[260px]"
                 )}
             >
+                <ImpersonationBanner />
                 <TopNav />
 
 
