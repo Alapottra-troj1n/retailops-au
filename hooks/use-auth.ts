@@ -20,6 +20,14 @@ export interface AuthProfile {
     employee_id?: string;
     status?: string;
     can_order_liquor?: boolean;
+    /** True when the owner is currently viewing as another user */
+    is_impersonating?: boolean;
+    /** The real owner's identity — populated when is_impersonating is true */
+    real_owner?: {
+        user_id: string;
+        first_name: string;
+        last_name: string;
+    };
 }
 
 /**

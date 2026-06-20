@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { unstable_cache } from 'next/cache';
 import { UserRole } from '@/types/database';
+import { getImpersonationSession } from './impersonation';
 
 export interface AuthUser {
     user_id: string;
@@ -28,6 +29,94 @@ export async function getAuthUser(): Promise<AuthUser | null> {
     } = await supabase.auth.getUser();
 
     if (authError || !user) return null;
+
+    // ── Impersonation override check ─────────────────────────────────────────
+    try {
+        const impersonation = await getImpersonationSession();
+        if (impersonation) {
+            // First resolve the real user's role and business_id safely
+            let realRole = user.user_metadata?.role;
+            let realBusinessId = user.user_metadata?.business_id;
+
+            if (!realRole || !realBusinessId) {
+                const adminClient = createAdminClient();
+                const { data: dbUser } = await adminClient
+                    .from('User')
+                    .select('role, business_id')
+                    .eq('user_id', user.id)
+                    .maybeSingle();
+                
+                if (dbUser) {
+                    realRole = dbUser.role;
+                    realBusinessId = dbUser.business_id;
+                } else {
+                    const { data: dbEmp } = await adminClient
+                        .from('Employee')
+                        .select('business_id')
+                        .eq('user_id', user.id)
+                        .maybeSingle();
+                    if (dbEmp) {
+                        realRole = 'employee';
+                        realBusinessId = dbEmp.business_id;
+                    }
+                }
+            }
+
+            if (realRole === 'owner' && realBusinessId) {
+                const adminClient = createAdminClient();
+                // 1. Fetch the target user details from the User table (managers / supervisors)
+                const { data: targetUser } = await adminClient
+                    .from('User')
+                    .select('user_id, role, business_id, first_name, last_name, email, can_order_liquor')
+                    .eq('user_id', impersonation.target_user_id)
+                    .eq('business_id', realBusinessId) // ensure same business
+                    .maybeSingle();
+
+                if (targetUser) {
+                    const { data: targetEmp } = await adminClient
+                        .from('Employee')
+                        .select('employee_id')
+                        .eq('user_id', impersonation.target_user_id)
+                        .maybeSingle();
+
+                    return {
+                        user_id: impersonation.target_user_id,
+                        email: targetUser.email || '',
+                        role: targetUser.role as UserRole,
+                        business_id: targetUser.business_id,
+                        first_name: targetUser.first_name,
+                        last_name: targetUser.last_name,
+                        employee_id: targetEmp?.employee_id,
+                        can_order_liquor: targetUser.can_order_liquor ?? false,
+                    };
+                }
+
+                // 2. Fetch target from the Employee table
+                const { data: targetEmp } = await adminClient
+                    .from('Employee')
+                    .select('employee_id, business_id, first_name, last_name, email')
+                    .eq('user_id', impersonation.target_user_id)
+                    .eq('business_id', realBusinessId) // ensure same business
+                    .maybeSingle();
+
+                if (targetEmp) {
+                    return {
+                        user_id: impersonation.target_user_id,
+                        email: targetEmp.email || '',
+                        role: 'employee',
+                        business_id: targetEmp.business_id,
+                        first_name: targetEmp.first_name || '',
+                        last_name: targetEmp.last_name || '',
+                        employee_id: targetEmp.employee_id,
+                        can_order_liquor: false,
+                    };
+                }
+            }
+        }
+    } catch (e) {
+        console.error('[Auth] Impersonation override failed:', e);
+    }
+    // ── End Impersonation override check ─────────────────────────────────────
 
     // 1. Check metadata cache first
     const meta = user.user_metadata;
@@ -106,7 +195,7 @@ export async function getAuthUser(): Promise<AuthUser | null> {
                 employee_id: authUser.employee_id || 'none',
                 can_order_liquor: authUser.can_order_liquor
             }
-        }).catch(err => {
+        }).catch((err: any) => {
             console.error('[Auth] Background metadata update failed:', err);
         });
     }

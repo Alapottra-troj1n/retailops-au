@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
-import { UserPlus, Users, Send, RefreshCw, Copy, Check, MoreHorizontal, Eye, ExternalLink, Trash2, AlertTriangle, Filter, X, Briefcase, User, ShieldCheck, UserPlus2, ChevronRight, Shield, Lock, CreditCard, ChevronDown, Info, Plus } from "lucide-react";
+import { UserPlus, Users, Send, RefreshCw, Copy, Check, MoreHorizontal, Eye, ExternalLink, Trash2, AlertTriangle, Filter, X, Briefcase, User, ShieldCheck, UserPlus2, ChevronRight, Shield, Lock, CreditCard, ChevronDown, Info, Plus, UserCheck } from "lucide-react";
 import type { Employee } from "@/types/database";
 import { useAuth } from "@/hooks/use-auth";
 import { createClient } from "@/lib/supabase/client";
@@ -87,6 +87,52 @@ export default function OwnerEmployeesPage() {
     const [inviteExistingEmail, setInviteExistingEmail] = useState("");
 
     const { user } = useAuth();
+
+    // ── Impersonation ────────────────────────────────────────────────────────
+    const [impersonateTarget, setImpersonateTarget] = useState<Employee | null>(null);
+    const [isImpersonating, setIsImpersonating] = useState(false);
+
+    const handleImpersonate = async () => {
+        if (!impersonateTarget?.user_id) return;
+        setIsImpersonating(true);
+        try {
+            const res = await apiPost<{ redirectTo: string; target_name: string; target_role: string }>(
+                "/impersonate/start",
+                { target_user_id: impersonateTarget.user_id }
+            );
+
+            if (!res || !res.redirectTo) {
+                throw new Error("Invalid response format");
+            }
+
+            toast.success(`Now viewing as ${res.target_name}`);
+            queryClient.clear(); // flush owner's cached data before navigating
+            setImpersonateTarget(null);
+            router.push(res.redirectTo);
+        } catch (err: any) {
+            const rawError = err?.message || "";
+            let friendlyMessage = "Unable to start impersonation at this time. Please try again later, or contact support if the problem persists.";
+
+            if (rawError.includes("Cannot read properties of undefined") || rawError.includes("target_name")) {
+                friendlyMessage = "We couldn't load the employee's profile details. Please try again, or refresh the page.";
+            } else if (rawError.includes("foreign key not found") || rawError.includes("foreign key constraint")) {
+                friendlyMessage = "This employee is missing some required account information or is no longer linked to your business. Please contact support if this continues.";
+            } else if (rawError.includes("User not found in your business")) {
+                friendlyMessage = "This employee cannot be found in your business directory, or has not accepted their invite yet.";
+            } else if (rawError.includes("You cannot impersonate yourself")) {
+                friendlyMessage = "You cannot impersonate your own account.";
+            } else if (rawError.includes("Cannot impersonate this role")) {
+                friendlyMessage = "Impersonation is only available for staff and managers.";
+            } else if (rawError.includes("Unauthorized")) {
+                friendlyMessage = "Your session is invalid or has expired. Please refresh the page and try again.";
+            }
+
+            toast.error(friendlyMessage);
+        } finally {
+            setIsImpersonating(false);
+        }
+    };
+    // ── End Impersonation ─────────────────────────────────────────────────────
 
     // Query payload builder
     const queryParams = useMemo(() => {
@@ -475,6 +521,22 @@ export default function OwnerEmployeesPage() {
                                     Invite Now
                                 </DropdownMenuItem>
                             )}
+
+                            {/* turned off impersonate feature dev for emg update */}
+
+                            {/* Impersonate — only for active users with a linked account
+                            {row.user_id && row.status === "active" && (
+                                <>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem
+                                        onClick={() => setImpersonateTarget(row)}
+                                        className="cursor-pointer text-amber-600 dark:text-amber-400 hover:text-amber-700 focus:text-amber-700"
+                                    >
+                                        <UserCheck size={14} className="mr-2" />
+                                        Impersonate
+                                    </DropdownMenuItem>
+                                </>
+                            )} */}
 
                         </DropdownMenuContent>
                     </DropdownMenu>
@@ -1179,6 +1241,70 @@ export default function OwnerEmployeesPage() {
                         <Button onClick={handleInviteExisting} loading={inviteMutation.isPending}>
                             <Send size={16} />
                             Send Invitation
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* ── Impersonate Confirmation Dialog ───────────────────────────── */}
+            <Dialog open={!!impersonateTarget} onOpenChange={(open) => { if (!open) setImpersonateTarget(null); }}>
+                <DialogContent className="max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/40">
+                                <UserCheck size={16} className="text-amber-600 dark:text-amber-400" />
+                            </span>
+                            Impersonate User
+                        </DialogTitle>
+                        <DialogDescription className="pt-1">
+                            You are about to view the system as another user. Write actions will be
+                            blocked — this is read-only.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    {impersonateTarget && (
+                        <div className="rounded-xl border border-amber-200 dark:border-amber-800/40 bg-amber-50/60 dark:bg-amber-900/10 p-4 my-2">
+                            <div className="flex items-center gap-3">
+                                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 font-bold text-sm shrink-0">
+                                    {(impersonateTarget.first_name?.[0] ?? "")}{(impersonateTarget.last_name?.[0] ?? "")}
+                                </div>
+                                <div>
+                                    <p className="font-semibold text-sm text-[hsl(var(--foreground))]">
+                                        {impersonateTarget.first_name} {impersonateTarget.last_name}
+                                    </p>
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                        {impersonateTarget.role === "manager" ? "Business Manager" : "Staff"} · {impersonateTarget.role_title || "No Job Title"}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="mt-3 flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-900/30 rounded-lg p-2.5">
+                                <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                                <span>
+                                    You will see the system exactly as this user sees it. No changes
+                                    you make will be saved — writes are blocked.
+                                </span>
+                            </div>
+                            {!impersonateTarget.user_id && (
+                                <p className="mt-2 text-xs text-red-500">
+                                    This employee hasn't accepted their invitation yet and cannot be impersonated.
+                                </p>
+                            )}
+                        </div>
+                    )}
+
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setImpersonateTarget(null)}>
+                            Cancel
+                        </Button>
+                        <Button
+                            onClick={handleImpersonate}
+                            loading={isImpersonating}
+                            disabled={!impersonateTarget?.user_id || isImpersonating}
+                            className="bg-amber-500 hover:bg-amber-600 text-white shadow-md shadow-amber-500/30 border-0"
+                            id="confirm-impersonate-btn"
+                        >
+                            <UserCheck size={16} />
+                            View as {impersonateTarget?.first_name}
                         </Button>
                     </DialogFooter>
                 </DialogContent>

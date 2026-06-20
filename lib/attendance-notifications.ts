@@ -58,18 +58,14 @@ export async function notifyAttendanceEvent(
     // 3. Fetch recipients based on settings
     //    - Always include owners
     //    - Include managers only if the global toggle is ON
-    let recipientQuery = supabase
+    // 3. Fetch recipients based on settings
+    //    - Always include owners
+    //    - TEMPORARY: Keep it off for managers for now (only notify owners). Will be controllable by owner after.
+    const recipientQuery = supabase
       .from('User')
       .select('user_id')
-      .eq('business_id', businessId);
-
-    if (notifyManagers) {
-      // Owner AND Manager
-      recipientQuery = recipientQuery.in('role', ['owner', 'manager']);
-    } else {
-      // Owner only
-      recipientQuery = recipientQuery.eq('role', 'owner');
-    }
+      .eq('business_id', businessId)
+      .eq('role', 'owner');
 
     const { data: recipients, error: recipError } = await recipientQuery;
 
@@ -83,7 +79,7 @@ export async function notifyAttendanceEvent(
       return;
     }
 
-    const recipientUserIds = recipients.map(r => r.user_id);
+    const recipientUserIds = recipients.map((r: { user_id: string }) => r.user_id);
 
     // 4. Format the event type for display
     const eventLabel = eventType === 'CLOCK_IN' ? 'clocked in' : 'clocked out';

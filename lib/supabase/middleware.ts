@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { getImpersonationFromRequest } from '@/lib/impersonation';
 
 export async function updateSession(request: NextRequest) {
     let supabaseResponse = NextResponse.next({
@@ -128,6 +129,37 @@ export async function updateSession(request: NextRequest) {
             });
         }
     }
+
+    // ── Impersonation role override ─────────────────────────────────────────
+    // If the owner has started an impersonation session, swap their effective
+    // routing role to the target's role so they can navigate that role's pages.
+    const impersonationSession = getImpersonationFromRequest(request);
+    if (impersonationSession && resolvedRole === 'owner') {
+        resolvedRole = impersonationSession.target_role;
+    }
+    // ── End impersonation override ──────────────────────────────────────────
+
+    // ── Impersonation write guard ────────────────────────────────────────────
+    // Block all mutating requests (POST, PUT, PATCH, DELETE) when impersonating,
+    // except for stopping impersonation or logging out.
+    if (impersonationSession) {
+        const method = request.method;
+        const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+        const isAllowedPath = 
+            pathname === '/api/impersonate/stop' || 
+            pathname === '/api/auth/logout';
+            
+        if (isMutation && !isAllowedPath) {
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: 'Write actions are not allowed during impersonation. Exit impersonation first.',
+                },
+                { status: 403 }
+            );
+        }
+    }
+    // ── End Impersonation write guard ────────────────────────────────────────
 
     // Intercept logged in users visiting the root/landing page
     if (isRootRoute) {
