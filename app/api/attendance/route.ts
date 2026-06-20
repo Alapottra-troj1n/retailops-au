@@ -32,7 +32,11 @@ export async function GET(request: NextRequest) {
             .eq('business_id', authUser.business_id)
             .order('timestamp', { ascending: false });
 
-        if (employee_id) query = query.eq('employee_id', employee_id);
+        if (authUser.role === 'supervisor') {
+            query = query.eq('employee_id', authUser.employee_id || 'none');
+        } else if (employee_id) {
+            query = query.eq('employee_id', employee_id);
+        }
         if (event_type) query = query.eq('event_type', event_type);
 
         if (from || to) {
@@ -41,22 +45,25 @@ export async function GET(request: NextRequest) {
             // This ensures we get CLOCK_OUT that happens on 2026-04-01 if CLOCK_IN is 2026-03-31
 
             const timezone = await getBusinessTimezone(authUser.business_id);
-            let startDate = from;
-            let endDate = to;
 
             if (from) {
                 const fromDate = new Date(from);
                 fromDate.setDate(fromDate.getDate() - 1);
-                startDate = fromDate.toISOString().split('T')[0];
+                const startDate = fromDate.toISOString().split('T')[0];
                 query = query.gte('timestamp', createBusinessTimestamp(startDate, '00:00', timezone));
             }
 
             if (to) {
                 const toDate = new Date(to);
                 toDate.setDate(toDate.getDate() + 1);
-                endDate = toDate.toISOString().split('T')[0];
+                const endDate = toDate.toISOString().split('T')[0];
                 query = query.lte('timestamp', createBusinessTimestamp(endDate, '23:59', timezone).replace(':00.000Z', ':59.999Z'));
             }
+        } else {
+            // No explicit date range: default to last 30 days to prevent all-time payload
+            const defaultFrom = new Date();
+            defaultFrom.setDate(defaultFrom.getDate() - 30);
+            query = query.gte('timestamp', defaultFrom.toISOString());
         }
 
         const { data: logs, error } = await query;
@@ -111,6 +118,11 @@ export async function POST(request: NextRequest) {
 
         for (const entryData of entries) {
             const { employee_id, event_type, timestamp } = entryData;
+
+            // Supervisors can only manually record for themselves
+            if (authUser.role === 'supervisor' && employee_id !== authUser.employee_id) {
+                return errorResponse('Forbidden. Supervisors can only record manual attendance for themselves.', 403);
+            }
 
             // Validate employee exists and belongs to the same business (from pre-fetched map)
             const employee = employeeMap.get(employee_id);

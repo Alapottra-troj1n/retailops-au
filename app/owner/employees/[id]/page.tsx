@@ -13,7 +13,8 @@ import { apiGet, apiPut, apiPost, apiDelete, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
 import {
     MoveLeft, Save, Trash2, User, Shield, FileText,
-    Plus, Clock, Calendar, Briefcase, CalendarClock, Edit3
+    Plus, Clock, Calendar, Briefcase, CalendarClock, Edit3,
+    ChevronDown, ChevronUp
 } from "lucide-react";
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
@@ -55,6 +56,7 @@ export default function OwnerEmployeeDetailPage() {
     // Reset password state
     const [resetModalOpen, setResetModalOpen] = useState(false);
     const [resetPassword, setResetPassword] = useState("");
+    const [notificationsExpanded, setNotificationsExpanded] = useState(false);
 
     // Reset password form when dialog closes
     useEffect(() => {
@@ -107,6 +109,11 @@ export default function OwnerEmployeeDetailPage() {
                 abn: employee.abn || "",
                 tfn: employee.tfn || "",
                 can_order_liquor: employee.can_order_liquor ?? false,
+                attendance_notifications_enabled: employee.attendance_notifications_enabled ?? false,
+                shift_requests_notifications_enabled: employee.shift_requests_notifications_enabled ?? true,
+                timesheet_notifications_enabled: employee.timesheet_notifications_enabled ?? true,
+                leave_requests_notifications_enabled: employee.leave_requests_notifications_enabled ?? true,
+                new_member_notifications_enabled: employee.new_member_notifications_enabled ?? true,
             };
 
             setFormData(normalizedData);
@@ -212,7 +219,12 @@ export default function OwnerEmployeeDetailPage() {
             'emergency_contact_name', 'emergency_contact_phone',
             'bank_account_name', 'bank_bsb', 'bank_account_number',
             'abn', 'tfn', 'role_title', 'role', 'employment_type',
-            'pay_cycle', 'status', 'can_order_liquor', 'password'
+            'pay_cycle', 'status', 'can_order_liquor', 'password',
+            'attendance_notifications_enabled',
+            'shift_requests_notifications_enabled',
+            'timesheet_notifications_enabled',
+            'leave_requests_notifications_enabled',
+            'new_member_notifications_enabled'
         ];
 
         fieldsToCompare.forEach(field => {
@@ -362,6 +374,12 @@ export default function OwnerEmployeeDetailPage() {
                                                     bank_account_number: employee.bank_account_number || "",
                                                     abn: employee.abn || "",
                                                     tfn: employee.tfn || "",
+                                                    can_order_liquor: employee.can_order_liquor ?? false,
+                                                    attendance_notifications_enabled: employee.attendance_notifications_enabled ?? false,
+                                                    shift_requests_notifications_enabled: employee.shift_requests_notifications_enabled ?? true,
+                                                    timesheet_notifications_enabled: employee.timesheet_notifications_enabled ?? true,
+                                                    leave_requests_notifications_enabled: employee.leave_requests_notifications_enabled ?? true,
+                                                    new_member_notifications_enabled: employee.new_member_notifications_enabled ?? true,
                                                 };
                                                 setFormData(normalizedData);
                                             }}
@@ -446,22 +464,107 @@ export default function OwnerEmployeeDetailPage() {
                                                     </div>
 
                                                     {data.role === 'manager' ? (
-                                                        <Card className="border border-[hsl(var(--border))] bg-white">
-                                                            <CardContent className="p-6 flex items-center justify-between gap-6">
-                                                                <div className="space-y-1 max-w-lg">
-                                                                    <p className="font-bold text-sm text-[hsl(var(--foreground))]">Liquor Ordering Authorization</p>
-                                                                    <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
-                                                                        Allow this manager to finalize daily liquor/alcohol orders. If disabled, they can count liquor stock, but cannot submit the replenishment order to liquor suppliers.
-                                                                    </p>
-                                                                </div>
-                                                                <Switch
-                                                                    checked={!!data.can_order_liquor}
-                                                                    onCheckedChange={(val) => {
-                                                                        updateField("can_order_liquor", val);
-                                                                    }}
-                                                                />
-                                                            </CardContent>
-                                                        </Card>
+                                                        <div className="space-y-6">
+                                                            {data.role === 'manager' && (
+                                                                <Card className="border border-[hsl(var(--border))] bg-white">
+                                                                    <CardContent className="p-6 flex items-center justify-between gap-6">
+                                                                        <div className="space-y-1 max-w-lg">
+                                                                            <p className="font-bold text-sm text-[hsl(var(--foreground))]">Liquor Ordering Authorization</p>
+                                                                            <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
+                                                                                Allow this manager to finalize daily liquor/alcohol orders. If disabled, they can count liquor stock, but cannot submit the replenishment order to liquor suppliers.
+                                                                            </p>
+                                                                        </div>
+                                                                        <Switch
+                                                                            checked={!!data.can_order_liquor}
+                                                                            onCheckedChange={(val) => {
+                                                                                updateField("can_order_liquor", val);
+                                                                            }}
+                                                                        />
+                                                                    </CardContent>
+                                                                </Card>
+                                                            )}
+
+                                                            <Card className="border border-[hsl(var(--border))] bg-white animate-in fade-in duration-200">
+                                                                 <button
+                                                                     type="button"
+                                                                     onClick={() => setNotificationsExpanded(!notificationsExpanded)}
+                                                                     className={cn(
+                                                                         "w-full p-6 flex items-center justify-between hover:bg-[hsl(var(--muted))]/10 transition-colors text-left",
+                                                                         notificationsExpanded ? "rounded-t-xl border-b border-[hsl(var(--border))]" : "rounded-xl"
+                                                                     )}
+                                                                 >
+                                                                     <div className="space-y-1">
+                                                                         <p className="font-bold text-sm text-[hsl(var(--foreground))]">Manager Notification Settings</p>
+                                                                         <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                                                             Configure which event types trigger notifications for this manager.
+                                                                         </p>
+                                                                     </div>
+                                                                     <div className="text-[hsl(var(--muted-foreground))]">
+                                                                         {notificationsExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+                                                                     </div>
+                                                                 </button>
+ 
+                                                                 {notificationsExpanded && (
+                                                                     <CardContent className="p-6 divide-y divide-[hsl(var(--border))]">
+                                                                         {[
+                                                                             {
+                                                                                 key: "attendance_notifications_enabled",
+                                                                                 label: "Attendance Event Notifications",
+                                                                                 description: "Receive push and in-app notifications when employees clock in or clock out."
+                                                                             },
+                                                                             {
+                                                                                 key: "shift_requests_notifications_enabled",
+                                                                                 label: "Shift Request Notifications",
+                                                                                 description: "Receive push and in-app notifications when shift swaps or transfers are requested."
+                                                                             },
+                                                                             {
+                                                                                 key: "timesheet_notifications_enabled",
+                                                                                 label: "Timesheet Submission Notifications",
+                                                                                 description: "Receive push and in-app notifications when timesheets are submitted for approval."
+                                                                             },
+                                                                             {
+                                                                                 key: "leave_requests_notifications_enabled",
+                                                                                 label: "Leave Request Notifications",
+                                                                                 description: "Receive push and in-app notifications when leave is requested."
+                                                                             },
+                                                                             {
+                                                                                 key: "new_member_notifications_enabled",
+                                                                                 label: "New Team Member Notifications",
+                                                                                 description: "Receive push and in-app notifications when new team members join the business."
+                                                                             }
+                                                                         ].map((pref, idx) => (
+                                                                             <div 
+                                                                                 key={pref.key} 
+                                                                                 className={cn(
+                                                                                     "flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 py-4", 
+                                                                                     idx === 0 && "pt-0", 
+                                                                                     idx === 4 && "pb-0"
+                                                                                 )}
+                                                                             >
+                                                                                 <div className="space-y-1 max-w-lg">
+                                                                                     <p className="font-bold text-sm text-[hsl(var(--foreground))]">{pref.label}</p>
+                                                                                     <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
+                                                                                         {pref.description}
+                                                                                     </p>
+                                                                                     {!data.user_id && (
+                                                                                         <p className="text-xs text-amber-600 bg-amber-50 dark:bg-amber-950/20 px-2.5 py-1.5 rounded-lg border border-amber-200/50 leading-relaxed mt-1">
+                                                                                             No login account exists for this employee. A login account is required to configure notification preferences.
+                                                                                         </p>
+                                                                                     )}
+                                                                                 </div>
+                                                                                 <Switch
+                                                                                     checked={!!data[pref.key]}
+                                                                                     disabled={!data.user_id}
+                                                                                     onCheckedChange={(val) => {
+                                                                                         updateField(pref.key, val);
+                                                                                     }}
+                                                                                 />
+                                                                             </div>
+                                                                         ))}
+                                                                     </CardContent>
+                                                                 )}
+                                                             </Card>
+                                                        </div>
                                                     ) : (
                                                         <div className="text-center p-8 rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))]/5">
                                                             <Shield size={32} className="text-[hsl(var(--muted-foreground))] opacity-30 mx-auto mb-3" />
@@ -578,8 +681,18 @@ export default function OwnerEmployeeDetailPage() {
                                                             className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none capitalize cursor-pointer font-medium"
                                                         >
                                                             <option value="employee">Employee</option>
-                                                            <option value="manager">Manager</option>
-
+                                                            <option 
+                                                                value="manager"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'manager'}
+                                                            >
+                                                                Manager
+                                                            </option>
+                                                            <option 
+                                                                value="supervisor"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'supervisor'}
+                                                            >
+                                                                Supervisor
+                                                            </option>
                                                         </select>
                                                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[hsl(var(--muted-foreground))]">
                                                             <Shield size={14} />

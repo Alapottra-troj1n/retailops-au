@@ -38,6 +38,11 @@ export async function PATCH(
             return errorResponse('Unauthorized access to this record', 403);
         }
 
+        // Supervisors can only edit their own attendance records
+        if (authUser.role === 'supervisor' && existingLog.employee_id !== authUser.employee_id) {
+            return errorResponse('Forbidden. Supervisors can only edit their own attendance records.', 403);
+        }
+
         // 2. Prepare update data
         const updateData: any = {
             updated_at: new Date().toISOString(),

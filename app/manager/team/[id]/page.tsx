@@ -445,8 +445,18 @@ export default function ManagerEmployeeDetailPage() {
                                                             className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none capitalize cursor-pointer font-medium"
                                                         >
                                                             <option value="employee">Employee</option>
-                                                            <option value="manager">Manager</option>
-                                                            {/* Managers typically can't promote to Owner */}
+                                                            <option 
+                                                                value="manager"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'manager'}
+                                                            >
+                                                                Manager
+                                                            </option>
+                                                            <option 
+                                                                value="supervisor"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'supervisor'}
+                                                            >
+                                                                Supervisor
+                                                            </option>
                                                         </select>
                                                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[hsl(var(--muted-foreground))]">
                                                             <Shield size={14} />

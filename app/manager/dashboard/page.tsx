@@ -5,7 +5,6 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { MetricCard } from "@/components/ui/card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPut } from "@/lib/api-client";
 import { 
@@ -20,60 +19,32 @@ import { formatDecimalHours } from "@/lib/utils";
 export default function ManagerDashboardPage() {
     const queryClient = useQueryClient();
 
-    const { data: summary, isLoading: isLoadingSummary } = useQuery({
-        queryKey: ["analytics-summary"],
-        queryFn: () => apiGet<any>("/analytics/summary"),
+    // Single aggregated request instead of 6 separate calls
+    const { data: dashboard, isLoading: isLoadingDashboard } = useQuery({
+        queryKey: ["dashboard-summary"],
+        queryFn: () => apiGet<any>("/dashboard/summary"),
+        staleTime: 2 * 60 * 1000, // 2 minutes — dashboard data can be slightly stale
     });
 
-    const { data: labourData } = useQuery({
-        queryKey: ["labour-vs-revenue"],
-        queryFn: () => apiGet<any>("/analytics/labour-vs-revenue"),
-    });
+    const summary = dashboard?.summary;
+    const labourData = dashboard?.labour_analytics;
+    const pendingTimesheets = dashboard?.pending_timesheets ?? [];
+    const pendingLeave = dashboard?.pending_leave ?? [];
+    const nextShift = dashboard?.next_shift ?? null;
 
-    const { data: timesheets = [] } = useQuery({
-        queryKey: ["timesheets"],
-        queryFn: () => apiGet<any[]>("/timesheets"),
-    });
-
-    const { data: leaveRequests = [] } = useQuery({
-        queryKey: ["leave-requests"],
-        queryFn: () => apiGet<any[]>("/leave"),
-    });
-
-    const { data: shiftSwaps = [] } = useQuery({
-        queryKey: ["manager-swap-approvals"],
-        queryFn: () => apiGet<any[]>("/shifts/swaps?status=pending_approval"),
-    });
-
-    const { data: myShifts = [] } = useQuery({
-        queryKey: ["my-shifts"],
-        queryFn: () => apiGet<any[]>("/shifts/me"),
-    });
+    const pendingTeamSwaps = (dashboard?.pending_swaps ?? []).filter((swap: any) => 
+        swap.status === 'pending_approval' && !!swap.target_employee_id
+    );
 
     const swapMutation = useMutation({
         mutationFn: ({ id, action }: { id: string; action: "approve" | "reject" }) =>
             apiPut(`/shifts/swaps/${id}`, { action }),
         onSuccess: () => {
             toast.success("Shift swap updated");
-            queryClient.invalidateQueries({ queryKey: ["manager-swap-approvals"] });
+            queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
         },
         onError: (err: Error) => toast.error(err.message),
     });
-
-    const pendingTimesheets = timesheets.filter((t: any) => t.status === "pending");
-    const pendingLeave = leaveRequests.filter((l: any) => l.status === "pending");
-    
-    // Show all accepted/claimed swaps awaiting approval (works for both Employee and Manager swaps)
-    const pendingTeamSwaps = shiftSwaps.filter((swap: any) => {
-        // Only show swaps that have been accepted by someone (target_employee_id filled in)
-        return swap.status === 'pending_approval' && !!swap.target_employee_id;
-    });
-
-    // Find next upcoming shift for the manager
-    const now = new Date();
-    const nextShift = myShifts
-        .filter((s: any) => new Date(s.start_time) > now)
-        .sort((a: any, b: any) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime())[0];
 
     return (
         <DashboardLayout
@@ -85,22 +56,22 @@ export default function ManagerDashboardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
                 <MetricCard 
                     title="Active Team" 
-                    value={isLoadingSummary ? "—" : summary?.active_employees ?? 0} 
+                    value={isLoadingDashboard ? "—" : summary?.active_employees ?? 0} 
                     icon={<Users size={24} />} 
                 />
                 <MetricCard 
                     title="Shifts Today" 
-                    value={isLoadingSummary ? "—" : summary?.shifts_today ?? 0} 
+                    value={isLoadingDashboard ? "—" : summary?.shifts_today ?? 0} 
                     icon={<CalendarDays size={24} />} 
                 />
                 <MetricCard 
                     title="Pending Timesheets" 
-                    value={isLoadingSummary ? "—" : summary?.pending_timesheets ?? 0} 
+                    value={isLoadingDashboard ? "—" : summary?.pending_timesheets ?? 0} 
                     icon={<FileText size={24} />} 
                 />
                 <MetricCard 
                     title="Pending Leave" 
-                    value={isLoadingSummary ? "—" : summary?.pending_leave ?? 0} 
+                    value={isLoadingDashboard ? "—" : summary?.pending_leave ?? 0} 
                     icon={<Palmtree size={24} />} 
                 />
             </div>
@@ -115,7 +86,7 @@ export default function ManagerDashboardPage() {
                 />
                 <MetricCard
                     title="Est. Labour Cost Today"
-                    value={isLoadingSummary ? "—" : `$${(summary?.estimated_labour_cost_today ?? 0).toLocaleString()}`}
+                    value={isLoadingDashboard ? "—" : `$${(summary?.estimated_labour_cost_today ?? 0).toLocaleString()}`}
                     icon={<Clock size={24} />}
                 />
                 <MetricCard

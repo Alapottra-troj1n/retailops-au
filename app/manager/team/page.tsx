@@ -46,7 +46,7 @@ export default function ManagerTeamPage() {
     const [invRole, setInvRole] = useState("");
     const [invEmploymentType, setInvEmploymentType] = useState("full_time");
     const [invRate, setInvRate] = useState("");
-    const [invAs, setInvAs] = useState<"employee" | "manager">("employee");
+    const [invAs, setInvAs] = useState<"employee" | "manager" | "supervisor">("employee");
 
     // Bulk Invite state
     const [bulkInviteOpen, setBulkInviteOpen] = useState(false);
@@ -522,6 +522,16 @@ export default function ManagerTeamPage() {
                                     <ShieldCheck size={16} />
                                     Manager
                                 </button>
+                                <button
+                                    onClick={() => setInvAs("supervisor")}
+                                    className={`flex-1 flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all ${invAs === "supervisor"
+                                        ? "bg-white text-[hsl(var(--brand))] shadow-sm"
+                                        : "text-[hsl(var(--muted-foreground))] hover:bg-white/50"
+                                        }`}
+                                >
+                                    <Shield size={16} />
+                                    Supervisor
+                                </button>
                             </div>
                         </div>
 
@@ -698,6 +708,7 @@ export default function ManagerTeamPage() {
                                                 >
                                                     <option value="employee">Standard Employee</option>
                                                     <option value="manager">Business Manager</option>
+                                                    <option value="supervisor">Supervisor</option>
                                                 </select>
                                             </div>
                                         </td>
@@ -818,6 +829,7 @@ export default function ManagerTeamPage() {
                                     >
                                         <option value="employee">Standard Staff Member</option>
                                         <option value="manager">Business Manager</option>
+                                        <option value="supervisor">Supervisor</option>
                                     </select>
                                     <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 group-hover:text-[hsl(var(--brand))] transition-colors">
                                         <ChevronDown size={18} />

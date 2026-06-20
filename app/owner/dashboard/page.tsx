@@ -5,17 +5,17 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { MetricCard } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
-
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPut } from "@/lib/api-client";
 import { toast } from "sonner";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
-import { Users, CalendarDays, FileText, Palmtree, DollarSign, AlertTriangle, ArrowLeftRight, CheckCircle, XCircle, ShieldCheck, TrendingUp, Info, Clock, ClipboardList, ArrowRight } from "lucide-react";
-
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Cell } from 'recharts';
-
+import {
+    Users, CalendarDays, FileText, Palmtree, DollarSign, AlertTriangle,
+    ArrowLeftRight, CheckCircle, XCircle, ShieldCheck, TrendingUp,
+    Clock, ClipboardList, ArrowRight
+} from "lucide-react";
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 
 export default function OwnerDashboardPage() {
     const { user: authUser } = useAuth();
@@ -29,55 +29,42 @@ export default function OwnerDashboardPage() {
         setXeroErrorMsg(searchParams.get('msg'));
     }, []);
 
-    const { data: summary, isLoading } = useQuery({
-        queryKey: ["analytics-summary"],
-        queryFn: () => apiGet<any>("/analytics/summary"),
+    // Single aggregated request — replaces 4-5 separate API calls
+    const { data: dashboard, isLoading } = useQuery({
+        queryKey: ["owner-dashboard-summary"],
+        queryFn: () => apiGet<any>("/dashboard/summary?role=owner"),
+        staleTime: 2 * 60 * 1000,
     });
 
-    const { data: labourData } = useQuery({
-        queryKey: ["labour-vs-revenue"],
-        queryFn: () => apiGet<any>("/analytics/labour-vs-revenue"),
-    });
+    const summary = dashboard?.summary;
+    const labourData = dashboard?.labour_analytics;
+    const compliance = dashboard?.compliance;
+    const dailyOrders: any[] = dashboard?.daily_orders ?? [];
+    const shiftSwaps: any[] = dashboard?.pending_swaps ?? [];
 
-    // Owners handle Manager shift swaps
-    const { data: shiftSwaps = [] } = useQuery({
-        queryKey: ["owner-swap-approvals"],
-        queryFn: () => apiGet<any[]>("/shifts/swaps?status=pending_approval"),
-    });
-
-    const { data: compliance, isLoading: isComplianceLoading } = useQuery({
-        queryKey: ["compliance-check"],
-        queryFn: () => apiGet<any>("/analytics/compliance"),
-    });
-
-    const todayStr = new Date().toISOString().split("T")[0];
-    const { data: ordersData, isLoading: isOrdersLoading } = useQuery({
-        queryKey: ["daily-orders", todayStr],
-        queryFn: () => apiGet<any>(`/daily-orders?date=${todayStr}`),
-    });
-
-    const dailyOrders: any[] = ordersData?.tasks || [];
     const totalItems = dailyOrders.length;
     const completedItems = dailyOrders.filter(
         (t: any) => t.order_status !== "pending" && (t.order_status !== "issue" || t.comment_reason)
     ).length;
     const completionPercent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
 
+    // Owner sees only manager swap requests
+    const pendingManagerSwaps = shiftSwaps.filter((swap: any) => {
+        const reqRole = swap.Requester?.User?.[0]?.role || 'employee';
+        return reqRole === 'manager';
+    });
 
     const swapMutation = useMutation({
         mutationFn: ({ id, action }: { id: string; action: "approve" | "reject" }) =>
             apiPut(`/shifts/swaps/${id}`, { action }),
         onSuccess: () => {
             toast.success("Manager shift swap updated");
-            queryClient.invalidateQueries({ queryKey: ["owner-swap-approvals"] });
+            queryClient.invalidateQueries({ queryKey: ["owner-dashboard-summary"] });
         },
         onError: (err: Error) => toast.error(err.message),
     });
 
-    const pendingManagerSwaps = shiftSwaps.filter((swap: any) => {
-        const reqRole = swap.Requester?.User?.[0]?.role || 'employee';
-        return reqRole === 'manager';
-    });
+    const isComplianceLoading = isLoading;
 
     return (
         <DashboardLayout
@@ -107,7 +94,7 @@ export default function OwnerDashboardPage() {
             )}
 
             {/* Labour Alert Banner */}
-            {labourData?.alert_status === "over" && (
+            {labourData?.labour_percentage > labourData?.threshold_max && (
                 <div className="mb-6 flex items-center gap-3 rounded-xl border border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))] p-4">
                     <AlertTriangle size={20} className="text-[hsl(var(--danger))] shrink-0" />
                     <div>
@@ -118,10 +105,6 @@ export default function OwnerDashboardPage() {
                     </div>
                 </div>
             )}
-
-
-
-
 
             {/* Metric Cards — Row 1: Core stats */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
@@ -169,6 +152,7 @@ export default function OwnerDashboardPage() {
 
             {/* Analytics Section */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+                {/* Labour vs Revenue Chart */}
                 <div className="lg:col-span-2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
                     <div className="flex items-center justify-between mb-6">
                         <div>
@@ -201,7 +185,6 @@ export default function OwnerDashboardPage() {
                                     tickLine={false}
                                     tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 12 }}
                                 />
-
                                 <YAxis
                                     axisLine={false}
                                     tickLine={false}
@@ -223,6 +206,7 @@ export default function OwnerDashboardPage() {
                 </div>
 
                 <div className="flex flex-col gap-6 lg:col-span-1">
+                    {/* Compliance Card */}
                     <div className={cn(
                         "rounded-2xl border p-6 flex flex-col transition-all duration-300 shadow-sm flex-1",
                         compliance?.score === 100
@@ -258,7 +242,7 @@ export default function OwnerDashboardPage() {
                                     <div>
                                         <h3 className="text-lg font-bold">Setup Checklist</h3>
                                         <p className="text-sm font-medium text-[hsl(var(--muted-foreground))]">
-                                            {isComplianceLoading ? "Checking status..." : `${compliance?.score}% Complete`}
+                                            {isComplianceLoading ? "Checking status..." : `${compliance?.score ?? 0}% Complete`}
                                         </p>
                                     </div>
                                 </div>
@@ -281,6 +265,7 @@ export default function OwnerDashboardPage() {
                         )}
                     </div>
 
+                    {/* Ordering Status Card */}
                     <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 flex flex-col justify-between shadow-sm flex-1">
                         <div>
                             <div className="flex items-center gap-4 mb-4">
@@ -290,7 +275,7 @@ export default function OwnerDashboardPage() {
                                 <div>
                                     <h3 className="text-lg font-bold">Today's Ordering Status</h3>
                                     <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                                        {isOrdersLoading ? "Loading tasks..." : `${completionPercent}% Complete`}
+                                        {isLoading ? "Loading tasks..." : `${completionPercent}% Complete`}
                                     </p>
                                 </div>
                             </div>
@@ -326,9 +311,52 @@ export default function OwnerDashboardPage() {
                         </Button>
                     </div>
                 </div>
-
             </div>
 
+            {/* Swap Approvals (owner sees manager swaps) */}
+            {pendingManagerSwaps.length > 0 && (
+                <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm mb-8">
+                    <div className="flex items-center gap-3 mb-4">
+                        <ArrowLeftRight size={20} className="text-[hsl(var(--brand))]" />
+                        <h3 className="font-bold text-base">Pending Manager Swap Approvals</h3>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        {pendingManagerSwaps.map((swap: any) => (
+                            <div key={swap.request_id} className="p-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/5 space-y-3">
+                                <div className="flex items-center gap-3">
+                                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-[10px] font-bold">
+                                        {swap.Requester?.first_name?.[0]}{swap.Requester?.last_name?.[0]}
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="text-sm font-bold truncate">{swap.Requester?.first_name} {swap.Requester?.last_name}</p>
+                                        <p className="text-[10px] text-[hsl(var(--muted-foreground))] truncate">
+                                            {swap.Shift?.start_time ? new Date(swap.Shift.start_time).toLocaleDateString() : "—"}
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="flex gap-2">
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="flex-1 h-8 text-[10px] font-bold"
+                                        onClick={() => swapMutation.mutate({ id: swap.request_id, action: "reject" })}
+                                    >
+                                        <XCircle size={12} className="mr-1" /> Deny
+                                    </Button>
+                                    <Button
+                                        variant="success"
+                                        size="sm"
+                                        className="flex-1 h-8 text-[10px] font-bold"
+                                        onClick={() => swapMutation.mutate({ id: swap.request_id, action: "approve" })}
+                                    >
+                                        <CheckCircle size={12} className="mr-1" /> Approve
+                                    </Button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
 
         </DashboardLayout>
     );

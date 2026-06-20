@@ -10,10 +10,10 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
             new QueryClient({
                 defaultOptions: {
                     queries: {
-                        staleTime: 60 * 1000,       // 1 min — don't refetch within 1 min
-                        gcTime: 5 * 60 * 1000,       // 5 min — keep unused data in memory
-                        refetchOnWindowFocus: false,  // Don't refetch on tab focus
-                        refetchOnReconnect: true,     // But do refetch on reconnect
+                        staleTime: 2 * 60 * 1000,       // 2 min — serve cache for 2 min before background refetch
+                        gcTime: 10 * 60 * 1000,          // 10 min — keep unused data in memory longer
+                        refetchOnWindowFocus: false,      // Don't refetch on tab focus
+                        refetchOnReconnect: true,         // But do refetch on reconnect
                         retry: 1,
                     },
                     mutations: {

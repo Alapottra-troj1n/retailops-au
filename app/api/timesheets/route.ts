@@ -52,7 +52,16 @@ export async function GET(request: NextRequest) {
         }
 
         if (status) query = query.eq('status', status);
-        if (from) query = query.gte('date', from);
+
+        // Apply date filters — default to last 90 days if no range provided to prevent large payloads
+        if (from) {
+            query = query.gte('date', from);
+        } else if (!to) {
+            // No explicit range: default to last 90 days so we don't fetch all-time records
+            const defaultFrom = new Date();
+            defaultFrom.setDate(defaultFrom.getDate() - 90);
+            query = query.gte('date', defaultFrom.toISOString().split('T')[0]);
+        }
         if (to) query = query.lte('date', to);
 
         const { data: timesheets, error } = await query;
