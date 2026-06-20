@@ -102,7 +102,7 @@ export async function POST(request: NextRequest) {
 
         if (employees && employees.length > 0) {
             const currentYear = new Date().getFullYear();
-            const balanceData = employees.map(emp => ({
+            const balanceData = employees.map((emp: any) => ({
                 employee_id: emp.employee_id,
                 leave_type_id: data.leave_type_id,
                 business_id: authUser.business_id,

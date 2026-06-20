@@ -128,7 +128,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                         .eq('business_id', authUser.business_id)
                         .in('role', ['manager', 'owner']);
                     
-                    const managerUserIds = (managers || []).map(m => m.user_id);
+                    const managerUserIds = (managers || []).map((m: any) => m.user_id);
                     if (managerUserIds.length > 0) {
                         await createNotification({
                             business_id: authUser.business_id,

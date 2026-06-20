@@ -60,7 +60,7 @@ export async function GET(request: NextRequest) {
         if (error) return errorResponse(error.message, 400);
 
         // Security: Remove sensitive data if requester is a manager (and not viewing their own profile)
-        const redactedTimesheets = timesheets?.map(ts => {
+        const redactedTimesheets = timesheets?.map((ts: any) => {
             if (authUser.role === 'manager' && ts.employee_id !== authUser.employee_id) {
                 return { ...ts, hourly_rate: null, gross_pay: null, rate_type: null };
             }

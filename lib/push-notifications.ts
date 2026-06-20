@@ -63,7 +63,7 @@ export async function sendPushNotification(userId: string, title: string, body: 
                 .delete()
                 .eq('user_id', userId)
                 .eq('endpoint', expiredEndpoint)
-                .then(({ error, count }) => {
+                .then(({ error, count }: any) => {
                    if (error || count === 0) {
                      // Fallback: filter on the jsonb endpoint field
                      return supabase.from('push_subscriptions')

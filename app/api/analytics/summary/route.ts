@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
             supabase.from('TimeSheet').select('gross_pay').eq('business_id', authUser.business_id).eq('date', today)
         ]);
 
-        const labourCostToday = timesheetsToday?.reduce((sum, t) => sum + Number(t.gross_pay), 0) ?? 0;
+        const labourCostToday = timesheetsToday?.reduce((sum: number, t: any) => sum + Number(t.gross_pay), 0) ?? 0;
 
         return successResponse({
             active_employees: employeeCount ?? 0,

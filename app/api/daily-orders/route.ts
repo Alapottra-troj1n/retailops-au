@@ -58,7 +58,7 @@ export async function GET(request: NextRequest) {
 
         // Resolve supplier info dynamically from item or category default,
         // and filter Liquor tasks for managers without permission
-        const resolvedTasks = (tasks ?? []).map(t => {
+        const resolvedTasks = (tasks ?? []).map((t: any) => {
             const itemSupplier = (t.item as any)?.supplier;
             const categorySupplier = (t.category as any)?.supplier;
             const supplier = itemSupplier || categorySupplier || null;
@@ -68,7 +68,7 @@ export async function GET(request: NextRequest) {
             };
         });
 
-        const filteredTasks = resolvedTasks.filter(t => {
+        const filteredTasks = resolvedTasks.filter((t: any) => {
             const catName = (t.category as any)?.category_name ?? '';
             if (!catName.toLowerCase().includes('liquor')) return true;
             return authUser.role === 'owner' || authUser.can_order_liquor;

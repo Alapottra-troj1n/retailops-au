@@ -36,16 +36,16 @@ export async function GET() {
         }
 
         // Fetch corresponding Employee details separately to avoid schema cache join issues
-        const userIds = users.map(u => u.user_id);
+        const userIds = users.map((u: any) => u.user_id);
         const { data: employees, error: empError } = await supabase
             .from('Employee')
             .select('employee_id, first_name, last_name, phone, email, dob, bank_account_name, bank_bsb, bank_account_number, abn, tfn, emergency_contact_name, emergency_contact_phone, employment_type, role_title, pay_cycle, start_date, end_date, created_at, updated_at, business_id, user_id, status')
             .in('user_id', userIds);
 
         // Merge the data manually
-        const managers = users.map(user => ({
+        const managers = users.map((user: any) => ({
             ...user,
-            Employee: employees?.find(e => e.user_id === user.user_id) || null
+            Employee: employees?.find((e: any) => e.user_id === user.user_id) || null
         }));
 
         return successResponse(managers, `Found ${managers.length} manager(s)`);

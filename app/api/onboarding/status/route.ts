@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
         let employee = null;
         if (employees && employees.length > 0) {
             // If they belong to multiple businesses, prioritize the one needing onboarding
-            employee = employees.find(e => e.status === 'invited') || employees[0];
+            employee = employees.find((e: any) => e.status === 'invited') || employees[0];
         }
 
         if (!employee) {

@@ -61,7 +61,7 @@ export async function createNotification(params: CreateNotificationParams) {
                 .eq('is_enabled', false);
 
             if (disabledPrefs && disabledPrefs.length > 0) {
-                const disabledUserIds = new Set(disabledPrefs.map(p => p.user_id));
+                const disabledUserIds = new Set(disabledPrefs.map((p: any) => p.user_id));
                 filteredUserIds = user_ids.filter(uid => !disabledUserIds.has(uid));
             }
         }

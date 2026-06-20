@@ -40,7 +40,7 @@ export async function GET(request: NextRequest) {
         console.log(`[DEBUG] Manual entry check for ${employee_id} (last ${hoursBack}h):`, {
             cutoffTime,
             count: logs?.length || 0,
-            logs: logs?.map(log => ({
+            logs: logs?.map((log: any) => ({
                 log_id: log.log_id,
                 event_type: log.event_type,
                 timestamp: log.timestamp,

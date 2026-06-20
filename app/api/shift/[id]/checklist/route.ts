@@ -192,7 +192,7 @@ export async function PUT(
 
         if (existingItems && existingItems.length > 0) {
             const alreadyAttachedIds = Array.from(new Set(
-                existingItems.map(item => item.source_template_id).filter(Boolean)
+                existingItems.map((item: any) => item.source_template_id).filter(Boolean)
             ));
             if (alreadyAttachedIds.length > 0) {
                 const { data: templatesData } = await supabase
@@ -201,7 +201,7 @@ export async function PUT(
                     .in('template_id', alreadyAttachedIds);
                 
                 if (templatesData && templatesData.length > 0) {
-                    const names = templatesData.map(t => `"${t.name}"`).join(', ');
+                    const names = templatesData.map((t: any) => `"${t.name}"`).join(', ');
                     return errorResponse(`${names} already attached`, 400);
                 }
                 return errorResponse('Template already attached', 400);
@@ -221,7 +221,7 @@ export async function PUT(
 
         // Sort templateItems by their template's position in template_ids, and then by their own sort_order
         if (templateItems) {
-            templateItems.sort((a, b) => {
+            templateItems.sort((a: any, b: any) => {
                 const indexA = template_ids.indexOf(a.template_id);
                 const indexB = template_ids.indexOf(b.template_id);
                 if (indexA !== indexB) {
@@ -242,7 +242,7 @@ export async function PUT(
 
         let currentSortOrder = (lastItem?.sort_order ?? -1) + 1;
 
-        const newItems = templateItems.map(item => ({
+        const newItems = templateItems.map((item: any) => ({
             shift_id: id,
             business_id: authUser.business_id,
             task_text: item.task_text,
