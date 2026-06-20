@@ -61,11 +61,11 @@ export async function GET(request: NextRequest) {
         if (tasksErr) return errorResponse(tasksErr.message, 400);
 
         const categoriesWithTasks = new Set(
-            (existingTasks ?? []).map(t => t.category_id).filter(Boolean)
+            (existingTasks ?? []).map((t: any) => t.category_id).filter(Boolean)
         );
 
         // Build result with schedule + task-generation state
-        let cats = (categories ?? []).map(c => {
+        let cats = (categories ?? []).map((c: any) => {
             const days: string[] = (c.order_days as string[] | null) ?? [];
             const scheduled_today = days.length === 0 || days.includes(dayAbbr);
             const tasks_generated_today = categoriesWithTasks.has(c.category_id);
@@ -88,7 +88,7 @@ export async function GET(request: NextRequest) {
         });
 
         if (authUser.role !== 'owner' && !authUser.can_order_liquor) {
-            cats = cats.filter(c => !c.category_name.toLowerCase().includes('liquor'));
+            cats = cats.filter((c: any) => !c.category_name.toLowerCase().includes('liquor'));
         }
 
         return successResponse(cats, `Found ${cats.length} category schedule(s) for ${dateParam} (${dayAbbr})`);

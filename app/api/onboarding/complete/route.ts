@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
             return errorResponse('No associated employee record found for this account', 404);
         }
 
-        let employee = employees.find(e => e.status === 'invited');
+        let employee = employees.find((e: any) => e.status === 'invited');
 
         if (!employee) {
             return errorResponse('This account has already been onboarded or has no pending invitations', 400);
@@ -136,7 +136,7 @@ export async function POST(request: NextRequest) {
 
         if (leaveTypes && leaveTypes.length > 0) {
             const currentYear = new Date().getFullYear();
-            const balanceData = leaveTypes.map(lt => ({
+            const balanceData = leaveTypes.map((lt: any) => ({
                 employee_id: employee.employee_id,
                 leave_type_id: lt.leave_type_id,
                 business_id: employee.business_id,

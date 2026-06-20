@@ -101,7 +101,7 @@ export async function GET(request: NextRequest) {
                     .lt('start_time', targetShift.end_time)
                     .gt('end_time', targetShift.start_time);
 
-                (overlappingShifts || []).forEach(s => {
+                (overlappingShifts || []).forEach((s: any) => {
                     if (s.employee_id) busyEmployeeIds.add(s.employee_id);
                 });
 
@@ -127,8 +127,8 @@ export async function GET(request: NextRequest) {
             const requesterEmpId = authUser.employee_id;
             eligibleEmployeeIds = Array.from(new Set(
                 (employeesWithShifts || [])
-                    .map(s => s.employee_id)
-                    .filter((id): id is string => !!id && id !== requesterEmpId)
+                    .map((s: any) => s.employee_id)
+                    .filter((id: any): id is string => !!id && id !== requesterEmpId)
             ));
 
             if (eligibleEmployeeIds.length === 0) {
@@ -198,7 +198,7 @@ export async function GET(request: NextRequest) {
         // Collect all user IDs needed for role resolution
         const allValidUserIds = Array.from(new Set([
             ...filtered.map((e: any) => e.user_id),
-            ...(allStatuses || []).map(e => e.user_id)
+            ...(allStatuses || []).map((e: any) => e.user_id)
         ])).filter(Boolean);
 
         let globalRoleMap = new Map();
@@ -207,7 +207,7 @@ export async function GET(request: NextRequest) {
                 .from('User')
                 .select('user_id, role')
                 .in('user_id', allValidUserIds as string[]);
-            globalRoleMap = new Map((allUserRoles || []).map(u => [u.user_id, u.role]));
+            globalRoleMap = new Map((allUserRoles || []).map((u: any) => [u.user_id, u.role]));
         }
 
         // Apply roles and re-filter
@@ -229,7 +229,7 @@ export async function GET(request: NextRequest) {
         let managerCount = 0;
         let employeeCount = 0;
 
-        (allStatuses || []).forEach(e => {
+        (allStatuses || []).forEach((e: any) => {
             if (e.status === 'active') activeCount++;
             else if (e.status === 'invited') invitedCount++;
             else if (e.status === 'inactive') inactiveCount++;
@@ -484,7 +484,7 @@ export async function POST(request: NextRequest) {
 
         if (leaveTypes && leaveTypes.length > 0) {
             const currentYear = new Date().getFullYear();
-            const balanceData = leaveTypes.map(lt => ({
+            const balanceData = leaveTypes.map((lt: any) => ({
                 employee_id: finalEmployeeId,
                 leave_type_id: lt.leave_type_id,
                 business_id: authUser.business_id,

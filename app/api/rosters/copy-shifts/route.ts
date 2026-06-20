@@ -150,10 +150,10 @@ export async function POST(request: NextRequest) {
             
             if (insertError) return errorResponse('Failed to copy shifts', 500);
             if (insertedShifts) {
-                newShiftIds.push(...insertedShifts.map(s => s.shift_id));
+                newShiftIds.push(...insertedShifts.map((s: any) => s.shift_id));
                 
                 // ASYNC: Duplicate checklists for each copied shift
-                Promise.all(insertedShifts.map((ns, idx) => 
+                Promise.all(insertedShifts.map((ns: any, idx: number) => 
                     duplicateChecklist(sourceIds[idx], ns.shift_id, authUser.business_id, supabase)
                 )).catch(err => console.error('[Checklist] Bulk duplication failed:', err));
             }

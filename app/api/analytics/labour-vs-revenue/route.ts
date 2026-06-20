@@ -69,8 +69,8 @@ export async function GET(request: NextRequest) {
         if (lineError) return errorResponse(lineError.message);
         if (sError) return errorResponse(sError.message);
 
-        const totalLabourCost = lines.reduce((sum, l) => sum + Number(l.gross_wages), 0);
-        const totalRevenue = sales.reduce((sum, s) => sum + Number(s.total_sales), 0);
+        const totalLabourCost = (lines || []).reduce((sum: number, l: any) => sum + Number(l.gross_wages), 0);
+        const totalRevenue = (sales || []).reduce((sum: number, s: any) => sum + Number(s.total_sales), 0);
 
         // 4. Calculate Percentage
         const labourPercentage = totalRevenue > 0
@@ -87,12 +87,12 @@ export async function GET(request: NextRequest) {
         const dailyBreakdown: Array<{ date: string; labour: number; revenue: number }> = [];
 
         // Group by date
-        const salesByDate = (dailySales || []).reduce((acc: any, s) => {
+        const salesByDate = (dailySales || []).reduce((acc: any, s: any) => {
             acc[s.sales_date] = (acc[s.sales_date] || 0) + Number(s.total_sales);
             return acc;
         }, {});
 
-        const labourByDate = (dailySheets || []).reduce((acc: any, s) => {
+        const labourByDate = (dailySheets || []).reduce((acc: any, s: any) => {
             acc[s.date] = (acc[s.date] || 0) + Number(s.gross_pay);
             return acc;
         }, {});

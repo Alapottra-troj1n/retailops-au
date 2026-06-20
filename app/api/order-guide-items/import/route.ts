@@ -166,7 +166,7 @@ export async function POST(request: NextRequest) {
                 const supplierName = getRowValue(row, ['supplier', 'supplier name', 'supplier_name']);
                 if (supplierName && allSuppliers) {
                     const normalizedSearch = supplierName.toLowerCase().trim();
-                    const foundSupplier = allSuppliers.find(s => {
+                    const foundSupplier = allSuppliers.find((s: any) => {
                         const normalizedDbName = (s.supplier_name || '').toLowerCase().trim();
                         return normalizedDbName === normalizedSearch;
                     });

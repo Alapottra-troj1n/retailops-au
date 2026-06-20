@@ -54,10 +54,10 @@ export async function GET(request: NextRequest) {
         let filteredSwaps = swaps || [];
 
         // Fetch related data separately (no problematic joins)
-        const shiftIds = filteredSwaps.map(s => s.shift_id).filter(Boolean) as string[];
-        const targetShiftIds = filteredSwaps.map(s => s.target_shift_id).filter(Boolean) as string[];
-        const requesterIds = filteredSwaps.map(s => s.requester_id).filter(Boolean) as string[];
-        const targetEmpIds = filteredSwaps.map(s => s.target_employee_id).filter(Boolean) as string[];
+        const shiftIds = filteredSwaps.map((s: any) => s.shift_id).filter(Boolean) as string[];
+        const targetShiftIds = filteredSwaps.map((s: any) => s.target_shift_id).filter(Boolean) as string[];
+        const requesterIds = filteredSwaps.map((s: any) => s.requester_id).filter(Boolean) as string[];
+        const targetEmpIds = filteredSwaps.map((s: any) => s.target_employee_id).filter(Boolean) as string[];
 
         // Fetch all related shifts
         const shifts = new Map();
@@ -66,14 +66,14 @@ export async function GET(request: NextRequest) {
                 .from('Shift')
                 .select('*')
                 .in('shift_id', shiftIds);
-            (fetchedShifts || []).forEach(s => shifts.set(s.shift_id, s));
+            (fetchedShifts || []).forEach((s: any) => shifts.set(s.shift_id, s));
         }
         if (targetShiftIds.length > 0) {
             const { data: fetchedShifts } = await supabase
                 .from('Shift')
                 .select('*')
                 .in('shift_id', targetShiftIds);
-            (fetchedShifts || []).forEach(s => shifts.set(s.shift_id, s));
+            (fetchedShifts || []).forEach((s: any) => shifts.set(s.shift_id, s));
         }
 
         // Fetch employees (requesters and targets)
@@ -84,7 +84,7 @@ export async function GET(request: NextRequest) {
                 .from('Employee')
                 .select('employee_id, first_name, last_name, user_id')
                 .in('employee_id', allEmpIds);
-            (fetchedEmps || []).forEach(e => employees.set(e.employee_id, e));
+            (fetchedEmps || []).forEach((e: any) => employees.set(e.employee_id, e));
         }
 
         // Fetch roles for requesters
@@ -96,7 +96,7 @@ export async function GET(request: NextRequest) {
                 .from('User')
                 .select('user_id, role')
                 .in('user_id', requesterUserIds);
-            (userRoles || []).forEach(u => roleMap.set(u.user_id, u.role));
+            (userRoles || []).forEach((u: any) => roleMap.set(u.user_id, u.role));
         }
 
         // Enrich swap data with related objects
@@ -333,7 +333,7 @@ export async function POST(request: NextRequest) {
                     .lt('start_time', shift.end_time)
                     .gt('end_time', shift.start_time);
                 
-                const busyIds = new Set((busyEmps || []).map(s => s.employee_id));
+                const busyIds = new Set((busyEmps || []).map((s: any) => s.employee_id));
                 
                 // 2. Get all active employees who are not the requester
                 const { data: allEmps } = await supabase
@@ -344,8 +344,8 @@ export async function POST(request: NextRequest) {
                     .neq('employee_id', employeeId || shift.employee_id);
                 
                 const eligibleUserIds = (allEmps || [])
-                    .filter(e => !busyIds.has(e.employee_id) && e.user_id)
-                    .map(e => e.user_id as string);
+                    .filter((e: any) => !busyIds.has(e.employee_id) && e.user_id)
+                    .map((e: any) => e.user_id as string);
                 
                 if (eligibleUserIds.length > 0) {
                     await createNotification({

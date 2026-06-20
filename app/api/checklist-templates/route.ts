@@ -42,7 +42,7 @@ export async function GET(request: NextRequest) {
         if (error) return errorResponse(error.message, 400);
 
         // Format item_count properly
-        const formattedTemplates = templates.map(t => ({
+        const formattedTemplates = templates.map((t: any) => ({
             ...t,
             item_count: (t.item_count as any)?.[0]?.count || 0
         }));

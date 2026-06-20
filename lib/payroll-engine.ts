@@ -46,8 +46,8 @@ export async function generatePayroll(
 
     // 2. Group by Employee
     const employeeIds = new Set([
-        ...(timesheets?.map(ts => ts.employee_id) || []),
-        ...(leaveRequests?.map(lr => lr.employee_id) || [])
+        ...(timesheets?.map((ts: any) => ts.employee_id) || []),
+        ...(leaveRequests?.map((lr: any) => lr.employee_id) || [])
     ]);
 
     let totalGross = 0;
@@ -77,8 +77,8 @@ export async function generatePayroll(
 
     // 4. Create Lines
     for (const employeeId of employeeIds) {
-        const empTimesheets = timesheets?.filter(ts => ts.employee_id === employeeId) || [];
-        const empLeaveRequests = leaveRequests?.filter(lr => lr.employee_id === employeeId) || [];
+        const empTimesheets = timesheets?.filter((ts: any) => ts.employee_id === employeeId) || [];
+        const empLeaveRequests = leaveRequests?.filter((lr: any) => lr.employee_id === employeeId) || [];
 
         // Fetch Employee to get base rate
         const { data: employee } = await supabase
@@ -181,7 +181,7 @@ export async function generatePayroll(
             // Only accrue based on 'work' hours, not 'leave' hours
             const workHours = (line.hours_breakdown as any[])
                 .filter(b => b.type === 'work')
-                .reduce((sum, h) => sum + Number(h.hours || 0), 0);
+                .reduce((sum: number, h: any) => sum + Number(h.hours || 0), 0);
 
             for (const lt of leaveTypes) {
                 const earned = workHours * (lt.accrual_rate || 0);

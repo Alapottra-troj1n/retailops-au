@@ -74,9 +74,9 @@ export async function GET(request: NextRequest) {
             };
 
             // 4. Check shift status breakdown
-            const draftShifts = allShifts?.filter((s) => s.shift_status === 'draft') || [];
+            const draftShifts = allShifts?.filter((s: any) => s.shift_status === 'draft') || [];
             const publishedShifts =
-                allShifts?.filter((s) => s.shift_status === 'published') || [];
+                allShifts?.filter((s: any) => s.shift_status === 'published') || [];
 
             result.checks.statusBreakdown = {
                 draft: draftShifts.length,
@@ -121,7 +121,7 @@ export async function GET(request: NextRequest) {
 
             // 7. Check filtering
             const filtered = (apiQueryResult || []).filter(
-                (s) => s.shift_status === 'published'
+                (s: any) => s.shift_status === 'published'
             );
             result.checks.afterClientFilter = {
                 count: filtered.length,

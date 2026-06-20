@@ -106,7 +106,7 @@ export async function PUT(
             if (allTemplates) {
                 // Group by category and assign new sort_order
                 const grouped: Record<string, any[]> = {};
-                allTemplates.forEach(t => {
+                allTemplates.forEach((t: any) => {
                     if (!grouped[t.category]) grouped[t.category] = [];
                     grouped[t.category].push(t);
                 });

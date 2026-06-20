@@ -106,7 +106,7 @@ export async function POST(request: NextRequest) {
         if (empFetchError) return errorResponse('Failed to validate employees', 500);
 
         const employeeMap = new Map(
-            (employeeList || []).map(e => [e.employee_id, e])
+            (employeeList || []).map((e: any) => [e.employee_id, e])
         );
 
         for (const entryData of entries) {

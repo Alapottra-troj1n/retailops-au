@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
                 .eq('business_id', authUser.business_id)
                 .in('role', ['manager', 'owner']);
             
-            const managerIds = (managers || []).map(m => m.user_id);
+            const managerIds = (managers || []).map((m: any) => m.user_id);
             if (managerIds.length > 0) {
                 await createNotification({
                     business_id: authUser.business_id,

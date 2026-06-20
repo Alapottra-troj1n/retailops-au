@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
         if (error) return errorResponse(error.message, 400);
 
         // Format item_count, filter Liquor for non-authorised managers
-        let categories = (data ?? []).map(c => ({
+        let categories = (data ?? []).map((c: any) => ({
             ...c,
             item_count: (c.item_count as any)?.[0]?.count ?? 0,
         }));
@@ -46,7 +46,7 @@ export async function GET(request: NextRequest) {
         // Liquor access: owner always sees it; manager needs can_order_liquor
         if (authUser.role !== 'owner' && !authUser.can_order_liquor) {
             categories = categories.filter(
-                c => !c.category_name.toLowerCase().includes('liquor')
+                (c: any) => !c.category_name.toLowerCase().includes('liquor')
             );
         }
 

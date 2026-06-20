@@ -64,7 +64,7 @@ export async function generateTimesheets(
         .gte('date', startDate)
         .lte('date', endDate);
 
-    const publicHolidays = (holidays || []).map(h => h.date);
+    const publicHolidays = (holidays || []).map((h: any) => h.date);
 
     // 3. Fetch Approved Leave
     const { data: approvedLeave } = await supabase
@@ -91,11 +91,11 @@ export async function generateTimesheets(
             const empId = employee.employee_id;
 
             // --- IMPROVED CROSS-MIDNIGHT & STRAY EVENT FILTERING ---
-            const empLogs = (logs || []).filter(l => l.employee_id === empId);
+            const empLogs = (logs || []).filter((l: any) => l.employee_id === empId);
             const dayLogs: AttendanceLog[] = [];
 
             // Primary logs for today
-            const primaryLogs = empLogs.filter(l => l.timestamp.split('T')[0] === dateStr);
+            const primaryLogs = empLogs.filter((l: any) => l.timestamp.split('T')[0] === dateStr);
             dayLogs.push(...primaryLogs);
 
             // If the last log today is a CLOCK_IN or BREAK_START, we need to collect 
@@ -103,20 +103,20 @@ export async function generateTimesheets(
             const lastLog = dayLogs[dayLogs.length - 1];
             if (lastLog && (lastLog.event_type === 'CLOCK_IN' || lastLog.event_type === 'BREAK_START' || lastLog.event_type === 'BREAK_END')) {
                 // Find all logs for this employee tomorrow up until and including the first CLOCK_OUT
-                const tomorrowLogs = empLogs.filter(l => l.timestamp.split('T')[0] === nextDateStr);
+                const tomorrowLogs = empLogs.filter((l: any) => l.timestamp.split('T')[0] === nextDateStr);
                 for (const tl of tomorrowLogs) {
                     dayLogs.push(tl);
                     if (tl.event_type === 'CLOCK_OUT') break;
                 }
             }
 
-            const dayShift = (rosterShifts || []).find(s =>
+            const dayShift = (rosterShifts || []).find((s: any) =>
                 s.employee_id === empId &&
                 (s.shift_date.split('T')[0]) === dateStr
             );
 
             // Check if employee is on leave this day
-            const onLeave = (approvedLeave || []).some(l =>
+            const onLeave = (approvedLeave || []).some((l: any) =>
                 l.employee_id === empId &&
                 dateStr >= l.start_date &&
                 dateStr <= l.end_date
