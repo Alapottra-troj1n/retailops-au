@@ -118,6 +118,7 @@ function formatTime(iso: string | null, timezone: string) {
 /* ===== Component ===== */
 
 export default function ManagerAttendancePage() {
+    const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
     const [fromDate, setFromDate] = useState<string>("");
     const [toDate, setToDate] = useState<string>("");
@@ -166,10 +167,17 @@ export default function ManagerAttendancePage() {
         };
     }, [queryClient]);
 
-    const { data: employees = [] } = useQuery({
+    const { data: rawEmployees = [] } = useQuery({
         queryKey: ["employees-active"],
         queryFn: () => apiGet<any[]>("/employees?status=active"),
     });
+
+    const employees = useMemo(() => {
+        if (user?.role === 'supervisor') {
+            return rawEmployees.filter((e: any) => e.employee_id === user.employee_id);
+        }
+        return rawEmployees;
+    }, [rawEmployees, user]);
 
     const queryParams: Record<string, string> = {};
     if (fromDate) queryParams.from = fromDate;
@@ -579,14 +587,13 @@ export default function ManagerAttendancePage() {
     }, []);
 
     // Supervisors share this attendance view with the same marking abilities.
-    const { user } = useAuth();
     const layoutRole: "manager" | "supervisor" = user?.role === 'supervisor' ? 'supervisor' : 'manager';
 
     return (
         <DashboardLayout
             role={layoutRole}
             pageTitle="Attendance"
-            pageDescription="Review employee clock in/out records"
+            pageDescription={layoutRole === 'supervisor' ? "Review and manage your clock in/out records" : "Review employee clock in/out records"}
         >
             {/* Summary Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
@@ -709,7 +716,7 @@ export default function ManagerAttendancePage() {
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[hsl(var(--muted-foreground))]" />
                         <input
                             type="text"
-                            placeholder="Search employee..."
+                            placeholder={layoutRole === 'supervisor' ? "Search records..." : "Search employee..."}
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             className="w-full pl-9 pr-4 py-2 text-sm rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] transition-all"

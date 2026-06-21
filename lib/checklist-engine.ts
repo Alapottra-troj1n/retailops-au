@@ -541,4 +541,72 @@ export async function syncTemplateItemsBulk(
     }
 }
 
+/**
+ * Checks if a specific checklist item is an ordering task.
+ * If yes, verifies if all today's ordering tasks are completed.
+ * Returns { allowed: true } or { allowed: false, message: string }.
+ */
+export async function verifyOrderingTaskCompleteness(
+    checklistitem: { task_text: string; source_template_id: string | null; business_id: string; shift_id: string },
+    supabase: SupabaseClient
+): Promise<{ allowed: boolean; message?: string }> {
+    // 1. Check if the task is ordering-related
+    let isOrdering = checklistitem.task_text?.toLowerCase().includes('ordering') ||
+        checklistitem.task_text?.toLowerCase().includes('order guide');
+
+    if (!isOrdering && checklistitem.source_template_id) {
+        const { data: template } = await supabase
+            .from('ChecklistTemplate')
+            .select('category')
+            .eq('template_id', checklistitem.source_template_id)
+            .maybeSingle();
+        if (template?.category?.toLowerCase() === 'ordering') {
+            isOrdering = true;
+        }
+    }
+
+    if (!isOrdering) return { allowed: true };
+
+    // 2. Fetch the shift date
+    const { data: shift } = await supabase
+        .from('Shift')
+        .select('shift_date')
+        .eq('shift_id', checklistitem.shift_id)
+        .single();
+
+    if (!shift) return { allowed: true };
+
+    // 3. Query DailyOrderTask to make sure there are no pending tasks for that day/business
+    const { data: tasks, error } = await supabase
+        .from('DailyOrderTask')
+        .select('order_status, comment_reason')
+        .eq('business_id', checklistitem.business_id)
+        .eq('order_date', shift.shift_date);
+
+    if (error) {
+        console.error('[verifyOrderingTaskCompleteness] Error querying order tasks:', error);
+        return { allowed: true }; // Allow fallback if DB error
+    }
+
+    if (!tasks || tasks.length === 0) {
+        return { allowed: true };
+    }
+
+    const pending = tasks.filter(t => {
+        if (t.order_status === 'pending') return true;
+        if (t.order_status === 'issue' && (!t.comment_reason || t.comment_reason.trim() === '')) return true;
+        return false;
+    });
+
+    if (pending.length > 0) {
+        return {
+            allowed: false,
+            message: `Cannot mark ordering checklist task as done. You still have ${pending.length} pending item(s) in Today's Orders.`
+        };
+    }
+
+    return { allowed: true };
+}
+
+
 

@@ -34,8 +34,21 @@ export default function ProfilePage() {
     });
 
     React.useEffect(() => {
-        if (profile && !formData) {
-            setFormData({ ...profile });
+        if (profile) {
+            const fieldsToVerify = [
+                'first_name', 'last_name', 'phone', 'date_of_birth',
+                'emergency_contact_name', 'emergency_contact_phone',
+                'bank_account_name', 'bank_bsb', 'bank_account_number',
+                'abn', 'tfn'
+            ];
+
+            const isDifferent = !formData || fieldsToVerify.some(key => {
+                return formData[key] !== profile[key];
+            });
+
+            if (isDifferent) {
+                setFormData({ ...profile });
+            }
         }
     }, [profile, formData]);
 
@@ -43,9 +56,19 @@ export default function ProfilePage() {
         mutationFn: (data: any) => {
             return apiPut(`/profile`, data);
         },
-        onSuccess: () => {
-            toast.success("Employee updated");
+        onSuccess: async (data, variables) => {
+            toast.success("Profile updated");
 
+            // Synchronously update React Query cache to prevent temporary reversion of the UI fields
+            queryClient.setQueryData(["user-profile", user?.user_id], (old: any) => {
+                if (!old) return old;
+                return {
+                    ...old,
+                    ...variables,
+                };
+            });
+
+            queryClient.invalidateQueries({ queryKey: ["user-profile", user?.user_id] });
             queryClient.invalidateQueries({ queryKey: ["employee", user?.user_id] });
             queryClient.invalidateQueries({ queryKey: ["employees"] });
             queryClient.invalidateQueries({ queryKey: ["auth-me"] });

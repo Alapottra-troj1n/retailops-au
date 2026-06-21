@@ -13,7 +13,8 @@ import { apiGet, apiPut, apiPost, apiDelete, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
 import {
     MoveLeft, Save, Trash2, User, Shield, FileText,
-    Plus, Clock, Calendar, Briefcase, CalendarClock, Edit3
+    Plus, Clock, Calendar, Briefcase, CalendarClock, Edit3,
+    ChevronDown, ChevronUp
 } from "lucide-react";
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
@@ -94,7 +95,7 @@ export default function OwnerEmployeeDetailPage() {
 
     // Initialize form data when employee loads
     useEffect(() => {
-        if (employee && !formData) {
+        if (employee && (!editing || !formData)) {
             // Normalize the employee data to handle both old and new field names
             const normalizedData = {
                 ...employee,
@@ -107,11 +108,36 @@ export default function OwnerEmployeeDetailPage() {
                 abn: employee.abn || "",
                 tfn: employee.tfn || "",
                 can_order_liquor: employee.can_order_liquor ?? false,
+                attendance_notifications_enabled: employee.attendance_notifications_enabled ?? false,
+                shift_requests_notifications_enabled: employee.shift_requests_notifications_enabled ?? true,
+                timesheet_notifications_enabled: employee.timesheet_notifications_enabled ?? true,
+                leave_requests_notifications_enabled: employee.leave_requests_notifications_enabled ?? true,
+                new_member_notifications_enabled: employee.new_member_notifications_enabled ?? true,
             };
 
-            setFormData(normalizedData);
+            // Scalar check to prevent infinite loop
+            const fieldsToVerify = [
+                'first_name', 'last_name', 'email', 'phone', 'date_of_birth',
+                'emergency_contact_name', 'emergency_contact_phone',
+                'bank_account_name', 'bank_bsb', 'bank_account_number',
+                'abn', 'tfn', 'role_title', 'role', 'employment_type',
+                'pay_cycle', 'status', 'can_order_liquor',
+                'attendance_notifications_enabled',
+                'shift_requests_notifications_enabled',
+                'timesheet_notifications_enabled',
+                'leave_requests_notifications_enabled',
+                'new_member_notifications_enabled'
+            ];
+
+            const isDifferent = !formData || fieldsToVerify.some(key => {
+                return formData[key] !== normalizedData[key];
+            });
+
+            if (isDifferent) {
+                setFormData(normalizedData);
+            }
         }
-    }, [employee, formData]);
+    }, [employee, editing, formData]);
 
     // Handle initial tab update if search params change
     useEffect(() => {
@@ -120,12 +146,26 @@ export default function OwnerEmployeeDetailPage() {
     }, [searchParams]);
 
     const updateMutation = useMutation({
-        mutationFn: (data: any) => {
+        mutationFn: ({ data, isOnlyNotifications }: { data: any; isOnlyNotifications: boolean }) => {
 
             return apiPut(`/employees/${employeeId}`, data);
         },
-        onSuccess: () => {
-            toast.success("Employee updated");
+        onSuccess: async (data, variables) => {
+            if (variables?.isOnlyNotifications) {
+                toast.success("Notification preferences updated");
+            } else {
+                toast.success("Employee updated");
+            }
+
+            // Synchronously update React Query cache to prevent temporary reversion of the UI toggles
+            queryClient.setQueryData(["employee", employeeId], (old: any) => {
+                if (!old) return old;
+                return {
+                    ...old,
+                    ...variables.data,
+                };
+            });
+
             queryClient.invalidateQueries({ queryKey: ["employee", employeeId] });
             queryClient.invalidateQueries({ queryKey: ["employees"] });
             setEditing(false);
@@ -212,7 +252,12 @@ export default function OwnerEmployeeDetailPage() {
             'emergency_contact_name', 'emergency_contact_phone',
             'bank_account_name', 'bank_bsb', 'bank_account_number',
             'abn', 'tfn', 'role_title', 'role', 'employment_type',
-            'pay_cycle', 'status', 'can_order_liquor', 'password'
+            'pay_cycle', 'status', 'can_order_liquor', 'password',
+            'attendance_notifications_enabled',
+            'shift_requests_notifications_enabled',
+            'timesheet_notifications_enabled',
+            'leave_requests_notifications_enabled',
+            'new_member_notifications_enabled'
         ];
 
         fieldsToCompare.forEach(field => {
@@ -223,9 +268,16 @@ export default function OwnerEmployeeDetailPage() {
                 originalValue = employee.dob;
             }
 
+            const isBooleanField = field === 'can_order_liquor' || field.endsWith('_notifications_enabled');
+
             // Treat null, undefined, and empty string as equivalent for comparison
-            const normalizedNew = (newValue === null || newValue === undefined || newValue === "") ? null : newValue;
-            const normalizedOld = (originalValue === null || originalValue === undefined || originalValue === "") ? null : originalValue;
+            let normalizedNew = (newValue === null || newValue === undefined || newValue === "") ? null : newValue;
+            let normalizedOld = (originalValue === null || originalValue === undefined || originalValue === "") ? null : originalValue;
+
+            if (isBooleanField) {
+                normalizedNew = !!newValue;
+                normalizedOld = !!originalValue;
+            }
 
             if (normalizedNew !== normalizedOld) {
                 dataToSend[field] = newValue;
@@ -237,7 +289,11 @@ export default function OwnerEmployeeDetailPage() {
             return;
         }
 
-        updateMutation.mutate(dataToSend);
+        const isOnlyNotifications = Object.keys(dataToSend).every(key => 
+            key.endsWith('_notifications_enabled')
+        );
+
+        updateMutation.mutate({ data: dataToSend, isOnlyNotifications });
     };
 
     const updateField = (field: string, value: any) => {
@@ -362,6 +418,12 @@ export default function OwnerEmployeeDetailPage() {
                                                     bank_account_number: employee.bank_account_number || "",
                                                     abn: employee.abn || "",
                                                     tfn: employee.tfn || "",
+                                                    can_order_liquor: employee.can_order_liquor ?? false,
+                                                    attendance_notifications_enabled: employee.attendance_notifications_enabled ?? false,
+                                                    shift_requests_notifications_enabled: employee.shift_requests_notifications_enabled ?? true,
+                                                    timesheet_notifications_enabled: employee.timesheet_notifications_enabled ?? true,
+                                                    leave_requests_notifications_enabled: employee.leave_requests_notifications_enabled ?? true,
+                                                    new_member_notifications_enabled: employee.new_member_notifications_enabled ?? true,
                                                 };
                                                 setFormData(normalizedData);
                                             }}
@@ -446,22 +508,26 @@ export default function OwnerEmployeeDetailPage() {
                                                     </div>
 
                                                     {data.role === 'manager' ? (
-                                                        <Card className="border border-[hsl(var(--border))] bg-white">
-                                                            <CardContent className="p-6 flex items-center justify-between gap-6">
-                                                                <div className="space-y-1 max-w-lg">
-                                                                    <p className="font-bold text-sm text-[hsl(var(--foreground))]">Liquor Ordering Authorization</p>
-                                                                    <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
-                                                                        Allow this manager to finalize daily liquor/alcohol orders. If disabled, they can count liquor stock, but cannot submit the replenishment order to liquor suppliers.
-                                                                    </p>
-                                                                </div>
-                                                                <Switch
-                                                                    checked={!!data.can_order_liquor}
-                                                                    onCheckedChange={(val) => {
-                                                                        updateField("can_order_liquor", val);
-                                                                    }}
-                                                                />
-                                                            </CardContent>
-                                                        </Card>
+                                                        <div className="space-y-6">
+                                                            {data.role === 'manager' && (
+                                                                <Card className="border border-[hsl(var(--border))] bg-white">
+                                                                    <CardContent className="p-6 flex items-center justify-between gap-6">
+                                                                        <div className="space-y-1 max-w-lg">
+                                                                            <p className="font-bold text-sm text-[hsl(var(--foreground))]">Liquor Ordering Authorization</p>
+                                                                            <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
+                                                                                Allow this manager to finalize daily liquor/alcohol orders. If disabled, they can count liquor stock, but cannot submit the replenishment order to liquor suppliers.
+                                                                            </p>
+                                                                        </div>
+                                                                        <Switch
+                                                                            checked={!!data.can_order_liquor}
+                                                                            onCheckedChange={(val) => {
+                                                                                updateField("can_order_liquor", val);
+                                                                            }}
+                                                                        />
+                                                                    </CardContent>
+                                                                </Card>
+                                                            )}
+                                                        </div>
                                                     ) : (
                                                         <div className="text-center p-8 rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))]/5">
                                                             <Shield size={32} className="text-[hsl(var(--muted-foreground))] opacity-30 mx-auto mb-3" />
@@ -578,8 +644,18 @@ export default function OwnerEmployeeDetailPage() {
                                                             className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none capitalize cursor-pointer font-medium"
                                                         >
                                                             <option value="employee">Employee</option>
-                                                            <option value="manager">Manager</option>
-
+                                                            <option 
+                                                                value="manager"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'manager'}
+                                                            >
+                                                                Manager
+                                                            </option>
+                                                            <option 
+                                                                value="supervisor"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'supervisor'}
+                                                            >
+                                                                Supervisor
+                                                            </option>
                                                         </select>
                                                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[hsl(var(--muted-foreground))]">
                                                             <Shield size={14} />

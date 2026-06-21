@@ -7,7 +7,8 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
-import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar } from "lucide-react";
+import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar, ChevronDown, ChevronUp } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 const NOTIFICATION_CONFIG = [
     {
@@ -44,6 +45,7 @@ const NOTIFICATION_CONFIG = [
 
 export function NotificationSettings() {
     const queryClient = useQueryClient();
+    const [expanded, setExpanded] = React.useState(false);
 
     const { data: preferences = [], isLoading } = useQuery({
         queryKey: ["notification-preferences"],
@@ -56,7 +58,21 @@ export function NotificationSettings() {
     const mutation = useMutation({
         mutationFn: ({ type, is_enabled }: { type: string; is_enabled: boolean }) =>
             apiPatch("/notifications/preferences", { type, is_enabled }),
-        onSuccess: () => {
+        onSuccess: (data, variables) => {
+            toast.success("Notification preferences updated");
+            
+            // Synchronously update React Query cache to keep UI switches in sync instantly
+            queryClient.setQueryData(["notification-preferences"], (old: any = []) => {
+                const index = old.findIndex((p: any) => p.type === variables.type);
+                if (index > -1) {
+                    const updated = [...old];
+                    updated[index] = { ...updated[index], is_enabled: variables.is_enabled };
+                    return updated;
+                } else {
+                    return [...old, { type: variables.type, is_enabled: variables.is_enabled }];
+                }
+            });
+            
             queryClient.invalidateQueries({ queryKey: ["notification-preferences"] });
         },
         onError: (err: any) => {
@@ -74,54 +90,69 @@ export function NotificationSettings() {
     };
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                    <Bell size={20} /> Notification Preferences
-                </CardTitle>
-                <CardDescription>
-                    Control which actions trigger notifications for your account.
-                </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-                {isLoading ? (
-                    <div className="space-y-4">
-                        {[1, 2, 3].map((i) => (
-                            <div key={i} className="h-12 w-full animate-pulse bg-[hsl(var(--muted))] rounded-lg" />
-                        ))}
-                    </div>
-                ) : (
-                    <div className="divide-y divide-[hsl(var(--border))]">
-                        {NOTIFICATION_CONFIG.map((config) => {
-                            const Icon = config.icon;
-                            const active = isEnabled(config.type);
-                            return (
-                                <div key={config.type} className="flex items-center justify-between py-4 first:pt-0 last:pb-0">
-                                    <div className="flex items-start gap-3">
-                                        <div className={`mt-1 p-2 rounded-lg ${active ? 'bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]' : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]'}`}>
-                                            <Icon size={18} />
-                                        </div>
-                                        <div className="space-y-0.5">
-                                            <Label htmlFor={config.type} className="text-sm font-semibold cursor-pointer">
-                                                {config.label}
-                                            </Label>
-                                            <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                                                {config.description}
-                                            </p>
-                                        </div>
-                                    </div>
-                                    <Switch
-                                        id={config.type}
-                                        checked={active}
-                                        onCheckedChange={() => handleToggle(config.type, active)}
-                                        disabled={mutation.isPending}
-                                    />
-                                </div>
-                            );
-                        })}
-                    </div>
+        <Card className="animate-in fade-in duration-200">
+            <button
+                type="button"
+                onClick={() => setExpanded(!expanded)}
+                className={cn(
+                    "w-full p-6 flex items-center justify-between hover:bg-[hsl(var(--muted))]/10 transition-colors text-left",
+                    expanded ? "rounded-t-xl border-b border-[hsl(var(--border))]" : "rounded-xl"
                 )}
-            </CardContent>
+            >
+                <div className="space-y-1">
+                    <CardTitle className="flex items-center gap-2 text-base font-bold">
+                        <Bell size={20} /> Notification Preferences
+                    </CardTitle>
+                    <CardDescription>
+                        Control which actions trigger notifications for your account.
+                    </CardDescription>
+                </div>
+                <div className="text-[hsl(var(--muted-foreground))]">
+                    {expanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+                </div>
+            </button>
+
+            {expanded && (
+                <CardContent className="p-6">
+                    {isLoading ? (
+                        <div className="space-y-4">
+                            {[1, 2, 3].map((i) => (
+                                <div key={i} className="h-12 w-full animate-pulse bg-[hsl(var(--muted))] rounded-lg" />
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="divide-y divide-[hsl(var(--border))]">
+                            {NOTIFICATION_CONFIG.map((config, idx) => {
+                                const Icon = config.icon;
+                                const active = isEnabled(config.type);
+                                return (
+                                    <div key={config.type} className={cn("flex items-center justify-between py-4", idx === 0 && "pt-0", idx === NOTIFICATION_CONFIG.length - 1 && "pb-0")}>
+                                        <div className="flex items-start gap-3">
+                                            <div className={`mt-1 p-2 rounded-lg ${active ? 'bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]' : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]'}`}>
+                                                <Icon size={18} />
+                                            </div>
+                                            <div className="space-y-0.5">
+                                                <Label htmlFor={config.type} className="text-sm font-semibold cursor-pointer">
+                                                    {config.label}
+                                                </Label>
+                                                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                                    {config.description}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <Switch
+                                            id={config.type}
+                                            checked={active}
+                                            onCheckedChange={() => handleToggle(config.type, active)}
+                                            disabled={mutation.isPending}
+                                        />
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </CardContent>
+            )}
         </Card>
     );
 }

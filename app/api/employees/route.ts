@@ -227,6 +227,7 @@ export async function GET(request: NextRequest) {
         let invitedCount = 0;
         let inactiveCount = 0;
         let managerCount = 0;
+        let supervisorCount = 0;
         let employeeCount = 0;
 
         (allStatuses || []).forEach((e: any) => {
@@ -236,6 +237,7 @@ export async function GET(request: NextRequest) {
             
             const actualRole = globalRoleMap.get(e.user_id) || e.role || 'employee';
             if (actualRole === 'manager') managerCount++;
+            else if (actualRole === 'supervisor') supervisorCount++;
             else employeeCount++;
         });
 
@@ -255,6 +257,7 @@ export async function GET(request: NextRequest) {
                         invited: invitedCount,
                         inactive: inactiveCount,
                         manager: managerCount,
+                        supervisor: supervisorCount,
                         employee: employeeCount
                     }
                 }

@@ -81,8 +81,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
         return successResponse({
             ...employee,
-            role: userData?.role || 'employee',
-            can_order_liquor: userData?.can_order_liquor ?? false,
+            role: (userData as any)?.role || 'employee',
+            can_order_liquor: (userData as any)?.can_order_liquor ?? false,
             current_rate: (authUser.role === 'manager' && !isSelf) ? null : (currentRate || null),
             certificates: certificates || [],
         });
@@ -181,6 +181,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             return errorResponse('Employee not found', 404);
         }
 
+        let targetUserId = beforeValue.user_id;
+
         // Perform the update on Employee table
         let updatedEmployee = null;
         if (Object.keys(updateData).length > 1) { // 1 because of updated_at
@@ -194,7 +196,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
             if (error || !updated) {
                 console.error('Employee update failed:', error?.message, error?.details);
-                return errorResponse(`Update failed: ${error?.message || 'Employee not found'}`, error ? 400 : 404);
+                return errorResponse('Failed to update employee details. Please check the fields and try again.', error ? 400 : 404);
             }
             updatedEmployee = updated;
         } else {
@@ -206,9 +208,31 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             return errorResponse('Forbidden. Only owners can toggle manager liquor permissions.', 403);
         }
 
+
+
+        // Fetch current role to prevent falsely blocking updates for existing managers/supervisors
+        let currentRole = 'employee';
+        if (targetUserId) {
+            const { data: userRec } = await supabase.from('User').select('role').eq('user_id', targetUserId).maybeSingle();
+            if (userRec) currentRole = userRec.role;
+        }
+
+        // Validation: inactive or invited employees cannot be promoted to manager or supervisor
+        // Only trigger this if the role is ACTUALLY changing
+        if (body.role !== undefined && body.role !== currentRole && (body.role === 'manager' || body.role === 'supervisor')) {
+            const targetStatus = body.status || beforeValue.status;
+            const targetRole = body.role;
+            if (targetStatus === 'inactive') {
+                return errorResponse(`Inactive employees cannot be promoted to a ${targetRole} role.`, 400);
+            }
+            if (targetStatus === 'invited') {
+                return errorResponse(`Invited employees cannot be promoted to a ${targetRole} role.`, 400);
+            }
+        }
+
         // --- SYSTEM ROLE SYNCHRONIZATION ---
         // If 'role' was provided or can_order_liquor was changed, update it in the User table (restricted to employee/manager only)
-        if (body.role !== undefined && beforeValue.user_id) {
+        if (body.role !== undefined && targetUserId) {
             // Validation: only allow employee, manager or supervisor roles via this endpoint
             if (body.role !== 'employee' && body.role !== 'manager' && body.role !== 'supervisor') {
                 console.warn(`Attempted to set restricted role: ${body.role}`);
@@ -216,14 +240,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 let userRes = await supabase
                     .from('User')
                     .select('role, can_order_liquor')
-                    .eq('user_id', beforeValue.user_id)
+                    .eq('user_id', targetUserId)
                     .maybeSingle();
 
                 if (userRes.error && userRes.error.message.includes('can_order_liquor')) {
                     userRes = await supabase
                         .from('User')
                         .select('role')
-                        .eq('user_id', beforeValue.user_id)
+                        .eq('user_id', targetUserId)
                         .maybeSingle();
                 }
 
@@ -239,41 +263,68 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                     }
 
                     if (Object.keys(updates).length > 0) {
-                        const { error: roleUpdateError } = await adminClient
+                        let { error: roleUpdateError } = await adminClient
                             .from('User')
                             .update(updates)
-                            .eq('user_id', beforeValue.user_id);
+                            .eq('user_id', targetUserId);
+
+                        // Fallback if can_order_liquor column does not exist
+                        if (roleUpdateError && roleUpdateError.message.includes('can_order_liquor')) {
+                            console.warn('Omit can_order_liquor update: column does not exist in User table');
+                            delete updates.can_order_liquor;
+                            if (Object.keys(updates).length > 0) {
+                                const retryRes = await adminClient
+                                    .from('User')
+                                    .update(updates)
+                                    .eq('user_id', targetUserId);
+                                roleUpdateError = retryRes.error;
+                            } else {
+                                roleUpdateError = null;
+                            }
+                        }
 
                         if (roleUpdateError) {
-                            console.error('System user update failed:', roleUpdateError.message);
-                            return errorResponse(`Failed to update system access level: ${roleUpdateError.message}`, 400);
+                            console.error('System user update failed:', roleUpdateError.message, roleUpdateError.details);
+                            return errorResponse('Failed to update system access level. Please try again.', 400);
                         }
                     }
                 } else if (body.role === 'manager' || body.role === 'supervisor') {
                     // If no User record exists, but we want to promote them to manager/supervisor, create it
-                    const { error: roleCreateError } = await adminClient
+                    const insertData: Record<string, any> = {
+                        user_id: targetUserId,
+                        business_id: beforeValue.business_id,
+                        role: body.role,
+                        first_name: beforeValue.first_name,
+                        last_name: beforeValue.last_name,
+                        can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
+                    };
+
+                    let { error: roleCreateError } = await adminClient
                         .from('User')
-                        .insert({
-                            user_id: beforeValue.user_id,
-                            business_id: beforeValue.business_id,
-                            role: body.role,
-                            first_name: beforeValue.first_name,
-                            last_name: beforeValue.last_name,
-                            can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
-                        });
+                        .insert(insertData);
+
+                    // Fallback if can_order_liquor column does not exist
+                    if (roleCreateError && roleCreateError.message.includes('can_order_liquor')) {
+                        console.warn('Omit can_order_liquor insert: column does not exist in User table');
+                        delete insertData.can_order_liquor;
+                        const retryRes = await adminClient
+                            .from('User')
+                            .insert(insertData);
+                        roleCreateError = retryRes.error;
+                    }
 
                     if (roleCreateError) {
-                        console.error('System role creation failed:', roleCreateError.message);
-                        return errorResponse(`Failed to assign system access level: ${roleCreateError.message}`, 400);
+                        console.error('System role creation failed:', roleCreateError.message, roleCreateError.details);
+                        return errorResponse('Failed to assign system access level. Please try again.', 400);
                     }
                 }
             }
-        } else if (body.can_order_liquor !== undefined && beforeValue.user_id) {
+        } else if (body.can_order_liquor !== undefined && targetUserId) {
             // If role is not provided but can_order_liquor is, update the existing User record
             let userRes: any = await supabase
                 .from('User')
                 .select('can_order_liquor')
-                .eq('user_id', beforeValue.user_id)
+                .eq('user_id', targetUserId)
                 .maybeSingle();
 
             if (userRes.error && userRes.error.message.includes('can_order_liquor')) {
@@ -286,7 +337,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 const { error: permUpdateError } = await adminClient
                     .from('User')
                     .update({ can_order_liquor: body.can_order_liquor })
-                    .eq('user_id', beforeValue.user_id);
+                    .eq('user_id', targetUserId);
 
                 if (permUpdateError) {
                     console.error('System permission update failed:', permUpdateError.message);
@@ -297,8 +348,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // --- EMAIL SYNCHRONIZATION / AUTH CREATION ---
         // If the email was changed, update/create it in Supabase Auth as well
         if (updateData.email && beforeValue && beforeValue.email !== updateData.email) {
-            if (beforeValue.user_id) {
-                const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(beforeValue.user_id, {
+            if (targetUserId) {
+                const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(targetUserId, {
                     email: updateData.email as string,
                     email_confirm: true // Force confirm since this is a manager correction
                 });
@@ -339,6 +390,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 }
 
                 const newUserId = authData.user.id;
+                targetUserId = newUserId;
 
                 // Update Employee record with user_id and set status to active
                 const { error: linkError, data: linkedEmp } = await adminClient
@@ -354,26 +406,45 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 if (linkError) {
                     // Cleanup user if linking fails
                     await adminClient.auth.admin.deleteUser(newUserId);
-                    return errorResponse(`Failed to link employee account: ${linkError.message}`, 400);
+                    return errorResponse('Failed to link employee account. Please try again.', 400);
                 }
 
                 // Also if they are promoted to a manager/supervisor role, create the User record
                 const currentRole = body.role || 'employee';
                 if (currentRole === 'manager' || currentRole === 'supervisor') {
-                    const { error: userError } = await adminClient.from('User').insert({
+                    const insertData: Record<string, any> = {
                         user_id: newUserId,
                         business_id: beforeValue.business_id,
                         role: currentRole,
                         first_name: beforeValue.first_name,
                         last_name: beforeValue.last_name,
                         can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
-                    });
-                    if (userError) console.error('System User record creation failed:', userError.message);
+                    };
+
+                    let { error: userError } = await adminClient
+                        .from('User')
+                        .insert(insertData);
+
+                    // Fallback if can_order_liquor column does not exist
+                    if (userError && userError.message.includes('can_order_liquor')) {
+                        console.warn('Omit can_order_liquor insert (auth creation): column does not exist in User table');
+                        delete insertData.can_order_liquor;
+                        const retryRes = await adminClient
+                            .from('User')
+                            .insert(insertData);
+                        userError = retryRes.error;
+                    }
+
+                    if (userError) {
+                        console.error('System User record creation failed:', userError.message, userError.details);
+                    }
                 }
 
                 updatedEmployee = linkedEmp || updatedEmployee;
             }
         }
+
+
 
         await logAudit({
             businessId: authUser.business_id,
@@ -480,7 +551,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                 .eq('employee_id', id);
 
             if (deleteError) {
-                return errorResponse(`Failed to delete employee: ${deleteError.message}`, 400);
+                return errorResponse('Failed to delete employee. Please check for dependencies and try again.', 400);
             }
 
             // 3. Delete auth account (if exists)
@@ -513,7 +584,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                 .single();
 
             if (updateError) {
-                return errorResponse(`Failed to deactivate employee: ${updateError.message}`, 400);
+                return errorResponse('Failed to deactivate employee. Please try again.', 400);
             }
 
             await logAudit({

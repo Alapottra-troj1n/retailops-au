@@ -94,21 +94,16 @@ export async function GET() {
             return errorResponse('Not authenticated', 401);
         }
 
-        // Check User table (Owner/Manager)
-        const { data: userRecord } = await supabase
-            .from('User')
-            .select('*, Business(*)')
-            .eq('user_id', user.id)
-            .single();
+        // Check User table (Owner/Manager) and Employee table in parallel
+        const [userRes, linkedEmpRes] = await Promise.all([
+            supabase.from('User').select('*, Business(*)').eq('user_id', user.id).maybeSingle(),
+            supabase.from('Employee').select('employee_id').eq('user_id', user.id).maybeSingle(),
+        ]);
+
+        const userRecord = userRes.data;
+        const linkedEmp = linkedEmpRes.data;
 
         if (userRecord) {
-            // Check if manager/owner also has an employee profile
-            const { data: linkedEmp } = await supabase
-                .from('Employee')
-                .select('employee_id')
-                .eq('user_id', user.id)
-                .single();
-
             return successResponse({
                 user_id: user.id,
                 email: user.email,
@@ -122,12 +117,12 @@ export async function GET() {
             });
         }
 
-        // Check Employee table
+        // Fallback: Check Employee table only (pure employee account with no User row)
         const { data: employeeRecord } = await supabase
             .from('Employee')
             .select('*, Business:business_id(*)')
             .eq('user_id', user.id)
-            .single();
+            .maybeSingle();
 
         if (employeeRecord) {
             return successResponse({

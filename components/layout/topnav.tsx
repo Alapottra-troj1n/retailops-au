@@ -15,42 +15,25 @@ function BusinessClock() {
     const [dateStr, setDateStr] = useState<string>("");
     const [tzLabel, setTzLabel] = useState<string>("");
     const [mounted, setMounted] = useState(false);
+    const timezone = user?.business?.timezone || "Australia/Sydney";
+
+    // Memoize formatters — creating Intl.DateTimeFormat is expensive; only recreate on timezone change
+    const formatters = React.useMemo(() => ({
+        time: new Intl.DateTimeFormat("en-AU", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: timezone }),
+        date: new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", timeZone: timezone }),
+        tz: new Intl.DateTimeFormat("en-AU", { timeZoneName: "short", timeZone: timezone }),
+    }), [timezone]);
 
     useEffect(() => {
         setMounted(true);
-        const timezone = user?.business?.timezone || "Australia/Sydney";
 
         const updateClock = () => {
             const now = new Date();
             try {
-                // Time Formatter: 24-hour format (e.g. 15:45:06)
-                const timeFormatter = new Intl.DateTimeFormat("en-AU", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                    hour12: false,
-                    timeZone: timezone,
-                });
+                setTimeStr(formatters.time.format(now));
+                setDateStr(formatters.date.format(now));
 
-                // Date Formatter: Thu, 28 May
-                const dateFormatter = new Intl.DateTimeFormat("en-AU", {
-                    weekday: "short",
-                    day: "numeric",
-                    month: "short",
-                    timeZone: timezone,
-                });
-
-                // Timezone short name formatter
-                const tzFormatter = new Intl.DateTimeFormat("en-AU", {
-                    timeZoneName: "short",
-                    timeZone: timezone,
-                });
-
-                setTimeStr(timeFormatter.format(now));
-                setDateStr(dateFormatter.format(now));
-
-                // Extract timezone abbreviation
-                const tzParts = tzFormatter.formatToParts(now);
+                const tzParts = formatters.tz.formatToParts(now);
                 const tzName = tzParts.find((p) => p.type === "timeZoneName")?.value || "";
                 setTzLabel(tzName);
             } catch (err) {
@@ -61,7 +44,7 @@ function BusinessClock() {
         updateClock();
         const intervalId = setInterval(updateClock, 1000);
         return () => clearInterval(intervalId);
-    }, [user?.business?.timezone]);
+    }, [formatters]);
 
     if (!mounted) {
         return (

@@ -36,7 +36,7 @@ export default function ManagerTeamPage() {
     const [generatedLink, setGeneratedLink] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
     const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-    const [roleFilter, setRoleFilter] = useState<"all" | "manager" | "employee">("all");
+    const [roleFilter, setRoleFilter] = useState<"all" | "manager" | "employee" | "supervisor">("all");
 
     // Invite form state
     const [invEmail, setInvEmail] = useState("");
@@ -46,7 +46,7 @@ export default function ManagerTeamPage() {
     const [invRole, setInvRole] = useState("");
     const [invEmploymentType, setInvEmploymentType] = useState("full_time");
     const [invRate, setInvRate] = useState("");
-    const [invAs, setInvAs] = useState<"employee" | "manager">("employee");
+    const [invAs, setInvAs] = useState<"employee" | "manager" | "supervisor">("employee");
 
     // Bulk Invite state
     const [bulkInviteOpen, setBulkInviteOpen] = useState(false);
@@ -94,6 +94,7 @@ export default function ManagerTeamPage() {
         invited: employees.filter((e: Employee) => e.status === "invited").length,
         inactive: employees.filter((e: Employee) => e.status === "inactive").length,
         manager: employees.filter((e: Employee) => e.role === "manager").length,
+        supervisor: employees.filter((e: Employee) => e.role === "supervisor").length,
         employee: employees.filter((e: Employee) => e.role === "employee" || !e.role).length,
     }), [employees]);
 
@@ -268,9 +269,11 @@ export default function ManagerTeamPage() {
                         "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-tight",
                         row.role === 'manager'
                             ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
+                            : row.role === 'supervisor'
+                            ? "bg-blue-100 text-blue-700"
                             : "bg-slate-100 text-slate-500"
                     )}>
-                        {row.role === 'manager' ? 'Manager' : 'Staff'}
+                        {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
                     </span>
                 </div>
             )
@@ -414,8 +417,8 @@ export default function ManagerTeamPage() {
                             <DropdownMenuTrigger asChild>
                                 <Button variant="outline" className="h-9 gap-2 rounded-lg border-[hsl(var(--border))] px-3 shadow-sm shrink-0">
                                     <ShieldCheck size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                    <span className="hidden sm:inline-block font-semibold">Access: {roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
-                                    <span className="sm:hidden font-semibold">{roleFilter === 'all' ? 'Access' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                    <span className="hidden sm:inline-block font-semibold">Access: {roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : 'Staff'))}</span>
+                                    <span className="sm:hidden font-semibold">{roleFilter === 'all' ? 'Access' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : 'Staff'))}</span>
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-48 rounded-xl shadow-xl">
@@ -424,6 +427,10 @@ export default function ManagerTeamPage() {
                                 <DropdownMenuItem onClick={() => setRoleFilter("manager")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "manager" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
                                     <span>Managers</span>
                                     <span className="text-xs text-[hsl(var(--muted-foreground))]">{counts.manager}</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => setRoleFilter("supervisor")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "supervisor" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
+                                    <span>Supervisors</span>
+                                    <span className="text-xs text-[hsl(var(--muted-foreground))]">{counts.supervisor}</span>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => setRoleFilter("employee")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "employee" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
                                     <span>Staff</span>
@@ -521,6 +528,16 @@ export default function ManagerTeamPage() {
                                 >
                                     <ShieldCheck size={16} />
                                     Manager
+                                </button>
+                                <button
+                                    onClick={() => setInvAs("supervisor")}
+                                    className={`flex-1 flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all ${invAs === "supervisor"
+                                        ? "bg-white text-[hsl(var(--brand))] shadow-sm"
+                                        : "text-[hsl(var(--muted-foreground))] hover:bg-white/50"
+                                        }`}
+                                >
+                                    <Shield size={16} />
+                                    Supervisor
                                 </button>
                             </div>
                         </div>
@@ -698,6 +715,7 @@ export default function ManagerTeamPage() {
                                                 >
                                                     <option value="employee">Standard Employee</option>
                                                     <option value="manager">Business Manager</option>
+                                                    <option value="supervisor">Supervisor</option>
                                                 </select>
                                             </div>
                                         </td>
@@ -818,6 +836,7 @@ export default function ManagerTeamPage() {
                                     >
                                         <option value="employee">Standard Staff Member</option>
                                         <option value="manager">Business Manager</option>
+                                        <option value="supervisor">Supervisor</option>
                                     </select>
                                     <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 group-hover:text-[hsl(var(--brand))] transition-colors">
                                         <ChevronDown size={18} />

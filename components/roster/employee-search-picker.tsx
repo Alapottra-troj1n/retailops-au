@@ -107,7 +107,7 @@ export function EmployeeSearchPicker({ employees, value, onChange, disabled, err
                                             <span className="font-medium truncate">{emp.first_name} {emp.last_name}</span>
                                             {emp.role && (
                                                 <span className="text-[10px] text-[hsl(var(--muted-foreground))] uppercase font-bold tracking-tight truncate">
-                                                    {emp.role === 'manager' ? 'Manager' : 'Staff'}
+                                                    {emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}
                                                 </span>
                                             )}
                                         </div>

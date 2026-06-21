@@ -1938,7 +1938,7 @@ export default function ManagerRosterPage() {
                                                         <span className={cn(
                                                             "font-black uppercase tracking-widest relative z-10",
                                                             rosterPeriod === "monthly" ? "text-[8px] text-[hsl(var(--brand))]" : "text-[10px] text-[hsl(var(--muted-foreground))]"
-                                                        )}>{emp.role === 'manager' ? 'Manager' : 'Staff'}</span>
+                                                        )}>{emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}</span>
                                                     </div>
 
                                                     {/* Actions Menu - Always on hover, kept compact within column */}

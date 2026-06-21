@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useRef } from "react";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent } from "@/components/ui/card";
@@ -32,6 +32,7 @@ import {
 export default function EmployeeShiftsPage() {
     const queryClient = useQueryClient();
     const searchParams = useSearchParams();
+    const router = useRouter();
     const [swapDialogOpen, setSwapDialogOpen] = useState(false);
     const [selectedShift, setSelectedShift] = useState<any>(null);
     const [selectedShiftDetails, setSelectedShiftDetails] = useState<any>(null);
@@ -782,6 +783,18 @@ export default function EmployeeShiftsPage() {
                                                                 </div>
                                                                 {task.instructions && (
                                                                     <p className="text-[9px] text-slate-400 mt-0.5">{task.instructions}</p>
+                                                                )}
+                                                                {task.task_text?.toLowerCase().includes('ordering') && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            router.push('/employee/orders');
+                                                                        }}
+                                                                        className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
+                                                                    >
+                                                                        Go to Today's Orders →
+                                                                    </button>
                                                                 )}
                                                                 {task.status === 'not_done' && task.reason && (
                                                                     <p className="text-[9px] text-rose-500 font-medium mt-1">

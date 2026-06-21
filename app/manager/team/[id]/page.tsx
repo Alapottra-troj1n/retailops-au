@@ -79,7 +79,7 @@ export default function ManagerEmployeeDetailPage() {
 
     // Initialize form data when employee loads
     useEffect(() => {
-        if (employee && !formData) {
+        if (employee && (!editing || !formData)) {
             // Normalize the employee data to handle both old and new field names
             const normalizedData = {
                 ...employee,
@@ -92,9 +92,24 @@ export default function ManagerEmployeeDetailPage() {
                 abn: employee.abn || "",
                 tfn: employee.tfn || "",
             };
-            setFormData(normalizedData);
+
+            const fieldsToVerify = [
+                'first_name', 'last_name', 'email', 'phone', 'date_of_birth',
+                'emergency_contact_name', 'emergency_contact_phone',
+                'bank_account_name', 'bank_bsb', 'bank_account_number',
+                'abn', 'tfn', 'role_title', 'role', 'employment_type',
+                'pay_cycle', 'status'
+            ];
+
+            const isDifferent = !formData || fieldsToVerify.some(key => {
+                return formData[key] !== normalizedData[key];
+            });
+
+            if (isDifferent) {
+                setFormData(normalizedData);
+            }
         }
-    }, [employee, formData]);
+    }, [employee, editing, formData]);
 
     // Handle initial tab update if search params change
     useEffect(() => {
@@ -104,8 +119,18 @@ export default function ManagerEmployeeDetailPage() {
 
     const updateMutation = useMutation({
         mutationFn: (data: any) => apiPut(`/employees/${employeeId}`, data),
-        onSuccess: () => {
+        onSuccess: async (data, variables) => {
             toast.success("Employee updated");
+
+            // Synchronously update React Query cache to prevent temporary reversion of the UI fields
+            queryClient.setQueryData(["employee", employeeId], (old: any) => {
+                if (!old) return old;
+                return {
+                    ...old,
+                    ...variables,
+                };
+            });
+
             queryClient.invalidateQueries({ queryKey: ["employee", employeeId] });
             queryClient.invalidateQueries({ queryKey: ["employees"] });
             setEditing(false);
@@ -445,8 +470,18 @@ export default function ManagerEmployeeDetailPage() {
                                                             className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none capitalize cursor-pointer font-medium"
                                                         >
                                                             <option value="employee">Employee</option>
-                                                            <option value="manager">Manager</option>
-                                                            {/* Managers typically can't promote to Owner */}
+                                                            <option 
+                                                                value="manager"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'manager'}
+                                                            >
+                                                                Manager
+                                                            </option>
+                                                            <option 
+                                                                value="supervisor"
+                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'supervisor'}
+                                                            >
+                                                                Supervisor
+                                                            </option>
                                                         </select>
                                                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[hsl(var(--muted-foreground))]">
                                                             <Shield size={14} />

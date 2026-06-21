@@ -30,7 +30,7 @@ import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone } from "@/lib/timezone-utils";
 
 type StatusFilter = "all" | "active" | "invited" | "inactive";
-type RoleFilter = "all" | "employee" | "manager";
+type RoleFilter = "all" | "employee" | "manager" | "supervisor";
 
 export default function OwnerEmployeesPage() {
     const { businessTimezone } = useBusinessTimezone();
@@ -161,7 +161,8 @@ export default function OwnerEmployeesPage() {
         invited: 0,
         inactive: 0,
         employee: 0,
-        manager: 0
+        manager: 0,
+        supervisor: 0
     };
     const totalItems = responseData?.meta?.total_count || 0;
 
@@ -442,9 +443,11 @@ export default function OwnerEmployeesPage() {
                         "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-tight",
                         row.role === 'manager'
                             ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
+                            : row.role === 'supervisor'
+                            ? "bg-blue-100 text-blue-700"
                             : "bg-slate-100 text-slate-500"
                     )}>
-                        {row.role === 'manager' ? 'Manager' : 'Staff'}
+                        {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
                     </span>
                 </div>
             )
@@ -634,8 +637,8 @@ export default function OwnerEmployeesPage() {
                             <DropdownMenuTrigger asChild>
                                 <Button variant="outline" className="h-9 gap-2 rounded-lg border-[hsl(var(--border))] px-3 shadow-sm shrink-0">
                                     <ShieldCheck size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                    <span className="hidden sm:inline-block font-semibold">Access: {roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
-                                    <span className="sm:hidden font-semibold">{roleFilter === 'all' ? 'Access' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                    <span className="hidden sm:inline-block font-semibold">Access: {roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : 'Staff'))}</span>
+                                    <span className="sm:hidden font-semibold">{roleFilter === 'all' ? 'Access' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : 'Staff'))}</span>
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-48 rounded-xl shadow-xl">
@@ -644,6 +647,10 @@ export default function OwnerEmployeesPage() {
                                 <DropdownMenuItem onClick={() => setRoleFilter("manager")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "manager" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
                                     <span>Managers</span>
                                     <span className="text-xs text-[hsl(var(--muted-foreground))]">{counts.manager}</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => setRoleFilter("supervisor")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "supervisor" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
+                                    <span>Supervisors</span>
+                                    <span className="text-xs text-[hsl(var(--muted-foreground))]">{counts.supervisor || 0}</span>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => setRoleFilter("employee")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "employee" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
                                     <span>Staff</span>

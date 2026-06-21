@@ -18,7 +18,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 
 import { ShiftSwapDialog } from "@/components/shifts/swap-dialog";
 import {
@@ -33,6 +33,7 @@ import {
 export default function ManagerShiftsPage() {
     const queryClient = useQueryClient();
     const searchParams = useSearchParams();
+    const router = useRouter();
     const [swapDialogOpen, setSwapDialogOpen] = useState(false);
     const [selectedShift, setSelectedShift] = useState<any>(null);
     const [selectedShiftDetails, setSelectedShiftDetails] = useState<any>(null);
@@ -756,6 +757,18 @@ export default function ManagerShiftsPage() {
                                                                 </div>
                                                                 {task.instructions && (
                                                                     <p className="text-[9px] text-slate-400 mt-0.5">{task.instructions}</p>
+                                                                )}
+                                                                {task.task_text?.toLowerCase().includes('ordering') && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            router.push('/manager/order-guide');
+                                                                        }}
+                                                                        className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
+                                                                    >
+                                                                        Go to Today's Orders →
+                                                                    </button>
                                                                 )}
                                                                 {task.status === 'not_done' && task.reason && (
                                                                     <p className="text-[9px] text-rose-500 font-medium mt-1">

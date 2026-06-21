@@ -55,31 +55,42 @@ export async function notifyAttendanceEvent(
 
     const notifyManagers = business?.notify_managers_attendance ?? false;
 
-    // 3. Fetch recipients based on settings
-    //    - Always include owners
-    //    - Include managers only if the global toggle is ON
-    // 3. Fetch recipients based on settings
-    //    - Always include owners
-    //    - TEMPORARY: Keep it off for managers for now (only notify owners). Will be controllable by owner after.
-    const recipientQuery = supabase
+    // 3. Fetch recipients based on settings:
+    //    - Always include owners.
+    //    - Include managers/supervisors only if they have explicitly enabled (is_enabled = true) preferences for ATTENDANCE_CLOCK_EVENT AND global notifyManagers is true.
+    const { data: owners, error: ownerError } = await supabase
       .from('User')
       .select('user_id')
       .eq('business_id', businessId)
       .eq('role', 'owner');
 
-    const { data: recipients, error: recipError } = await recipientQuery;
-
-    if (recipError) {
-      console.error(`[Attendance Notifications] Failed to fetch recipients`, recipError);
+    if (ownerError) {
+      console.error(`[Attendance Notifications] Failed to fetch owners`, ownerError);
       return;
     }
 
-    if (!recipients || recipients.length === 0) {
+    let managerIds: string[] = [];
+    if (notifyManagers) {
+      const { data: managers, error: managerError } = await supabase
+        .from('User')
+        .select('user_id')
+        .eq('business_id', businessId)
+        .in('role', ['manager', 'supervisor']);
+
+      if (managerError) {
+        console.warn(`[Attendance Notifications] Failed to fetch managers/supervisors`, managerError);
+      } else if (managers) {
+        managerIds = managers.map((m: { user_id: string }) => m.user_id);
+      }
+    }
+
+    const ownerIds = owners?.map((o: { user_id: string }) => o.user_id) || [];
+    const recipientUserIds = Array.from(new Set([...ownerIds, ...managerIds]));
+
+    if (recipientUserIds.length === 0) {
       console.warn(`[Attendance Notifications] No recipients found for business ${businessId}`);
       return;
     }
-
-    const recipientUserIds = recipients.map((r: { user_id: string }) => r.user_id);
 
     // 4. Format the event type for display
     const eventLabel = eventType === 'CLOCK_IN' ? 'clocked in' : 'clocked out';
