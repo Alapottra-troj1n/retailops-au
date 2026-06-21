@@ -58,7 +58,21 @@ export function NotificationSettings() {
     const mutation = useMutation({
         mutationFn: ({ type, is_enabled }: { type: string; is_enabled: boolean }) =>
             apiPatch("/notifications/preferences", { type, is_enabled }),
-        onSuccess: () => {
+        onSuccess: (data, variables) => {
+            toast.success("Notification preferences updated");
+            
+            // Synchronously update React Query cache to keep UI switches in sync instantly
+            queryClient.setQueryData(["notification-preferences"], (old: any = []) => {
+                const index = old.findIndex((p: any) => p.type === variables.type);
+                if (index > -1) {
+                    const updated = [...old];
+                    updated[index] = { ...updated[index], is_enabled: variables.is_enabled };
+                    return updated;
+                } else {
+                    return [...old, { type: variables.type, is_enabled: variables.is_enabled }];
+                }
+            });
+            
             queryClient.invalidateQueries({ queryKey: ["notification-preferences"] });
         },
         onError: (err: any) => {
