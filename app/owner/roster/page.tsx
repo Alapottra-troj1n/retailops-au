@@ -1719,7 +1719,7 @@ export default function OwnerRosterPage() {
                                                                 </div>
                                                                 <div className="flex flex-col">
                                                                     <span className="text-sm font-black text-[hsl(var(--foreground))]">{emp.first_name} {emp.last_name}</span>
-                                                                    <span className="text-[10px] uppercase font-bold tracking-widest text-[hsl(var(--muted-foreground))]">{emp.role === 'manager' ? 'Manager' : 'Staff'}</span>
+                                                                    <span className="text-[10px] uppercase font-bold tracking-widest text-[hsl(var(--muted-foreground))]">{emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}</span>
                                                                 </div>
                                                             </div>
                                                             <Button
@@ -1940,7 +1940,7 @@ export default function OwnerRosterPage() {
                                                         <span className={cn(
                                                             "font-black uppercase tracking-widest relative z-10",
                                                             rosterPeriod === "monthly" ? "text-[8px] text-[hsl(var(--brand))]" : "text-[10px] text-[hsl(var(--muted-foreground))]"
-                                                        )}>{emp.role === 'manager' ? 'Manager' : 'Staff'}</span>
+                                                        )}>{emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}</span>
                                                     </div>
 
                                                     {/* Actions Menu - Always on hover, kept compact within column */}

@@ -249,7 +249,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             pageTitle={`Order Checklist: ${catName}`}
             pageDescription={pageDescription}
         >
-            <div className="space-y-6 max-w-4xl">
+            <div className="space-y-6 w-full">
                 {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
                     <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))]/10 p-4 text-[hsl(var(--danger))]">
                         <AlertTriangle className="shrink-0" size={18} />
@@ -289,7 +289,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         </CardContent>
                     </Card>
                 ) : (
-                    <div className="space-y-4">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         {categoryTasks.map((task) => (
                             <ProductOrderCard
                                 key={task.order_task_id}

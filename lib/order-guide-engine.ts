@@ -1,6 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { DailyOrderTaskInsert, OrderGuideItem, StockStatus, ShiftChecklistItemInsert } from '@/types/database';
 import { createNotification } from '@/lib/notifications';
+import { createAdminClient } from '@/lib/supabase/admin';
 
 /**
  * Core engine for the Product Order Guide module.
@@ -181,6 +182,16 @@ export async function generateDailyOrderTasks(
 
             if (insertError) throw insertError;
             created = inserted?.length ?? 0;
+        }
+
+        // Link existing daily order tasks for this date & business to the shift if shiftId is provided
+        if (shiftId) {
+            await supabase
+                .from('DailyOrderTask')
+                .update({ shift_id: shiftId })
+                .eq('business_id', businessId)
+                .eq('order_date', date)
+                .is('shift_id', null);
         }
 
         const skipped = tasksToInsert.length - newTasks.length;
@@ -460,6 +471,26 @@ export async function notifyOrderStatus(
 
     const { notifType, title, message } = configs[type];
 
+    let linkUrl = '/employee/orders';
+    try {
+        const supabaseAdmin = createAdminClient();
+        const { data: userRec } = await supabaseAdmin
+            .from('User')
+            .select('role')
+            .eq('user_id', userId)
+            .maybeSingle();
+
+        if (userRec) {
+            if (userRec.role === 'owner') {
+                linkUrl = '/owner/order-guide';
+            } else if (userRec.role === 'manager' || userRec.role === 'supervisor') {
+                linkUrl = '/manager/order-guide';
+            }
+        }
+    } catch (err) {
+        console.error('[notifyOrderStatus] Failed to resolve role for linkUrl:', err);
+    }
+
     await createNotification({
         business_id:  businessId,
         user_ids:     [userId],
@@ -468,7 +499,7 @@ export async function notifyOrderStatus(
         message,
         entity_type:  'order',
         entity_id:    null,
-        link_url:     '/manager/order-guide',
+        link_url:     linkUrl,
     });
 }
 

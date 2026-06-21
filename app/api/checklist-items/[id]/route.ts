@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
+import { verifyOrderingTaskCompleteness } from '@/lib/checklist-engine';
 
 /**
  * PATCH /api/checklist-items/[id]
@@ -27,7 +28,7 @@ export async function PATCH(
             .from('ShiftChecklistItem')
             .select(`
                 *,
-                Shift!inner(employee_id)
+                Shift!inner(employee_id, shift_date, business_id)
             `)
             .eq('checklist_item_id', id)
             .single();
@@ -43,6 +44,17 @@ export async function PATCH(
             // Employee can only update status
             const updateData: any = { status };
             if (status === 'done') {
+                const { allowed, message } = await verifyOrderingTaskCompleteness(
+                    {
+                        task_text: item.task_text,
+                        source_template_id: item.source_template_id,
+                        business_id: item.Shift.business_id,
+                        shift_id: item.shift_id
+                    },
+                    supabase
+                );
+                if (!allowed) return errorResponse(message || 'Incomplete ordering tasks', 400);
+
                 updateData.completed_at = new Date().toISOString();
                 updateData.completed_by = authUser.user_id;
             } else if (status === 'pending') {
@@ -70,6 +82,17 @@ export async function PATCH(
         if (sort_order !== undefined) updateData.sort_order = sort_order;
 
         if (status === 'done' && item.status !== 'done') {
+            const { allowed, message } = await verifyOrderingTaskCompleteness(
+                {
+                    task_text: item.task_text,
+                    source_template_id: item.source_template_id,
+                    business_id: item.Shift.business_id,
+                    shift_id: item.shift_id
+                },
+                supabase
+            );
+            if (!allowed) return errorResponse(message || 'Incomplete ordering tasks', 400);
+
             updateData.completed_at = new Date().toISOString();
             updateData.completed_by = authUser.user_id;
         } else if (status === 'pending' && item.status === 'done') {
