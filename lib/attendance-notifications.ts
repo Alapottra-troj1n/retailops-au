@@ -71,18 +71,16 @@ export async function notifyAttendanceEvent(
 
     let managerIds: string[] = [];
     if (notifyManagers) {
-      const { data: managerPrefs, error: prefError } = await supabase
-        .from('UserNotificationPreference')
-        .select('user_id, User!inner(role, business_id)')
+      const { data: managers, error: managerError } = await supabase
+        .from('User')
+        .select('user_id')
         .eq('business_id', businessId)
-        .eq('type', 'ATTENDANCE_CLOCK_EVENT')
-        .eq('is_enabled', true)
-        .eq('User.role', 'manager');
+        .in('role', ['manager', 'supervisor']);
 
-      if (prefError) {
-        console.warn(`[Attendance Notifications] Failed to fetch manager notification preferences`, prefError);
-      } else if (managerPrefs) {
-        managerIds = managerPrefs.map((m: { user_id: string }) => m.user_id);
+      if (managerError) {
+        console.warn(`[Attendance Notifications] Failed to fetch managers/supervisors`, managerError);
+      } else if (managers) {
+        managerIds = managers.map((m: { user_id: string }) => m.user_id);
       }
     }
 

@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
             return errorResponse('Not authenticated', 401);
         }
 
-        // Try Owner/Manager table
+        // Try Owner/Manager/Supervisor table
         const { data: userRecord } = await supabase
             .from('User')
             .select('*, Business(*)')
@@ -21,6 +21,34 @@ export async function GET(request: NextRequest) {
             .single();
 
         if (userRecord) {
+            if (userRecord.role === 'owner') {
+                return successResponse(userRecord);
+            }
+
+            // For managers/supervisors, they also have an Employee record
+            const { data: employeeRecord } = await supabase
+                .from('Employee')
+                .select('*, Business(*), EmployeeRateHistory(*)')
+                .eq('user_id', user.id)
+                .single();
+
+            if (employeeRecord) {
+                let current_rate = null;
+                if (employeeRecord.EmployeeRateHistory && employeeRecord.EmployeeRateHistory.length > 0) {
+                    const sorted = employeeRecord.EmployeeRateHistory.sort((a: any, b: any) =>
+                        new Date(b.effective_from).getTime() - new Date(a.effective_from).getTime()
+                    );
+                    current_rate = sorted[0];
+                }
+                const { ...safeEmployeeRecord } = employeeRecord;
+                return successResponse({
+                    ...safeEmployeeRecord,
+                    current_rate,
+                    role: userRecord.role,
+                    first_name: userRecord.first_name || employeeRecord.first_name,
+                    last_name: userRecord.last_name || employeeRecord.last_name,
+                });
+            }
             return successResponse(userRecord);
         }
 
@@ -79,6 +107,12 @@ export async function PUT(request: NextRequest) {
             .eq('user_id', user.id)
             .single();
 
+        const { data: existingEmployee } = await supabase
+            .from('Employee')
+            .select('employee_id, user_id, business_id')
+            .eq('user_id', user.id)
+            .single();
+
         let allowedUpdates: any = {};
         const businessUpdates = body.business ? {
             business_name: body.business.business_name,
@@ -89,37 +123,41 @@ export async function PUT(request: NextRequest) {
         } : null;
 
         if (existingUser) {
-            // User table (Owners/Managers) only allows Name updates
+            // User table (Owners/Managers/Supervisors) allows Name updates
+            allowedUpdates.first_name = body.first_name;
+            allowedUpdates.last_name = body.last_name;
+
+            // If it is a manager/supervisor who also has an Employee record, allow Employee fields
+            if (existingUser.role !== 'owner' && existingEmployee) {
+                allowedUpdates.phone = body.phone;
+                allowedUpdates.email = body.email;
+                allowedUpdates.dob = body.dob;
+                allowedUpdates.bank_account_name = body.bank_account_name;
+                allowedUpdates.bank_bsb = body.bank_bsb;
+                allowedUpdates.bank_account_number = body.bank_account_number;
+                allowedUpdates.abn = body.abn;
+                allowedUpdates.tfn = body.tfn;
+                allowedUpdates.emergency_contact_name = body.emergency_contact_name;
+                allowedUpdates.emergency_contact_phone = body.emergency_contact_phone;
+            }
+        } else if (existingEmployee) {
+            // Employee table allows full profile updates
             allowedUpdates = {
                 first_name: body.first_name,
                 last_name: body.last_name,
+                phone: body.phone,
+                email: body.email,
+                dob: body.dob,
+                bank_account_name: body.bank_account_name,
+                bank_bsb: body.bank_bsb,
+                bank_account_number: body.bank_account_number,
+                abn: body.abn,
+                tfn: body.tfn,
+                emergency_contact_name: body.emergency_contact_name,
+                emergency_contact_phone: body.emergency_contact_phone,
             };
         } else {
-            // Employee table allows full profile updates
-            const { data: existingEmployee } = await supabase
-                .from('Employee')
-                .select('employee_id, user_id, business_id')
-                .eq('user_id', user.id)
-                .single();
-
-            if (existingEmployee) {
-                allowedUpdates = {
-                    first_name: body.first_name,
-                    last_name: body.last_name,
-                    phone: body.phone,
-                    email: body.email,
-                    dob: body.dob,
-                    bank_account_name: body.bank_account_name,
-                    bank_bsb: body.bank_bsb,
-                    bank_account_number: body.bank_account_number,
-                    abn: body.abn,
-                    tfn: body.tfn,
-                    emergency_contact_name: body.emergency_contact_name,
-                    emergency_contact_phone: body.emergency_contact_phone,
-                };
-            } else {
-                return errorResponse('Profile not found', 404);
-            }
+            return errorResponse('Profile not found', 404);
         }
 
         // Remove undefined fields from allowedUpdates
@@ -143,13 +181,17 @@ export async function PUT(request: NextRequest) {
         }
 
         if (existingUser) {
-            if (Object.keys(allowedUpdates).length > 0) {
-                const { error: updateError } = await supabase
+            const userUpdates: any = {};
+            if (allowedUpdates.first_name !== undefined) userUpdates.first_name = allowedUpdates.first_name;
+            if (allowedUpdates.last_name !== undefined) userUpdates.last_name = allowedUpdates.last_name;
+
+            if (Object.keys(userUpdates).length > 0) {
+                const { error: userUpdateErr } = await supabase
                     .from('User')
-                    .update(allowedUpdates)
+                    .update(userUpdates)
                     .eq('user_id', user.id);
 
-                if (updateError) return errorResponse(updateError.message, 400);
+                if (userUpdateErr) return errorResponse(userUpdateErr.message, 400);
             }
 
             // If owner, update business info if provided
@@ -162,9 +204,37 @@ export async function PUT(request: NextRequest) {
                 if (bizError) return errorResponse(bizError.message, 400);
             }
 
+            // If manager/supervisor, update Employee details
+            if (existingUser.role !== 'owner' && existingEmployee) {
+                const empUpdates = { ...allowedUpdates };
+                delete empUpdates.first_name;
+                delete empUpdates.last_name;
+
+                if (Object.keys(empUpdates).length > 0) {
+                    if (empUpdates.email && empUpdates.email !== user.email) {
+                        const adminClient = createAdminClient();
+                        const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(user.id, {
+                            email: empUpdates.email as string,
+                            email_confirm: true 
+                        });
+                        if (authUpdateError) {
+                            console.error('Auth email synchronization failed:', authUpdateError.message);
+                            return errorResponse(`Failed to update email: ${authUpdateError.message}`, 400);
+                        }
+                    }
+
+                    const { error: empUpdateErr } = await supabase
+                        .from('Employee')
+                        .update(empUpdates)
+                        .eq('user_id', user.id);
+
+                    if (empUpdateErr) return errorResponse(empUpdateErr.message, 400);
+                }
+            }
+
             await logAudit({
                 businessId: existingUser.business_id,
-                tableName: 'User/Business',
+                tableName: 'User/Business/Employee',
                 recordId: user.id,
                 action: 'UPDATE',
                 changedBy: user.id,
@@ -174,7 +244,6 @@ export async function PUT(request: NextRequest) {
 
             return successResponse(null, 'Profile updated successfully');
         }
-
 
         if (allowedUpdates.email && allowedUpdates.email !== user.email) {
             const adminClient = createAdminClient();

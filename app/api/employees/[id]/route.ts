@@ -202,7 +202,16 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             updateData.dob = body.date_of_birth;
         }
 
-        if (Object.keys(updateData).length === 0 && body.role === undefined) {
+        const notificationPrefs = [
+            'attendance_notifications_enabled',
+            'shift_requests_notifications_enabled',
+            'timesheet_notifications_enabled',
+            'leave_requests_notifications_enabled',
+            'new_member_notifications_enabled'
+        ];
+        const hasNotificationPrefs = notificationPrefs.some(key => body[key] !== undefined);
+
+        if (Object.keys(updateData).length === 0 && body.role === undefined && !hasNotificationPrefs) {
             return errorResponse('No valid fields to update', 400);
         }
 
