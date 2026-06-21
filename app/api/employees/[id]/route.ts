@@ -62,7 +62,6 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
         // Get system role from User table
         let userData = null;
-        let attendanceNotificationsEnabled = false;
         if (employee.user_id) {
             let userRes = await supabase
                 .from('User')
@@ -78,50 +77,12 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
                     .maybeSingle();
             }
             userData = userRes.data;
-
-            // Fetch manager notification preferences
-            const preferencesMap: Record<string, boolean> = {
-                ATTENDANCE_CLOCK_EVENT: false, // Default is false for managers/supervisors
-                SHIFT_SWAP_REQUESTED: true, // Default is true for others
-                TIMESHEET_SUBMITTED: true,
-                LEAVE_REQUESTED: true,
-                EMPLOYEE_JOINED: true,
-            };
-
-            const { data: prefs } = await supabase
-                .from('UserNotificationPreference')
-                .select('type, is_enabled')
-                .eq('user_id', employee.user_id);
-            
-            if (prefs) {
-                prefs.forEach((p: any) => {
-                    preferencesMap[p.type] = p.is_enabled;
-                });
-            }
-
-            userData = {
-                ...userData,
-                preferencesMap
-            };
         }
-
-        const prefsMap = (userData as any)?.preferencesMap || {
-            ATTENDANCE_CLOCK_EVENT: false,
-            SHIFT_SWAP_REQUESTED: true,
-            TIMESHEET_SUBMITTED: true,
-            LEAVE_REQUESTED: true,
-            EMPLOYEE_JOINED: true,
-        };
 
         return successResponse({
             ...employee,
             role: (userData as any)?.role || 'employee',
             can_order_liquor: (userData as any)?.can_order_liquor ?? false,
-            attendance_notifications_enabled: prefsMap.ATTENDANCE_CLOCK_EVENT,
-            shift_requests_notifications_enabled: prefsMap.SHIFT_SWAP_REQUESTED,
-            timesheet_notifications_enabled: prefsMap.TIMESHEET_SUBMITTED,
-            leave_requests_notifications_enabled: prefsMap.LEAVE_REQUESTED,
-            new_member_notifications_enabled: prefsMap.EMPLOYEE_JOINED,
             current_rate: (authUser.role === 'manager' && !isSelf) ? null : (currentRate || null),
             certificates: certificates || [],
         });
@@ -202,16 +163,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             updateData.dob = body.date_of_birth;
         }
 
-        const notificationPrefs = [
-            'attendance_notifications_enabled',
-            'shift_requests_notifications_enabled',
-            'timesheet_notifications_enabled',
-            'leave_requests_notifications_enabled',
-            'new_member_notifications_enabled'
-        ];
-        const hasNotificationPrefs = notificationPrefs.some(key => body[key] !== undefined);
-
-        if (Object.keys(updateData).length === 0 && body.role === undefined && !hasNotificationPrefs) {
+        if (Object.keys(updateData).length === 0 && body.role === undefined) {
             return errorResponse('No valid fields to update', 400);
         }
 
@@ -256,13 +208,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             return errorResponse('Forbidden. Only owners can toggle manager liquor permissions.', 403);
         }
 
-        // Validation: only owners (or the user themselves) can toggle manager attendance notifications
-        if (body.attendance_notifications_enabled !== undefined) {
-            const isSelf = authUser.employee_id === id;
-            if (authUser.role !== 'owner' && !isSelf) {
-                return errorResponse('Forbidden. Only owners can toggle manager notification permissions.', 403);
-            }
-        }
+
 
         // Fetch current role to prevent falsely blocking updates for existing managers/supervisors
         let currentRole = 'employee';
@@ -498,39 +444,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             }
         }
 
-        // --- NOTIFICATION PREFERENCE SYNCHRONIZATION ---
-        const notificationPrefsToUpdate: Record<string, string> = {
-            attendance_notifications_enabled: 'ATTENDANCE_CLOCK_EVENT',
-            shift_requests_notifications_enabled: 'SHIFT_SWAP_REQUESTED',
-            timesheet_notifications_enabled: 'TIMESHEET_SUBMITTED',
-            leave_requests_notifications_enabled: 'LEAVE_REQUESTED',
-            new_member_notifications_enabled: 'EMPLOYEE_JOINED'
-        };
 
-        for (const [bodyKey, prefType] of Object.entries(notificationPrefsToUpdate)) {
-            if (body[bodyKey] !== undefined) {
-                if (!targetUserId) {
-                    return errorResponse('A login account is required to configure manager notifications.', 400);
-                }
-
-                const { error: prefError } = await adminClient
-                    .from('UserNotificationPreference')
-                    .upsert({
-                        user_id: targetUserId,
-                        business_id: beforeValue.business_id,
-                        type: prefType,
-                        is_enabled: body[bodyKey],
-                        updated_at: new Date().toISOString()
-                    }, {
-                        onConflict: 'user_id,type'
-                    });
-
-                if (prefError) {
-                    console.error(`Failed to update notification preference ${prefType}:`, prefError.message);
-                    return errorResponse('Failed to update notification preferences. Please try again.', 400);
-                }
-            }
-        }
 
         await logAudit({
             businessId: authUser.business_id,
