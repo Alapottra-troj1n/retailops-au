@@ -91,14 +91,27 @@ export async function PATCH(
         // Auto-calculate suggested qty when current_stock_qty is provided
         let suggested_qty = task.suggested_qty;
         let stock_status  = task.stock_status;
+        let current_stock_qty = task.current_stock_qty;
 
-        if (body.current_stock_qty !== undefined && task.item) {
-            const calc = calculateSuggestedQty(
-                task.item as any,
-                Number(body.current_stock_qty)
-            );
-            suggested_qty = calc.suggestedQty;
-            stock_status  = calc.stockStatus;
+        if (body.current_stock_qty !== undefined) {
+            if (body.current_stock_qty === null || body.current_stock_qty === '') {
+                current_stock_qty = null;
+                suggested_qty = null;
+                stock_status = 'not_checked';
+            } else if (task.item) {
+                current_stock_qty = Number(body.current_stock_qty);
+                const calc = calculateSuggestedQty(
+                    task.item as any,
+                    current_stock_qty
+                );
+                suggested_qty = calc.suggestedQty;
+                stock_status  = calc.stockStatus;
+            }
+        }
+
+        let final_qty = task.final_qty;
+        if (body.final_qty !== undefined) {
+            final_qty = (body.final_qty === null || body.final_qty === '') ? null : Number(body.final_qty);
         }
 
         const isBeingActioned = body.order_status && body.order_status !== 'pending';
@@ -106,8 +119,8 @@ export async function PATCH(
         const { data: updated, error: updateError } = await supabase
             .from('DailyOrderTask')
             .update({
-                current_stock_qty: body.current_stock_qty  ?? task.current_stock_qty,
-                final_qty:         body.final_qty          ?? task.final_qty,
+                current_stock_qty,
+                final_qty,
                 suggested_qty,
                 stock_status,
                 order_status:      body.order_status       ?? task.order_status,
@@ -122,6 +135,12 @@ export async function PATCH(
             .single();
 
         if (updateError) return errorResponse(updateError.message, 400);
+
+        // Auto-complete the corresponding shift checklist item if all tasks are complete
+        if (updated.shift_id) {
+            const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
+            await autoUpdateChecklistStatus(updated.shift_id, updated.category_id, supabase);
+        }
 
         return successResponse(updated, 'Order task updated');
     } catch (err) {

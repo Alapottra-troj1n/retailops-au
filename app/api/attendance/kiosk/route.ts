@@ -10,7 +10,7 @@ import { getBusinessTimezone } from '@/lib/auth';
 import { getDateInTimezone } from '@/lib/timezone-utils';
 import { generateBusinessPrefix } from '@/lib/utils/employee-id';
 import { getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
-import { detectShiftHasOrdering, generateDailyOrderTasks, notifyOrderStatus } from '@/lib/order-guide-engine';
+import { detectShiftHasOrdering, notifyOrderStatus } from '@/lib/order-guide-engine';
 
 /**
  * POST /api/attendance/kiosk
@@ -237,11 +237,9 @@ export async function POST(request: NextRequest) {
                         );
                     }
 
-                    // 2. Ordering checklist generation & notification
+                    // 2. Ordering checklist notification
                     const hasOrdering = await detectShiftHasOrdering(shift.shift_id, supabase);
                     if (hasOrdering) {
-                        // Generate tasks for today (idempotent)
-                        await generateDailyOrderTasks(employee.business_id, today, supabase, shift.shift_id, employee.user_id);
                         // Notify employee
                         await notifyOrderStatus(
                             employee.user_id!,

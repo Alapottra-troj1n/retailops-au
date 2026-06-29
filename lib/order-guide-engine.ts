@@ -115,7 +115,8 @@ export async function generateDailyOrderTasks(
                 )
             `)
             .eq('business_id', businessId)
-            .eq('is_active', true);
+            .eq('is_active', true)
+            .eq('is_archived', false);
 
         if (catError) throw catError;
         if (!categories || categories.length === 0) {
@@ -184,179 +185,55 @@ export async function generateDailyOrderTasks(
             created = inserted?.length ?? 0;
         }
 
-        // Link existing daily order tasks for this date & business to the shift if shiftId is provided
-        if (shiftId) {
-            await supabase
-                .from('DailyOrderTask')
-                .update({ shift_id: shiftId })
-                .eq('business_id', businessId)
-                .eq('order_date', date)
-                .is('shift_id', null);
-        }
-
-        const skipped = tasksToInsert.length - newTasks.length;
-
-        // --- Checklist Template Automation ---
-        let templateCreated = false;
-        let finalTemplateName: string | null = null;
-        let shiftsAssigned = 0;
-
+        // Link tasks to shifts based on their attached ordering templates and selected categories
         try {
-            const templateName = `Ordering Checklist - ${date}`;
-            let templateId: string;
-
-            const { data: existingTemplate, error: findTplErr } = await supabase
-                .from('ChecklistTemplate')
-                .select('template_id')
+            const { data: shifts } = await supabase
+                .from('Shift')
+                .select('shift_id, shift_date')
                 .eq('business_id', businessId)
-                .eq('name', templateName)
-                .eq('category', 'ordering')
-                .limit(1)
-                .maybeSingle();
+                .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
 
-            if (findTplErr) throw findTplErr;
+            if (shifts && shifts.length > 0) {
+                for (const shift of shifts) {
+                    const { data: shiftItems } = await supabase
+                        .from('ShiftChecklistItem')
+                        .select('source_template_id')
+                        .eq('shift_id', shift.shift_id)
+                        .not('source_template_id', 'is', null);
 
-            finalTemplateName = templateName;
+                    const templateIds = [...new Set((shiftItems || []).map(i => i.source_template_id).filter(Boolean))];
+                    if (templateIds.length === 0) continue;
 
-            if (existingTemplate) {
-                templateId = existingTemplate.template_id;
-            } else {
-                let creatorId = createdById;
-                if (!creatorId) {
-                    const { data: defaultUser } = await supabase
-                        .from('User')
-                        .select('user_id')
-                        .eq('business_id', businessId)
-                        .limit(1)
-                        .maybeSingle();
-                    creatorId = defaultUser?.user_id || '';
-                }
-
-                if (creatorId) {
-                    const { data: newTemplate, error: createTplErr } = await supabase
+                    const { data: templates } = await supabase
                         .from('ChecklistTemplate')
-                        .insert({
-                            business_id: businessId,
-                            name: templateName,
-                            category: 'ordering',
-                            description: `Automatically generated ordering checklist for ${date}`,
-                            is_active: true,
-                            created_by: creatorId,
-                            sort_order: 999,
-                        })
-                        .select('template_id')
-                        .single();
+                        .select('template_id, category, selected_categories')
+                        .in('template_id', templateIds)
+                        .eq('category', 'ordering');
 
-                    if (createTplErr) throw createTplErr;
-                    if (!newTemplate) throw new Error('Failed to create new ChecklistTemplate');
-                    templateId = newTemplate.template_id;
-                    templateCreated = true;
-                } else {
-                    console.warn('[OrderGuideEngine] Skipping checklist template generation: No valid creator user found.');
-                    templateId = '';
-                }
-            }
+                    if (templates && templates.length > 0) {
+                        for (const t of templates) {
+                            let linkQuery = supabase
+                                .from('DailyOrderTask')
+                                .update({ shift_id: shift.shift_id })
+                                .eq('business_id', businessId)
+                                .eq('order_date', date);
 
-            if (templateId) {
-                let templateItemId: string;
-                const taskText = "Complete Today's Ordering Checklist";
-
-                const { data: existingItem, error: findItemErr } = await supabase
-                    .from('ChecklistTemplateItem')
-                    .select('item_id')
-                    .eq('template_id', templateId)
-                    .eq('task_text', taskText)
-                    .limit(1)
-                    .maybeSingle();
-
-                if (findItemErr) throw findItemErr;
-
-                if (existingItem) {
-                    templateItemId = existingItem.item_id;
-                } else {
-                    const { data: newItem, error: createItemErr } = await supabase
-                        .from('ChecklistTemplateItem')
-                        .insert({
-                            template_id: templateId,
-                            business_id: businessId,
-                            task_text: taskText,
-                            instructions: "Go to Today's Orders dashboard to enter stock counts and mark items as ordered.",
-                            is_required: true,
-                            is_active: true,
-                            sort_order: 1,
-                        })
-                        .select('item_id')
-                        .single();
-
-                    if (createItemErr) throw createItemErr;
-                    if (!newItem) throw new Error('Failed to create ChecklistTemplateItem');
-                    templateItemId = newItem.item_id;
-                }
-
-                const { data: shifts, error: shiftsErr } = await supabase
-                    .from('Shift')
-                    .select('shift_id, shift_type')
-                    .eq('business_id', businessId)
-                    .eq('shift_date', date)
-                    .eq('shift_status', 'published');
-
-                if (shiftsErr) throw shiftsErr;
-
-                if (shifts && shifts.length > 0) {
-                    const morningShifts = shifts.filter(s => {
-                        const type = s.shift_type ? s.shift_type.toLowerCase() : '';
-                        return type.includes('morning') || type.includes('open') || type.includes('day') || type.includes('order');
-                    });
-
-                    if (morningShifts.length > 0) {
-                        const shiftItemsToInsert: ShiftChecklistItemInsert[] = [];
-
-                        for (const shift of morningShifts) {
-                            const { data: existingShiftItem, error: shiftItemErr } = await supabase
-                                .from('ShiftChecklistItem')
-                                .select('checklist_item_id')
-                                .eq('shift_id', shift.shift_id)
-                                .eq('source_item_id', templateItemId)
-                                .limit(1)
-                                .maybeSingle();
-
-                            if (shiftItemErr) throw shiftItemErr;
-
-                            if (!existingShiftItem) {
-                                shiftItemsToInsert.push({
-                                    shift_id: shift.shift_id,
-                                    business_id: businessId,
-                                    task_text: taskText,
-                                    instructions: "Go to Today's Orders dashboard to enter stock counts and mark items as ordered.",
-                                    is_required: true,
-                                    sort_order: 1,
-                                    status: 'pending',
-                                    reason: null,
-                                    completed_by: null,
-                                    completed_at: null,
-                                    source_template_id: templateId,
-                                    source_item_id: templateItemId,
-                                });
+                            if (t.selected_categories && t.selected_categories.length > 0) {
+                                linkQuery = linkQuery.in('category_id', t.selected_categories);
                             }
-                        }
 
-                        if (shiftItemsToInsert.length > 0) {
-                            const { error: batchErr } = await supabase
-                                .from('ShiftChecklistItem')
-                                .insert(shiftItemsToInsert);
-
-                            if (batchErr) throw batchErr;
-                            shiftsAssigned = shiftItemsToInsert.length;
+                            await linkQuery;
                         }
                     }
                 }
             }
-        } catch (autoErr) {
-            console.error('[OrderGuideEngine] Auto checklist template generation failed:', autoErr);
+        } catch (err) {
+            console.error('[OrderGuideEngine] Failed to auto-link tasks to shifts:', err);
         }
 
+        const skipped = tasksToInsert.length - newTasks.length;
         console.log(`[OrderGuideEngine] Generated ${created} tasks for ${date} (${skipped} already existed)`);
-        return { created, skipped, templateCreated, templateName: finalTemplateName, shiftsAssigned };
+        return { created, skipped, templateCreated: false, templateName: null, shiftsAssigned: 0 };
     } catch (err) {
         console.error('[OrderGuideEngine] generateDailyOrderTasks error:', err);
         throw err;

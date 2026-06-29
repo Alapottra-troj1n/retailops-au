@@ -465,6 +465,9 @@ export default function ManagerRosterPage() {
                 const nameLower = t.name?.toLowerCase() || "";
                 const descLower = t.description?.toLowerCase() || "";
 
+                // Ordering checklists are always visible to allow manual assignment
+                if (categoryLower === "ordering") return true;
+
                 // Match if category is the shift type
                 const matchesShiftType = shiftType && categoryLower === shiftType.toLowerCase();
 
@@ -3346,7 +3349,7 @@ export default function ManagerRosterPage() {
                         </div>
                     </div>
 
-                    <DialogFooter className="gap-2 sm:gap-0 mt-6">
+                    <DialogFooter className="gap-2 sm:gap-2 mt-6">
                         <Button
                             type="button"
                             variant="ghost"

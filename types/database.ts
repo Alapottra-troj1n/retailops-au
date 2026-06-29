@@ -380,6 +380,7 @@ export interface ChecklistTemplate {
   created_by: string;
   created_at: string;
   updated_at: string;
+  selected_categories?: string[] | null;
 }
 
 export interface ChecklistTemplateItem {
@@ -435,6 +436,7 @@ export interface OrderCategory {
   cutoff_time: string | null;         // e.g. '14:00:00'
   responsible_role: string;           // 'owner' | 'manager'
   is_active: boolean;
+  is_archived: boolean;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -446,6 +448,8 @@ export interface OrderGuideItem {
   category_id: string;
   supplier_id: string | null;         // Overrides category default if set
   product_name: string;
+  product_code: string | null;
+  is_priority: boolean;
   min_stock_qty: number;
   max_stock_qty: number;
   default_order_qty: number | null;   // Fallback when no min/max logic applies
@@ -460,6 +464,7 @@ export interface OrderGuideItem {
   created_at: string;
   updated_at: string;
 }
+
 
 export interface DailyOrderTask {
   order_task_id: string;
@@ -597,10 +602,12 @@ export type OrderSupplierInsert = Omit<OrderSupplier, 'supplier_id' | 'created_a
 
 export type OrderCategoryInsert = Omit<OrderCategory, 'category_id' | 'created_at' | 'updated_at'> & {
   category_id?: string;
+  is_archived?: boolean;
 };
 
 export type OrderGuideItemInsert = Omit<OrderGuideItem, 'item_id' | 'created_at' | 'updated_at'> & {
   item_id?: string;
+  is_priority?: boolean;
 };
 
 export type DailyOrderTaskInsert = Omit<DailyOrderTask, 'order_task_id' | 'created_at' | 'updated_at'> & {

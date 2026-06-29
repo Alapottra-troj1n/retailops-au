@@ -136,13 +136,13 @@ export default function OrderGuideDashboard() {
     const deleteTodayTasksMutation = useMutation({
         mutationFn: () => apiDelete(`/daily-orders?date=${todayStr}`),
         onSuccess: () => {
-            toast.success("Successfully deleted today's generated ordering tasks.");
+            toast.success("Successfully deleted generated ordering tasks.");
             setGenerationResult(null);
             queryClient.invalidateQueries({ queryKey: ["daily-orders"] });
             queryClient.invalidateQueries({ queryKey: ["order-category-schedule"] });
         },
         onError: (err: any) => {
-            toast.error(err.message || "Failed to delete today's ordering tasks");
+            toast.error(err.message || "Failed to delete ordering tasks");
         },
     });
 
@@ -312,10 +312,10 @@ export default function OrderGuideDashboard() {
                     <CardHeader className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
                         <div>
                             <CardTitle className="flex items-center gap-2">
-                                <Clock className="h-5 w-5 text-brand" /> Today's Ordering Status
+                                <Clock className="h-5 w-5 text-brand" /> Ordering Status
                             </CardTitle>
                             <CardDescription>
-                                Monitor stocktaking and order placement progression for today ({todayStr}).
+                                Monitor stocktaking and order placement progression ({todayStr}).
                             </CardDescription>
                         </div>
 
@@ -327,7 +327,7 @@ export default function OrderGuideDashboard() {
                                     className="w-full sm:w-auto font-semibold"
                                     variant={totalItems > 0 ? "outline" : "default"}
                                 >
-                                    <Plus className="mr-2 h-4 w-4" /> {totalItems > 0 ? "Update Today's Checklist" : "Generate Ordering Tasks"}
+                                    <Plus className="mr-2 h-4 w-4" /> {totalItems > 0 ? "Update Checklist" : "Generate Ordering Tasks"}
                                 </Button>
                                 {totalItems > 0 && (
                                     <Button
@@ -336,7 +336,7 @@ export default function OrderGuideDashboard() {
                                         className="w-full sm:w-auto font-semibold text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30"
                                         variant="outline"
                                     >
-                                        <Trash2 className="mr-2 h-4 w-4" /> Delete Today's Checklist
+                                        <Trash2 className="mr-2 h-4 w-4" /> Delete Checklist
                                     </Button>
                                 )}
                             </div>
@@ -412,7 +412,7 @@ export default function OrderGuideDashboard() {
                                 <div className="flex justify-end pt-2">
                                     <Button asChild variant="outline" className="font-semibold text-xs h-8">
                                         <Link href={user?.role === "owner" ? "/owner/orders" : "/manager/orders"}>
-                                            Open Today's Checklist <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                                            Open Checklist <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
                                         </Link>
                                     </Button>
                                 </div>
@@ -426,7 +426,7 @@ export default function OrderGuideDashboard() {
                     <Card className="border border-[hsl(var(--border))]">
                         <CardHeader>
                             <CardTitle className="flex items-center gap-2 text-base">
-                                <CalendarCheck className="h-5 w-5 text-brand" /> Today's Category Schedule
+                                <CalendarCheck className="h-5 w-5 text-brand" /> Category Schedule
                             </CardTitle>
                             <CardDescription>
                                 {totalItems === 0
@@ -581,9 +581,9 @@ export default function OrderGuideDashboard() {
             <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
                 <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
                     <DialogHeader className="mb-4">
-                        <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">Delete Today's Checklist?</DialogTitle>
+                        <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">Delete Checklist?</DialogTitle>
                         <DialogDescription className="text-sm text-muted-foreground mt-2">
-                            Are you sure you want to delete today's generated checklist tasks? This will permanently delete today's stock check data and order placements. This action cannot be undone.
+                            Are you sure you want to delete the generated checklist tasks? This will permanently delete the stock check data and order placements. This action cannot be undone.
                         </DialogDescription>
                     </DialogHeader>
                     <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">

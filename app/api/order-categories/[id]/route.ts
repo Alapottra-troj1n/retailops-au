@@ -91,6 +91,7 @@ export async function PATCH(
                 cutoff_time:             body.cutoff_time,
                 responsible_role:        body.responsible_role,
                 is_active:               body.is_active,
+                is_archived:             body.is_archived,
                 sort_order:              body.sort_order,
             })
             .eq('category_id', id)

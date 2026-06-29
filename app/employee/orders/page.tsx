@@ -91,8 +91,8 @@ export default function EmployeeOrdersDashboard() {
 
     // Fetch employee clock status
     const { data: attendanceData } = useQuery<any>({
-        queryKey: ["my-attendance"],
-        queryFn: () => apiGet("/attendance/me"),
+        queryKey: ["my-attendance", dateFilter],
+        queryFn: () => apiGet(`/attendance/me?date=${dateFilter || todayStr}`),
         enabled: authUser?.role === "employee",
     });
 
@@ -150,7 +150,7 @@ export default function EmployeeOrdersDashboard() {
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
-            pageTitle={isManagerOrOwner ? "Checklist Items" : "Today's Orders"}
+            pageTitle={isManagerOrOwner ? "Checklist Items" : "Orders"}
             pageDescription={
                 isManagerOrOwner
                     ? "Replenishment checklist items across all dates. Filter by date, category, or status."
@@ -310,8 +310,8 @@ export default function EmployeeOrdersDashboard() {
                             <Lock className="h-10 w-10 text-muted-foreground mx-auto" />
                             <h4 className="font-bold text-foreground">Access Restricted</h4>
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-                                You do not have a published rostered shift with ordering responsibility today.
-                                Only the assigned employee can view and complete the daily orders checklist.
+                                You do not have a published rostered shift with ordering responsibility on this date.
+                                Only the assigned employee can view the daily orders checklist.
                             </p>
                         </CardContent>
                     </Card>

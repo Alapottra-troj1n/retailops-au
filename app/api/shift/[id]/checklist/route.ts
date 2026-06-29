@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { generateDailyOrderTasks } from '@/lib/order-guide-engine';
 
 /**
  * GET /api/shift/[id]/checklist
@@ -159,7 +160,7 @@ export async function PUT(
         // Check shift status and times
         const { data: shift, error: shiftError } = await supabase
             .from('Shift')
-            .select('shift_status, start_time, end_time, business_id')
+            .select('shift_status, start_time, end_time, business_id, shift_date')
             .eq('shift_id', id)
             .single();
 
@@ -208,28 +209,19 @@ export async function PUT(
             }
         }
 
-        // Fetch template items
-        const { data: templateItems, error: itemsError } = await supabase
-            .from('ChecklistTemplateItem')
-            .select('*')
-            .in('template_id', template_ids)
-            .eq('is_active', true);
+        // Fetch templates
+        const { data: templates, error: templatesError } = await supabase
+            .from('ChecklistTemplate')
+            .select('template_id, name, category, selected_categories')
+            .in('template_id', template_ids);
 
-        console.log('[API Shift Checklist PUT] Fetched items count:', templateItems?.length, 'error:', itemsError?.message);
-
-        if (itemsError) return errorResponse(itemsError.message, 400);
-
-        // Sort templateItems by their template's position in template_ids, and then by their own sort_order
-        if (templateItems) {
-            templateItems.sort((a: any, b: any) => {
-                const indexA = template_ids.indexOf(a.template_id);
-                const indexB = template_ids.indexOf(b.template_id);
-                if (indexA !== indexB) {
-                    return indexA - indexB;
-                }
-                return (a.sort_order ?? 0) - (b.sort_order ?? 0);
-            });
+        if (templatesError || !templates) {
+            return errorResponse(templatesError?.message || 'Templates not found', 400);
         }
+
+        const orderingTemplates = templates.filter((t: any) => t.category === 'ordering');
+        const generalTemplates = templates.filter((t: any) => t.category !== 'ordering');
+        const generalTemplateIds = generalTemplates.map((t: any) => t.template_id);
 
         // Get current max sort_order
         const { data: lastItem } = await supabase
@@ -241,21 +233,81 @@ export async function PUT(
             .maybeSingle();
 
         let currentSortOrder = (lastItem?.sort_order ?? -1) + 1;
+        const newItems: any[] = [];
 
-        const newItems = templateItems.map((item: any) => ({
-            shift_id: id,
-            business_id: authUser.business_id,
-            task_text: item.task_text,
-            instructions: item.instructions,
-            is_required: item.is_required,
-            sort_order: currentSortOrder++,
-            status: 'pending',
-            source_template_id: item.template_id,
-            source_item_id: item.item_id
-        }));
+        // Fetch general template items
+        if (generalTemplateIds.length > 0) {
+            const { data: templateItems, error: itemsError } = await supabase
+                .from('ChecklistTemplateItem')
+                .select('*')
+                .in('template_id', generalTemplateIds)
+                .eq('is_active', true);
+
+            if (itemsError) return errorResponse(itemsError.message, 400);
+
+            if (templateItems) {
+                templateItems.sort((a: any, b: any) => {
+                    const indexA = template_ids.indexOf(a.template_id);
+                    const indexB = template_ids.indexOf(b.template_id);
+                    if (indexA !== indexB) {
+                        return indexA - indexB;
+                    }
+                    return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+                });
+
+                newItems.push(...templateItems.map((item: any) => ({
+                    shift_id: id,
+                    business_id: authUser.business_id,
+                    task_text: item.task_text,
+                    instructions: item.instructions,
+                    is_required: item.is_required,
+                    sort_order: currentSortOrder++,
+                    status: 'pending',
+                    source_template_id: item.template_id,
+                    source_item_id: item.item_id
+                })));
+            }
+        }
+
+        // Dynamically generate items for ordering templates based on selected categories
+        if (orderingTemplates.length > 0) {
+            const { data: categories, error: categoriesError } = await supabase
+                .from('OrderCategory')
+                .select('category_id, category_name')
+                .eq('business_id', shift.business_id)
+                .eq('is_active', true)
+                .eq('is_archived', false);
+
+            if (categoriesError) return errorResponse(categoriesError.message, 400);
+
+            orderingTemplates.sort((a: any, b: any) => template_ids.indexOf(a.template_id) - template_ids.indexOf(b.template_id));
+
+            for (const t of orderingTemplates) {
+                const selectedCats = t.selected_categories || [];
+                const catsToUse = selectedCats.length > 0
+                    ? categories?.filter((c: any) => selectedCats.includes(c.category_id))
+                    : categories;
+
+                if (catsToUse && catsToUse.length > 0) {
+                    for (const cat of catsToUse) {
+                        newItems.push({
+                            shift_id: id,
+                            business_id: authUser.business_id,
+                            task_text: `Order ${cat.category_name}`,
+                            instructions: `Complete product order checklist tasks for ${cat.category_name}.`,
+                            is_required: true,
+                            sort_order: currentSortOrder++,
+                            status: 'pending',
+                            source_template_id: t.template_id,
+                            source_item_id: null
+                        });
+                    }
+                }
+            }
+        }
 
         if (newItems.length === 0) {
-            return errorResponse('The selected template has no active tasks. Please add tasks to the template first.', 400);
+            return errorResponse('The selected templates have no active tasks. Please configure them first.', 400);
         }
 
         const { data: insertedItems, error: insertError } = await supabase
@@ -264,6 +316,63 @@ export async function PUT(
             .select();
 
         if (insertError) return errorResponse(insertError.message, 400);
+
+        if (orderingTemplates.length > 0) {
+            const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
+
+            // Check if any daily order tasks exist for this date & business
+            const { data: countData, error: countError } = await supabase
+                .from('DailyOrderTask')
+                .select('order_task_id')
+                .eq('order_date', cleanDate)
+                .eq('business_id', shift.business_id)
+                .limit(1);
+
+            if (countError) throw countError;
+
+            if (!countData || countData.length === 0) {
+                console.log(`[API Shift Checklist PUT] Auto-generating daily order tasks for date: ${cleanDate}`);
+                try {
+                    await generateDailyOrderTasks(
+                        shift.business_id,
+                        cleanDate,
+                        supabase,
+                        undefined,
+                        authUser.user_id
+                    );
+                } catch (genError) {
+                    console.error('[API Shift Checklist PUT] Failed to auto-generate daily order tasks:', genError);
+                    // Rollback inserted checklist items if generation fails
+                    const insertedIds = (insertedItems || []).map((item: any) => item.checklist_item_id);
+                    if (insertedIds.length > 0) {
+                        await supabase
+                            .from('ShiftChecklistItem')
+                            .delete()
+                            .in('checklist_item_id', insertedIds);
+                    }
+                    return errorResponse('Failed to auto-generate daily order tasks for this date', 500);
+                }
+            }
+
+            console.log('[API Shift Checklist PUT] Ordering template detected. Linking daily order tasks for date:', cleanDate);
+            
+            for (const t of orderingTemplates) {
+                let linkQuery = supabase
+                    .from('DailyOrderTask')
+                    .update({ shift_id: id })
+                    .eq('order_date', cleanDate)
+                    .eq('business_id', shift.business_id);
+
+                if (t.selected_categories && t.selected_categories.length > 0) {
+                    linkQuery = linkQuery.in('category_id', t.selected_categories);
+                }
+
+                const { error: linkError } = await linkQuery;
+                if (linkError) {
+                    console.error('[API Shift Checklist PUT] Failed to link daily order tasks:', linkError.message);
+                }
+            }
+        }
 
         return successResponse(insertedItems, `Successfully attached ${insertedItems.length} task(s)`);
     } catch (err) {

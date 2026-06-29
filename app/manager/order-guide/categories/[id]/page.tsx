@@ -63,6 +63,8 @@ function ProductFormModal({
     categoryId,
 }: ProductFormModalProps) {
     const [name, setName] = useState(initialData.product_name || "");
+    const [productCode, setProductCode] = useState(initialData.product_code || "");
+    const [isPriority, setIsPriority] = useState(initialData.is_priority === true);
     const [minStock, setMinStock] = useState(initialData.min_stock_qty !== undefined ? initialData.min_stock_qty.toString() : "2");
     const [maxStock, setMaxStock] = useState(initialData.max_stock_qty !== undefined ? initialData.max_stock_qty.toString() : "5");
     const [defaultOrder, setDefaultOrder] = useState(initialData.default_order_qty !== null && initialData.default_order_qty !== undefined ? initialData.default_order_qty.toString() : "");
@@ -100,6 +102,8 @@ function ProductFormModal({
         onSubmit({
             category_id: categoryId,
             product_name: name,
+            product_code: productCode.trim() || null,
+            is_priority: isPriority,
             min_stock_qty: Number(minStock),
             max_stock_qty: Number(maxStock),
             default_order_qty: defaultOrder !== "" ? Number(defaultOrder) : null,
@@ -140,6 +144,38 @@ function ProductFormModal({
                             {errors.product_name && (
                                 <p className="text-[11px] text-danger">{errors.product_name}</p>
                             )}
+                        </div>
+
+                        {/* Product Code */}
+                        <div className="space-y-1.5 md:col-span-2">
+                            <Label htmlFor="prod_code" className="text-xs font-semibold">
+                                Product Code (SKU / Barcode)
+                            </Label>
+                            <Input
+                                id="prod_code"
+                                value={productCode}
+                                onChange={(e) => setProductCode(e.target.value)}
+                                placeholder="e.g. SKU-12345, 93100230239"
+                                disabled={isLoading}
+                            />
+                        </div>
+
+                        {/* Priority / Best Seller toggle */}
+                        <div className="flex items-center justify-between p-3 rounded-lg border bg-muted/20 md:col-span-2">
+                            <div className="space-y-0.5">
+                                <Label htmlFor="is_priority" className="text-xs font-semibold cursor-pointer">
+                                    Priority / Best Seller Product
+                                </Label>
+                                <p className="text-[10px] text-muted-foreground">
+                                    Flagging this item prioritizes it in lists and checklist views.
+                                </p>
+                            </div>
+                            <Switch
+                                id="is_priority"
+                                checked={isPriority}
+                                onCheckedChange={setIsPriority}
+                                disabled={isLoading}
+                            />
                         </div>
 
                         {/* Min Stock */}
@@ -531,9 +567,21 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                     </div>
                                     <div>
                                         <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Default Supplier</p>
-                                        <p className="text-foreground text-sm font-bold">
-                                            {suppliers.find((s) => s.supplier_id === category.default_supplier_id)?.supplier_name || "None (Ad-Hoc)"}
-                                        </p>
+                                        <div className="flex flex-col">
+                                            <p className="text-foreground text-sm font-bold">
+                                                {category.supplier?.supplier_name || "None (Ad-Hoc)"}
+                                            </p>
+                                            {category.supplier?.portal_url && (
+                                                <a 
+                                                    href={category.supplier.portal_url} 
+                                                    target="_blank" 
+                                                    rel="noopener noreferrer"
+                                                    className="text-brand hover:underline text-[10px] font-bold flex items-center gap-0.5 mt-0.5"
+                                                >
+                                                    Open Supplier Portal &rarr;
+                                                </a>
+                                            )}
+                                        </div>
                                     </div>
                                 </div>
 
@@ -602,9 +650,16 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                         >
                                                             {/* Product Info */}
                                                             <td className="p-4 pl-6">
-                                                                <div className="font-bold">{item.product_name}</div>
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <span className="font-bold">{item.product_name}</span>
+                                                                    {item.is_priority && (
+                                                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 uppercase tracking-wide">
+                                                                            ★ Best Seller
+                                                                        </span>
+                                                                    )}
+                                                                </div>
                                                                 <div className="text-xs font-medium text-muted-foreground mt-0.5">
-                                                                    Unit: {item.unit} | Method: {item.ordering_method || "Default"}
+                                                                    Code: <span className="font-semibold">{item.product_code || "N/A"}</span> | Unit: {item.unit} | Method: {item.ordering_method || "Default"}
                                                                 </div>
                                                             </td>
 

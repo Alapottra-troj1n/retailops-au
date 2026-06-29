@@ -24,6 +24,8 @@ import {
     ListFilter,
     ShieldAlert,
     MoveLeft,
+    Archive,
+    ArchiveRestore,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -37,11 +39,14 @@ export default function CategoryManagement() {
     const [editingCategory, setEditingCategory] = useState<any | null>(null);
     const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
     const [categoryToDelete, setCategoryToDelete] = useState<{ id: string; name: string } | null>(null);
+    const [categoryToArchive, setCategoryToArchive] = useState<{ id: string; name: string; isArchived: boolean } | null>(null);
+
+    const [showArchived, setShowArchived] = useState(false);
 
     // Fetch categories and suppliers
     const { data: categories = [], isLoading: catsLoading } = useQuery({
-        queryKey: ["order-categories"],
-        queryFn: () => apiGet<any[]>("/order-categories"),
+        queryKey: ["order-categories", "all"],
+        queryFn: () => apiGet<any[]>("/order-categories?is_archived=all"),
     });
 
     const { data: suppliers = [], isLoading: supsLoading } = useQuery({
@@ -124,6 +129,8 @@ export default function CategoryManagement() {
         return found ? found.supplier_name : "None (Ad-Hoc)";
     };
 
+    const filteredCategories = categories.filter((c: any) => showArchived || !c.is_archived);
+
     return (
         <DashboardLayout
             role={authUser?.role === "owner" ? "owner" : "manager"}
@@ -143,11 +150,22 @@ export default function CategoryManagement() {
             <div className="space-y-6">
                 {/* Header Action Bar */}
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-muted/20 border p-4 rounded-2xl">
-                    <div className="flex items-center gap-2">
-                        <ListFilter className="h-4 w-4 text-muted-foreground" />
-                        <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                            Total Groups: {categories.length}
-                        </span>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-4 w-full sm:w-auto">
+                        <div className="flex items-center gap-2">
+                            <ListFilter className="h-4 w-4 text-muted-foreground" />
+                            <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                                Total Groups: {filteredCategories.length}
+                            </span>
+                        </div>
+                        <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                            <input
+                                type="checkbox"
+                                checked={showArchived}
+                                onChange={(e) => setShowArchived(e.target.checked)}
+                                className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-pointer"
+                            />
+                            <span>Show Archived Categories</span>
+                        </label>
                     </div>
 
                     <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
@@ -159,7 +177,7 @@ export default function CategoryManagement() {
                     <div className="flex justify-center py-12">
                         <Loader2 className="h-8 w-8 animate-spin text-brand" />
                     </div>
-                ) : categories.length === 0 ? (
+                ) : filteredCategories.length === 0 ? (
                     <Card className="border-dashed border-2 text-center py-12 bg-muted/5">
                         <CardContent className="space-y-3">
                             <Layers className="h-10 w-10 text-muted-foreground mx-auto" />
@@ -174,7 +192,7 @@ export default function CategoryManagement() {
                     </Card>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {categories.map((category) => {
+                        {filteredCategories.map((category) => {
                             const supplierName = getSupplierName(category.default_supplier_id);
                             const itemCount = category.item_count ?? 0;
                             const isLiquor = category.category_name.toLowerCase().includes("liquor");
@@ -195,6 +213,11 @@ export default function CategoryManagement() {
                                                 {!category.is_active && (
                                                     <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded font-semibold uppercase">
                                                         Inactive
+                                                    </span>
+                                                )}
+                                                {category.is_archived && (
+                                                    <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold uppercase">
+                                                        Archived
                                                     </span>
                                                 )}
                                                 {isLiquor && (
@@ -251,6 +274,25 @@ export default function CategoryManagement() {
                                                     title="Edit Category Settings"
                                                 >
                                                     <Edit2 className="h-3.5 w-3.5" />
+                                                </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    onClick={() => {
+                                                        setCategoryToArchive({
+                                                            id: category.category_id,
+                                                            name: category.category_name,
+                                                            isArchived: category.is_archived
+                                                        });
+                                                    }}
+                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                    title={category.is_archived ? "Unarchive Category" : "Archive Category"}
+                                                >
+                                                    {category.is_archived ? (
+                                                        <ArchiveRestore className="h-3.5 w-3.5" />
+                                                    ) : (
+                                                        <Archive className="h-3.5 w-3.5" />
+                                                    )}
                                                 </Button>
                                                 {isOwner && (
                                                     <Button
@@ -336,6 +378,30 @@ export default function CategoryManagement() {
                     cancelLabel="Cancel"
                     variant="danger"
                     isLoading={deleteMutation.isPending}
+                />
+
+                {/* Archive Confirmation Modal */}
+                <ConfirmationModal
+                    isOpen={!!categoryToArchive}
+                    onClose={() => setCategoryToArchive(null)}
+                    onConfirm={() => {
+                        if (categoryToArchive) {
+                            updateMutation.mutate({
+                                id: categoryToArchive.id,
+                                updates: { is_archived: !categoryToArchive.isArchived }
+                            }, {
+                                onSuccess: () => {
+                                    setCategoryToArchive(null);
+                                }
+                            });
+                        }
+                    }}
+                    title={categoryToArchive?.isArchived ? "Unarchive Category?" : "Archive Category?"}
+                    description={`Are you sure you want to ${categoryToArchive?.isArchived ? "unarchive" : "archive"} the category "${categoryToArchive?.name}"?`}
+                    confirmLabel={categoryToArchive?.isArchived ? "Unarchive" : "Archive"}
+                    cancelLabel="Cancel"
+                    variant={categoryToArchive?.isArchived ? undefined : "warning"}
+                    isLoading={updateMutation.isPending}
                 />
             </div>
         </DashboardLayout>

@@ -33,6 +33,33 @@ export async function GET(
         if (error) return errorResponse(error.message, 400);
         if (!template) return errorResponse('Template not found', 404);
 
+        // Dynamically populate items for ordering templates
+        if (template.category === 'ordering') {
+            const { data: categories } = await supabase
+                .from('OrderCategory')
+                .select('category_id, category_name')
+                .eq('business_id', authUser.business_id)
+                .eq('is_active', true)
+                .eq('is_archived', false);
+
+            const selectedCats = template.selected_categories || [];
+            const catsToUse = selectedCats.length > 0
+                ? categories?.filter((c: any) => selectedCats.includes(c.category_id))
+                : categories;
+
+            template.items = (catsToUse || []).map((cat: any, index: number) => ({
+                item_id: `dynamic-${cat.category_id}`,
+                template_id: id,
+                business_id: authUser.business_id,
+                task_text: `Order ${cat.category_name}`,
+                instructions: `Complete product order checklist tasks for ${cat.category_name}.`,
+                is_required: true,
+                is_active: true,
+                sort_order: index,
+                created_at: template.created_at
+            }));
+        }
+
         // Sort items by sort_order
         if (template.items) {
             template.items.sort((a: any, b: any) => a.sort_order - b.sort_order);
@@ -82,6 +109,7 @@ export async function PUT(
                 category: body.category,
                 description: body.description,
                 is_active: body.is_active,
+                selected_categories: body.category === 'ordering' ? (body.selected_categories || null) : null,
                 updated_at: new Date().toISOString()
             })
             .eq('template_id', id)

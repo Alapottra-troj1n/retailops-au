@@ -784,16 +784,19 @@ export default function EmployeeShiftsPage() {
                                                                 {task.instructions && (
                                                                     <p className="text-[9px] text-slate-400 mt-0.5">{task.instructions}</p>
                                                                 )}
-                                                                {task.task_text?.toLowerCase().includes('ordering') && (
+                                                                {task.task_text?.toLowerCase().includes('order') && (
                                                                     <button
                                                                         type="button"
                                                                         onClick={(e) => {
                                                                             e.stopPropagation();
-                                                                            router.push('/employee/orders');
+                                                                            const shiftDateClean = selectedShiftDetails?.shift_date?.includes('T')
+                                                                                ? selectedShiftDetails.shift_date.split('T')[0]
+                                                                                : selectedShiftDetails?.shift_date;
+                                                                            router.push(shiftDateClean ? `/employee/orders?date=${shiftDateClean}` : '/employee/orders');
                                                                         }}
                                                                         className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
                                                                     >
-                                                                        Go to Today's Orders →
+                                                                        Go to Orders →
                                                                     </button>
                                                                 )}
                                                                 {task.status === 'not_done' && task.reason && (

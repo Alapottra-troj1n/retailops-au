@@ -24,7 +24,7 @@ export async function DELETE(
         // Check shift status and times
         const { data: shift, error: shiftError } = await supabase
             .from('Shift')
-            .select('shift_status, start_time, end_time, business_id')
+            .select('shift_status, start_time, end_time, business_id, shift_date')
             .eq('shift_id', id)
             .single();
 
@@ -46,6 +46,13 @@ export async function DELETE(
             }
         }
 
+        // Fetch template category before deletion
+        const { data: template } = await supabase
+            .from('ChecklistTemplate')
+            .select('category, selected_categories')
+            .eq('template_id', templateId)
+            .maybeSingle();
+
         const { error } = await supabase
             .from('ShiftChecklistItem')
             .delete()
@@ -53,6 +60,27 @@ export async function DELETE(
             .eq('shift_id', id);
 
         if (error) return errorResponse(error.message, 400);
+
+        if (template?.category === 'ordering') {
+            const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
+            console.log('[API Shift Checklist DELETE] Ordering template removed. Unlinking daily order tasks for date:', cleanDate);
+            let unlinkQuery = supabase
+                .from('DailyOrderTask')
+                .update({ shift_id: null })
+                .eq('shift_id', id)
+                .eq('order_date', cleanDate)
+                .eq('business_id', shift.business_id);
+
+            if (template.selected_categories && template.selected_categories.length > 0) {
+                unlinkQuery = unlinkQuery.in('category_id', template.selected_categories);
+            }
+
+            const { error: unlinkError } = await unlinkQuery;
+            
+            if (unlinkError) {
+                console.error('[API Shift Checklist DELETE] Failed to unlink daily order tasks:', unlinkError.message);
+            }
+        }
 
         return successResponse(null, 'Template tasks removed successfully');
     } catch (err) {
