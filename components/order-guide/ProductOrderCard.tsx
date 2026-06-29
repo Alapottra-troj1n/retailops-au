@@ -116,17 +116,16 @@ export function ProductOrderCard({
     const isIssueInvalid = status === "issue" && !reason.trim();
 
     return (
-        <Card className={`border transition-all duration-200 ${
-            status === "ordered"
-                ? "border-green-200 bg-green-50/10 dark:border-green-900/30"
+        <Card className={`transition-all duration-200 rounded-none border-t-0 border-x-0 border-b border-slate-100 dark:border-slate-800 sm:rounded-2xl sm:border bg-transparent sm:bg-card shadow-none sm:shadow-sm ${status === "ordered"
+                ? "sm:border-green-200 sm:bg-green-50/10 dark:sm:border-green-900/30 bg-green-500/2"
                 : status === "not_required"
-                ? "border-slate-200 bg-slate-50/10 opacity-75 dark:border-slate-800"
-                : status === "issue"
-                ? "border-red-200 bg-red-50/10 dark:border-red-900/30"
-                : item.is_priority
-                ? "border-amber-300 bg-amber-50/5 shadow-sm shadow-amber-100/10 dark:border-amber-900/40"
-                : "border-border bg-card"
-        }`}>
+                    ? "sm:border-slate-200 sm:bg-slate-50/10 opacity-75 dark:sm:border-slate-800"
+                    : status === "issue"
+                        ? "sm:border-red-200 sm:bg-red-50/10 dark:sm:border-red-900/30 bg-red-500/2"
+                        : item.is_priority
+                            ? "sm:border-amber-300 sm:bg-amber-50/5 sm:shadow-sm sm:shadow-amber-100/10 dark:sm:border-amber-900/40"
+                            : "sm:border-border"
+            }`}>
             {/* Desktop Layout */}
             <div className="hidden sm:block">
                 <CardContent className="p-5 space-y-4">
@@ -329,30 +328,38 @@ export function ProductOrderCard({
                 </CardContent>
             </div>
 
-            {/* Mobile Layout (Responsive Single-Line) */}
-            <div className="sm:hidden block p-3.5 space-y-2">
+            {/* Mobile Layout (Responsive App-Style List Item) */}
+            <div className="sm:hidden block py-3 px-1 space-y-2">
                 <div className="flex items-center justify-between gap-2.5">
-                    {/* Left side: Product info */}
-                    <div className="flex-1 min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-1 flex-wrap">
-                            <span className="font-bold text-sm text-foreground truncate max-w-[150px]">{item.product_name}</span>
+                    {/* Left: Info */}
+                    <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-xs text-foreground truncate max-w-[110px]" title={item.product_name}>
+                                {item.product_name}
+                            </span>
                             {item.is_priority && (
                                 <span className="text-[10px] text-amber-500 font-extrabold" title="Best Seller">★</span>
                             )}
+                            {showDateBadge && (
+                                <span className="text-[9px] font-bold bg-primary/10 text-primary px-1 py-0.5 rounded leading-none shrink-0">
+                                    {task.order_date}
+                                </span>
+                            )}
                         </div>
-                        <div className="text-[10px] text-muted-foreground flex gap-1.5 flex-wrap items-center">
+                        <div className="text-[10px] text-muted-foreground flex gap-1 items-center mt-0.5">
                             {item.product_code && (
-                                <span className="bg-muted px-1.5 py-0.5 rounded font-mono text-[9px]">
+                                <span className="bg-muted px-1 py-0.5 rounded font-mono text-[8px] leading-none shrink-0">
                                     {item.product_code}
                                 </span>
                             )}
-                            <span>Min: {min} Max: {max} ({item.unit})</span>
+                            <span className="truncate">Min:{min} Max:{max} ({item.unit})</span>
                         </div>
                     </div>
 
-                    {/* Middle: Inputs and Suggested Qty */}
-                    <div className="flex items-center gap-1.5 shrink-0">
-                        <div className="w-14">
+                    {/* Middle: Inputs */}
+                    <div className="flex items-center gap-1 shrink-0">
+                        {/* Stock Input */}
+                        <div className="w-[44px]">
                             <Input
                                 type="number"
                                 min="0"
@@ -360,14 +367,18 @@ export function ProductOrderCard({
                                 onChange={(e) => setCurrentStock(e.target.value)}
                                 onBlur={handleStockBlur}
                                 placeholder="Stock"
-                                className="h-7 text-center text-xs px-1"
+                                className="h-7 text-center text-[11px] px-0.5 bg-muted/20 border-slate-200 dark:border-slate-800"
                                 disabled={isUpdating || disabled}
                             />
                         </div>
-                        <div className="text-[10px] font-bold text-muted-foreground text-center min-w-[24px]" title="Suggested Quantity">
+
+                        {/* Suggested Count */}
+                        <div className="text-center min-w-[28px] text-[10px] font-extrabold text-slate-500" title="Suggested Qty">
                             S:{suggested !== null ? suggested : "-"}
                         </div>
-                        <div className="w-12">
+
+                        {/* Final Qty Input */}
+                        <div className="w-[44px]">
                             <Input
                                 type="number"
                                 min="0"
@@ -375,52 +386,43 @@ export function ProductOrderCard({
                                 onChange={(e) => handleFinalQtyChange(e.target.value)}
                                 onBlur={handleFinalBlur}
                                 placeholder="Qty"
-                                className="h-7 text-center text-xs px-1"
+                                className="h-7 text-center text-[11px] px-0.5 bg-muted/20 border-slate-200 dark:border-slate-800"
                                 disabled={isUpdating || disabled}
                             />
                         </div>
                     </div>
 
-                    {/* Right side: Quick status triggers */}
-                    <div className="flex items-center gap-0.5 shrink-0">
+                    {/* Right: Actions */}
+                    <div className="flex items-center gap-1 shrink-0">
+                        {/* Native Status Select Dropdown */}
+                        <select
+                            value={status}
+                            onChange={(e) => handleSave(e.target.value as OrderStatus)}
+                            className={`h-7 text-[10px] font-bold rounded-lg px-1 border focus:outline-none appearance-none cursor-pointer ${status === "ordered"
+                                    ? "border-green-300 bg-green-50 text-green-700 dark:bg-green-950/20 dark:text-green-400"
+                                    : status === "not_required"
+                                        ? "border-slate-300 bg-slate-50 text-slate-600 dark:bg-slate-850 dark:text-slate-400"
+                                        : status === "issue"
+                                            ? "border-red-300 bg-red-50 text-red-700 dark:bg-red-950/20 dark:text-red-400"
+                                            : "border-slate-200 bg-background text-muted-foreground dark:border-slate-800"
+                                }`}
+                            disabled={isUpdating || disabled || currentStock === ""}
+                        >
+                            <option value="pending">⏳ Pending</option>
+                            <option value="ordered">✅ Ordered</option>
+                            <option value="not_required">❌ Not Req</option>
+                            <option value="issue">⚠️ Issue</option>
+                        </select>
+
+                        {/* Help / Instructions Button */}
                         <Button
                             size="icon"
                             variant="ghost"
                             onClick={onShowInstructions}
-                            className="h-7 w-7 text-muted-foreground"
-                            title="Instructions"
+                            className="h-7 w-7 text-muted-foreground hover:bg-slate-100"
+                            title="How to Order"
                         >
-                            <HelpCircle className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                            size="icon"
-                            variant={status === "ordered" ? "success" : "ghost"}
-                            onClick={() => handleSave(status === "ordered" ? "pending" : "ordered")}
-                            disabled={isUpdating || disabled || currentStock === "" || (status !== "ordered" && (finalQty === "" || Number(finalQty) <= 0))}
-                            className="h-7 w-7"
-                            title="Mark Ordered"
-                        >
-                            <Check className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                            size="icon"
-                            variant={status === "not_required" ? "secondary" : "ghost"}
-                            onClick={() => handleSave(status === "not_required" ? "pending" : "not_required")}
-                            disabled={isUpdating || disabled || currentStock === ""}
-                            className="h-7 w-7 text-muted-foreground"
-                            title="Not Required"
-                        >
-                            <X className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                            size="icon"
-                            variant={status === "issue" ? "danger" : "ghost"}
-                            onClick={() => handleSave(status === "issue" ? "pending" : "issue")}
-                            disabled={isUpdating || disabled || currentStock === ""}
-                            className="h-7 w-7"
-                            title="Flag Issue"
-                        >
-                            <AlertTriangle className="h-3.5 w-3.5" />
+                            <HelpCircle className="h-4 w-4" />
                         </Button>
                     </div>
                 </div>
@@ -447,12 +449,12 @@ export function ProductOrderCard({
 
                 {status === "ordered" && (
                     <div className="flex items-center gap-1.5 pt-1 border-t border-green-100 dark:border-green-950/20 text-[10px]">
-                        <span className="text-muted-foreground">PO Ref:</span>
+                        <span className="text-muted-foreground font-semibold">PO Ref:</span>
                         <input
                             value={refNumber}
                             onChange={(e) => setRefNumber(e.target.value)}
                             onBlur={() => handleSave("ordered")}
-                            placeholder="e.g. PO-123"
+                            placeholder="PO Ref"
                             className="bg-transparent border-b border-green-200 dark:border-green-900/30 focus:outline-none text-[10px] w-24 px-0.5"
                             disabled={isUpdating || disabled}
                         />
