@@ -56,6 +56,8 @@ export async function PATCH(
                 category_id:          body.category_id,
                 supplier_id:          body.supplier_id,
                 product_name:         body.product_name,
+                product_code:         body.product_code,
+                is_priority:          body.is_priority,
                 min_stock_qty:        min,
                 max_stock_qty:        max,
                 default_order_qty:    body.default_order_qty,

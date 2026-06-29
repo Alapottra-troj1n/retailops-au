@@ -2858,7 +2858,7 @@ export default function OwnerRosterPage() {
                             </div>
                         </div>
 
-                        <DialogFooter className="gap-2 sm:gap-0 mt-6">
+                        <DialogFooter className="gap-2 sm:gap-2 mt-6">
                             <Button
                                 type="button"
                                 variant="ghost"

@@ -34,6 +34,13 @@ export async function GET(request: NextRequest) {
             query = query.eq('is_active', isActive === 'true');
         }
 
+        const isArchived = searchParams.get('is_archived');
+        if (isArchived === 'true') {
+            query = query.eq('is_archived', true);
+        } else if (isArchived !== 'all') {
+            query = query.eq('is_archived', false);
+        }
+
         const { data, error } = await query;
         if (error) return errorResponse(error.message, 400);
 
@@ -93,6 +100,7 @@ export async function POST(request: NextRequest) {
                 cutoff_time:             body.cutoff_time             ?? null,
                 responsible_role:        body.responsible_role        ?? 'manager',
                 is_active:               body.is_active !== false,
+                is_archived:             body.is_archived             ?? false,
                 sort_order:              body.sort_order              ?? 0,
             })
             .select()

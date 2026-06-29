@@ -576,12 +576,13 @@ export async function verifyOrderingTaskCompleteness(
 
     if (!shift) return { allowed: true };
 
-    // 3. Query DailyOrderTask to make sure there are no pending tasks for that day/business
+    // 3. Query DailyOrderTask to make sure there are no pending tasks for that day/business and specific shift
     const { data: tasks, error } = await supabase
         .from('DailyOrderTask')
         .select('order_status, comment_reason')
         .eq('business_id', checklistitem.business_id)
-        .eq('order_date', shift.shift_date);
+        .eq('order_date', shift.shift_date)
+        .eq('shift_id', checklistitem.shift_id);
 
     if (error) {
         console.error('[verifyOrderingTaskCompleteness] Error querying order tasks:', error);
@@ -607,6 +608,69 @@ export async function verifyOrderingTaskCompleteness(
 
     return { allowed: true };
 }
+
+/**
+ * Automatically checks if all daily order tasks for a given shift and category
+ * are completed, and if so, marks the corresponding checklist task as 'done'.
+ * If they are not all completed, sets the status back to 'pending'.
+ */
+export async function autoUpdateChecklistStatus(
+    shiftId: string,
+    categoryId: string,
+    supabase: SupabaseClient
+) {
+    try {
+        // 1. Get the category name
+        const { data: category } = await supabase
+            .from('OrderCategory')
+            .select('category_name')
+            .eq('category_id', categoryId)
+            .single();
+
+        if (!category) return;
+
+        // 2. Fetch all DailyOrderTask records for this shift and category
+        const { data: tasks } = await supabase
+            .from('DailyOrderTask')
+            .select('order_status, comment_reason')
+            .eq('shift_id', shiftId)
+            .eq('category_id', categoryId);
+
+        if (!tasks || tasks.length === 0) return;
+
+        // 3. Check if all tasks are in a terminal state
+        const allCompleted = tasks.every(t => {
+            if (t.order_status === 'ordered') return true;
+            if (t.order_status === 'not_required') return true;
+            if (t.order_status === 'issue' && t.comment_reason && t.comment_reason.trim() !== '') return true;
+            return false;
+        });
+
+        // 4. Find the matching ShiftChecklistItem
+        const targetTaskText = `Order ${category.category_name}`;
+
+        const { data: checklistItem } = await supabase
+            .from('ShiftChecklistItem')
+            .select('*')
+            .eq('shift_id', shiftId)
+            .eq('task_text', targetTaskText)
+            .eq('is_active', true)
+            .maybeSingle();
+
+        if (checklistItem) {
+            const newStatus = allCompleted ? 'done' : 'pending';
+            if (checklistItem.status !== newStatus) {
+                await supabase
+                    .from('ShiftChecklistItem')
+                    .update({ status: newStatus })
+                    .eq('checklist_item_id', checklistItem.checklist_item_id);
+            }
+        }
+    } catch (err) {
+        console.error('[autoUpdateChecklistStatus] Error:', err);
+    }
+}
+
 
 
 

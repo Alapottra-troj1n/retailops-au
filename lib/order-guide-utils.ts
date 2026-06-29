@@ -26,9 +26,7 @@ export function calculateSuggestedQty(
     const max = Number(item.max_stock_qty);
 
     const orderRecommended = currentStock <= min;
-    const suggestedQty     = orderRecommended
-        ? Math.max(0, max - currentStock)
-        : item.default_order_qty ?? null;
+    const suggestedQty     = Math.max(0, max - currentStock);
 
     let stockStatus: StockStatus;
     if (currentStock <= 0)    stockStatus = 'out_of_stock';

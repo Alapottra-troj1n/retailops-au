@@ -21,6 +21,44 @@ export async function GET(
         const { id } = await params;
         const supabase = await createClient();
 
+        const { data: template, error: templateError } = await supabase
+            .from('ChecklistTemplate')
+            .select('category, selected_categories, created_at')
+            .eq('template_id', id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+
+        if (templateError) return errorResponse(templateError.message, 400);
+        if (!template) return errorResponse('Template not found', 404);
+
+        if (template.category === 'ordering') {
+            const { data: categories } = await supabase
+                .from('OrderCategory')
+                .select('category_id, category_name')
+                .eq('business_id', authUser.business_id)
+                .eq('is_active', true)
+                .eq('is_archived', false);
+
+            const selectedCats = template.selected_categories || [];
+            const catsToUse = selectedCats.length > 0
+                ? categories?.filter((c: any) => selectedCats.includes(c.category_id))
+                : categories;
+
+            const dynamicItems = (catsToUse || []).map((cat: any, index: number) => ({
+                item_id: `dynamic-${cat.category_id}`,
+                template_id: id,
+                business_id: authUser.business_id,
+                task_text: `Order ${cat.category_name}`,
+                instructions: `Complete product order checklist tasks for ${cat.category_name}.`,
+                is_required: true,
+                is_active: true,
+                sort_order: index,
+                created_at: template.created_at
+            }));
+
+            return successResponse(dynamicItems, `Found ${dynamicItems.length} item(s)`);
+        }
+
         const { data: items, error } = await supabase
             .from('ChecklistTemplateItem')
             .select('*')

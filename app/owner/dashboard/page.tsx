@@ -273,7 +273,7 @@ export default function OwnerDashboardPage() {
                                     <Clock size={28} />
                                 </div>
                                 <div>
-                                    <h3 className="text-lg font-bold">Today's Ordering Status</h3>
+                                    <h3 className="text-lg font-bold">Ordering Status</h3>
                                     <p className="text-xs text-[hsl(var(--muted-foreground))]">
                                         {isLoading ? "Loading tasks..." : `${completionPercent}% Complete`}
                                     </p>
@@ -305,7 +305,7 @@ export default function OwnerDashboardPage() {
 
                         <Button asChild size="sm" variant="ghost" className="text-brand hover:text-brand-hover hover:bg-brand/5 text-xs font-bold w-full mt-4 justify-between border border-dashed border-brand/20 rounded-xl py-5">
                             <Link href={authUser?.role === "owner" ? "/owner/orders" : "/manager/orders"} className="flex items-center justify-between w-full">
-                                <span>Open Today's Checklist</span>
+                                <span>Open Checklist</span>
                                 <ArrowRight size={16} />
                             </Link>
                         </Button>

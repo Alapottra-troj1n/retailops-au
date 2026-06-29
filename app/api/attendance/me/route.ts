@@ -8,7 +8,7 @@ import { notifyAttendanceEvent } from '@/lib/attendance-notifications';
 import { groupAttendanceIntoSessions } from '@/lib/attendance-grouper';
 import { getTodayRangeInTimezone, getDateInTimezone } from '@/lib/timezone-utils';
 import { getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
-import { detectShiftHasOrdering, generateDailyOrderTasks, notifyOrderStatus } from '@/lib/order-guide-engine';
+import { detectShiftHasOrdering, notifyOrderStatus } from '@/lib/order-guide-engine';
 
 export async function GET(request: NextRequest) {
     try {
@@ -55,15 +55,18 @@ export async function GET(request: NextRequest) {
         // Also get the most recent log to determine current status
         const currentStatus = logs && logs.length > 0 ? logs[0].event_type : null;
 
-        // Check if employee has a published shift today with ordering responsibilities
+        // Check if employee has a published shift on the specified date (or today) with ordering responsibilities
         let hasOrderingResponsibility = false;
         try {
-            const today = getDateInTimezone(new Date().toISOString(), timezone);
+            const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+            const targetDate = searchParams.get('date') || todayStr;
+            const cleanDate = targetDate.includes('T') ? targetDate.split('T')[0] : targetDate;
+
             const { data: shift } = await supabase
                 .from('Shift')
                 .select('shift_id')
                 .eq('employee_id', authUser.employee_id)
-                .eq('shift_date', today)
+                .eq('shift_date', cleanDate)
                 .eq('shift_status', 'published')
                 .limit(1)
                 .maybeSingle();
@@ -252,11 +255,9 @@ export async function POST(request: NextRequest) {
                             );
                         }
 
-                        // 2. Ordering checklist generation & notification
+                        // 2. Ordering checklist notification
                         const hasOrdering = await detectShiftHasOrdering(shift.shift_id, supabase);
                         if (hasOrdering) {
-                            // Generate tasks for today (idempotent)
-                            await generateDailyOrderTasks(authUser.business_id, today, supabase, shift.shift_id, authUser.user_id);
                             // Notify employee
                             await notifyOrderStatus(
                                 authUser.user_id!,

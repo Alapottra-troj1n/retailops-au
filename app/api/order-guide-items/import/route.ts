@@ -88,7 +88,8 @@ export async function POST(request: NextRequest) {
 
         for (const sheetName of sheetNames) {
             const sheet   = workbook.Sheets[sheetName];
-            const rows    = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+            const headerRowIndex = findHeaderRowIndex(sheet);
+            const rows    = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { range: headerRowIndex, defval: '' });
             const catName = categoryNameOverride || sheetName.trim();
             const errors: { row: number; error: string }[] = [];
             let created = 0;
@@ -138,12 +139,12 @@ export async function POST(request: NextRequest) {
 
             for (let i = 0; i < rows.length; i++) {
                 const row     = rows[i];
-                const rowNum  = i + 2; // row 1 = header
+                const rowNum  = i + 2 + headerRowIndex; // row 1 = header + headerRowIndex offset
 
-                const productName = getRowValue(row, ['product_name', 'product name', 'product']);
-                const unit        = getRowValue(row, ['unit']) || 'box';
-                const minQty      = getRowNumericValue(row, ['min_stock_qty', 'min stock qty', 'min_qty', 'min qty']);
-                const maxQty      = getRowNumericValue(row, ['max_stock_qty', 'max stock qty', 'max_qty', 'max qty']);
+                const productName = getRowValue(row, ['product_name', 'product name', 'product', 'item', 'item name', 'name', 'title']);
+                const unit        = getRowValue(row, ['unit', 'units', 'uom', 'pack', 'package']) || 'box';
+                const minQty      = getRowNumericValue(row, ['min_stock_qty', 'min stock qty', 'min_qty', 'min qty', 'minstock', 'min', 'minimum']);
+                const maxQty      = getRowNumericValue(row, ['max_stock_qty', 'max stock qty', 'max_qty', 'max qty', 'maxstock', 'max', 'maximum']);
 
                 // Validate required fields
                 const rowErrors: string[] = [];
@@ -163,7 +164,7 @@ export async function POST(request: NextRequest) {
 
                 // Resolve optional supplier by name in-memory (robust to trailing/leading spaces in both sides)
                 let supplierId: string | null = null;
-                const supplierName = getRowValue(row, ['supplier', 'supplier name', 'supplier_name']);
+                const supplierName = getRowValue(row, ['supplier', 'supplier name', 'supplier_name', 'vendor']);
                 if (supplierName && allSuppliers) {
                     const normalizedSearch = supplierName.toLowerCase().trim();
                     const foundSupplier = allSuppliers.find((s: any) => {
@@ -201,6 +202,10 @@ export async function POST(request: NextRequest) {
                 const isActiveRaw = getRowValue(row, ['is_active', 'active', 'enabled']) || 'true';
                 const isActive    = isActiveRaw.toLowerCase() !== 'false' && isActiveRaw.toLowerCase() !== 'no' && isActiveRaw.toLowerCase() !== '0';
 
+                const productCode = getRowValue(row, ['product_code', 'product code', 'code', 'product_id', 'product id', 'sku', 'item code', 'item_code']) || null;
+                const priorityRaw = getRowValue(row, ['is_priority', 'is priority', 'priority', 'best_seller', 'best seller', 'bestseller']);
+                const isPriority = priorityRaw.toLowerCase() === 'true' || priorityRaw.toLowerCase() === 'yes' || priorityRaw.toLowerCase() === '1';
+
                 // Check if the item already exists to avoid using onConflict which requires a unique constraint
                 const { data: existingItem } = await supabase
                     .from('OrderGuideItem')
@@ -216,9 +221,11 @@ export async function POST(request: NextRequest) {
                     category_id:          categoryId,
                     supplier_id:          supplierId,
                     product_name:         productName,
+                    product_code:         productCode,
+                    is_priority:          isPriority,
                     min_stock_qty:        minQty!,
                     max_stock_qty:        maxQty!,
-                    default_order_qty:    getRowNumericValue(row, ['default_order_qty', 'default order qty', 'default_qty', 'default qty', 'default order']),
+                    default_order_qty:    getRowNumericValue(row, ['default_order_qty', 'default order qty', 'default_qty', 'default qty', 'default order', 'suggested_qty', 'suggested qty', 'suggested']),
                     unit,
                     ordering_method:      getRowValue(row, ['ordering_method', 'ordering method', 'method']) || null,
                     ordering_instruction: getRowValue(row, ['ordering_instruction', 'ordering instruction', 'instruction', 'instructions']) || null,
@@ -310,4 +317,57 @@ function toGoogleSheetsExportUrl(url: string): string | null {
     if (!match) return null;
     const sheetId = match[1];
     return `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=xlsx`;
+}
+
+function findHeaderRowIndex(sheet: XLSX.WorkSheet): number {
+    // Convert sheet to 2D array of rows (header: 1)
+    const rangeRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+    
+    // Define aliases for required headers
+    const productAliases = ['product_name', 'product name', 'product', 'item', 'item name', 'name', 'title'];
+    const minAliases = ['min_stock_qty', 'min stock qty', 'min_qty', 'min qty', 'minstock', 'min', 'minimum'];
+    const maxAliases = ['max_stock_qty', 'max stock qty', 'max_qty', 'max qty', 'maxstock', 'max', 'maximum'];
+    
+    let bestRowIndex = 0;
+    let maxMatchCount = 0;
+    
+    // Scan the first 15 rows to find the one that matches our expected headers the best
+    const scanLimit = Math.min(rangeRows.length, 15);
+    for (let r = 0; r < scanLimit; r++) {
+        const row = rangeRows[r];
+        if (!Array.isArray(row)) continue;
+        
+        let matchCount = 0;
+        let hasProduct = false;
+        let hasMin = false;
+        let hasMax = false;
+        
+        for (const cell of row) {
+            if (cell === null || cell === undefined) continue;
+            const normalizedCell = String(cell).toLowerCase().replace(/[\s_-]/g, '');
+            if (!normalizedCell) continue;
+            
+            if (productAliases.some(alias => alias.toLowerCase().replace(/[\s_-]/g, '') === normalizedCell)) {
+                hasProduct = true;
+                matchCount++;
+            }
+            if (minAliases.some(alias => alias.toLowerCase().replace(/[\s_-]/g, '') === normalizedCell)) {
+                hasMin = true;
+                matchCount++;
+            }
+            if (maxAliases.some(alias => alias.toLowerCase().replace(/[\s_-]/g, '') === normalizedCell)) {
+                hasMax = true;
+                matchCount++;
+            }
+        }
+        
+        // If we found a row that has a product and at least one of min/max,
+        // and matches more columns than previous best, update our selection
+        if (hasProduct && (hasMin || hasMax) && matchCount > maxMatchCount) {
+            maxMatchCount = matchCount;
+            bestRowIndex = r;
+        }
+    }
+    
+    return bestRowIndex;
 }

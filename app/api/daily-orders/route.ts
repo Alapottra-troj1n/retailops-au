@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
                     supplier:OrderSupplier(supplier_id, supplier_name, phone, portal_url, ordering_method)
                 ),
                 item:OrderGuideItem(
-                    item_id, product_name, unit,
+                    item_id, product_name, product_code, is_priority, unit,
                     min_stock_qty, max_stock_qty, default_order_qty,
                     ordering_method, ordering_instruction, comment,
                     supplier:OrderSupplier(supplier_id, supplier_name, phone, portal_url, ordering_method)
@@ -50,6 +50,32 @@ export async function GET(request: NextRequest) {
         if (date && date !== 'all') {
             query = query.eq('order_date', date);
         }
+
+        // For employees, restrict to their active shift tasks
+        if (authUser.role === 'employee') {
+            const { getBusinessTimezone } = await import('@/lib/auth');
+            const { getDateInTimezone } = await import('@/lib/timezone-utils');
+            
+            const timezone = await getBusinessTimezone(authUser.business_id);
+            const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+            const targetDate = (date && date !== 'all') ? date : todayStr;
+
+            const { data: shift } = await supabase
+                .from('Shift')
+                .select('shift_id')
+                .eq('employee_id', authUser.employee_id)
+                .eq('shift_date', targetDate)
+                .eq('shift_status', 'published')
+                .limit(1)
+                .maybeSingle();
+
+            if (shift) {
+                query = query.eq('shift_id', shift.shift_id);
+            } else {
+                return successResponse({ date, tasks: [], grouped: [] });
+            }
+        }
+
         if (categoryId) query = query.eq('category_id', categoryId);
         if (status)     query = query.eq('order_status', status);
 

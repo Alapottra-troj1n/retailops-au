@@ -80,6 +80,8 @@ export default function ChecklistsPage() {
     const [editTemplateName, setEditTemplateName] = useState("");
     const [editTemplateCategory, setEditTemplateCategory] = useState("morning");
     const [editTemplateDescription, setEditTemplateDescription] = useState("");
+    const [newSelectedCategories, setNewSelectedCategories] = useState<string[]>([]);
+    const [editSelectedCategories, setEditSelectedCategories] = useState<string[]>([]);
 
     const realtimeConfigs = useMemo(() => {
         const configs = [
@@ -132,6 +134,11 @@ export default function ChecklistsPage() {
         enabled: !!selectedTemplateId,
     });
 
+    const { data: orderCategories = [] } = useQuery<any[]>({
+        queryKey: ["order-categories-active"],
+        queryFn: () => apiGet("/order-categories?is_active=true"),
+    });
+
     // Mutations
     const createTemplateMutation = useMutation({
         mutationFn: (data: any) => apiPost("/checklist-templates", data),
@@ -140,6 +147,7 @@ export default function ChecklistsPage() {
             queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
             setIsCreateDialogOpen(false);
             setNewTemplate({ name: '', category: 'morning', description: '' });
+            setNewSelectedCategories([]);
             setSelectedTemplateId(data.template_id);
         },
         onError: (err: any) => toast.error(err.message),
@@ -245,7 +253,10 @@ export default function ChecklistsPage() {
 
     const handleCreateTemplate = () => {
         if (!newTemplate.name) return toast.error("Template name is required");
-        createTemplateMutation.mutate(newTemplate);
+        createTemplateMutation.mutate({
+            ...newTemplate,
+            selected_categories: newTemplate.category === 'ordering' ? newSelectedCategories : null
+        });
     };
 
     const handleAddTask = () => {
@@ -301,6 +312,7 @@ export default function ChecklistsPage() {
         setEditTemplateName(selectedTemplate.name);
         setEditTemplateCategory(selectedTemplate.category);
         setEditTemplateDescription(selectedTemplate.description || "");
+        setEditSelectedCategories(selectedTemplate.selected_categories || []);
         setIsEditDialogOpen(true);
     };
 
@@ -316,7 +328,8 @@ export default function ChecklistsPage() {
                 name: editTemplateName.trim(),
                 category: editTemplateCategory,
                 description: editTemplateDescription.trim() || null,
-                is_active: selectedTemplate.is_active
+                is_active: selectedTemplate.is_active,
+                selected_categories: editTemplateCategory === 'ordering' ? editSelectedCategories : null
             }
         });
     };
@@ -897,6 +910,37 @@ export default function ChecklistsPage() {
                                 ))}
                             </div>
                         </div>
+                        {newTemplate.category === 'ordering' && (
+                            <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-900/10">
+                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">
+                                    Include Product Categories
+                                </label>
+                                <p className="text-[11px] text-muted-foreground mb-3 leading-snug">
+                                    Toggle which categories are included in this template. If none are selected, all categories will be ordered by default.
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[160px] overflow-y-auto pr-1">
+                                    {orderCategories.map((c: any) => {
+                                        const isSelected = newSelectedCategories.includes(c.category_id);
+                                        return (
+                                            <div key={c.category_id} className="flex items-center justify-between text-xs font-semibold p-2 bg-[hsl(var(--card))] border rounded-xl">
+                                                <span className="truncate max-w-[130px]" title={c.category_name}>{c.category_name}</span>
+                                                <Switch
+                                                    checked={isSelected}
+                                                    onCheckedChange={(checked) => {
+                                                        if (checked) {
+                                                            setNewSelectedCategories(prev => [...prev, c.category_id]);
+                                                        } else {
+                                                            setNewSelectedCategories(prev => prev.filter(id => id !== c.category_id));
+                                                        }
+                                                    }}
+                                                    className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
+                                                />
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
                         <div className="space-y-1.5">
                             <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Description (Optional)</label>
                             <textarea
@@ -929,7 +973,7 @@ export default function ChecklistsPage() {
                             Are you sure you want to delete the checklist template "{selectedTemplate?.name}"? This action cannot be undone.
                         </DialogDescription>
                     </DialogHeader>
-                    <DialogFooter className="gap-2 sm:gap-0">
+                    <DialogFooter className="gap-2 sm:gap-2">
                         <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)} className="rounded-xl">Cancel</Button>
                         <Button
                             variant="danger"
@@ -1082,6 +1126,37 @@ export default function ChecklistsPage() {
                                 ))}
                             </div>
                         </div>
+                        {editTemplateCategory === 'ordering' && (
+                            <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-900/10">
+                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">
+                                    Include Product Categories
+                                </label>
+                                <p className="text-[11px] text-muted-foreground mb-3 leading-snug">
+                                    Toggle which categories are included in this template. If none are selected, all categories will be ordered by default.
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[160px] overflow-y-auto pr-1">
+                                    {orderCategories.map((c: any) => {
+                                        const isSelected = editSelectedCategories.includes(c.category_id);
+                                        return (
+                                            <div key={c.category_id} className="flex items-center justify-between text-xs font-semibold p-2 bg-[hsl(var(--card))] border rounded-xl">
+                                                <span className="truncate max-w-[130px]" title={c.category_name}>{c.category_name}</span>
+                                                <Switch
+                                                    checked={isSelected}
+                                                    onCheckedChange={(checked) => {
+                                                        if (checked) {
+                                                            setEditSelectedCategories(prev => [...prev, c.category_id]);
+                                                        } else {
+                                                            setEditSelectedCategories(prev => prev.filter(id => id !== c.category_id));
+                                                        }
+                                                    }}
+                                                    className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
+                                                />
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
                         <div className="space-y-1.5">
                             <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Description (Optional)</label>
                             <textarea

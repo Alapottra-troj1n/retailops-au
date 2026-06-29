@@ -82,6 +82,8 @@ export async function POST(request: NextRequest) {
                 category_id:          body.category_id,
                 supplier_id:          body.supplier_id          ?? null,
                 product_name:         body.product_name,
+                product_code:         body.product_code         ?? null,
+                is_priority:          body.is_priority          ?? false,
                 min_stock_qty:        min,
                 max_stock_qty:        max,
                 default_order_qty:    body.default_order_qty    ?? null,
