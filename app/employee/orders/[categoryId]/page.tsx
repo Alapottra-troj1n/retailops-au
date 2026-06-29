@@ -145,14 +145,17 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             return;
         }
 
-        // Before bulk ordering, verify if they all have a stock checked. If not, alert them to enter stock count.
-        const unchecked = pendingTasks.filter(t => t.current_stock_qty === null || t.current_stock_qty === undefined);
-        if (unchecked.length > 0) {
-            toast.error("Please enter current stock counts for all items before marking as Ordered.");
+        // Filter for pending items that have a stock count entered (checked)
+        const checkedPendingTasks = pendingTasks.filter(
+            t => t.current_stock_qty !== null && t.current_stock_qty !== undefined
+        );
+
+        if (checkedPendingTasks.length === 0) {
+            toast.error("Please enter stock counts for at least one item before using bulk order.");
             return;
         }
 
-        const updates = pendingTasks.map(t => ({
+        const updates = checkedPendingTasks.map(t => ({
             taskId: t.order_task_id,
             updates: {
                 order_status: "ordered" as const,
