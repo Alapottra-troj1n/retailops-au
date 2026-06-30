@@ -5,7 +5,7 @@ import { DashboardLayout } from "@/components/layout";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
@@ -26,6 +26,7 @@ import {
     MoveLeft,
     Archive,
     ArchiveRestore,
+    ClipboardList,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -42,6 +43,37 @@ export default function CategoryManagement() {
     const [categoryToArchive, setCategoryToArchive] = useState<{ id: string; name: string; isArchived: boolean } | null>(null);
 
     const [showArchived, setShowArchived] = useState(false);
+
+    const [linkingCategory, setLinkingCategory] = useState<any | null>(null);
+    const [tempMappings, setTempMappings] = useState<Record<string, boolean>>({});
+
+    // Fetch checklist templates
+    const { data: checklistTemplates = [], isLoading: templatesLoading } = useQuery({
+        queryKey: ["checklist-templates"],
+        queryFn: () => apiGet<any[]>("/checklist-templates"),
+    });
+
+    const updateTemplateMutation = useMutation({
+        mutationFn: ({ id, updates }: { id: string; updates: any }) =>
+            apiPatch(`/checklist-templates/${id}`, updates),
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
+        },
+        onError: (err: any) => {
+            toast.error(err.message || "Failed to update checklist template mapping");
+        }
+    });
+
+    const openLinkDialog = (cat: any) => {
+        setLinkingCategory(cat);
+        const orderingTemplates = checklistTemplates.filter((t: any) => t.category === "ordering" && t.is_active);
+        const initialMappings: Record<string, boolean> = {};
+        orderingTemplates.forEach((t: any) => {
+            const isLinked = !t.selected_categories || t.selected_categories.length === 0 || t.selected_categories.includes(cat.category_id);
+            initialMappings[t.template_id] = isLinked;
+        });
+        setTempMappings(initialMappings);
+    };
 
     // Fetch categories and suppliers
     const { data: categories = [], isLoading: catsLoading } = useQuery({
@@ -294,6 +326,15 @@ export default function CategoryManagement() {
                                                         <Archive className="h-3.5 w-3.5" />
                                                     )}
                                                 </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    onClick={() => openLinkDialog(category)}
+                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                    title="Link to Checklist Templates"
+                                                >
+                                                    <ClipboardList className="h-3.5 w-3.5" />
+                                                </Button>
                                                 {isOwner && (
                                                     <Button
                                                         variant="ghost"
@@ -357,6 +398,121 @@ export default function CategoryManagement() {
                                 isLoading={updateMutation.isPending}
                             />
                         )}
+                    </DialogContent>
+                </Dialog>
+
+                {/* Link Checklists Dialog */}
+                <Dialog open={!!linkingCategory} onOpenChange={(open) => !open && setLinkingCategory(null)}>
+                    <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
+                        <DialogHeader className="mb-4">
+                            <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">
+                                Link "{linkingCategory?.category_name}" to Checklists
+                            </DialogTitle>
+                            <DialogDescription className="text-sm text-muted-foreground mt-2 leading-relaxed">
+                                Assign which ordering checklist templates should include this product category when generating tasks.
+                            </DialogDescription>
+                        </DialogHeader>
+
+                        {templatesLoading ? (
+                            <div className="flex justify-center py-6">
+                                <Loader2 className="h-6 w-6 animate-spin text-brand" />
+                            </div>
+                        ) : checklistTemplates.filter((t: any) => t.category === "ordering" && t.is_active).length === 0 ? (
+                            <div className="py-6 text-center text-xs text-muted-foreground italic">
+                                No active ordering checklist templates found. Create one in the Checklists settings.
+                            </div>
+                        ) : (
+                            <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
+                                {checklistTemplates
+                                    .filter((t: any) => t.category === "ordering" && t.is_active)
+                                    .map((t: any) => {
+                                        const isChecked = !!tempMappings[t.template_id];
+                                        return (
+                                            <label
+                                                key={t.template_id}
+                                                className="flex items-center gap-3 p-3.5 border border-slate-100 rounded-xl hover:bg-slate-50/50 cursor-pointer select-none transition-all"
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    checked={isChecked}
+                                                    onChange={(e) => {
+                                                        setTempMappings({
+                                                            ...tempMappings,
+                                                            [t.template_id]: e.target.checked
+                                                        });
+                                                    }}
+                                                    className="rounded border-gray-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]/20 h-4 w-4 cursor-pointer"
+                                                />
+                                                <div className="space-y-0.5">
+                                                    <div className="text-xs font-bold text-slate-800">{t.name}</div>
+                                                    {t.description && (
+                                                        <div className="text-[10px] text-muted-foreground">{t.description}</div>
+                                                    )}
+                                                </div>
+                                            </label>
+                                        );
+                                    })}
+                            </div>
+                        )}
+
+                        <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
+                            <Button variant="outline" onClick={() => setLinkingCategory(null)} className="rounded-xl font-semibold">
+                                Cancel
+                            </Button>
+                            <Button
+                                onClick={async () => {
+                                    if (!linkingCategory) return;
+                                    const categoryId = linkingCategory.category_id;
+                                    const orderingTemplates = checklistTemplates.filter((t: any) => t.category === "ordering" && t.is_active);
+                                    const allActiveCategoryIds = categories.filter((c: any) => !c.is_archived && c.is_active).map((c: any) => c.category_id);
+
+                                    const promises = orderingTemplates.map((t: any) => {
+                                        const wasLinked = !t.selected_categories || t.selected_categories.length === 0 || t.selected_categories.includes(categoryId);
+                                        const willBeLinked = !!tempMappings[t.template_id];
+
+                                        if (wasLinked === willBeLinked) return Promise.resolve();
+
+                                        let nextSelected: string[] | null = null;
+                                        if (willBeLinked) {
+                                            if (!t.selected_categories || t.selected_categories.length === 0) {
+                                                nextSelected = null;
+                                            } else {
+                                                const next = [...t.selected_categories, categoryId];
+                                                const hasAll = allActiveCategoryIds.every((id: string) => next.includes(id));
+                                                nextSelected = hasAll ? null : next;
+                                            }
+                                        } else {
+                                            if (!t.selected_categories || t.selected_categories.length === 0) {
+                                                nextSelected = allActiveCategoryIds.filter((id: string) => id !== categoryId);
+                                            } else {
+                                                const next = t.selected_categories.filter((id: string) => id !== categoryId);
+                                                nextSelected = next.length > 0 ? next : [];
+                                            }
+                                        }
+
+                                        return updateTemplateMutation.mutateAsync({
+                                            id: t.template_id,
+                                            updates: {
+                                                ...t,
+                                                selected_categories: nextSelected
+                                            }
+                                        });
+                                    });
+
+                                    try {
+                                        await Promise.all(promises);
+                                        toast.success("Checklist mappings updated successfully!");
+                                        setLinkingCategory(null);
+                                    } catch (err) {
+                                        // Error handled by mutation
+                                    }
+                                }}
+                                className="rounded-xl font-bold bg-brand text-white border-none"
+                                disabled={updateTemplateMutation.isPending}
+                            >
+                                Save Mappings
+                            </Button>
+                        </DialogFooter>
                     </DialogContent>
                 </Dialog>
 

@@ -64,7 +64,7 @@ export function DashboardLayout({
     }, [pathname, isRosterRoute]);
 
     return (
-        <div className="flex min-h-screen bg-[hsl(var(--background))]">
+        <div className="flex h-screen overflow-hidden bg-[hsl(var(--background))]">
             {/* Desktop Sidebar */}
             <div className="hidden lg:block">
                 <Sidebar
@@ -79,7 +79,7 @@ export function DashboardLayout({
             {/* Main Content Area — dynamically offset by sidebar width */}
             <div 
                 className={cn(
-                    "flex flex-1 flex-col min-w-0 transition-[margin] duration-200 ease-[0.4,0,0.2,1]",
+                    "flex flex-1 flex-col min-w-0 overflow-hidden transition-[margin] duration-200 ease-[0.4,0,0.2,1]",
                     isCollapsed ? "lg:ml-[72px]" : "lg:ml-[260px]"
                 )}
             >
@@ -92,7 +92,7 @@ export function DashboardLayout({
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
-                    className="flex-1 px-6 pt-3 lg:pt-6 pb-28 lg:pb-6"
+                    className="flex-1 flex flex-col overflow-y-auto px-6 pt-3 lg:pt-6 pb-28 lg:pb-6"
                 >
                     {/* Page Content with fade-in animation */}
                     {(pageTitle || actions) && (

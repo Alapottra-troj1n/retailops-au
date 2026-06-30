@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
             .select(`
                 *,
                 category:OrderCategory(
-                    category_id, category_name, cutoff_time, sort_order,
+                    category_id, category_name, cutoff_time, sort_order, responsible_role,
                     supplier:OrderSupplier(supplier_id, supplier_name, phone, portal_url, ordering_method)
                 ),
                 item:OrderGuideItem(
@@ -96,8 +96,20 @@ export async function GET(request: NextRequest) {
 
         const filteredTasks = resolvedTasks.filter((t: any) => {
             const catName = (t.category as any)?.category_name ?? '';
-            if (!catName.toLowerCase().includes('liquor')) return true;
-            return authUser.role === 'owner' || authUser.can_order_liquor;
+            if (catName.toLowerCase().includes('liquor')) {
+                if (authUser.role !== 'owner' && !authUser.can_order_liquor) {
+                    return false;
+                }
+            }
+
+            const respRole = (t.category as any)?.responsible_role ?? 'employee';
+            if (respRole === 'owner') {
+                return authUser.role === 'owner';
+            }
+            if (respRole === 'manager') {
+                return authUser.role === 'owner' || authUser.role === 'manager';
+            }
+            return true;
         });
 
         // Group by category for the UI
@@ -192,6 +204,7 @@ function groupByCategory(tasks: any[]) {
         category_name: string;
         cutoff_time: string | null;
         sort_order: number;
+        responsible_role: string;
         tasks: any[];
         stats: { pending: number; ordered: number; not_required: number; issue: number };
     }> = {};
@@ -207,6 +220,7 @@ function groupByCategory(tasks: any[]) {
                 category_name: catName,
                 cutoff_time:   cat.cutoff_time ?? null,
                 sort_order:    cat.sort_order  ?? 0,
+                responsible_role: cat.responsible_role ?? 'employee',
                 tasks:         [],
                 stats:         { pending: 0, ordered: 0, not_required: 0, issue: 0 },
             };

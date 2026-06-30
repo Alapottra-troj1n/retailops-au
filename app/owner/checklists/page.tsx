@@ -82,6 +82,7 @@ export default function ChecklistsPage() {
     const [editTemplateDescription, setEditTemplateDescription] = useState("");
     const [newSelectedCategories, setNewSelectedCategories] = useState<string[]>([]);
     const [editSelectedCategories, setEditSelectedCategories] = useState<string[]>([]);
+    const [dialogSelectedCategories, setDialogSelectedCategories] = useState<string[]>([]);
 
     const realtimeConfigs = useMemo(() => {
         const configs = [
@@ -260,32 +261,53 @@ export default function ChecklistsPage() {
     };
 
     const handleAddTask = () => {
-        if (!selectedTemplateId) return;
-        setNewTaskText("");
-        setNewTaskInstructions("");
-        setNewTaskIsRequired(false);
+        if (!selectedTemplateId || !selectedTemplate) return;
+        if (selectedTemplate.category === 'ordering') {
+            setDialogSelectedCategories(selectedTemplate.selected_categories || []);
+        } else {
+            setNewTaskText("");
+            setNewTaskInstructions("");
+            setNewTaskIsRequired(false);
+        }
         setIsAddTaskDialogOpen(true);
     };
 
     const handleAddTaskSubmit = () => {
-        if (!selectedTemplateId) return;
-        if (!newTaskText.trim()) {
-            toast.error("Task text is required");
-            return;
+        if (!selectedTemplateId || !selectedTemplate) return;
+        if (selectedTemplate.category === 'ordering') {
+            updateTemplateMutation.mutate({
+                id: selectedTemplateId,
+                data: {
+                    name: selectedTemplate.name,
+                    category: selectedTemplate.category,
+                    description: selectedTemplate.description,
+                    is_active: selectedTemplate.is_active,
+                    selected_categories: dialogSelectedCategories.length > 0 ? dialogSelectedCategories : null
+                }
+            }, {
+                onSuccess: () => {
+                    setIsAddTaskDialogOpen(false);
+                }
+            });
+        } else {
+            if (!newTaskText.trim()) {
+                toast.error("Task text is required");
+                return;
+            }
+            addItemMutation.mutate({
+                id: selectedTemplateId,
+                data: {
+                    task_text: newTaskText.trim(),
+                    instructions: newTaskInstructions.trim() || null,
+                    is_required: newTaskIsRequired,
+                    is_active: true
+                }
+            }, {
+                onSuccess: () => {
+                    setIsAddTaskDialogOpen(false);
+                }
+            });
         }
-        addItemMutation.mutate({
-            id: selectedTemplateId,
-            data: {
-                task_text: newTaskText.trim(),
-                instructions: newTaskInstructions.trim() || null,
-                is_required: newTaskIsRequired,
-                is_active: true
-            }
-        }, {
-            onSuccess: () => {
-                setIsAddTaskDialogOpen(false);
-            }
-        });
     };
 
     const handleDeleteTemplateConfirm = () => {
@@ -653,126 +675,185 @@ export default function ChecklistsPage() {
                                     <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
                                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
                                             <h3 className="font-black text-sm uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
-                                                Shift Tasks ({selectedTemplate.items?.length || 0})
+                                                {selectedTemplate.category === 'ordering' 
+                                                    ? `Product Categories (${selectedTemplate.selected_categories?.length || 0})`
+                                                    : `Shift Tasks (${selectedTemplate.items?.length || 0})`}
                                             </h3>
                                             <Button size="sm" onClick={handleAddTask} className="h-8 rounded-lg text-xs font-bold px-3">
                                                 <Plus size={14} className="mr-1" />
-                                                Add Task
+                                                {selectedTemplate.category === 'ordering' ? "Manage Categories" : "Add Task"}
                                             </Button>
                                         </div>
 
-                                        <DragDropContext onDragEnd={handleTaskDragEnd}>
-                                            <Droppable droppableId="tasks-list">
-                                                {(provided) => (
-                                                    <div
-                                                        {...provided.droppableProps}
-                                                        ref={provided.innerRef}
-                                                        className="space-y-3"
-                                                    >
-                                                        {selectedTemplate.items && selectedTemplate.items.length > 0 ? (
-                                                            selectedTemplate.items.map((item, idx) => (
-                                                                <Draggable key={item.item_id} draggableId={item.item_id} index={idx}>
-                                                                    {(provided, snapshot) => (
-                                                                        <div
-                                                                            ref={provided.innerRef}
-                                                                            {...provided.draggableProps}
-                                                                            className={cn(
-                                                                                "group flex flex-col sm:flex-row gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all",
-                                                                                snapshot.isDragging && "shadow-xl bg-white border-[hsl(var(--brand))] scale-[1.02] z-50"
-                                                                            )}
-                                                                        >
-                                                                            <div className="flex items-start gap-3 w-full sm:w-auto sm:flex-1">
-                                                                                <div
-                                                                                    {...provided.dragHandleProps}
-                                                                                    className="cursor-grab active:cursor-grabbing text-[hsl(var(--muted-foreground))] opacity-20 group-hover:opacity-100 transition-opacity mt-1 sm:mt-0"
-                                                                                >
-                                                                                    <GripVertical size={18} />
-                                                                                </div>
-
-                                                                                <div className="flex-1">
-                                                                                    <input
-                                                                                        className="w-full bg-transparent border-none font-bold text-sm focus:ring-0 p-0 placeholder:opacity-50"
-                                                                                        defaultValue={item.task_text}
-                                                                                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                        onBlur={(e) => {
-                                                                                            if (e.target.value !== item.task_text) {
-                                                                                                updateItemMutation.mutate({
-                                                                                                    id: selectedTemplate.template_id,
-                                                                                                    itemId: item.item_id,
-                                                                                                    data: { task_text: e.target.value }
-                                                                                                });
-                                                                                            }
-                                                                                        }}
-                                                                                    />
-                                                                                    <input
-                                                                                        className="w-full bg-transparent border-none text-[11px] text-[hsl(var(--muted-foreground))] font-medium focus:ring-0 p-0 placeholder:opacity-30 mt-0.5"
-                                                                                        placeholder="Add instructions (optional)..."
-                                                                                        defaultValue={item.instructions || ""}
-                                                                                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                        onBlur={(e) => {
-                                                                                            if (e.target.value !== (item.instructions || "")) {
-                                                                                                updateItemMutation.mutate({
-                                                                                                    id: selectedTemplate.template_id,
-                                                                                                    itemId: item.item_id,
-                                                                                                    data: { instructions: e.target.value || null }
-                                                                                                });
-                                                                                            }
-                                                                                        }}
-                                                                                    />
-                                                                                </div>
-                                                                            </div>
-
-                                                                            <div className="flex items-center justify-between sm:justify-end gap-6 shrink-0 pl-8 sm:pl-0 border-t border-[hsl(var(--border))] sm:border-0 pt-3 sm:pt-0">
-                                                                                <div className="flex items-center sm:flex-col sm:items-center gap-2 sm:gap-1">
-                                                                                    <span className="text-[9px] font-black uppercase text-[hsl(var(--muted-foreground))]">Required</span>
-                                                                                    <Switch
-                                                                                        checked={item.is_required}
-                                                                                        onCheckedChange={(val) => {
-                                                                                            updateItemMutation.mutate({
-                                                                                                id: selectedTemplate.template_id,
-                                                                                                itemId: item.item_id,
-                                                                                                data: { is_required: val }
-                                                                                            });
-                                                                                        }}
-                                                                                        className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
-                                                                                    />
-                                                                                </div>
-                                                                                <Button
-                                                                                    variant="ghost"
-                                                                                    size="icon"
-                                                                                    className="h-8 w-8 rounded-full text-[hsl(var(--danger))] sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                                                                                    onClick={() => {
-                                                                                        setTaskToDelete({
-                                                                                            id: selectedTemplate.template_id,
-                                                                                            itemId: item.item_id,
-                                                                                            text: item.task_text
-                                                                                        });
-                                                                                        setIsDeleteTaskDialogOpen(true);
-                                                                                    }}
-                                                                                >
-                                                                                    <Trash2 size={16} />
-                                                                                </Button>
-                                                                            </div>
-                                                                        </div>
-                                                                    )}
-                                                                </Draggable>
-                                                            ))
-                                                        ) : (
-                                                            <div className="flex flex-col items-center justify-center py-12 bg-[hsl(var(--muted))]/10 border-2 border-dashed border-[hsl(var(--border))] rounded-3xl text-center">
-                                                                <div className="bg-white p-4 rounded-full shadow-sm mb-4">
-                                                                    <Plus size={32} className="text-[hsl(var(--muted-foreground))] opacity-20" />
-                                                                </div>
-                                                                <p className="text-sm font-bold text-[hsl(var(--muted-foreground))] mb-4">Your checklist is empty.</p>
-                                                                <Button onClick={handleAddTask} variant="outline" size="sm" className="rounded-xl">
-                                                                    Add First Task
+                                        {selectedTemplate.category === 'ordering' ? (
+                                            <div className="space-y-3">
+                                                {orderCategories.filter((c: any) => 
+                                                    selectedTemplate.selected_categories?.includes(c.category_id)
+                                                ).length > 0 ? (
+                                                    orderCategories.filter((c: any) => 
+                                                        selectedTemplate.selected_categories?.includes(c.category_id)
+                                                    ).map((cat: any) => (
+                                                        <div key={cat.category_id} className="group flex items-center gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all animate-in fade-in duration-300">
+                                                            <div className="flex-1">
+                                                                <p className="font-bold text-sm text-foreground">Order {cat.category_name}</p>
+                                                                <p className="text-[11px] text-[hsl(var(--muted-foreground))] font-medium mt-0.5">
+                                                                    Complete product order checklist tasks for {cat.category_name}.
+                                                                </p>
+                                                            </div>
+                                                            <div className="flex items-center gap-6 shrink-0">
+                                                                <Button
+                                                                    variant="ghost"
+                                                                    size="icon"
+                                                                    className="h-8 w-8 rounded-full text-[hsl(var(--danger))] opacity-0 group-hover:opacity-100 transition-opacity"
+                                                                    onClick={() => {
+                                                                        const updatedSelected = (selectedTemplate.selected_categories || []).filter(
+                                                                            (id: string) => id !== cat.category_id
+                                                                        );
+                                                                        updateTemplateMutation.mutate({
+                                                                            id: selectedTemplate.template_id,
+                                                                            data: {
+                                                                                name: selectedTemplate.name,
+                                                                                category: selectedTemplate.category,
+                                                                                description: selectedTemplate.description,
+                                                                                is_active: selectedTemplate.is_active,
+                                                                                selected_categories: updatedSelected.length > 0 ? updatedSelected : null
+                                                                            }
+                                                                        });
+                                                                    }}
+                                                                >
+                                                                    <Trash2 size={16} />
                                                                 </Button>
                                                             </div>
-                                                        )}
-                                                        {provided.placeholder}
+                                                        </div>
+                                                    ))
+                                                ) : (
+                                                    <div className="flex flex-col items-center justify-center py-12 bg-[hsl(var(--muted))]/10 border-2 border-dashed border-[hsl(var(--border))] rounded-3xl text-center">
+                                                        <div className="bg-white p-4 rounded-full shadow-sm mb-4">
+                                                            <Plus size={32} className="text-[hsl(var(--muted-foreground))] opacity-20" />
+                                                        </div>
+                                                        <p className="text-sm font-bold text-[hsl(var(--muted-foreground))] mb-4">
+                                                            All product categories will be ordered by default.
+                                                        </p>
+                                                        <Button onClick={handleAddTask} variant="outline" size="sm" className="rounded-xl">
+                                                            Select Categories
+                                                        </Button>
                                                     </div>
                                                 )}
-                                            </Droppable>
-                                        </DragDropContext>
+                                            </div>
+                                        ) : (
+                                            <DragDropContext onDragEnd={handleTaskDragEnd}>
+                                                <Droppable droppableId="tasks-list">
+                                                    {(provided) => (
+                                                        <div
+                                                            {...provided.droppableProps}
+                                                            ref={provided.innerRef}
+                                                            className="space-y-3"
+                                                        >
+                                                            {selectedTemplate.items && selectedTemplate.items.length > 0 ? (
+                                                                selectedTemplate.items.map((item, idx) => (
+                                                                    <Draggable key={item.item_id} draggableId={item.item_id} index={idx}>
+                                                                        {(provided, snapshot) => (
+                                                                            <div
+                                                                                ref={provided.innerRef}
+                                                                                {...provided.draggableProps}
+                                                                                className={cn(
+                                                                                    "group flex flex-col sm:flex-row gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all",
+                                                                                    snapshot.isDragging && "shadow-xl bg-white border-[hsl(var(--brand))] scale-[1.02] z-50"
+                                                                                )}
+                                                                            >
+                                                                                <div className="flex items-start gap-3 w-full sm:w-auto sm:flex-1">
+                                                                                    <div
+                                                                                        {...provided.dragHandleProps}
+                                                                                        className="cursor-grab active:cursor-grabbing text-[hsl(var(--muted-foreground))] opacity-20 group-hover:opacity-100 transition-opacity mt-1 sm:mt-0"
+                                                                                    >
+                                                                                        <GripVertical size={18} />
+                                                                                    </div>
+
+                                                                                    <div className="flex-1">
+                                                                                        <input
+                                                                                            className="w-full bg-transparent border-none font-bold text-sm focus:ring-0 p-0 placeholder:opacity-50"
+                                                                                            defaultValue={item.task_text}
+                                                                                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                            onBlur={(e) => {
+                                                                                                if (e.target.value !== item.task_text) {
+                                                                                                    updateItemMutation.mutate({
+                                                                                                        id: selectedTemplate.template_id,
+                                                                                                        itemId: item.item_id,
+                                                                                                        data: { task_text: e.target.value }
+                                                                                                    });
+                                                                                                }
+                                                                                            }}
+                                                                                        />
+                                                                                        <input
+                                                                                            className="w-full bg-transparent border-none text-[11px] text-[hsl(var(--muted-foreground))] font-medium focus:ring-0 p-0 placeholder:opacity-30 mt-0.5"
+                                                                                            placeholder="Add instructions (optional)..."
+                                                                                            defaultValue={item.instructions || ""}
+                                                                                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                            onBlur={(e) => {
+                                                                                                if (e.target.value !== (item.instructions || "")) {
+                                                                                                    updateItemMutation.mutate({
+                                                                                                        id: selectedTemplate.template_id,
+                                                                                                        itemId: item.item_id,
+                                                                                                        data: { instructions: e.target.value || null }
+                                                                                                    });
+                                                                                                }
+                                                                                            }}
+                                                                                        />
+                                                                                    </div>
+                                                                                </div>
+
+                                                                                <div className="flex items-center justify-between sm:justify-end gap-6 shrink-0 pl-8 sm:pl-0 border-t border-[hsl(var(--border))] sm:border-0 pt-3 sm:pt-0">
+                                                                                    <div className="flex items-center sm:flex-col sm:items-center gap-2 sm:gap-1">
+                                                                                        <span className="text-[9px] font-black uppercase text-[hsl(var(--muted-foreground))]">Required</span>
+                                                                                        <Switch
+                                                                                            checked={item.is_required}
+                                                                                            onCheckedChange={(val) => {
+                                                                                                updateItemMutation.mutate({
+                                                                                                    id: selectedTemplate.template_id,
+                                                                                                    itemId: item.item_id,
+                                                                                                    data: { is_required: val }
+                                                                                                });
+                                                                                            }}
+                                                                                            className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
+                                                                                        />
+                                                                                    </div>
+                                                                                    <Button
+                                                                                        variant="ghost"
+                                                                                        size="icon"
+                                                                                        className="h-8 w-8 rounded-full text-[hsl(var(--danger))] sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                                                                                        onClick={() => {
+                                                                                            setTaskToDelete({
+                                                                                                id: selectedTemplate.template_id,
+                                                                                                itemId: item.item_id,
+                                                                                                text: item.task_text
+                                                                                            });
+                                                                                            setIsDeleteTaskDialogOpen(true);
+                                                                                        }}
+                                                                                    >
+                                                                                        <Trash2 size={16} />
+                                                                                    </Button>
+                                                                                </div>
+                                                                            </div>
+                                                                        )}
+                                                                    </Draggable>
+                                                                ))
+                                                            ) : (
+                                                                <div className="flex flex-col items-center justify-center py-12 bg-[hsl(var(--muted))]/10 border-2 border-dashed border-[hsl(var(--border))] rounded-3xl text-center">
+                                                                    <div className="bg-white p-4 rounded-full shadow-sm mb-4">
+                                                                        <Plus size={32} className="text-[hsl(var(--muted-foreground))] opacity-20" />
+                                                                    </div>
+                                                                    <p className="text-sm font-bold text-[hsl(var(--muted-foreground))] mb-4">Your checklist is empty.</p>
+                                                                    <Button onClick={handleAddTask} variant="outline" size="sm" className="rounded-xl">
+                                                                        Add First Task
+                                                                    </Button>
+                                                                </div>
+                                                            )}
+                                                            {provided.placeholder}
+                                                        </div>
+                                                    )}
+                                                </Droppable>
+                                            </DragDropContext>
+                                        )}
                                     </div>
                                 </div>
                             ) : null}
@@ -1042,50 +1123,81 @@ export default function ChecklistsPage() {
             <Dialog open={isAddTaskDialogOpen} onOpenChange={setIsAddTaskDialogOpen}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>Add Task to Template</DialogTitle>
+                        <DialogTitle>
+                            {selectedTemplate?.category === 'ordering' ? "Manage Order Categories" : "Add Task to Template"}
+                        </DialogTitle>
                         <DialogDescription>
-                            Define the task details and options below.
+                            {selectedTemplate?.category === 'ordering' 
+                                ? "Select which product categories are included in this ordering checklist template."
+                                : "Define the task details and options below."}
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-4">
-                        <Input
-                            label="Task Title"
-                            placeholder="e.g. Turn off oven and grills"
-                            value={newTaskText}
-                            onChange={(e) => setNewTaskText(e.target.value)}
-                        />
-                        <div className="space-y-1.5">
-                            <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Instructions (Optional)</label>
-                            <textarea
-                                className="w-full h-24 rounded-xl border border-[hsl(var(--border))] bg-transparent p-3 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none resize-none"
-                                placeholder="e.g. Ensure gas main valve is turned off and surfaces are cool."
-                                value={newTaskInstructions}
-                                onChange={(e) => setNewTaskInstructions(e.target.value)}
-                            />
+                    {selectedTemplate?.category === 'ordering' ? (
+                        <div className="space-y-3 py-4 max-h-[300px] overflow-y-auto pr-1">
+                            {orderCategories.map((c: any) => {
+                                const isSelected = dialogSelectedCategories.includes(c.category_id);
+                                return (
+                                    <div key={c.category_id} className="flex items-center justify-between p-3 bg-[hsl(var(--card))] border rounded-2xl hover:border-brand/40 transition-colors">
+                                        <div>
+                                            <p className="font-semibold text-sm text-foreground">{c.category_name}</p>
+                                            <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">{c.responsible_role} responsible</p>
+                                        </div>
+                                        <Switch
+                                            checked={isSelected}
+                                            onCheckedChange={(checked) => {
+                                                if (checked) {
+                                                    setDialogSelectedCategories(prev => [...prev, c.category_id]);
+                                                } else {
+                                                    setDialogSelectedCategories(prev => prev.filter(id => id !== c.category_id));
+                                                }
+                                            }}
+                                            className="data-[state=checked]:bg-[hsl(var(--brand))]"
+                                        />
+                                    </div>
+                                );
+                            })}
                         </div>
-                        <div className="flex items-center justify-between p-4 bg-[hsl(var(--muted))]/20 rounded-2xl border border-[hsl(var(--border))]">
-                            <div className="space-y-0.5">
-                                <p className="text-sm font-bold">Required Task</p>
-                                <p className="text-xs text-[hsl(var(--muted-foreground))] font-medium">Employees must complete this task before clocking out.</p>
+                    ) : (
+                        <div className="space-y-4 py-4">
+                            <Input
+                                label="Task Title"
+                                placeholder="e.g. Turn off oven and grills"
+                                value={newTaskText}
+                                onChange={(e) => setNewTaskText(e.target.value)}
+                            />
+                            <div className="space-y-1.5">
+                                <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Instructions (Optional)</label>
+                                <textarea
+                                    className="w-full h-24 rounded-xl border border-[hsl(var(--border))] bg-transparent p-3 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none resize-none"
+                                    placeholder="e.g. Ensure gas main valve is turned off and surfaces are cool."
+                                    value={newTaskInstructions}
+                                    onChange={(e) => setNewTaskInstructions(e.target.value)}
+                                />
                             </div>
-                            <Switch
-                                checked={newTaskIsRequired}
-                                onCheckedChange={setNewTaskIsRequired}
-                                className="data-[state=checked]:bg-[hsl(var(--brand))]"
-                            />
+                            <div className="flex items-center justify-between p-4 bg-[hsl(var(--muted))]/20 rounded-2xl border border-[hsl(var(--border))]">
+                                <div className="space-y-0.5">
+                                    <p className="text-sm font-bold">Required Task</p>
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))] font-medium">Employees must complete this task before clocking out.</p>
+                                </div>
+                                <Switch
+                                    checked={newTaskIsRequired}
+                                    onCheckedChange={setNewTaskIsRequired}
+                                    className="data-[state=checked]:bg-[hsl(var(--brand))]"
+                                />
+                            </div>
                         </div>
-                    </div>
+                    )}
 
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setIsAddTaskDialogOpen(false)} className="rounded-xl">Cancel</Button>
                         <Button
                             onClick={handleAddTaskSubmit}
-                            loading={addItemMutation.isPending}
+                            loading={selectedTemplate?.category === 'ordering' ? updateTemplateMutation.isPending : addItemMutation.isPending}
                             className="rounded-xl px-6"
-                            disabled={!newTaskText.trim()}
+                            disabled={selectedTemplate?.category === 'ordering' ? false : !newTaskText.trim()}
                         >
-                            Add Task
+                            {selectedTemplate?.category === 'ordering' ? "Save Categories" : "Add Task"}
                         </Button>
                     </DialogFooter>
                 </DialogContent>

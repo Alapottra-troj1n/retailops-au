@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
+import { apiGet, apiPost, apiPatch, apiDelete, apiUpload } from "@/lib/api-client";
 import { toast } from "sonner";
 import {
     ArrowLeft,
@@ -27,6 +27,11 @@ import {
     User,
     Check,
     MoveLeft,
+    Upload,
+    FileSpreadsheet,
+    Globe,
+    AlertCircle,
+    CheckCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { OrderGuideItem, OrderSupplier, OrderingMethod } from "@/types/database";
@@ -360,6 +365,236 @@ function ProductFormModal({
     );
 }
 
+interface CategoryImportModalProps {
+    isOpen: boolean;
+    onClose: () => void;
+    categoryId: string;
+    onSuccess: () => void;
+}
+
+function CategoryImportModal({ isOpen, onClose, categoryId, onSuccess }: CategoryImportModalProps) {
+    const [file, setFile] = useState<File | null>(null);
+    const [sheetUrl, setSheetUrl] = useState("");
+    const [isUploading, setIsUploading] = useState(false);
+    const [importResult, setImportResult] = useState<any | null>(null);
+
+    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        if (e.target.files && e.target.files.length > 0) {
+            setFile(e.target.files[0]);
+            setImportResult(null);
+        }
+    };
+
+    const handleUploadFile = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!file) {
+            toast.error("Please select a file first");
+            return;
+        }
+
+        setIsUploading(true);
+        setImportResult(null);
+
+        try {
+            const formData = new FormData();
+            formData.append("file", file);
+            formData.append("target_category_id", categoryId);
+
+            const res = await apiUpload<any>("/order-guide-items/import", formData);
+            setImportResult({
+                success: true,
+                results: res.results,
+                summary: res.summary,
+            });
+            toast.success("Spreadsheet uploaded successfully!");
+            onSuccess();
+        } catch (err: any) {
+            console.error(err);
+            setImportResult({ success: false });
+            toast.error(err.message || "Failed to parse spreadsheet file");
+        } finally {
+            setIsUploading(false);
+        }
+    };
+
+    const handleUploadUrl = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!sheetUrl.trim()) {
+            toast.error("Please enter a Google Sheets URL");
+            return;
+        }
+
+        setIsUploading(true);
+        setImportResult(null);
+
+        try {
+            const res = await apiPost<any>("/order-guide-items/import", {
+                google_sheets_url: sheetUrl,
+                target_category_id: categoryId,
+            });
+            setImportResult({
+                success: true,
+                results: res.results,
+                summary: res.summary,
+            });
+            toast.success("Google Sheets imported successfully!");
+            onSuccess();
+        } catch (err: any) {
+            console.error(err);
+            setImportResult({ success: false });
+            toast.error(err.message || "Failed to fetch and parse Google Sheets");
+        } finally {
+            setIsUploading(false);
+        }
+    };
+
+    const handleClose = () => {
+        setFile(null);
+        setSheetUrl("");
+        setImportResult(null);
+        setIsUploading(false);
+        onClose();
+    };
+
+    return (
+        <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
+            <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+                <DialogHeader>
+                    <DialogTitle>Import Products to Category</DialogTitle>
+                    <DialogDescription>
+                        Upload an Excel file (.xlsx) or link a public Google Sheet. All imported products will be added directly to this category.
+                    </DialogDescription>
+                </DialogHeader>
+
+                <div className="space-y-6 my-2">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* Excel File Form */}
+                        <div className="p-4 rounded-xl border bg-muted/10 space-y-4">
+                            <h4 className="font-bold text-sm flex items-center gap-1.5">
+                                <FileSpreadsheet className="h-4.5 w-4.5 text-brand" /> Excel Spreadsheet
+                            </h4>
+                            <form onSubmit={handleUploadFile} className="space-y-4">
+                                <div className="space-y-1.5">
+                                    <Label htmlFor="modal_excel_file" className="text-xs font-semibold">Select File</Label>
+                                    <Input
+                                        id="modal_excel_file"
+                                        type="file"
+                                        accept=".xlsx"
+                                        onChange={handleFileChange}
+                                        disabled={isUploading}
+                                        className="h-9 cursor-pointer pt-1.5 text-xs bg-background"
+                                    />
+                                </div>
+                                <Button
+                                    type="submit"
+                                    disabled={!file || isUploading}
+                                    loading={isUploading && !!file}
+                                    className="w-full text-xs font-semibold"
+                                    size="sm"
+                                >
+                                    <Upload className="mr-1 h-3.5 w-3.5" /> Upload & Import
+                                </Button>
+                            </form>
+                        </div>
+
+                        {/* Google Sheets Form */}
+                        <div className="p-4 rounded-xl border bg-muted/10 space-y-4">
+                            <h4 className="font-bold text-sm flex items-center gap-1.5">
+                                <Globe className="h-4.5 w-4.5 text-indigo-500" /> Google Sheets
+                            </h4>
+                            <form onSubmit={handleUploadUrl} className="space-y-4">
+                                <div className="space-y-1.5">
+                                    <Label htmlFor="modal_sheets_url" className="text-xs font-semibold">Google Sheet URL</Label>
+                                    <Input
+                                        id="modal_sheets_url"
+                                        type="url"
+                                        value={sheetUrl}
+                                        onChange={(e) => setSheetUrl(e.target.value)}
+                                        placeholder="https://docs.google.com/spreadsheets/d/..."
+                                        disabled={isUploading}
+                                        className="h-9 text-xs"
+                                    />
+                                </div>
+                                <Button
+                                    type="submit"
+                                    disabled={!sheetUrl.trim() || isUploading}
+                                    loading={isUploading && !file}
+                                    variant="outline"
+                                    className="w-full text-xs font-semibold"
+                                    size="sm"
+                                >
+                                    <Globe className="mr-1 h-3.5 w-3.5" /> Link & Import
+                                </Button>
+                            </form>
+                        </div>
+                    </div>
+
+                    {isUploading && (
+                        <div className="p-6 border border-brand/20 bg-brand/5 rounded-xl flex flex-col items-center justify-center space-y-2">
+                            <Loader2 className="h-6 w-6 animate-spin text-brand" />
+                            <p className="font-bold text-xs">Processing data...</p>
+                        </div>
+                    )}
+
+                    {importResult && importResult.success && importResult.summary && (
+                        <div className="p-4 border border-green-200 bg-green-50/10 dark:border-green-950/30 rounded-xl space-y-3">
+                            <div className="flex items-center gap-2 text-green-700 dark:text-green-400 font-bold text-sm">
+                                <CheckCircle className="h-4.5 w-4.5 text-green-500" /> Import Complete!
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 text-center font-bold text-[11px]">
+                                <div className="p-2 border rounded-lg bg-card">
+                                    <p className="text-muted-foreground uppercase tracking-wide">Products Upserted</p>
+                                    <p className="text-lg text-green-600 font-extrabold">{importResult.summary.itemsCount}</p>
+                                </div>
+                                <div className="p-2 border rounded-lg bg-card">
+                                    <p className="text-muted-foreground uppercase tracking-wide">Failed Rows</p>
+                                    <p className={`text-lg font-extrabold ${importResult.summary.errorsCount > 0 ? "text-red-500" : "text-slate-400"}`}>
+                                        {importResult.summary.errorsCount}
+                                    </p>
+                                </div>
+                            </div>
+                            
+                            {importResult.results && Object.keys(importResult.results).length > 0 && (
+                                <div className="space-y-1.5 pt-1 border-t">
+                                    {Object.entries(importResult.results).map(([catName, details]: [string, any]) => {
+                                        const hasErrors = details.errors && details.errors.length > 0;
+                                        if (!hasErrors) return null;
+                                        return (
+                                            <div key={catName} className="text-[11px] bg-red-50/50 dark:bg-red-950/10 border border-red-100 dark:border-red-900/30 p-2 rounded-lg space-y-1 text-red-700 dark:text-red-400">
+                                                <div className="font-bold text-red-800 dark:text-red-300 flex items-center gap-1">
+                                                    <AlertCircle className="h-3 w-3" /> Errors:
+                                                </div>
+                                                <ul className="list-disc pl-4 space-y-0.5">
+                                                    {details.errors.slice(0, 3).map((err: any, i: number) => (
+                                                        <li key={i}>
+                                                            Row {err.row}: {err.error}
+                                                        </li>
+                                                    ))}
+                                                    {details.errors.length > 3 && (
+                                                        <li className="italic list-none pl-1">
+                                                            ...and {details.errors.length - 3} more errors
+                                                        </li>
+                                                    )}
+                                                </ul>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+
+                <DialogFooter className="mt-4 border-t pt-4">
+                    <Button type="button" variant="outline" onClick={handleClose} disabled={isUploading}>
+                        Close
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
 export default function CategoryDetail({ params }: { params: Promise<{ id: string }> }) {
     const queryClient = useQueryClient();
     const { user: authUser } = useAuth();
@@ -371,6 +606,7 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
     const categoryId = resolvedParams.id;
 
     const [isAddOpen, setIsAddOpen] = useState(false);
+    const [isImportOpen, setIsImportOpen] = useState(false);
     const [editingProduct, setEditingProduct] = useState<any | null>(null);
     const [productToDelete, setProductToDelete] = useState<{ id: string; name: string } | null>(null);
 
@@ -555,9 +791,18 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                             Setup limits. Order checklist tasks are auto-generated according to product schedules.
                                         </p>
                                     </div>
-                                    <Button onClick={() => setIsAddOpen(true)} className="font-semibold shrink-0">
-                                        <Plus className="mr-1.5 h-4.5 w-4.5" /> Add Product
-                                    </Button>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                        <Button
+                                            variant="outline"
+                                            onClick={() => setIsImportOpen(true)}
+                                            className="font-semibold"
+                                        >
+                                            <Upload className="mr-1.5 h-4.5 w-4.5" /> Import Products
+                                        </Button>
+                                        <Button onClick={() => setIsAddOpen(true)} className="font-semibold">
+                                            <Plus className="mr-1.5 h-4.5 w-4.5" /> Add Product
+                                        </Button>
+                                    </div>
                                 </div>
                             </CardHeader>
                             <CardContent className="border-t pt-4 bg-muted/10 grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs font-semibold">
@@ -774,6 +1019,16 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                         isLoading={createProductMutation.isPending}
                     />
                 </Dialog>
+
+                {/* Import products modal */}
+                <CategoryImportModal
+                    isOpen={isImportOpen}
+                    onClose={() => setIsImportOpen(false)}
+                    categoryId={categoryId}
+                    onSuccess={() => {
+                        queryClient.invalidateQueries({ queryKey: ["order-category-detail", categoryId] });
+                    }}
+                />
 
                 {/* Edit product modal */}
                 {editingProduct && (

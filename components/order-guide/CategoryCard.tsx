@@ -15,6 +15,8 @@ interface CategoryCardProps {
     totalItems: number;
     completedItems: number;
     issueCount: number;
+    orderedCount?: number;
+    notRequiredCount?: number;
     href: string;
 }
 
@@ -26,9 +28,14 @@ export function CategoryCard({
     totalItems,
     completedItems,
     issueCount,
+    orderedCount = 0,
+    notRequiredCount = 0,
     href
 }: CategoryCardProps) {
     const percent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
+    const orderedPercent = totalItems > 0 ? (orderedCount / totalItems) * 100 : 0;
+    const issuePercent = totalItems > 0 ? (issueCount / totalItems) * 100 : 0;
+    const notRequiredPercent = totalItems > 0 ? (notRequiredCount / totalItems) * 100 : 0;
     const isCompleted = completedItems === totalItems && totalItems > 0;
     const hasIssues = issueCount > 0;
 
@@ -65,10 +72,10 @@ export function CategoryCard({
 
                         {/* Status Icon */}
                         <div>
-                            {isCompleted ? (
+                            {isCompleted && !hasIssues ? (
                                 <CheckCircle2 className="h-6 w-6 text-green-500 fill-green-50 dark:fill-green-950/20" />
                             ) : hasIssues ? (
-                                <AlertCircle className="h-6 w-6 text-red-500 fill-red-50 dark:fill-red-950/20" />
+                                <AlertCircle className="h-6 w-6 text-amber-500 fill-amber-50 dark:fill-amber-950/20" />
                             ) : (
                                 <HelpCircle className="h-6 w-6 text-blue-500 fill-blue-50 dark:fill-blue-950/20" />
                             )}
@@ -80,19 +87,32 @@ export function CategoryCard({
                         <div className="flex items-center justify-between text-xs font-semibold">
                             <span className="text-muted-foreground">Ordering Status</span>
                             <span className="text-foreground">
-                                {completedItems} / {totalItems} items ({percent}%)
+                                {isCompleted ? (
+                                    <span>
+                                        {orderedCount} ordered
+                                        {issueCount > 0 && ` · ${issueCount} issue${issueCount > 1 ? 's' : ''}`}
+                                        {notRequiredCount > 0 && ` · ${notRequiredCount} not needed`}
+                                        {` (100% checked)`}
+                                    </span>
+                                ) : (
+                                    <span>
+                                        {completedItems} / {totalItems} items ({percent}% checked)
+                                    </span>
+                                )}
                             </span>
                         </div>
-                        <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
+                        <div className="w-full h-2 bg-muted rounded-full overflow-hidden flex">
                             <div
-                                className={`h-full rounded-full transition-all duration-300 ${
-                                    isCompleted
-                                        ? "bg-green-500"
-                                        : hasIssues
-                                        ? "bg-red-500"
-                                        : "bg-brand"
-                                }`}
-                                style={{ width: `${percent}%` }}
+                                className="h-full bg-green-500 transition-all duration-300"
+                                style={{ width: `${orderedPercent}%` }}
+                            />
+                            <div
+                                className="h-full bg-amber-500 transition-all duration-300"
+                                style={{ width: `${issuePercent}%` }}
+                            />
+                            <div
+                                className="h-full bg-slate-300 dark:bg-slate-700 transition-all duration-300"
+                                style={{ width: `${notRequiredPercent}%` }}
                             />
                         </div>
                     </div>

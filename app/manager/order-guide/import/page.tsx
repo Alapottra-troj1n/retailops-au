@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { apiUpload, apiPost } from "@/lib/api-client";
+import { apiUpload, apiPost, apiGet } from "@/lib/api-client";
 import { toast } from "sonner";
 import {
     Upload,
@@ -22,7 +22,16 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, useQuery } from "@tanstack/react-query";
+import { cn } from "@/lib/utils";
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle
+} from "@/components/ui/dialog";
 
 interface ImportResult {
     success: boolean;
@@ -38,6 +47,17 @@ export default function SpreadsheetImport() {
     const [sheetUrl, setSheetUrl] = useState("");
     const [isUploading, setIsUploading] = useState(false);
     const [importResult, setImportResult] = useState<ImportResult | null>(null);
+    const [strategy, setStrategy] = useState<'merge' | 'create_new'>('merge');
+
+    const [previewSheets, setPreviewSheets] = useState<Array<{ name: string; rowCount: number }>>([]);
+    const [categoryMapping, setCategoryMapping] = useState<Record<string, string>>({});
+    const [isMappingDialogOpen, setIsMappingDialogOpen] = useState(false);
+    const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
+
+    const { data: orderCategories = [] } = useQuery<any[]>({
+        queryKey: ["order-categories-active"],
+        queryFn: () => apiGet("/order-categories?is_active=true"),
+    });
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files.length > 0) {
@@ -59,26 +79,24 @@ export default function SpreadsheetImport() {
         try {
             const formData = new FormData();
             formData.append("file", file);
+            formData.append("existing_category_strategy", strategy);
+            formData.append("preview", "true");
 
             const res = await apiUpload<any>("/order-guide-items/import", formData);
-            setImportResult({
-                success: true,
-                results: res.results,
-                summary: res.summary,
-            });
-            
-            // Invalidate caches to make imports realtime
-            queryClient.invalidateQueries({ queryKey: ["order-categories"] });
-            queryClient.invalidateQueries({ queryKey: ["order-suppliers"] });
-            queryClient.invalidateQueries({ queryKey: ["order-category-detail"] });
-            queryClient.invalidateQueries({ queryKey: ["daily-orders"] });
-
-            toast.success("Spreadsheet uploaded successfully!");
+            if (res.preview) {
+                setPreviewSheets(res.sheets || []);
+                const initialMapping: Record<string, string> = {};
+                (res.sheets || []).forEach((sheet: any) => {
+                    const matchedCat = orderCategories.find(
+                        (c: any) => c.category_name.toLowerCase().trim() === sheet.name.toLowerCase().trim()
+                    );
+                    initialMapping[sheet.name] = matchedCat ? matchedCat.category_id : "new";
+                });
+                setCategoryMapping(initialMapping);
+                setIsMappingDialogOpen(true);
+            }
         } catch (err: any) {
             console.error(err);
-            setImportResult({
-                success: false,
-            });
             toast.error(err.message || "Failed to parse spreadsheet file");
         } finally {
             setIsUploading(false);
@@ -98,7 +116,51 @@ export default function SpreadsheetImport() {
         try {
             const res = await apiPost<any>("/order-guide-items/import", {
                 google_sheets_url: sheetUrl,
+                existing_category_strategy: strategy,
+                preview: true,
             });
+            if (res.preview) {
+                setPreviewSheets(res.sheets || []);
+                const initialMapping: Record<string, string> = {};
+                (res.sheets || []).forEach((sheet: any) => {
+                    const matchedCat = orderCategories.find(
+                        (c: any) => c.category_name.toLowerCase().trim() === sheet.name.toLowerCase().trim()
+                    );
+                    initialMapping[sheet.name] = matchedCat ? matchedCat.category_id : "new";
+                });
+                setCategoryMapping(initialMapping);
+                setIsMappingDialogOpen(true);
+            }
+        } catch (err: any) {
+            console.error(err);
+            toast.error(err.message || "Failed to fetch and parse Google Sheets");
+        } finally {
+            setIsUploading(false);
+        }
+    };
+
+    const handleConfirmImport = async () => {
+        setIsUploading(true);
+        setIsMappingDialogOpen(false);
+
+        try {
+            let res;
+            if (file) {
+                const formData = new FormData();
+                formData.append("file", file);
+                formData.append("existing_category_strategy", strategy);
+                formData.append("preview", "false");
+                formData.append("category_mapping", JSON.stringify(categoryMapping));
+                res = await apiUpload<any>("/order-guide-items/import", formData);
+            } else {
+                res = await apiPost<any>("/order-guide-items/import", {
+                    google_sheets_url: sheetUrl,
+                    existing_category_strategy: strategy,
+                    preview: false,
+                    category_mapping: categoryMapping,
+                });
+            }
+
             setImportResult({
                 success: true,
                 results: res.results,
@@ -111,13 +173,11 @@ export default function SpreadsheetImport() {
             queryClient.invalidateQueries({ queryKey: ["order-category-detail"] });
             queryClient.invalidateQueries({ queryKey: ["daily-orders"] });
 
-            toast.success("Google Sheets imported successfully!");
+            setIsSuccessDialogOpen(true);
+            toast.success("Spreadsheet imported successfully!");
         } catch (err: any) {
             console.error(err);
-            setImportResult({
-                success: false,
-            });
-            toast.error(err.message || "Failed to fetch and parse Google Sheets");
+            toast.error(err.message || "Failed to complete spreadsheet import");
         } finally {
             setIsUploading(false);
         }
@@ -130,31 +190,31 @@ export default function SpreadsheetImport() {
                 <span className="flex items-center gap-3">
                     <Link
                         href={basePath}
-                        className="inline-flex items-center text-[hsl(var(--muted-foreground))] p-1.5 -ml-1.5 transition-transform duration-200 ease-in-out hover:-translate-x-1"
+                        className="inline-flex items-center text-[hsl(var(--muted-foreground))] p-1.5 -ml-1.5 transition-all duration-200 hover:-translate-x-1"
                     >
                         <MoveLeft size={20} strokeWidth={2.5} />
                     </Link>
-                    <span>Bulk Import</span>
+                    <span className="font-black text-2xl tracking-tight">Bulk Import</span>
                 </span>
             }
             pageDescription="Upload an Excel workbook or link a public Google Sheet. Each tab becomes a category, and rows become products."
         >
-            <div className="space-y-6 max-w-4xl">
+            <div className="space-y-8 max-w-4xl animate-in fade-in duration-500">
                 {/* Requirements Help card */}
-                <Card className="border border-indigo-100 bg-indigo-50/20 dark:border-indigo-900/30">
-                    <CardHeader className="pb-3 flex flex-row items-center gap-3">
-                        <div className="p-2 rounded-lg bg-indigo-500 text-white shrink-0">
-                            <Info className="h-5 w-5" />
+                <Card className="border border-[hsl(var(--border))] bg-linear-to-br from-indigo-50/20 to-indigo-100/5 dark:from-indigo-950/10 dark:to-indigo-900/5 rounded-3xl shadow-sm hover:shadow-md transition-all duration-300">
+                    <CardHeader className="pb-3 flex flex-row items-center gap-4 p-6">
+                        <div className="p-3 rounded-2xl bg-indigo-500 text-white shrink-0 shadow-lg shadow-indigo-500/10">
+                            <Info className="h-6 w-6" />
                         </div>
-                        <div className="space-y-0.5">
-                            <CardTitle className="text-base font-bold">Spreadsheet Columns Guideline</CardTitle>
-                            <CardDescription>
+                        <div className="space-y-1">
+                            <CardTitle className="text-lg font-black tracking-tight">Spreadsheet Columns Guideline</CardTitle>
+                            <CardDescription className="text-xs font-semibold text-muted-foreground">
                                 For successful parsing, verify your spreadsheet contains these exact columns:
                             </CardDescription>
                         </div>
                     </CardHeader>
-                    <CardContent className="text-xs font-semibold text-muted-foreground space-y-2 pl-14">
-                        <ul className="list-disc space-y-1.5 leading-relaxed">
+                    <CardContent className="text-xs font-bold text-muted-foreground/80 space-y-2 pl-6 pr-6 pb-6 sm:pl-20">
+                        <ul className="list-disc space-y-2 leading-relaxed">
                             <li><strong className="text-foreground">Product Name</strong> (required) — Unique name of the item.</li>
                             <li><strong className="text-foreground">Min Stock Qty</strong> (required) — Inventory trigger threshold.</li>
                             <li><strong className="text-foreground">Max Stock Qty</strong> (required) — Target shelf inventory capacity.</li>
@@ -167,33 +227,87 @@ export default function SpreadsheetImport() {
                     </CardContent>
                 </Card>
 
+                {/* Category Collision Strategy */}
+                <Card className="border border-[hsl(var(--border))] rounded-3xl shadow-sm bg-card overflow-hidden">
+                    <CardHeader className="pb-3 p-6">
+                        <CardTitle className="text-base font-black tracking-tight">Category Collision Strategy</CardTitle>
+                        <CardDescription className="text-xs text-muted-foreground">
+                            If a category tab name in the spreadsheet matches a category that already exists:
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent className="p-6 pt-0">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <button
+                                type="button"
+                                onClick={() => setStrategy('merge')}
+                                className={cn(
+                                    "flex items-start gap-4 p-4 rounded-2xl border text-left transition-all duration-200",
+                                    strategy === 'merge'
+                                        ? "bg-[hsl(var(--brand-light))] border-[hsl(var(--brand))] text-[hsl(var(--brand))] shadow-sm"
+                                        : "bg-muted/10 border-[hsl(var(--border))]/50 hover:border-[hsl(var(--border))] text-foreground"
+                                )}
+                            >
+                                <div className="mt-1 h-4 w-4 rounded-full border-2 border-current flex items-center justify-center shrink-0">
+                                    {strategy === 'merge' && <div className="h-2 w-2 rounded-full bg-current" />}
+                                </div>
+                                <div className="space-y-1">
+                                    <p className="text-sm font-black">Merge Products</p>
+                                    <p className="text-xs font-medium text-muted-foreground leading-snug">
+                                        Add products inside the spreadsheet directly into the existing category.
+                                    </p>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setStrategy('create_new')}
+                                className={cn(
+                                    "flex items-start gap-4 p-4 rounded-2xl border text-left transition-all duration-200",
+                                    strategy === 'create_new'
+                                        ? "bg-[hsl(var(--brand-light))] border-[hsl(var(--brand))] text-[hsl(var(--brand))] shadow-sm"
+                                        : "bg-muted/10 border-[hsl(var(--border))]/50 hover:border-[hsl(var(--border))] text-foreground"
+                                )}
+                            >
+                                <div className="mt-1 h-4 w-4 rounded-full border-2 border-current flex items-center justify-center shrink-0">
+                                    {strategy === 'create_new' && <div className="h-2 w-2 rounded-full bg-current" />}
+                                </div>
+                                <div className="space-y-1">
+                                    <p className="text-sm font-black">Create New Category</p>
+                                    <p className="text-xs font-medium text-muted-foreground leading-snug">
+                                        Create a new category (e.g. "Dairy & Milk (Import 1)") to keep imported items separate.
+                                    </p>
+                                </div>
+                            </button>
+                        </div>
+                    </CardContent>
+                </Card>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {/* File Upload Option */}
-                    <Card>
-                        <CardHeader>
-                            <CardTitle className="flex items-center gap-2">
-                                <FileSpreadsheet className="h-5 w-5 text-brand" /> Excel Spreadsheet
+                    <Card className="border border-[hsl(var(--border))] rounded-3xl shadow-sm hover:shadow-md transition-all duration-300 bg-card overflow-hidden">
+                        <CardHeader className="p-6">
+                            <CardTitle className="flex items-center gap-2 text-base font-black tracking-tight">
+                                <FileSpreadsheet className="h-5 w-5 text-[hsl(var(--brand))]" /> Excel Spreadsheet
                             </CardTitle>
-                            <CardDescription>Upload a local Excel file (.xlsx) from your device.</CardDescription>
+                            <CardDescription className="text-xs text-muted-foreground">Upload a local Excel file (.xlsx) from your device.</CardDescription>
                         </CardHeader>
-                        <CardContent>
+                        <CardContent className="p-6 pt-0">
                             <form onSubmit={handleUploadFile} className="space-y-4">
                                 <div className="space-y-2">
-                                    <Label htmlFor="excel_file">Select Spreadsheet file</Label>
+                                    <Label htmlFor="excel_file" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Select Spreadsheet file</Label>
                                     <Input
                                         id="excel_file"
                                         type="file"
                                         accept=".xlsx"
                                         onChange={handleFileChange}
                                         disabled={isUploading}
-                                        className="h-10 cursor-pointer pt-2"
+                                        className="h-12 cursor-pointer pt-3 rounded-2xl border-[hsl(var(--border))] bg-muted/20 focus:ring-2 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))]"
                                     />
                                 </div>
                                 <Button
                                     type="submit"
                                     disabled={!file || isUploading}
-                                    loading={isUploading && !!file}
-                                    className="w-full font-semibold"
+                                    className="w-full h-12 rounded-2xl font-bold bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand))]/95 shadow-lg shadow-[hsl(var(--brand))]/10"
                                 >
                                     <Upload className="mr-1.5 h-4 w-4" /> Upload & Import
                                 </Button>
@@ -202,17 +316,17 @@ export default function SpreadsheetImport() {
                     </Card>
 
                     {/* Google Sheets Link Option */}
-                    <Card>
-                        <CardHeader>
-                            <CardTitle className="flex items-center gap-2">
+                    <Card className="border border-[hsl(var(--border))] rounded-3xl shadow-sm hover:shadow-md transition-all duration-300 bg-card overflow-hidden">
+                        <CardHeader className="p-6">
+                            <CardTitle className="flex items-center gap-2 text-base font-black tracking-tight">
                                 <Globe className="h-5 w-5 text-indigo-500" /> Google Sheets
                             </CardTitle>
-                            <CardDescription>Link a public Google Sheet (Make sure Anyone with Link can View).</CardDescription>
+                            <CardDescription className="text-xs text-muted-foreground">Link a public Google Sheet (Make sure Anyone with Link can View).</CardDescription>
                         </CardHeader>
-                        <CardContent>
+                        <CardContent className="p-6 pt-0">
                             <form onSubmit={handleUploadUrl} className="space-y-4">
                                 <div className="space-y-2">
-                                    <Label htmlFor="sheets_url">Google Sheet Share Link</Label>
+                                    <Label htmlFor="sheets_url" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Google Sheet Share Link</Label>
                                     <Input
                                         id="sheets_url"
                                         type="url"
@@ -220,14 +334,14 @@ export default function SpreadsheetImport() {
                                         onChange={(e) => setSheetUrl(e.target.value)}
                                         placeholder="https://docs.google.com/spreadsheets/d/..."
                                         disabled={isUploading}
+                                        className="h-12 rounded-2xl border-[hsl(var(--border))] bg-muted/20 focus:ring-2 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))]"
                                     />
                                 </div>
                                 <Button
                                     type="submit"
                                     disabled={!sheetUrl.trim() || isUploading}
-                                    loading={isUploading && !file}
                                     variant="outline"
-                                    className="w-full font-semibold"
+                                    className="w-full h-12 rounded-2xl font-bold border-[hsl(var(--border))] text-foreground hover:bg-muted/10"
                                 >
                                     <Globe className="mr-1.5 h-4 w-4" /> Link & Import
                                 </Button>
@@ -235,104 +349,166 @@ export default function SpreadsheetImport() {
                         </CardContent>
                     </Card>
                 </div>
+            </div>
 
-                {/* Import loading spinner */}
-                {isUploading && (
-                    <Card className="border border-brand/20 bg-brand/5">
-                        <CardContent className="p-8 flex flex-col items-center justify-center space-y-3">
-                            <Loader2 className="h-8 w-8 animate-spin text-brand" />
-                            <div className="text-center space-y-1">
-                                <p className="font-bold">Analyzing Workbook...</p>
-                                <p className="text-xs text-muted-foreground">
-                                    Parsing sheets, matching columns, resolving suppliers, and writing records to database.
-                                </p>
-                            </div>
-                        </CardContent>
-                    </Card>
-                )}
+            {/* Analyzing Workbook Loading Dialog */}
+            <Dialog open={isUploading} onOpenChange={() => { }}>
+                <DialogContent className="max-w-md flex flex-col items-center justify-center text-center space-y-5 [&>button.absolute]:hidden">
+                    <div className="h-16 w-16 rounded-full bg-[hsl(var(--brand-light))]/50 flex items-center justify-center text-[hsl(var(--brand))] shrink-0 shadow-inner">
+                        <Loader2 size={32} className="animate-spin text-[hsl(var(--brand))]" />
+                    </div>
+                    <div className="space-y-2">
+                        <DialogTitle className="text-lg font-black tracking-tight text-foreground">Analyzing Workbook...</DialogTitle>
+                        <DialogDescription className="text-xs text-muted-foreground max-w-xs mx-auto leading-relaxed font-semibold">
+                            Parsing sheets, matching columns, resolving suppliers, and writing records to the database. Please do not close this window.
+                        </DialogDescription>
+                    </div>
+                </DialogContent>
+            </Dialog>
 
-                {/* Results Screen */}
-                {importResult && importResult.success && importResult.summary && (
-                    <Card className="border border-green-200 bg-green-50/10 dark:border-green-950/30">
-                        <CardHeader className="flex flex-row items-center gap-3">
-                            <CheckCircle className="h-6 w-6 text-green-500 shrink-0" />
-                            <div>
-                                <CardTitle className="text-green-800 dark:text-green-400">Import Completed</CardTitle>
-                                <CardDescription>Workbook parsing ended with the following results.</CardDescription>
+            {/* Category Mapping Dialog */}
+            <Dialog open={isMappingDialogOpen} onOpenChange={setIsMappingDialogOpen}>
+                <DialogContent className="max-w-xl">
+                    <DialogHeader>
+                        <DialogTitle className="text-xl font-black tracking-tight">Confirm Category Mapping</DialogTitle>
+                        <DialogDescription className="text-xs text-[hsl(var(--muted-foreground))]">
+                            We found the following sheet tabs in your file. Choose which existing category to import each sheet's items into, or create a new category named after the sheet.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <div className="space-y-3 py-4 max-h-[300px] overflow-y-auto pr-1">
+                        {previewSheets.map((sheet) => (
+                            <div key={sheet.name} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-muted/20 border border-[hsl(var(--border))] rounded-2xl">
+                                <div className="space-y-0.5">
+                                    <p className="text-sm font-black text-foreground truncate max-w-[200px]" title={sheet.name}>
+                                        Sheet: {sheet.name}
+                                    </p>
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))] font-bold">
+                                        Contains {sheet.rowCount} products
+                                    </p>
+                                </div>
+                                <div className="w-full sm:w-[240px]">
+                                    <select
+                                        value={categoryMapping[sheet.name] || "new"}
+                                        onChange={(e) => {
+                                            setCategoryMapping(prev => ({
+                                                ...prev,
+                                                [sheet.name]: e.target.value
+                                            }));
+                                        }}
+                                        className="w-full h-10 px-3 rounded-xl border border-[hsl(var(--border))] bg-card text-xs focus:ring-2 focus:ring-[hsl(var(--brand))]/25 focus:border-[hsl(var(--brand))] outline-none font-bold text-foreground cursor-pointer"
+                                    >
+                                        <option value="new" className="bg-card text-foreground font-black">
+                                            Create new: "{sheet.name}"
+                                        </option>
+                                        {orderCategories.map((cat) => (
+                                            <option key={cat.category_id} value={cat.category_id} className="bg-card text-foreground font-bold">
+                                                Add to existing: {cat.category_name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
                             </div>
-                        </CardHeader>
-                        <CardContent className="space-y-5 pt-0">
-                            {/* Summary boxes */}
-                            <div className="grid grid-cols-3 gap-4 border-b pb-4 text-center font-bold text-xs">
-                                <div className="p-3 bg-card border rounded-xl">
-                                    <p className="text-muted-foreground mb-1 uppercase tracking-wide">Categories</p>
-                                    <p className="text-xl text-brand font-extrabold">{importResult.summary.categoriesCount}</p>
+                        ))}
+                    </div>
+
+                    <DialogFooter className="gap-2 sm:gap-0 mt-2">
+                        <Button variant="outline" onClick={() => setIsMappingDialogOpen(false)} className="rounded-xl font-bold">
+                            Cancel
+                        </Button>
+                        <Button onClick={handleConfirmImport} className="rounded-xl px-6 font-bold bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand))]/95">
+                            Proceed with Import
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Import Success Dialog */}
+            <Dialog open={isSuccessDialogOpen} onOpenChange={setIsSuccessDialogOpen}>
+                <DialogContent className="max-w-xl">
+                    <DialogHeader className="flex flex-col items-center text-center space-y-2">
+                        <div className="h-12 w-12 rounded-full bg-green-50 dark:bg-green-950/20 flex items-center justify-center text-green-500 animate-bounce shrink-0 mb-1">
+                            <CheckCircle size={28} />
+                        </div>
+                        <DialogTitle className="text-xl font-black text-green-800 dark:text-green-400 tracking-tight">Import Completed</DialogTitle>
+                        <DialogDescription className="text-xs text-[hsl(var(--muted-foreground))]">
+                            Spreadsheet processing finished with the following results:
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    {importResult?.summary && (
+                        <div className="space-y-4 py-2">
+                            {/* Summary numbers grid */}
+                            <div className="grid grid-cols-3 gap-3 text-center font-bold text-xs">
+                                <div className="p-3 bg-muted/20 border border-[hsl(var(--border))] rounded-2xl">
+                                    <p className="text-[10px] text-muted-foreground uppercase tracking-wide mb-1 font-black">Categories</p>
+                                    <p className="text-lg text-[hsl(var(--brand))] font-black">{importResult.summary.categoriesCount}</p>
                                 </div>
-                                <div className="p-3 bg-card border rounded-xl">
-                                    <p className="text-muted-foreground mb-1 uppercase tracking-wide">Products Upserted</p>
-                                    <p className="text-xl text-green-600 font-extrabold">{importResult.summary.itemsCount}</p>
+                                <div className="p-3 bg-muted/20 border border-[hsl(var(--border))] rounded-2xl">
+                                    <p className="text-[10px] text-muted-foreground uppercase tracking-wide mb-1 font-black">Items Imported</p>
+                                    <p className="text-lg text-green-600 font-black">{importResult.summary.itemsCount}</p>
                                 </div>
-                                <div className="p-3 bg-card border rounded-xl">
-                                    <p className="text-muted-foreground mb-1 uppercase tracking-wide">Failed Rows</p>
-                                    <p className={`text-xl font-extrabold ${importResult.summary.errorsCount > 0 ? "text-red-500" : "text-slate-400"}`}>
+                                <div className="p-3 bg-muted/20 border border-[hsl(var(--border))] rounded-2xl">
+                                    <p className="text-[10px] text-muted-foreground uppercase tracking-wide mb-1 font-black">Failed Rows</p>
+                                    <p className={`text-lg font-black ${importResult.summary.errorsCount > 0 ? "text-red-500" : "text-slate-400"}`}>
                                         {importResult.summary.errorsCount}
                                     </p>
                                 </div>
                             </div>
 
-                            {/* Details per Tab */}
+                            {/* Details breakdown */}
                             {importResult.results && (
-                                <div className="space-y-4">
-                                    <h4 className="font-bold text-sm text-foreground">Category Parsing Summary:</h4>
-                                    <div className="space-y-3">
-                                        {Object.entries(importResult.results).map(([catName, details]) => {
-                                            const hasErrors = details.errors && details.errors.length > 0;
-                                            return (
-                                                <div key={catName} className="p-3 bg-card border rounded-xl space-y-2">
-                                                    <div className="flex justify-between items-center text-xs font-semibold">
-                                                        <span className="font-bold text-sm text-foreground">{catName}</span>
-                                                        <span className="text-muted-foreground">
-                                                            {details.successCount} upserted rows
-                                                        </span>
-                                                    </div>
-
-                                                    {hasErrors && (
-                                                        <div className="bg-red-50/50 border border-red-100 p-2.5 rounded-lg text-xs space-y-1.5 dark:bg-red-950/10 dark:border-red-900/30">
-                                                            <div className="font-bold text-red-800 dark:text-red-300 flex items-center gap-1">
-                                                                <AlertCircle className="h-3 w-3" /> Parsing Failures ({details.errors.length}):
-                                                            </div>
-                                                            <ul className="list-disc pl-4 text-red-700 space-y-1 dark:text-red-400">
-                                                                {details.errors.slice(0, 3).map((err, i) => (
-                                                                    <li key={i}>
-                                                                        Row {err.row}: {err.error}
-                                                                    </li>
-                                                                ))}
-                                                                {details.errors.length > 3 && (
-                                                                    <li className="italic list-none pl-1">
-                                                                        ...and {details.errors.length - 3} more errors
-                                                                    </li>
-                                                                )}
-                                                            </ul>
-                                                        </div>
-                                                    )}
+                                <div className="space-y-3 max-h-[180px] overflow-y-auto pr-1">
+                                    {Object.entries(importResult.results).map(([catName, details]) => {
+                                        const hasErrors = details.errors && details.errors.length > 0;
+                                        return (
+                                            <div key={catName} className="p-3 bg-muted/5 border border-[hsl(var(--border))] rounded-xl space-y-2">
+                                                <div className="flex justify-between items-center text-xs font-semibold">
+                                                    <span className="font-bold text-foreground">{catName}</span>
+                                                    <span className="text-muted-foreground font-semibold">
+                                                        {details.successCount} items imported
+                                                    </span>
                                                 </div>
-                                            );
-                                        })}
-                                    </div>
+
+                                                {hasErrors && (
+                                                    <div className="bg-red-50/50 border border-red-100 p-2.5 rounded-lg text-xs space-y-1.5 dark:bg-red-950/10 dark:border-red-900/30">
+                                                        <div className="font-bold text-red-800 dark:text-red-300 flex items-center gap-1">
+                                                            <AlertCircle className="h-3 w-3" /> Parsing Errors ({details.errors.length}):
+                                                        </div>
+                                                        <ul className="list-disc pl-4 text-red-700 space-y-1 dark:text-red-400">
+                                                            {details.errors.slice(0, 3).map((err: any, i: number) => (
+                                                                <li key={i}>
+                                                                    Row {err.row}: {err.error}
+                                                                </li>
+                                                            ))}
+                                                            {details.errors.length > 3 && (
+                                                                <li className="italic list-none pl-1 text-[10px] text-red-500">
+                                                                    ...and {details.errors.length - 3} more errors
+                                                                </li>
+                                                            )}
+                                                        </ul>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             )}
+                        </div>
+                    )}
 
-                            <div className="flex justify-end pt-2">
-                                <Button asChild className="font-semibold text-xs h-8">
-                                    <Link href={`${basePath}/categories`}>
-                                        Go to Setup <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                                    </Link>
-                                </Button>
-                            </div>
-                        </CardContent>
-                    </Card>
-                )}
-            </div>
+                    <DialogFooter className="mt-4 flex flex-col sm:flex-row justify-end gap-2">
+                        <Button variant="outline" onClick={() => setIsSuccessDialogOpen(false)} className="rounded-xl font-bold">
+                            Close
+                        </Button>
+                        <Button asChild className="rounded-xl font-bold bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand))]/95">
+                            <Link href={`${basePath}/categories`}>
+                                View Categories <ArrowRight className="ml-1.5 h-4 w-4" />
+                            </Link>
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </DashboardLayout>
     );
 }

@@ -45,6 +45,11 @@ export async function GET(
             return errorResponse('Access denied to Liquor category', 403);
         }
 
+        // Responsible role guard
+        if (data.responsible_role === 'owner' && authUser.role !== 'owner') {
+            return errorResponse('Access denied to owner-restricted category', 403);
+        }
+
         // Sort items by sort_order
         if (data.items) {
             (data.items as any[]).sort((a, b) => a.sort_order - b.sort_order);
@@ -79,6 +84,28 @@ export async function PATCH(
             authUser.role !== 'owner'
         ) {
             return errorResponse('Only the owner can assign Liquor to a category name', 403);
+        }
+
+        // Fetch current category to verify existing permission & check manager permissions
+        const { data: existingCat, error: fetchError } = await supabase
+            .from('OrderCategory')
+            .select('*')
+            .eq('category_id', id)
+            .eq('business_id', authUser.business_id)
+            .single();
+
+        if (fetchError || !existingCat) {
+            return errorResponse('Category not found', 404);
+        }
+
+        // Responsible role guard
+        if (existingCat.responsible_role === 'owner' && authUser.role !== 'owner') {
+            return errorResponse('Access denied: only owner can edit an owner-restricted category', 403);
+        }
+
+        // Also prevent a manager from changing a category's responsible_role to 'owner'
+        if (body.responsible_role === 'owner' && authUser.role !== 'owner') {
+            return errorResponse('Access denied: only owner can restrict a category to owner-only', 403);
         }
 
         const { data, error } = await supabase

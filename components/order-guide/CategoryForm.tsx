@@ -111,6 +111,23 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
         });
     };
 
+    const handleRoleCheckboxChange = (clickedRole: "employee" | "manager" | "owner") => {
+        if (clickedRole === "owner") return;
+        if (clickedRole === "employee") {
+            if (role === "employee") {
+                setRole("manager");
+            } else {
+                setRole("employee");
+            }
+        } else if (clickedRole === "manager") {
+            if (role === "employee" || role === "manager") {
+                setRole("owner");
+            } else {
+                setRole("manager");
+            }
+        }
+    };
+
     return (
         <form onSubmit={handleFormSubmit} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -174,22 +191,67 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
                     </select>
                 </div>
 
-                {/* Responsible Role */}
-                <div className="space-y-2">
-                    <Label htmlFor="responsible_role" className="text-sm font-semibold">
-                        Responsible Role
+                {/* Responsible Role Checklist */}
+                <div className="space-y-2 md:col-span-2">
+                    <Label className="text-sm font-semibold">
+                        Responsible Role & Access Permissions
                     </Label>
-                    <select
-                        id="responsible_role"
-                        value={role}
-                        onChange={(e) => setRole(e.target.value)}
-                        disabled={isLoading}
-                        className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
-                    >
-                        <option value="employee">Employee</option>
-                        <option value="manager">Manager</option>
-                        <option value="owner">Owner Only (e.g. Liquor)</option>
-                    </select>
+                    <p className="text-xs text-muted-foreground mb-3">
+                        Select the roles allowed to manage and order products from this category. Access levels are cumulative (checking Employee allows Manager and Owner).
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {/* Owner Checkbox (always checked, minimum permission) */}
+                        <label className={cn(
+                            "flex items-center gap-3 p-3 rounded-lg border bg-muted/20 cursor-not-allowed opacity-80"
+                        )}>
+                            <input
+                                type="checkbox"
+                                checked={true}
+                                disabled={true}
+                                className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-not-allowed"
+                            />
+                            <div className="flex flex-col">
+                                <span className="text-sm font-semibold">Owner</span>
+                                <span className="text-xs text-muted-foreground">Always permitted</span>
+                            </div>
+                        </label>
+
+                        {/* Manager Checkbox */}
+                        <label className={cn(
+                            "flex items-center gap-3 p-3 rounded-lg border cursor-pointer hover:bg-muted/10 transition-colors",
+                            (role === "manager" || role === "employee") ? "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand))]/5" : "bg-[hsl(var(--background))]"
+                        )}>
+                            <input
+                                type="checkbox"
+                                checked={role === "manager" || role === "employee"}
+                                onChange={() => handleRoleCheckboxChange("manager")}
+                                disabled={isLoading}
+                                className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-pointer"
+                            />
+                            <div className="flex flex-col">
+                                <span className="text-sm font-semibold">Manager</span>
+                                <span className="text-xs text-muted-foreground">Managers & Owners</span>
+                            </div>
+                        </label>
+
+                        {/* Employee Checkbox */}
+                        <label className={cn(
+                            "flex items-center gap-3 p-3 rounded-lg border cursor-pointer hover:bg-muted/10 transition-colors",
+                            role === "employee" ? "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand))]/5" : "bg-[hsl(var(--background))]"
+                        )}>
+                            <input
+                                type="checkbox"
+                                checked={role === "employee"}
+                                onChange={() => handleRoleCheckboxChange("employee")}
+                                disabled={isLoading}
+                                className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-pointer"
+                            />
+                            <div className="flex flex-col">
+                                <span className="text-sm font-semibold">Employee</span>
+                                <span className="text-xs text-muted-foreground">All roles (Public)</span>
+                            </div>
+                        </label>
+                    </div>
                 </div>
 
                 {/* Cut-off Time */}

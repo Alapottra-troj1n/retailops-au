@@ -157,10 +157,13 @@ export async function PUT(
 
         const supabase = await createClient();
 
-        // Check shift status and times
+        // Check shift status, times, and get employee role info
         const { data: shift, error: shiftError } = await supabase
             .from('Shift')
-            .select('shift_status, start_time, end_time, business_id, shift_date')
+            .select(`
+                shift_status, start_time, end_time, business_id, shift_date, employee_id,
+                Employee:employee_id(employee_id, first_name, last_name, role)
+            `)
             .eq('shift_id', id)
             .single();
 
@@ -273,7 +276,7 @@ export async function PUT(
         if (orderingTemplates.length > 0) {
             const { data: categories, error: categoriesError } = await supabase
                 .from('OrderCategory')
-                .select('category_id, category_name')
+                .select('category_id, category_name, responsible_role')
                 .eq('business_id', shift.business_id)
                 .eq('is_active', true)
                 .eq('is_archived', false);
@@ -281,6 +284,9 @@ export async function PUT(
             if (categoriesError) return errorResponse(categoriesError.message, 400);
 
             orderingTemplates.sort((a: any, b: any) => template_ids.indexOf(a.template_id) - template_ids.indexOf(b.template_id));
+
+            const employee = (shift as any)?.Employee;
+            const empRole = employee?.role ?? 'employee';
 
             for (const t of orderingTemplates) {
                 const selectedCats = t.selected_categories || [];
@@ -290,6 +296,17 @@ export async function PUT(
 
                 if (catsToUse && catsToUse.length > 0) {
                     for (const cat of catsToUse) {
+                        const respRole = cat.responsible_role ?? 'employee';
+                        // Validate employee role against category responsible role
+                        if (respRole === 'owner' && empRole !== 'owner') {
+                            const empName = employee ? `${employee.first_name} ${employee.last_name}` : 'assigned employee';
+                            return errorResponse(`Cannot assign checklist: Category "${cat.category_name}" is restricted to "owner" role, but the employee assigned to this shift (${empName}) is a "${empRole}".`, 400);
+                        }
+                        if (respRole === 'manager' && empRole !== 'owner' && empRole !== 'manager') {
+                            const empName = employee ? `${employee.first_name} ${employee.last_name}` : 'assigned employee';
+                            return errorResponse(`Cannot assign checklist: Category "${cat.category_name}" is restricted to "manager" role, but the employee assigned to this shift (${empName}) is an "employee".`, 400);
+                        }
+
                         newItems.push({
                             shift_id: id,
                             business_id: authUser.business_id,
@@ -320,38 +337,26 @@ export async function PUT(
         if (orderingTemplates.length > 0) {
             const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
 
-            // Check if any daily order tasks exist for this date & business
-            const { data: countData, error: countError } = await supabase
-                .from('DailyOrderTask')
-                .select('order_task_id')
-                .eq('order_date', cleanDate)
-                .eq('business_id', shift.business_id)
-                .limit(1);
-
-            if (countError) throw countError;
-
-            if (!countData || countData.length === 0) {
-                console.log(`[API Shift Checklist PUT] Auto-generating daily order tasks for date: ${cleanDate}`);
-                try {
-                    await generateDailyOrderTasks(
-                        shift.business_id,
-                        cleanDate,
-                        supabase,
-                        undefined,
-                        authUser.user_id
-                    );
-                } catch (genError) {
-                    console.error('[API Shift Checklist PUT] Failed to auto-generate daily order tasks:', genError);
-                    // Rollback inserted checklist items if generation fails
-                    const insertedIds = (insertedItems || []).map((item: any) => item.checklist_item_id);
-                    if (insertedIds.length > 0) {
-                        await supabase
-                            .from('ShiftChecklistItem')
-                            .delete()
-                            .in('checklist_item_id', insertedIds);
-                    }
-                    return errorResponse('Failed to auto-generate daily order tasks for this date', 500);
+            console.log(`[API Shift Checklist PUT] Auto-generating daily order tasks for date: ${cleanDate}`);
+            try {
+                await generateDailyOrderTasks(
+                    shift.business_id,
+                    cleanDate,
+                    supabase,
+                    undefined,
+                    authUser.user_id
+                );
+            } catch (genError) {
+                console.error('[API Shift Checklist PUT] Failed to auto-generate daily order tasks:', genError);
+                // Rollback inserted checklist items if generation fails
+                const insertedIds = (insertedItems || []).map((item: any) => item.checklist_item_id);
+                if (insertedIds.length > 0) {
+                    await supabase
+                        .from('ShiftChecklistItem')
+                        .delete()
+                        .in('checklist_item_id', insertedIds);
                 }
+                return errorResponse('Failed to auto-generate daily order tasks for this date', 500);
             }
 
             console.log('[API Shift Checklist PUT] Ordering template detected. Linking daily order tasks for date:', cleanDate);
