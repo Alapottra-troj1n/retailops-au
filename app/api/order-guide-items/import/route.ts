@@ -27,6 +27,10 @@ export async function POST(request: NextRequest) {
         const contentType = request.headers.get('content-type') ?? '';
         let workbook: XLSX.WorkBook;
         let categoryNameOverride: string | null = null;
+        let targetCategoryId: string | null = null;
+        let existingCategoryStrategy = 'merge';
+        let categoryMapping: Record<string, string> = {};
+        let isPreview = false;
 
         // ── A: xlsx file upload ─────────────────────────────────
         if (contentType.includes('multipart/form-data')) {
@@ -38,6 +42,15 @@ export async function POST(request: NextRequest) {
             }
             const buffer = await file.arrayBuffer();
             workbook = XLSX.read(buffer, { type: 'buffer' });
+
+            targetCategoryId = (formData.get('target_category_id') as string) || null;
+            existingCategoryStrategy = (formData.get('existing_category_strategy') as string) || 'merge';
+
+            const mappingStr = formData.get('category_mapping') as string | null;
+            if (mappingStr) {
+                categoryMapping = JSON.parse(mappingStr);
+            }
+            isPreview = formData.get('preview') === 'true';
 
             // Override category name with the clean filename without extension
             categoryNameOverride = file.name
@@ -70,10 +83,74 @@ export async function POST(request: NextRequest) {
             }
             const buffer = await res.arrayBuffer();
             workbook = XLSX.read(buffer, { type: 'buffer' });
+
+            targetCategoryId = body.target_category_id || null;
+            existingCategoryStrategy = body.existing_category_strategy || 'merge';
+
+            if (body.category_mapping) {
+                categoryMapping = body.category_mapping;
+            }
+            isPreview = body.preview === true;
         }
 
         const supabase   = await createClient();
         const sheetNames = workbook.SheetNames;
+
+        if (isPreview) {
+            const previewSheets = [];
+            for (const sheetName of sheetNames) {
+                const sheet = workbook.Sheets[sheetName];
+                const headerRowIndex = findHeaderRowIndex(sheet);
+                const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { range: headerRowIndex, defval: '' });
+                
+                // Resolve category name
+                let catName = sheetName.trim();
+                const isGenericSheet = /^sheet\d*$/i.test(catName);
+                if (isGenericSheet && categoryNameOverride && sheetNames.length === 1) {
+                    catName = categoryNameOverride;
+                }
+                
+                // Count valid rows
+                let validCount = 0;
+                for (let i = 0; i < rows.length; i++) {
+                    const row = rows[i];
+                    const hasAnyData = Object.values(row).some(val => val !== null && val !== undefined && String(val).trim() !== '');
+                    if (hasAnyData) {
+                        validCount++;
+                    }
+                }
+                
+                if (validCount > 0) {
+                    previewSheets.push({
+                        name: catName,
+                        rowCount: validCount
+                    });
+                }
+            }
+
+            return successResponse({
+                preview: true,
+                sheets: previewSheets
+            });
+        }
+
+        // Verify target category if specified
+        let targetCategoryName: string | null = null;
+        if (targetCategoryId) {
+            const { data: targetCat, error: targetCatErr } = await supabase
+                .from('OrderCategory')
+                .select('category_name, business_id')
+                .eq('category_id', targetCategoryId)
+                .maybeSingle();
+
+            if (targetCatErr || !targetCat) {
+                return errorResponse('Target category not found', 404);
+            }
+            if (targetCat.business_id !== authUser.business_id) {
+                return errorResponse('Unauthorized to import to this category', 403);
+            }
+            targetCategoryName = targetCat.category_name;
+        }
 
         // Fetch all suppliers for this business once to perform robust in-memory matching
         const { data: allSuppliers } = await supabase
@@ -90,16 +167,27 @@ export async function POST(request: NextRequest) {
             const sheet   = workbook.Sheets[sheetName];
             const headerRowIndex = findHeaderRowIndex(sheet);
             const rows    = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { range: headerRowIndex, defval: '' });
-            const catName = categoryNameOverride || sheetName.trim();
+            
+            // Resolve category name
+            let catName = sheetName.trim();
+            const isGenericSheet = /^sheet\d*$/i.test(catName);
+            if (isGenericSheet && categoryNameOverride && sheetNames.length === 1) {
+                catName = categoryNameOverride;
+            }
+
             const errors: { row: number; error: string }[] = [];
             let created = 0;
             let skipped = 0;
 
+            let resolvedCategoryId = targetCategoryId;
+            let actualCatName = catName;
+
             if (rows.length === 0) {
-                if (results[catName]) {
-                    results[catName].errors.push({ row: 1, error: 'Sheet is empty' });
+                const reportName = targetCategoryName || catName;
+                if (results[reportName]) {
+                    results[reportName].errors.push({ row: 1, error: 'Sheet is empty' });
                 } else {
-                    results[catName] = {
+                    results[reportName] = {
                         successCount: 0,
                         errors: [{ row: 1, error: 'Sheet is empty' }]
                     };
@@ -107,39 +195,19 @@ export async function POST(request: NextRequest) {
                 continue;
             }
 
-            // Upsert category (create if not exists)
-            const { data: category, error: catError } = await supabase
-                .from('OrderCategory')
-                .upsert(
-                    {
-                        business_id:   authUser.business_id,
-                        category_name: catName,
-                        is_active:     true,
-                    },
-                    { onConflict: 'business_id,category_name', ignoreDuplicates: false }
-                )
-                .select('category_id')
-                .single();
-
-            if (catError || !category) {
-                if (results[catName]) {
-                    results[catName].errors.push({ row: 1, error: `Failed to create category: ${catError?.message}` });
-                } else {
-                    results[catName] = {
-                        successCount: 0,
-                        errors: [{ row: 1, error: `Failed to create category: ${catError?.message}` }]
-                    };
-                }
-                totalSkipped += rows.length;
-                totalErrors += 1;
-                continue;
-            }
-
-            const categoryId = category.category_id;
-
+            // We will parse all rows first to collect payloads
+            const validRowPayloads: any[] = [];
+            
             for (let i = 0; i < rows.length; i++) {
                 const row     = rows[i];
                 const rowNum  = i + 2 + headerRowIndex; // row 1 = header + headerRowIndex offset
+
+                // Check if the row is completely empty first to avoid raising validation errors for blank spreadsheet lines
+                const hasAnyData = Object.values(row).some(val => val !== null && val !== undefined && String(val).trim() !== '');
+                if (!hasAnyData) {
+                    // Skip completely empty row silently without counting as error
+                    continue;
+                }
 
                 const productName = getRowValue(row, ['product_name', 'product name', 'product', 'item', 'item name', 'name', 'title']);
                 const unit        = getRowValue(row, ['unit', 'units', 'uom', 'pack', 'package']) || 'box';
@@ -148,6 +216,7 @@ export async function POST(request: NextRequest) {
 
                 // Validate required fields
                 const rowErrors: string[] = [];
+
                 if (!productName)         rowErrors.push('product_name is required');
                 if (!unit)                rowErrors.push('unit is required');
                 if (minQty === null)      rowErrors.push('min_stock_qty is required');
@@ -206,60 +275,125 @@ export async function POST(request: NextRequest) {
                 const priorityRaw = getRowValue(row, ['is_priority', 'is priority', 'priority', 'best_seller', 'best seller', 'bestseller']);
                 const isPriority = priorityRaw.toLowerCase() === 'true' || priorityRaw.toLowerCase() === 'yes' || priorityRaw.toLowerCase() === '1';
 
-                // Check if the item already exists to avoid using onConflict which requires a unique constraint
-                const { data: existingItem } = await supabase
-                    .from('OrderGuideItem')
-                    .select('item_id')
-                    .eq('business_id', authUser.business_id)
-                    .eq('category_id', categoryId)
-                    .eq('product_name', productName)
-                    .maybeSingle();
+                validRowPayloads.push({
+                    product_name: productName,
+                    rowNum: rowNum,
+                    payload: {
+                        business_id:          authUser.business_id,
+                        supplier_id:          supplierId,
+                        product_name:         productName,
+                        product_code:         productCode,
+                        is_priority:          isPriority,
+                        min_stock_qty:        minQty!,
+                        max_stock_qty:        maxQty!,
+                        default_order_qty:    getRowNumericValue(row, ['default_order_qty', 'default order qty', 'default_qty', 'default qty', 'default order', 'suggested_qty', 'suggested qty', 'suggested']),
+                        unit,
+                        ordering_method:      getRowValue(row, ['ordering_method', 'ordering method', 'method']) || null,
+                        ordering_instruction: getRowValue(row, ['ordering_instruction', 'ordering instruction', 'instruction', 'instructions']) || null,
+                        comment:              getRowValue(row, ['comment', 'comments', 'notes', 'note']) || null,
+                        is_active:            isActive,
+                        sort_order:           i,
+                    }
+                });
+            }
 
-                let dbOp;
-                const payload = {
-                    business_id:          authUser.business_id,
-                    category_id:          categoryId,
-                    supplier_id:          supplierId,
-                    product_name:         productName,
-                    product_code:         productCode,
-                    is_priority:          isPriority,
-                    min_stock_qty:        minQty!,
-                    max_stock_qty:        maxQty!,
-                    default_order_qty:    getRowNumericValue(row, ['default_order_qty', 'default order qty', 'default_qty', 'default qty', 'default order', 'suggested_qty', 'suggested qty', 'suggested']),
-                    unit,
-                    ordering_method:      getRowValue(row, ['ordering_method', 'ordering method', 'method']) || null,
-                    ordering_instruction: getRowValue(row, ['ordering_instruction', 'ordering instruction', 'instruction', 'instructions']) || null,
-                    comment:              getRowValue(row, ['comment', 'comments', 'notes', 'note']) || null,
-                    is_active:            isActive,
-                    sort_order:           i,
-                };
+            // If there are no valid rows and no errors (e.g. all rows were completely empty),
+            // we just skip the sheet entirely without creating any category or reporting errors.
+            if (validRowPayloads.length === 0 && errors.length === 0) {
+                continue;
+            }
 
-                if (existingItem) {
-                    dbOp = supabase
-                        .from('OrderGuideItem')
-                        .update(payload)
-                        .eq('item_id', existingItem.item_id);
-                } else {
-                    dbOp = supabase
-                        .from('OrderGuideItem')
-                        .insert(payload);
-                }
-
-                const { error: dbError } = await dbOp;
-
-                if (dbError) {
-                    errors.push({ row: rowNum, error: dbError.message });
-                    skipped++;
-                } else {
-                    created++;
+            // Resolve category using mapping
+            if (categoryMapping && categoryMapping[catName]) {
+                const mapVal = categoryMapping[catName];
+                if (mapVal !== 'new') {
+                    resolvedCategoryId = mapVal;
                 }
             }
 
-            if (results[catName]) {
-                results[catName].successCount += created;
-                results[catName].errors = [...results[catName].errors, ...errors];
+            // Create/Upsert Category only if we have at least one valid row
+            if (validRowPayloads.length > 0 && !resolvedCategoryId) {
+                // If mapping says 'new' or no mapping provided, create new category with sheet name
+                // Let's check if it already exists to prevent duplicate category names
+                const { data: existingCat } = await supabase
+                    .from('OrderCategory')
+                    .select('category_id')
+                    .eq('business_id', authUser.business_id)
+                    .eq('category_name', catName)
+                    .maybeSingle();
+
+                if (existingCat) {
+                    resolvedCategoryId = existingCat.category_id;
+                } else {
+                    const { data: newCat, error: newCatErr } = await supabase
+                        .from('OrderCategory')
+                        .insert({
+                            business_id:   authUser.business_id,
+                            category_name: catName,
+                            is_active:     true,
+                        })
+                        .select('category_id')
+                        .single();
+
+                    if (newCatErr || !newCat) {
+                        const errorMsg = `Failed to create category: ${newCatErr?.message}`;
+                        if (results[actualCatName]) {
+                            results[actualCatName].errors.push({ row: 1, error: errorMsg });
+                        } else {
+                            results[actualCatName] = {
+                                successCount: 0,
+                                errors: [{ row: 1, error: errorMsg }]
+                            };
+                        }
+                        totalSkipped += rows.length;
+                        totalErrors += 1;
+                        continue;
+                    }
+                    resolvedCategoryId = newCat.category_id;
+                }
+            }
+
+            // Insert products
+            if (resolvedCategoryId) {
+                for (const item of validRowPayloads) {
+                    const trimmedName = item.product_name.trim();
+                    const { data: existingItem } = await supabase
+                        .from('OrderGuideItem')
+                        .select('item_id')
+                        .eq('business_id', authUser.business_id)
+                        .eq('category_id', resolvedCategoryId)
+                        .ilike('product_name', trimmedName)
+                        .maybeSingle();
+
+                    if (existingItem) {
+                        // Product already exists, do not duplicate or update it - skip it!
+                        skipped++;
+                        continue;
+                    }
+
+                    const finalPayload = {
+                        ...item.payload,
+                        category_id: resolvedCategoryId,
+                    };
+
+                    const { error: dbError } = await supabase
+                        .from('OrderGuideItem')
+                        .insert(finalPayload);
+
+                    if (dbError) {
+                        errors.push({ row: item.rowNum, error: dbError.message });
+                        skipped++;
+                    } else {
+                        created++;
+                    }
+                }
+            }
+
+            if (results[actualCatName]) {
+                results[actualCatName].successCount += created;
+                results[actualCatName].errors = [...results[actualCatName].errors, ...errors];
             } else {
-                results[catName] = {
+                results[actualCatName] = {
                     successCount: created,
                     errors: errors
                 };

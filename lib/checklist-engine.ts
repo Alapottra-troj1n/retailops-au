@@ -37,43 +37,181 @@ export async function copyTemplateTasksToShift(
 
         const templateIds = mappings.map(m => m.template_id);
 
-        // 2. Fetch all active items from these templates
-        const { data: templateItems, error: itemsError } = await supabase
-            .from('ChecklistTemplateItem')
-            .select('*')
-            .in('template_id', templateIds)
-            .eq('is_active', true);
+        // Fetch templates to distinguish category types
+        const { data: templates, error: templatesError } = await supabase
+            .from('ChecklistTemplate')
+            .select('template_id, name, category, selected_categories')
+            .in('template_id', templateIds);
 
-        if (itemsError) throw itemsError;
-        if (!templateItems || templateItems.length === 0) {
-            console.log(`[ChecklistEngine] No active tasks found in templates: ${templateIds.join(', ')}`);
+        if (templatesError || !templates) {
+            console.error(`[ChecklistEngine] Failed to fetch templates:`, templatesError);
             return;
         }
 
-        // 3. Prepare snapshot items
-        const shiftItems: ShiftChecklistItemInsert[] = templateItems.map((item: ChecklistTemplateItem) => ({
-            shift_id: shiftId,
-            business_id: businessId,
-            task_text: item.task_text,
-            instructions: item.instructions,
-            is_required: item.is_required,
-            sort_order: item.sort_order,
-            status: 'pending',
-            reason: null,
-            completed_by: null,
-            completed_at: null,
-            source_template_id: item.template_id,
-            source_item_id: item.item_id
-        }));
+        const orderingTemplates = templates.filter((t: any) => t.category === 'ordering');
+        const generalTemplates = templates.filter((t: any) => t.category !== 'ordering');
+        const generalTemplateIds = generalTemplates.map((t: any) => t.template_id);
+
+        const newItems: ShiftChecklistItemInsert[] = [];
+        let currentSortOrder = 0;
+
+        // Fetch shift details for date and employee role checking
+        const { data: shift, error: shiftError } = await supabase
+            .from('Shift')
+            .select(`
+                shift_date, employee_id,
+                Employee:employee_id(employee_id, first_name, last_name, role)
+            `)
+            .eq('shift_id', shiftId)
+            .single();
+
+        if (shiftError || !shift) {
+            console.error(`[ChecklistEngine] Shift ${shiftId} not found:`, shiftError);
+            return;
+        }
+
+        // 2. Fetch general template items
+        if (generalTemplateIds.length > 0) {
+            const { data: templateItems, error: itemsError } = await supabase
+                .from('ChecklistTemplateItem')
+                .select('*')
+                .in('template_id', generalTemplateIds)
+                .eq('is_active', true);
+
+            if (itemsError) throw itemsError;
+
+            if (templateItems) {
+                templateItems.sort((a: any, b: any) => {
+                    const indexA = templateIds.indexOf(a.template_id);
+                    const indexB = templateIds.indexOf(b.template_id);
+                    if (indexA !== indexB) {
+                        return indexA - indexB;
+                    }
+                    return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+                });
+
+                newItems.push(...templateItems.map((item: any): ShiftChecklistItemInsert => ({
+                    shift_id: shiftId,
+                    business_id: businessId,
+                    task_text: item.task_text,
+                    instructions: item.instructions,
+                    is_required: item.is_required,
+                    sort_order: currentSortOrder++,
+                    status: 'pending',
+                    reason: null,
+                    completed_by: null,
+                    completed_at: null,
+                    source_template_id: item.template_id,
+                    source_item_id: item.item_id
+                })));
+            }
+        }
+
+        // 3. Dynamically generate items for ordering templates
+        if (orderingTemplates.length > 0) {
+            const { data: categories, error: categoriesError } = await supabase
+                .from('OrderCategory')
+                .select('category_id, category_name, responsible_role')
+                .eq('business_id', businessId)
+                .eq('is_active', true)
+                .eq('is_archived', false);
+
+            if (categoriesError) throw categoriesError;
+
+            orderingTemplates.sort((a: any, b: any) => templateIds.indexOf(a.template_id) - templateIds.indexOf(b.template_id));
+
+            const employee = (shift as any)?.Employee;
+            const empRole = employee?.role ?? 'employee';
+
+            for (const t of orderingTemplates) {
+                const selectedCats = t.selected_categories || [];
+                const catsToUse = selectedCats.length > 0
+                    ? categories?.filter((c: any) => selectedCats.includes(c.category_id))
+                    : categories;
+
+                if (catsToUse && catsToUse.length > 0) {
+                    for (const cat of catsToUse) {
+                        const respRole = cat.responsible_role ?? 'employee';
+                        // Validate employee role against category responsible role
+                        if (respRole === 'owner' && empRole !== 'owner') {
+                            console.warn(`[ChecklistEngine] Skip category "${cat.category_name}": restricted to "owner", employee is "${empRole}".`);
+                            continue;
+                        }
+                        if (respRole === 'manager' && empRole !== 'owner' && empRole !== 'manager') {
+                            console.warn(`[ChecklistEngine] Skip category "${cat.category_name}": restricted to "manager", employee is "${empRole}".`);
+                            continue;
+                        }
+
+                        newItems.push({
+                            shift_id: shiftId,
+                            business_id: businessId,
+                            task_text: `Order ${cat.category_name}`,
+                            instructions: `Complete product order checklist tasks for ${cat.category_name}.`,
+                            is_required: true,
+                            sort_order: currentSortOrder++,
+                            status: 'pending',
+                            reason: null,
+                            completed_by: null,
+                            completed_at: null,
+                            source_template_id: t.template_id,
+                            source_item_id: null
+                        });
+                    }
+                }
+            }
+        }
+
+        if (newItems.length === 0) {
+            console.log(`[ChecklistEngine] No items to insert for shift ${shiftId}`);
+            return;
+        }
 
         // 4. Batch insert into ShiftChecklistItem
-        const { error: insertError } = await supabase
+        const { data: insertedItems, error: insertError } = await supabase
             .from('ShiftChecklistItem')
-            .insert(shiftItems);
+            .insert(newItems)
+            .select();
 
         if (insertError) throw insertError;
 
-        console.log(`[ChecklistEngine] Successfully copied ${shiftItems.length} tasks to shift ${shiftId}`);
+        console.log(`[ChecklistEngine] Successfully copied ${newItems.length} tasks to shift ${shiftId}`);
+
+        // 5. Trigger ordering tasks generation and linkage
+        if (orderingTemplates.length > 0) {
+            const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
+            
+            console.log(`[ChecklistEngine] Ordering template detected. Auto-generating/updating daily order tasks for date: ${cleanDate}`);
+            try {
+                const { generateDailyOrderTasks } = await import('./order-guide-engine');
+                await generateDailyOrderTasks(
+                    businessId,
+                    cleanDate,
+                    supabase,
+                    undefined,
+                    undefined
+                );
+
+                console.log('[ChecklistEngine] Linking daily order tasks for date:', cleanDate);
+                for (const t of orderingTemplates) {
+                    let linkQuery = supabase
+                        .from('DailyOrderTask')
+                        .update({ shift_id: shiftId })
+                        .eq('order_date', cleanDate)
+                        .eq('business_id', businessId);
+
+                    if (t.selected_categories && t.selected_categories.length > 0) {
+                        linkQuery = linkQuery.in('category_id', t.selected_categories);
+                    }
+
+                    const { error: linkError } = await linkQuery;
+                    if (linkError) {
+                        console.error('[ChecklistEngine] Failed to link daily order tasks:', linkError.message);
+                    }
+                }
+            } catch (genError) {
+                console.error('[ChecklistEngine] Failed to auto-generate daily order tasks:', genError);
+            }
+        }
     } catch (err) {
         console.error('[ChecklistEngine] Failed to copy template tasks:', err);
         throw err;

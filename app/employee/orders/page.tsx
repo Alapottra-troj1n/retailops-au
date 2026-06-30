@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
-import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, AlertTriangle, Lock, Trash2 } from "lucide-react";
+import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, MoveLeft, AlertTriangle, Lock, Trash2 } from "lucide-react";
 import { CategoryCard } from "@/components/order-guide/CategoryCard";
 import { useAuth } from "@/hooks/use-auth";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -145,27 +145,22 @@ export default function EmployeeOrdersDashboard() {
         (t: any) => t.order_status !== "pending" && (t.order_status !== "issue" || t.comment_reason)
     ).length;
     const completionPercent = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+    const globalOrderedCount = tasks.filter((t: any) => t.order_status === "ordered").length;
+    const globalIssueCount = tasks.filter((t: any) => t.order_status === "issue").length;
+    const globalNotRequiredCount = tasks.filter((t: any) => t.order_status === "not_required").length;
+    const globalOrderedPercent = totalTasks > 0 ? (globalOrderedCount / totalTasks) * 100 : 0;
+    const globalIssuePercent = totalTasks > 0 ? (globalIssueCount / totalTasks) * 100 : 0;
+    const globalNotRequiredPercent = totalTasks > 0 ? (globalNotRequiredCount / totalTasks) * 100 : 0;
+    const isGlobalCompleted = completedTasks === totalTasks && totalTasks > 0;
 
 
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
-            pageTitle={isManagerOrOwner ? "Checklist Items" : "Orders"}
-            pageDescription={
-                isManagerOrOwner
-                    ? "Replenishment checklist items across all dates. Filter by date, category, or status."
-                    : `Replenishment checklist for ${todayStr}. Verify counts and confirm supplier order placement.`
-            }
+            pageTitle=""
+            pageDescription=""
         >
             <div className="space-y-6">
-                {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
-                    <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))]/10 p-4 text-[hsl(var(--danger))]">
-                        <AlertTriangle className="shrink-0" size={18} />
-                        <p className="text-xs font-semibold">
-                            Checklist Locked: You must clock in to edit stock counts or mark items as ordered.
-                        </p>
-                    </div>
-                )}
                 {authUser?.role !== "employee" && (
                     <Button
                         variant="ghost"
@@ -176,10 +171,31 @@ export default function EmployeeOrdersDashboard() {
                                 : "/manager/order-guide";
                             router.push(target);
                         }}
-                        className="text-muted-foreground hover:text-foreground -mb-2 w-fit gap-1"
+                        className="flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/30 w-10 h-10 rounded-full transition-colors self-start mb-2"
                     >
-                        <ArrowLeft className="h-4 w-4" /> Back
+                        <MoveLeft size={28} strokeWidth={2.5} />
                     </Button>
+                )}
+
+                {/* Page Title & Description */}
+                <div className="mb-6">
+                    <h1 className="text-2xl font-bold tracking-tight text-[hsl(var(--foreground))]">
+                        {isManagerOrOwner ? "Checklist Items" : "Orders"}
+                    </h1>
+                    <p className="text-[hsl(var(--muted-foreground))] mt-1">
+                        {isManagerOrOwner
+                            ? "Replenishment checklist items across all dates. Filter by date, category, or status."
+                            : `Replenishment checklist for ${todayStr}. Verify counts and confirm supplier order placement.`}
+                    </p>
+                </div>
+
+                {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
+                    <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))]/10 p-4 text-[hsl(var(--danger))]">
+                        <AlertTriangle className="shrink-0" size={18} />
+                        <p className="text-xs font-semibold">
+                            Checklist Locked: You must clock in to edit stock counts or mark items as ordered.
+                        </p>
+                    </div>
                 )}
 
                 {/* Filters Row (Managers/Owners Only) */}
@@ -251,27 +267,60 @@ export default function EmployeeOrdersDashboard() {
                             <div className="space-y-1.5 flex-1">
                                 <div className="flex justify-between items-center text-xs font-semibold">
                                     <span className="text-muted-foreground">Overall Stocktake Progress</span>
-                                    <span className="text-foreground">{completedTasks} / {totalTasks} items ({completionPercent}%)</span>
+                                    <span className="text-foreground font-semibold">
+                                        {isGlobalCompleted ? (
+                                            <span>
+                                                {globalOrderedCount} ordered
+                                                {globalIssueCount > 0 && ` · ${globalIssueCount} issue${globalIssueCount > 1 ? 's' : ''}`}
+                                                {globalNotRequiredCount > 0 && ` · ${globalNotRequiredCount} not needed`}
+                                                {` (100% checked)`}
+                                            </span>
+                                        ) : (
+                                            <span>
+                                                {completedTasks} / {totalTasks} items ({completionPercent}% checked)
+                                            </span>
+                                        )}
+                                    </span>
                                 </div>
-                                <div className="w-full h-2.5 bg-muted rounded-full overflow-hidden">
+                                <div className="w-full h-2.5 bg-muted rounded-full overflow-hidden flex">
                                     <div
-                                        className="h-full bg-brand rounded-full transition-all duration-300"
-                                        style={{ width: `${completionPercent}%` }}
+                                        className="h-full bg-green-500 transition-all duration-300"
+                                        style={{ width: `${globalOrderedPercent}%` }}
+                                    />
+                                    <div
+                                        className="h-full bg-amber-500 transition-all duration-300"
+                                        style={{ width: `${globalIssuePercent}%` }}
+                                    />
+                                    <div
+                                        className="h-full bg-slate-300 dark:bg-slate-700 transition-all duration-300"
+                                        style={{ width: `${globalNotRequiredPercent}%` }}
                                     />
                                 </div>
                             </div>
                             <div className="flex gap-2 shrink-0 flex-wrap">
                                 {authUser && (
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={() => generateTasksMutation.mutate()}
-                                        loading={generateTasksMutation.isPending}
-                                        className="h-9 gap-1.5 font-semibold text-xs"
-                                    >
-                                        <Plus className="h-3.5 w-3.5" />
-                                        Update Checklist
-                                    </Button>
+                                    <>
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => generateTasksMutation.mutate()}
+                                            loading={generateTasksMutation.isPending}
+                                            className="h-9 gap-1.5 font-bold text-xs bg-[hsl(var(--brand))] text-white border-none hover:bg-[hsl(var(--brand))]/90"
+                                        >
+                                            <Plus className="h-3.5 w-3.5" />
+                                            Add Checklist
+                                        </Button>
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => generateTasksMutation.mutate()}
+                                            loading={generateTasksMutation.isPending}
+                                            className="h-9 gap-1.5 font-bold text-xs"
+                                        >
+                                            <RefreshCw className={`h-3.5 w-3.5 ${generateTasksMutation.isPending ? "animate-spin" : ""}`} />
+                                            Update Checklist
+                                        </Button>
+                                    </>
                                 )}
                                 {isManagerOrOwner && (
                                     <Button
@@ -319,7 +368,13 @@ export default function EmployeeOrdersDashboard() {
                     <Card className="border-dashed border-2 text-center py-12 bg-muted/5">
                         <CardContent className="space-y-3">
                             <ClipboardList className="h-10 w-10 text-muted-foreground mx-auto" />
-                            <h4 className="font-bold text-foreground">No tasks generated for today</h4>
+                            <h4 className="font-bold text-foreground">
+                                {dateFilter === todayStr
+                                    ? "No tasks generated for today"
+                                    : dateFilter
+                                    ? `No tasks generated for ${dateFilter}`
+                                    : "No tasks generated yet"}
+                            </h4>
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
                                 Tasks are automatically triggered when staff clock in for shifts assigned with ordering checklists.
                             </p>
@@ -341,6 +396,8 @@ export default function EmployeeOrdersDashboard() {
                                 (t: any) => t.order_status !== "pending" && (t.order_status !== "issue" || t.comment_reason)
                             ).length;
                             const issueCount = cat.tasks.filter((t: any) => t.order_status === "issue").length;
+                            const orderedCount = cat.tasks.filter((t: any) => t.order_status === "ordered").length;
+                            const notRequiredCount = cat.tasks.filter((t: any) => t.order_status === "not_required").length;
 
                             const getCategoryHref = (categoryId: string) => {
                                 const dateParam = dateFilter ? `?date=${dateFilter}` : "?date=all";
@@ -358,6 +415,8 @@ export default function EmployeeOrdersDashboard() {
                                     totalItems={cat.tasks.length}
                                     completedItems={completedCount}
                                     issueCount={issueCount}
+                                    orderedCount={orderedCount}
+                                    notRequiredCount={notRequiredCount}
                                     href={getCategoryHref(cat.category_id)}
                                 />
                             );

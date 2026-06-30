@@ -65,6 +65,11 @@ export default function OrderGuideDashboard() {
         queryFn: () => apiGet<any>(`/daily-orders?date=${todayStr}`),
     });
 
+    const { data: pendingOrdersData, isLoading: pendingLoading } = useQuery({
+        queryKey: ["daily-orders", "pending-all"],
+        queryFn: () => apiGet<any>("/daily-orders?status=pending"),
+    });
+
     // Fetch today's category schedule (Gap 2)
     const { data: scheduleData = [], isLoading: scheduleLoading } = useQuery<any[]>({
         queryKey: ["order-category-schedule", todayStr],
@@ -77,6 +82,7 @@ export default function OrderGuideDashboard() {
     const forceOrderedCategories = skippedCategories.filter((c) => c.force_ordered);
 
     const dailyOrders: any[] = ordersData?.tasks || [];
+    const pendingOrders: any[] = pendingOrdersData?.tasks || [];
 
     // Mutation to generate today's order tasks
     const generateTasksMutation = useMutation({
@@ -146,7 +152,7 @@ export default function OrderGuideDashboard() {
         },
     });
 
-    const isLoading = catsLoading || supsLoading || ordersLoading;
+    const isLoading = catsLoading || supsLoading || ordersLoading || pendingLoading;
 
     // Calculate daily order stats
     const totalItems = dailyOrders.length;
@@ -156,7 +162,15 @@ export default function OrderGuideDashboard() {
     const issueItems = dailyOrders.filter((t) => t.order_status === "issue").length;
     const pendingItems = totalItems - completedItems;
 
-    const completionPercent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
+    const totalPendingCount = pendingOrders.length;
+
+    // Use pending tasks from previous days if no tasks generated for today
+    const displayOrders = totalItems > 0 ? dailyOrders : pendingOrders;
+    const displayTotalItems = displayOrders.length;
+    const displayCompletedItems = totalItems > 0 ? completedItems : 0;
+    const displayIssueItems = totalItems > 0 ? issueItems : displayOrders.filter(t => t.order_status === 'issue').length;
+    const displayPendingItems = displayTotalItems - displayCompletedItems;
+    const displayCompletionPercent = displayTotalItems > 0 ? Math.round((displayCompletedItems / displayTotalItems) * 100) : 0;
 
     const statsCards = [
         {
@@ -177,8 +191,10 @@ export default function OrderGuideDashboard() {
         },
         {
             title: "Checklist Items",
-            value: totalItems,
-            description: `${pendingItems} pending checks`,
+            value: totalItems > 0 ? totalItems : totalPendingCount,
+            description: totalItems > 0 
+                ? `${pendingItems} pending checks` 
+                : `${totalPendingCount} pending checks`,
             icon: ClipboardList,
             color: "text-amber-500 bg-amber-50 dark:bg-amber-950/20",
             href: user?.role === "owner" ? "/owner/orders" : "/manager/orders",
@@ -319,26 +335,16 @@ export default function OrderGuideDashboard() {
                             </CardDescription>
                         </div>
 
-                        {!isLoading && (
+                        {!isLoading && totalItems > 0 && (
                             <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
                                 <Button
-                                    onClick={() => generateTasksMutation.mutate(undefined)}
-                                    loading={generateTasksMutation.isPending}
-                                    className="w-full sm:w-auto font-semibold"
-                                    variant={totalItems > 0 ? "outline" : "default"}
+                                    onClick={() => setIsDeleteDialogOpen(true)}
+                                    loading={deleteTodayTasksMutation.isPending}
+                                    className="w-full sm:w-auto font-semibold text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30"
+                                    variant="outline"
                                 >
-                                    <Plus className="mr-2 h-4 w-4" /> {totalItems > 0 ? "Update Checklist" : "Generate Ordering Tasks"}
+                                    <Trash2 className="mr-2 h-4 w-4" /> Delete Checklist
                                 </Button>
-                                {totalItems > 0 && (
-                                    <Button
-                                        onClick={() => setIsDeleteDialogOpen(true)}
-                                        loading={deleteTodayTasksMutation.isPending}
-                                        className="w-full sm:w-auto font-semibold text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30"
-                                        variant="outline"
-                                    >
-                                        <Trash2 className="mr-2 h-4 w-4" /> Delete Checklist
-                                    </Button>
-                                )}
                             </div>
                         )}
                     </CardHeader>
@@ -348,36 +354,30 @@ export default function OrderGuideDashboard() {
                             <div className="flex justify-center py-8">
                                 <Loader2 className="h-8 w-8 animate-spin text-brand" />
                             </div>
-                        ) : totalItems === 0 ? (
+                        ) : displayTotalItems === 0 ? (
                             <div className="text-center py-10 space-y-3 rounded-xl border-2 border-dashed bg-muted/10">
                                 <ClipboardList className="h-10 w-10 text-muted-foreground mx-auto" />
                                 <div className="space-y-1">
                                     <h4 className="font-bold text-foreground">No tasks generated for today</h4>
                                     <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-                                        Ordering tasks are automatically triggered during staff clock-in or can be manually initialized below.
+                                        Ordering tasks are automatically triggered during staff clock-in.
                                     </p>
                                 </div>
-                                <Button
-                                    onClick={() => generateTasksMutation.mutate(undefined)}
-                                    loading={generateTasksMutation.isPending}
-                                    variant="outline"
-                                    className="mt-2 font-semibold"
-                                >
-                                    Generate Tasks Now
-                                </Button>
                             </div>
                         ) : (
                             <div className="space-y-6">
                                 {/* Progress bar */}
                                 <div className="space-y-2">
                                     <div className="flex justify-between items-center text-sm font-semibold">
-                                        <span className="text-muted-foreground">Checklist Progress</span>
-                                        <span className="text-foreground">{completionPercent}% Complete</span>
+                                        <span className="text-muted-foreground">
+                                            {totalItems > 0 ? "Checklist Progress" : "Pending Checks Progress"}
+                                        </span>
+                                        <span className="text-foreground">{displayCompletionPercent}% Complete</span>
                                     </div>
                                     <div className="w-full h-3 bg-muted rounded-full overflow-hidden">
                                         <div
                                             className="h-full bg-brand rounded-full transition-all duration-500"
-                                            style={{ width: `${completionPercent}%` }}
+                                            style={{ width: `${displayCompletionPercent}%` }}
                                         />
                                     </div>
                                 </div>
@@ -388,7 +388,7 @@ export default function OrderGuideDashboard() {
                                         <CheckCircle2 className="h-5 w-5 text-green-500" />
                                         <div>
                                             <p className="text-xs text-muted-foreground font-semibold">Completed Checks</p>
-                                            <p className="text-lg font-bold">{completedItems} Items</p>
+                                            <p className="text-lg font-bold">{displayCompletedItems} Items</p>
                                         </div>
                                     </div>
 
@@ -396,7 +396,7 @@ export default function OrderGuideDashboard() {
                                         <Clock className="h-5 w-5 text-amber-500" />
                                         <div>
                                             <p className="text-xs text-muted-foreground font-semibold">Pending Checks</p>
-                                            <p className="text-lg font-bold">{pendingItems} Items</p>
+                                            <p className="text-lg font-bold">{displayPendingItems} Items</p>
                                         </div>
                                     </div>
 
@@ -404,7 +404,7 @@ export default function OrderGuideDashboard() {
                                         <AlertCircle className="h-5 w-5 text-red-500" />
                                         <div>
                                             <p className="text-xs text-muted-foreground font-semibold">Reported Issues</p>
-                                            <p className="text-lg font-bold">{issueItems} Items</p>
+                                            <p className="text-lg font-bold">{displayIssueItems} Items</p>
                                         </div>
                                     </div>
                                 </div>

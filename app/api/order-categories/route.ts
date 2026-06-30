@@ -50,6 +50,13 @@ export async function GET(request: NextRequest) {
             item_count: (c.item_count as any)?.[0]?.count ?? 0,
         }));
 
+        // Filter by responsible role
+        if (authUser.role !== 'owner') {
+            categories = categories.filter(
+                (c: any) => c.responsible_role !== 'owner'
+            );
+        }
+
         // Liquor access: owner always sees it; manager needs can_order_liquor
         if (authUser.role !== 'owner' && !authUser.can_order_liquor) {
             categories = categories.filter(
