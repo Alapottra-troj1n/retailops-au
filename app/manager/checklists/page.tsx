@@ -1051,7 +1051,10 @@ export default function ChecklistsPage() {
                             Delete Template
                         </DialogTitle>
                         <DialogDescription>
-                            Are you sure you want to delete the checklist template "{selectedTemplate?.name}"? This action cannot be undone.
+                            {selectedTemplate?.category === "ordering"
+                                ? `Are you sure you want to delete the ordering checklist template "${selectedTemplate?.name}"? This will automatically remove all generated ordering tasks associated with this template from any active shift checklists. This action cannot be undone.`
+                                : `Are you sure you want to delete the checklist template "${selectedTemplate?.name}"? This will also automatically delete all generated tasks associated with this template from any active shift checklists. This action cannot be undone.`
+                            }
                         </DialogDescription>
                     </DialogHeader>
                     <DialogFooter className="gap-2 sm:gap-2">

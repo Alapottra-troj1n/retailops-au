@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
-import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, MoveLeft, AlertTriangle, Lock, Trash2 } from "lucide-react";
+import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, MoveLeft, AlertTriangle, Lock, Trash2, Check, AlertCircle } from "lucide-react";
 import { CategoryCard } from "@/components/order-guide/CategoryCard";
 import { useAuth } from "@/hooks/use-auth";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -20,15 +20,24 @@ export default function EmployeeOrdersDashboard() {
     const queryClient = useQueryClient();
     const { user: authUser } = useAuth();
     const isManagerOrOwner = authUser && (authUser.role === "manager" || authUser.role === "owner");
-    const todayStr = new Date().toISOString().split("T")[0];
 
-    const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+    // Local date string in YYYY-MM-DD format (prevents UTC timezone boundary drift)
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    const todayStr = `${yyyy}-${mm}-${dd}`;
+
+    const [isDeleteSelectOpen, setIsDeleteSelectOpen] = useState(false);
+    const [deleteCategoryIds, setDeleteCategoryIds] = useState<string[]>([]);
+    const [isSelectCategoryOpen, setIsSelectCategoryOpen] = useState(false);
+    const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
 
     // Filter states
     const [dateFilter, setDateFilter] = useState<string>(() => {
         const urlDate = searchParams.get("date");
         if (urlDate) return urlDate === "all" ? "" : urlDate;
-        return authUser?.role === "employee" ? todayStr : "";
+        return ""; // Default to show all categories
     });
     const [categoryFilter, setCategoryFilter] = useState<string>(() => {
         return searchParams.get("category_id") || "all";
@@ -36,6 +45,32 @@ export default function EmployeeOrdersDashboard() {
     const [statusFilter, setStatusFilter] = useState<string>(() => {
         return searchParams.get("status") || "all";
     });
+
+    const getClientDayAbbreviation = (dateStr: string) => {
+        const days = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+        const d = new Date(dateStr);
+        return days[d.getDay()];
+    };
+
+    const handleOpenAddChecklist = () => {
+        const dayName = getClientDayAbbreviation(dateFilter || todayStr);
+        // Pre-select categories scheduled for today
+        const scheduledIds = categoriesList
+            .filter((c: any) => {
+                const days = c.order_days || [];
+                return days.includes("daily") || days.includes(dayName);
+            })
+            .map((c: any) => c.category_id);
+
+        setSelectedCategoryIds(scheduledIds);
+        setIsSelectCategoryOpen(true);
+    };
+
+    const handleOpenDeleteChecklist = () => {
+        const activeIds = categoriesGrouped.map((cg: any) => cg.category_id);
+        setDeleteCategoryIds(activeIds);
+        setIsDeleteSelectOpen(true);
+    };
 
     const realtimeConfigs = useMemo(() => [
         {
@@ -105,7 +140,10 @@ export default function EmployeeOrdersDashboard() {
 
     // Mutation to generate today's order tasks
     const generateTasksMutation = useMutation({
-        mutationFn: () => apiPost("/daily-orders", { date: todayStr }),
+        mutationFn: (categoryIds?: string[]) => apiPost("/daily-orders", { 
+            date: dateFilter || todayStr,
+            force_category_ids: categoryIds
+        }),
         onSuccess: (data: any) => {
             const created = data?.created ?? 0;
             const skipped = data?.skipped ?? 0;
@@ -127,9 +165,16 @@ export default function EmployeeOrdersDashboard() {
 
     // Mutation to delete generated order tasks for the selected date
     const deleteTasksMutation = useMutation({
-        mutationFn: () => apiDelete(`/daily-orders?date=${dateFilter || "all"}`),
+        mutationFn: (categoryIds?: string[]) => {
+            const params = new URLSearchParams();
+            params.append("date", dateFilter || "all");
+            if (categoryIds && categoryIds.length > 0) {
+                params.append("category_ids", categoryIds.join(","));
+            }
+            return apiDelete(`/daily-orders?${params.toString()}`);
+        },
         onSuccess: () => {
-            toast.success(dateFilter ? `Successfully deleted all ordering tasks for ${dateFilter}.` : "Successfully deleted all ordering tasks.");
+            toast.success("Ordering tasks successfully deleted.");
             queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
         },
         onError: (err: any) => {
@@ -298,35 +343,38 @@ export default function EmployeeOrdersDashboard() {
                                 </div>
                             </div>
                             <div className="flex gap-2 shrink-0 flex-wrap">
-                                {authUser && (
+                                {authUser && authUser.role !== "employee" && (
                                     <>
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            onClick={() => generateTasksMutation.mutate()}
-                                            loading={generateTasksMutation.isPending}
-                                            className="h-9 gap-1.5 font-bold text-xs bg-[hsl(var(--brand))] text-white border-none hover:bg-[hsl(var(--brand))]/90"
-                                        >
-                                            <Plus className="h-3.5 w-3.5" />
-                                            Add Checklist
-                                        </Button>
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            onClick={() => generateTasksMutation.mutate()}
-                                            loading={generateTasksMutation.isPending}
-                                            className="h-9 gap-1.5 font-bold text-xs"
-                                        >
-                                            <RefreshCw className={`h-3.5 w-3.5 ${generateTasksMutation.isPending ? "animate-spin" : ""}`} />
-                                            Update Checklist
-                                        </Button>
+                                        {categoriesGrouped.length === 0 ? (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={handleOpenAddChecklist}
+                                                loading={generateTasksMutation.isPending}
+                                                className="h-9 gap-1.5 font-bold text-xs bg-[hsl(var(--brand))] text-white border-none hover:bg-[hsl(var(--brand))]/90"
+                                            >
+                                                <Plus className="h-3.5 w-3.5" />
+                                                Add Checklist
+                                            </Button>
+                                        ) : (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={handleOpenAddChecklist}
+                                                loading={generateTasksMutation.isPending}
+                                                className="h-9 gap-1.5 font-bold text-xs"
+                                            >
+                                                <RefreshCw className={`h-3.5 w-3.5 ${generateTasksMutation.isPending ? "animate-spin" : ""}`} />
+                                                Update Checklist
+                                            </Button>
+                                        )}
                                     </>
                                 )}
-                                {isManagerOrOwner && (
+                                {isManagerOrOwner && categoriesGrouped.length > 0 && (
                                     <Button
                                         variant="outline"
                                         size="sm"
-                                        onClick={() => setIsDeleteDialogOpen(true)}
+                                        onClick={handleOpenDeleteChecklist}
                                         loading={deleteTasksMutation.isPending}
                                         className="h-9 gap-1.5 font-semibold text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30"
                                     >
@@ -369,18 +417,22 @@ export default function EmployeeOrdersDashboard() {
                         <CardContent className="space-y-3">
                             <ClipboardList className="h-10 w-10 text-muted-foreground mx-auto" />
                             <h4 className="font-bold text-foreground">
-                                {dateFilter === todayStr
+                                {authUser?.role === "employee"
+                                    ? "No order tasks assigned for you"
+                                    : dateFilter === todayStr
                                     ? "No tasks generated for today"
                                     : dateFilter
                                     ? `No tasks generated for ${dateFilter}`
                                     : "No tasks generated yet"}
                             </h4>
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-                                Tasks are automatically triggered when staff clock in for shifts assigned with ordering checklists.
+                                {authUser?.role === "employee"
+                                    ? "You do not have any ordering tasks assigned for this date. Tasks are automatically triggered when you clock in for shifts with ordering checklists."
+                                    : "Tasks are automatically triggered when staff clock in for shifts assigned with ordering checklists."}
                             </p>
-                            {authUser && (
+                            {authUser && authUser.role !== "employee" && (
                                 <Button
-                                    onClick={() => generateTasksMutation.mutate()}
+                                    onClick={handleOpenAddChecklist}
                                     loading={generateTasksMutation.isPending}
                                     className="mt-2 font-semibold"
                                 >
@@ -425,31 +477,190 @@ export default function EmployeeOrdersDashboard() {
                 )}
             </div>
 
-            <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+            {/* Delete Categories Dialog */}
+            <Dialog open={isDeleteSelectOpen} onOpenChange={setIsDeleteSelectOpen}>
                 <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
                     <DialogHeader className="mb-4">
-                        <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">Delete Checklist?</DialogTitle>
-                        <DialogDescription className="text-sm text-muted-foreground mt-2">
-                            Are you sure you want to delete all generated ordering tasks for this date? This will permanently delete all stock counts and order references recorded for this date. This action cannot be undone.
+                        <DialogTitle className="text-xl font-bold text-red-600">Delete Ordering Categories</DialogTitle>
+                        <DialogDescription className="text-sm text-muted-foreground mt-2 leading-relaxed">
+                            Select which category checklists you want to delete for this date.
                         </DialogDescription>
                     </DialogHeader>
+
+                    <div className="flex gap-3 p-4 bg-red-50 border border-red-100/50 rounded-2xl text-red-800 text-xs mb-4">
+                        <AlertTriangle className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
+                        <p className="leading-relaxed font-semibold">
+                            Warning: This will permanently delete all stock counts, suggested/adjusted quantities, and supplier PO numbers entered for the checked categories. It will also remove their ordering tasks from all employee shift checklists for this date. This action cannot be undone.
+                        </p>
+                    </div>
+
+                    <div className="space-y-3 max-h-[250px] overflow-y-auto pr-1">
+                        <div className="flex justify-between items-center px-1 pb-1">
+                            <button
+                                onClick={() => setDeleteCategoryIds(categoriesGrouped.map((cg: any) => cg.category_id))}
+                                className="text-[10px] font-bold text-red-600 hover:underline"
+                            >
+                                Select All
+                            </button>
+                            <button
+                                onClick={() => setDeleteCategoryIds([])}
+                                className="text-[10px] font-bold text-muted-foreground hover:underline"
+                            >
+                                Clear All
+                            </button>
+                        </div>
+                        {categoriesGrouped.map((cg: any) => {
+                            const isSelected = deleteCategoryIds.includes(cg.category_id);
+                            return (
+                                <label
+                                    key={cg.category_id}
+                                    className={`flex items-center gap-3 p-3.5 border rounded-xl hover:bg-slate-50/50 cursor-pointer select-none transition-all ${
+                                        isSelected ? "border-red-200 bg-red-50/5" : "border-slate-100"
+                                    }`}
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={isSelected}
+                                        onChange={(e) => {
+                                            if (e.target.checked) {
+                                                setDeleteCategoryIds([...deleteCategoryIds, cg.category_id]);
+                                            } else {
+                                                setDeleteCategoryIds(deleteCategoryIds.filter(id => id !== cg.category_id));
+                                            }
+                                        }}
+                                        className="rounded border-gray-300 text-red-600 focus:ring-red-500/20 h-4 w-4 cursor-pointer"
+                                    />
+                                    <div className="flex-1 space-y-0.5 min-w-0">
+                                        <span className="text-xs font-bold text-slate-800 truncate block">{cg.category_name}</span>
+                                        <span className="text-[10px] text-muted-foreground block">
+                                            {cg.items?.length || 0} product(s) in checklist
+                                        </span>
+                                    </div>
+                                </label>
+                            );
+                        })}
+                    </div>
+
                     <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
-                        <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)} className="rounded-xl font-semibold">
+                        <Button variant="outline" onClick={() => setIsDeleteSelectOpen(false)} className="rounded-xl font-semibold">
                             Cancel
                         </Button>
                         <Button
-                            variant="danger"
-                            className="rounded-xl font-semibold"
                             onClick={() => {
-                                deleteTasksMutation.mutate(undefined, {
+                                deleteTasksMutation.mutate(deleteCategoryIds, {
                                     onSuccess: () => {
-                                        setIsDeleteDialogOpen(false);
+                                        setIsDeleteSelectOpen(false);
                                     }
                                 });
                             }}
+                            className="rounded-xl font-bold bg-red-600 hover:bg-red-700 text-white border-none"
+                            disabled={deleteTasksMutation.isPending || deleteCategoryIds.length === 0}
                             loading={deleteTasksMutation.isPending}
                         >
-                            Delete Checklist
+                            Delete Selected
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Select Categories Dialog */}
+            <Dialog open={isSelectCategoryOpen} onOpenChange={setIsSelectCategoryOpen}>
+                <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
+                    <DialogHeader className="mb-4">
+                        <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">Select Ordering Categories</DialogTitle>
+                        <DialogDescription className="text-sm text-muted-foreground mt-2 leading-relaxed">
+                            Choose which product categories you want to generate ordering checklists for.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    {categoriesList.length === 0 ? (
+                        <div className="py-6 text-center text-xs text-muted-foreground italic">
+                            No active categories found. Please check your setup.
+                        </div>
+                    ) : (
+                        <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
+                            <div className="flex justify-between items-center px-1 pb-1">
+                                <button
+                                    onClick={() => setSelectedCategoryIds(categoriesList.map((c: any) => c.category_id))}
+                                    className="text-[10px] font-bold text-brand hover:underline"
+                                >
+                                    Select All
+                                </button>
+                                <button
+                                    onClick={() => setSelectedCategoryIds([])}
+                                    className="text-[10px] font-bold text-muted-foreground hover:underline"
+                                >
+                                    Clear All
+                                </button>
+                            </div>
+                            {categoriesList.map((c: any) => {
+                                const isSelected = selectedCategoryIds.includes(c.category_id);
+                                const dayName = getClientDayAbbreviation(dateFilter || todayStr);
+                                const orderDays = c.order_days || [];
+                                const isScheduled = orderDays.includes("daily") || orderDays.includes(dayName);
+                                const isAlreadyGenerated = categoriesGrouped.some((cg: any) => cg.category_id === c.category_id);
+
+                                return (
+                                    <label
+                                        key={c.category_id}
+                                        className={`flex items-center gap-3 p-3.5 border rounded-xl hover:bg-slate-50/50 cursor-pointer select-none transition-all ${
+                                            isSelected ? "border-brand/30 bg-brand/[0.02]" : "border-slate-100"
+                                        }`}
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={isSelected}
+                                            onChange={(e) => {
+                                                if (e.target.checked) {
+                                                    setSelectedCategoryIds([...selectedCategoryIds, c.category_id]);
+                                                } else {
+                                                    setSelectedCategoryIds(selectedCategoryIds.filter(id => id !== c.category_id));
+                                                }
+                                            }}
+                                            className="rounded border-gray-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]/20 h-4 w-4 cursor-pointer"
+                                        />
+                                        <div className="flex-1 space-y-0.5 min-w-0">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <span className="text-xs font-bold text-slate-800 truncate block">{c.category_name}</span>
+                                                {isScheduled && (
+                                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-brand-light text-brand">
+                                                        ✨ Scheduled Today
+                                                    </span>
+                                                )}
+                                                {isAlreadyGenerated && (
+                                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-slate-100 text-slate-500">
+                                                        Already Active
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="text-[10px] text-muted-foreground truncate">
+                                                {c.supplier?.supplier_name ? `Supplier: ${c.supplier.supplier_name}` : "No Supplier Assigned"}
+                                                {c.cutoff_time && ` · Cutoff: ${c.cutoff_time}`}
+                                            </div>
+                                        </div>
+                                    </label>
+                                );
+                            })}
+                        </div>
+                    )}
+
+                    <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
+                        <Button variant="outline" onClick={() => setIsSelectCategoryOpen(false)} className="rounded-xl font-semibold">
+                            Cancel
+                        </Button>
+                        <Button
+                            onClick={() => {
+                                generateTasksMutation.mutate(selectedCategoryIds, {
+                                    onSuccess: () => {
+                                        setIsSelectCategoryOpen(false);
+                                    }
+                                });
+                            }}
+                            className="rounded-xl font-bold bg-brand text-white border-none"
+                            disabled={generateTasksMutation.isPending || selectedCategoryIds.length === 0}
+                            loading={generateTasksMutation.isPending}
+                        >
+                            Generate Checklist
                         </Button>
                     </DialogFooter>
                 </DialogContent>

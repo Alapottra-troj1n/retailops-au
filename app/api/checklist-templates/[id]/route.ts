@@ -200,18 +200,14 @@ export async function DELETE(
             return errorResponse(mappingError.message, 400);
         }
 
-        // 3. Set source_template_id and source_item_id to null in ShiftChecklistItem if they exist
-        // (Prevents foreign key issues on ShiftChecklistItem when deleting ChecklistTemplateItem and ChecklistTemplate)
+        // 3. Delete any generated ShiftChecklistItem records linked to this template
         const { error: shiftItemsError } = await supabase
             .from('ShiftChecklistItem')
-            .update({ 
-                source_template_id: null,
-                source_item_id: null
-            })
+            .delete()
             .eq('source_template_id', id);
 
         if (shiftItemsError) {
-            console.error('Failed to reset ShiftChecklistItem references:', shiftItemsError);
+            console.error('Failed to delete associated ShiftChecklistItem records:', shiftItemsError);
             return errorResponse(shiftItemsError.message, 400);
         }
 

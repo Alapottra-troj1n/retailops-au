@@ -126,8 +126,11 @@ export async function generateDailyOrderTasks(
         const tasksToInsert: DailyOrderTaskInsert[] = [];
 
         for (const cat of categories) {
-            const isForced = forceCategoryIds?.includes(cat.category_id);
-            if (!isForced && !shouldOrderToday(cat, dayName)) continue;
+            if (forceCategoryIds) {
+                if (!forceCategoryIds.includes(cat.category_id)) continue;
+            } else {
+                if (!shouldOrderToday(cat, dayName)) continue;
+            }
 
             const items = (cat.items as any[]) || [];
             for (const item of items) {

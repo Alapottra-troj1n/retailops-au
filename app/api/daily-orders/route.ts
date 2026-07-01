@@ -176,6 +176,47 @@ export async function DELETE(request: NextRequest) {
 
         const supabase = await createClient();
 
+        const categoryIdsParam = searchParams.get('category_ids');
+        const categoryIds = categoryIdsParam ? categoryIdsParam.split(',') : null;
+
+        // Delete associated ShiftChecklistItem tasks of category "ordering" on the target date/shifts
+        let categoryQuery = supabase
+            .from('OrderCategory')
+            .select('category_name')
+            .eq('business_id', authUser.business_id);
+
+        if (categoryIds && categoryIds.length > 0) {
+            categoryQuery = categoryQuery.in('category_id', categoryIds);
+        }
+
+        const { data: categories } = await categoryQuery;
+
+        if (categories && categories.length > 0) {
+            const taskTexts = categories.map((c: any) => `Order ${c.category_name}`);
+            if (date && date !== 'all') {
+                const { data: shifts } = await supabase
+                    .from('Shift')
+                    .select('shift_id')
+                    .eq('business_id', authUser.business_id)
+                    .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
+
+                if (shifts && shifts.length > 0) {
+                    const shiftIds = shifts.map((s: any) => s.shift_id);
+                    await supabase
+                        .from('ShiftChecklistItem')
+                        .delete()
+                        .in('shift_id', shiftIds)
+                        .in('task_text', taskTexts);
+                }
+            } else {
+                await supabase
+                    .from('ShiftChecklistItem')
+                    .delete()
+                    .eq('business_id', authUser.business_id)
+                    .in('task_text', taskTexts);
+            }
+        }
+
         let query = supabase
             .from('DailyOrderTask')
             .delete()
@@ -183,6 +224,10 @@ export async function DELETE(request: NextRequest) {
 
         if (date && date !== 'all') {
             query = query.eq('order_date', date);
+        }
+
+        if (categoryIds && categoryIds.length > 0) {
+            query = query.in('category_id', categoryIds);
         }
 
         const { error } = await query;

@@ -314,43 +314,32 @@ export async function POST(request: NextRequest) {
             // Create/Upsert Category only if we have at least one valid row
             if (validRowPayloads.length > 0 && !resolvedCategoryId) {
                 // If mapping says 'new' or no mapping provided, create new category with sheet name
-                // Let's check if it already exists to prevent duplicate category names
-                const { data: existingCat } = await supabase
+                const { data: newCat, error: newCatErr } = await supabase
                     .from('OrderCategory')
+                    .insert({
+                        business_id:      authUser.business_id,
+                        category_name:    catName,
+                        is_active:        true,
+                        responsible_role: 'employee',
+                    })
                     .select('category_id')
-                    .eq('business_id', authUser.business_id)
-                    .eq('category_name', catName)
-                    .maybeSingle();
+                    .single();
 
-                if (existingCat) {
-                    resolvedCategoryId = existingCat.category_id;
-                } else {
-                    const { data: newCat, error: newCatErr } = await supabase
-                        .from('OrderCategory')
-                        .insert({
-                            business_id:   authUser.business_id,
-                            category_name: catName,
-                            is_active:     true,
-                        })
-                        .select('category_id')
-                        .single();
-
-                    if (newCatErr || !newCat) {
-                        const errorMsg = `Failed to create category: ${newCatErr?.message}`;
-                        if (results[actualCatName]) {
-                            results[actualCatName].errors.push({ row: 1, error: errorMsg });
-                        } else {
-                            results[actualCatName] = {
-                                successCount: 0,
-                                errors: [{ row: 1, error: errorMsg }]
-                            };
-                        }
-                        totalSkipped += rows.length;
-                        totalErrors += 1;
-                        continue;
+                if (newCatErr || !newCat) {
+                    const errorMsg = `Failed to create category: ${newCatErr?.message}`;
+                    if (results[actualCatName]) {
+                        results[actualCatName].errors.push({ row: 1, error: errorMsg });
+                    } else {
+                        results[actualCatName] = {
+                            successCount: 0,
+                            errors: [{ row: 1, error: errorMsg }]
+                        };
                     }
-                    resolvedCategoryId = newCat.category_id;
+                    totalSkipped += rows.length;
+                    totalErrors += 1;
+                    continue;
                 }
+                resolvedCategoryId = newCat.category_id;
             }
 
             // Insert products
@@ -365,16 +354,29 @@ export async function POST(request: NextRequest) {
                         .ilike('product_name', trimmedName)
                         .maybeSingle();
 
-                    if (existingItem) {
-                        // Product already exists, do not duplicate or update it - skip it!
-                        skipped++;
-                        continue;
-                    }
-
                     const finalPayload = {
                         ...item.payload,
                         category_id: resolvedCategoryId,
                     };
+
+                    if (existingItem) {
+                        // Product already exists, update its details with the new values!
+                        const { error: dbError } = await supabase
+                            .from('OrderGuideItem')
+                            .update(finalPayload)
+                            .eq('item_id', existingItem.item_id)
+                            .eq('business_id', authUser.business_id);
+
+                        if (dbError) {
+                            errors.push({ row: item.rowNum, error: dbError.message });
+                            skipped++;
+                        } else {
+                            created++;
+                        }
+                        continue;
+                    }
+
+
 
                     const { error: dbError } = await supabase
                         .from('OrderGuideItem')

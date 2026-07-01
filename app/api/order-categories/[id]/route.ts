@@ -152,21 +152,62 @@ export async function DELETE(
         const { id } = await params;
         const supabase = await createClient();
 
-        // 1. Delete dependent DailyOrderTask records
+        // 1. Fetch category name before deletion to clean up shift tasks
+        const { data: categoryData, error: catFetchError } = await supabase
+            .from('OrderCategory')
+            .select('category_name')
+            .eq('category_id', id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+
+        if (catFetchError) return errorResponse(catFetchError.message, 400);
+        if (!categoryData) return errorResponse('Category not found', 404);
+
+        const categoryName = categoryData.category_name;
+
+        // 2. Remove this category from all ordering checklist templates
+        const { data: templates } = await supabase
+            .from('ChecklistTemplate')
+            .select('template_id, selected_categories')
+            .eq('business_id', authUser.business_id)
+            .eq('category', 'ordering');
+
+        if (templates && templates.length > 0) {
+            for (const t of templates) {
+                const selected = t.selected_categories || [];
+                if (selected.includes(id)) {
+                    const nextSelected = selected.filter((cid: string) => cid !== id);
+                    await supabase
+                        .from('ChecklistTemplate')
+                        .update({ selected_categories: nextSelected.length > 0 ? nextSelected : [] })
+                        .eq('template_id', t.template_id)
+                        .eq('business_id', authUser.business_id);
+                }
+            }
+        }
+
+        // 3. Delete generated ShiftChecklistItem tasks matching "Order <CategoryName>"
+        await supabase
+            .from('ShiftChecklistItem')
+            .delete()
+            .eq('business_id', authUser.business_id)
+            .eq('task_text', `Order ${categoryName}`);
+
+        // 4. Delete dependent DailyOrderTask records
         await supabase
             .from('DailyOrderTask')
             .delete()
             .eq('category_id', id)
             .eq('business_id', authUser.business_id);
 
-        // 2. Delete dependent OrderGuideItem records
+        // 5. Delete dependent OrderGuideItem records
         await supabase
             .from('OrderGuideItem')
             .delete()
             .eq('category_id', id)
             .eq('business_id', authUser.business_id);
 
-        // 3. Delete the category itself
+        // 6. Delete the category itself
         const { data, error } = await supabase
             .from('OrderCategory')
             .delete()

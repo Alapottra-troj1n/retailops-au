@@ -165,13 +165,58 @@ export async function DELETE(
         const { id } = await params;
         const supabase = await createClient();
 
-        const { error } = await supabase
+        // 1. Fetch category ID, category name, and order date before deleting the task
+        const { data: task, error: fetchError } = await supabase
+            .from('DailyOrderTask')
+            .select(`
+                category_id,
+                order_date,
+                category:OrderCategory(category_name)
+            `)
+            .eq('order_task_id', id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+
+        if (fetchError) return errorResponse(fetchError.message, 400);
+        if (!task) return errorResponse('Order task not found', 404);
+
+        // 2. Delete the daily order task
+        const { error: deleteError } = await supabase
             .from('DailyOrderTask')
             .delete()
             .eq('order_task_id', id)
             .eq('business_id', authUser.business_id);
 
-        if (error) return errorResponse(error.message, 400);
+        if (deleteError) return errorResponse(deleteError.message, 400);
+
+        // 3. Check if this was the last task remaining in this category for this date
+        const { count, error: countError } = await supabase
+            .from('DailyOrderTask')
+            .select('*', { count: 'exact', head: true })
+            .eq('category_id', task.category_id)
+            .eq('order_date', task.order_date)
+            .eq('business_id', authUser.business_id);
+
+        if (!countError && (count === 0 || count === null)) {
+            const categoryName = (task.category as any)?.category_name;
+            if (categoryName) {
+                // Find shifts on this date
+                const { data: shifts } = await supabase
+                    .from('Shift')
+                    .select('shift_id')
+                    .eq('business_id', authUser.business_id)
+                    .or(`shift_date.eq.${task.order_date},shift_date.eq.${task.order_date}T00:00:00`);
+
+                if (shifts && shifts.length > 0) {
+                    const shiftIds = shifts.map((s: any) => s.shift_id);
+                    await supabase
+                        .from('ShiftChecklistItem')
+                        .delete()
+                        .in('shift_id', shiftIds)
+                        .eq('task_text', `Order ${categoryName}`);
+                }
+            }
+        }
 
         return successResponse(null, 'Order task deleted successfully');
     } catch (err) {

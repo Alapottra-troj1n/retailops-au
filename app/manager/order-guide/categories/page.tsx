@@ -529,7 +529,11 @@ export default function CategoryManagement() {
                         }
                     }}
                     title="Delete Category?"
-                    description={`Are you sure you want to permanently delete the category "${categoryToDelete?.name}"?`}
+                    description={
+                        categoryToDelete
+                            ? `Are you sure you want to permanently delete the category "${categoryToDelete.name}"? This will permanently delete all associated products in the Order Guide, remove the category from checklist templates, and remove ordering tasks from active shift checklists. This action cannot be undone.`
+                            : ""
+                    }
                     confirmLabel="Delete"
                     cancelLabel="Cancel"
                     variant="danger"
