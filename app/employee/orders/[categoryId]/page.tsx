@@ -29,9 +29,15 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const resolvedParams = use(params);
     const categoryId = resolvedParams.categoryId;
 
-    const todayStr = new Date().toISOString().split("T")[0];
+    // Local date string in YYYY-MM-DD format (prevents UTC timezone boundary drift)
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    const todayStr = `${yyyy}-${mm}-${dd}`;
+
     const dateParam = searchParams.get("date");
-    const queryDate = dateParam || (authUser?.role === "employee" ? todayStr : "all");
+    const queryDate = dateParam === "all" ? "" : (dateParam || "");
 
     const backHref = React.useMemo(() => {
         const dateQuery = dateParam ? `?date=${dateParam}` : "";

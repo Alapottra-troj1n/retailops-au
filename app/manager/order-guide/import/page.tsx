@@ -227,60 +227,7 @@ export default function SpreadsheetImport() {
                     </CardContent>
                 </Card>
 
-                {/* Category Collision Strategy */}
-                <Card className="border border-[hsl(var(--border))] rounded-3xl shadow-sm bg-card overflow-hidden">
-                    <CardHeader className="pb-3 p-6">
-                        <CardTitle className="text-base font-black tracking-tight">Category Collision Strategy</CardTitle>
-                        <CardDescription className="text-xs text-muted-foreground">
-                            If a category tab name in the spreadsheet matches a category that already exists:
-                        </CardDescription>
-                    </CardHeader>
-                    <CardContent className="p-6 pt-0">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <button
-                                type="button"
-                                onClick={() => setStrategy('merge')}
-                                className={cn(
-                                    "flex items-start gap-4 p-4 rounded-2xl border text-left transition-all duration-200",
-                                    strategy === 'merge'
-                                        ? "bg-[hsl(var(--brand-light))] border-[hsl(var(--brand))] text-[hsl(var(--brand))] shadow-sm"
-                                        : "bg-muted/10 border-[hsl(var(--border))]/50 hover:border-[hsl(var(--border))] text-foreground"
-                                )}
-                            >
-                                <div className="mt-1 h-4 w-4 rounded-full border-2 border-current flex items-center justify-center shrink-0">
-                                    {strategy === 'merge' && <div className="h-2 w-2 rounded-full bg-current" />}
-                                </div>
-                                <div className="space-y-1">
-                                    <p className="text-sm font-black">Merge Products</p>
-                                    <p className="text-xs font-medium text-muted-foreground leading-snug">
-                                        Add products inside the spreadsheet directly into the existing category.
-                                    </p>
-                                </div>
-                            </button>
 
-                            <button
-                                type="button"
-                                onClick={() => setStrategy('create_new')}
-                                className={cn(
-                                    "flex items-start gap-4 p-4 rounded-2xl border text-left transition-all duration-200",
-                                    strategy === 'create_new'
-                                        ? "bg-[hsl(var(--brand-light))] border-[hsl(var(--brand))] text-[hsl(var(--brand))] shadow-sm"
-                                        : "bg-muted/10 border-[hsl(var(--border))]/50 hover:border-[hsl(var(--border))] text-foreground"
-                                )}
-                            >
-                                <div className="mt-1 h-4 w-4 rounded-full border-2 border-current flex items-center justify-center shrink-0">
-                                    {strategy === 'create_new' && <div className="h-2 w-2 rounded-full bg-current" />}
-                                </div>
-                                <div className="space-y-1">
-                                    <p className="text-sm font-black">Create New Category</p>
-                                    <p className="text-xs font-medium text-muted-foreground leading-snug">
-                                        Create a new category (e.g. "Dairy & Milk (Import 1)") to keep imported items separate.
-                                    </p>
-                                </div>
-                            </button>
-                        </div>
-                    </CardContent>
-                </Card>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {/* File Upload Option */}

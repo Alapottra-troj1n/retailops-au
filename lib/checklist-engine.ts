@@ -183,12 +183,29 @@ export async function copyTemplateTasksToShift(
             console.log(`[ChecklistEngine] Ordering template detected. Auto-generating/updating daily order tasks for date: ${cleanDate}`);
             try {
                 const { generateDailyOrderTasks } = await import('./order-guide-engine');
+                const allSelectedCategoryIds = Array.from(new Set(
+                    orderingTemplates.flatMap((t: any) => t.selected_categories || []).filter(Boolean)
+                ));
+                let forceIds: string[] | undefined = allSelectedCategoryIds.length > 0 ? (allSelectedCategoryIds as string[]) : undefined;
+                if (!forceIds) {
+                    const { data: cats } = await supabase
+                        .from('OrderCategory')
+                        .select('category_id')
+                        .eq('business_id', businessId)
+                        .eq('is_active', true)
+                        .eq('is_archived', false);
+                    if (cats) {
+                        forceIds = cats.map((c: any) => c.category_id);
+                    }
+                }
+
                 await generateDailyOrderTasks(
                     businessId,
                     cleanDate,
                     supabase,
                     undefined,
-                    undefined
+                    undefined,
+                    forceIds
                 );
 
                 console.log('[ChecklistEngine] Linking daily order tasks for date:', cleanDate);

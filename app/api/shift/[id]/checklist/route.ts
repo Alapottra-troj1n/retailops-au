@@ -339,12 +339,29 @@ export async function PUT(
 
             console.log(`[API Shift Checklist PUT] Auto-generating daily order tasks for date: ${cleanDate}`);
             try {
+                const allSelectedCategoryIds = Array.from(new Set(
+                    orderingTemplates.flatMap((t: any) => t.selected_categories || []).filter(Boolean)
+                ));
+                let forceIds: string[] | undefined = allSelectedCategoryIds.length > 0 ? (allSelectedCategoryIds as string[]) : undefined;
+                if (!forceIds) {
+                    const { data: cats } = await supabase
+                        .from('OrderCategory')
+                        .select('category_id')
+                        .eq('business_id', shift.business_id)
+                        .eq('is_active', true)
+                        .eq('is_archived', false);
+                    if (cats) {
+                        forceIds = cats.map((c: any) => c.category_id);
+                    }
+                }
+
                 await generateDailyOrderTasks(
                     shift.business_id,
                     cleanDate,
                     supabase,
                     undefined,
-                    authUser.user_id
+                    authUser.user_id,
+                    forceIds
                 );
             } catch (genError) {
                 console.error('[API Shift Checklist PUT] Failed to auto-generate daily order tasks:', genError);
