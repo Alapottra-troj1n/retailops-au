@@ -28,23 +28,19 @@ export default function EmployeeOrdersDashboard() {
     const dd = String(today.getDate()).padStart(2, '0');
     const todayStr = `${yyyy}-${mm}-${dd}`;
 
-    const [isDeleteSelectOpen, setIsDeleteSelectOpen] = useState(false);
-    const [deleteCategoryIds, setDeleteCategoryIds] = useState<string[]>([]);
+    const [categoryToDelete, setCategoryToDelete] = useState<{ id: string; name: string } | null>(null);
     const [isSelectCategoryOpen, setIsSelectCategoryOpen] = useState(false);
     const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
 
     // Filter states
     const [dateFilter, setDateFilter] = useState<string>(() => {
-        const urlDate = searchParams.get("date");
-        if (urlDate) return urlDate === "all" ? "" : urlDate;
-        return ""; // Default to show all categories
+        return searchParams.get("date") || "";
     });
+    const targetGenDate = dateFilter || todayStr;
     const [categoryFilter, setCategoryFilter] = useState<string>(() => {
         return searchParams.get("category_id") || "all";
     });
-    const [statusFilter, setStatusFilter] = useState<string>(() => {
-        return searchParams.get("status") || "all";
-    });
+    const [statusFilter, setStatusFilter] = useState<string>("all");
 
     const getClientDayAbbreviation = (dateStr: string) => {
         const days = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -66,27 +62,38 @@ export default function EmployeeOrdersDashboard() {
         setIsSelectCategoryOpen(true);
     };
 
-    const handleOpenDeleteChecklist = () => {
-        const activeIds = categoriesGrouped.map((cg: any) => cg.category_id);
-        setDeleteCategoryIds(activeIds);
-        setIsDeleteSelectOpen(true);
-    };
-
     const realtimeConfigs = useMemo(() => [
         {
             table: 'DailyOrderTask',
             queryKeys: [
-                ['daily-orders-list', dateFilter, categoryFilter, statusFilter]
+                ['daily-orders-list', dateFilter, categoryFilter, statusFilter],
+                ['daily-orders-modal-active', targetGenDate]
             ]
         },
         {
             table: 'OrderCategory',
             queryKeys: [
                 ['daily-orders-list', dateFilter, categoryFilter, statusFilter],
-                ['order-categories-active']
+                ['order-categories-active'],
+                ['daily-orders-modal-active', targetGenDate]
+            ]
+        },
+        {
+            table: 'Shift',
+            queryKeys: [
+                ['daily-orders-list', dateFilter, categoryFilter, statusFilter],
+                ['daily-orders-modal-active', targetGenDate],
+                ['my-attendance', dateFilter]
+            ]
+        },
+        {
+            table: 'ShiftChecklistItem',
+            queryKeys: [
+                ['daily-orders-list', dateFilter, categoryFilter, statusFilter],
+                ['daily-orders-modal-active', targetGenDate]
             ]
         }
-    ], [dateFilter, categoryFilter, statusFilter]);
+    ], [dateFilter, categoryFilter, statusFilter, targetGenDate]);
 
     useRealtimeInvalidator(realtimeConfigs);
 
@@ -94,14 +101,9 @@ export default function EmployeeOrdersDashboard() {
         const params = new URLSearchParams();
         if (newDate) {
             params.set("date", newDate);
-        } else {
-            params.set("date", "all");
         }
         if (newCategory && newCategory !== "all") {
             params.set("category_id", newCategory);
-        }
-        if (newStatus && newStatus !== "all") {
-            params.set("status", newStatus);
         }
         router.replace(`${window.location.pathname}?${params.toString()}`);
     };
@@ -131,6 +133,18 @@ export default function EmployeeOrdersDashboard() {
         enabled: authUser?.role === "employee",
     });
 
+
+    const { data: modalActiveData } = useQuery<any>({
+        queryKey: ["daily-orders-modal-active", targetGenDate],
+        queryFn: () => apiGet(`/daily-orders?date=${targetGenDate}`),
+        enabled: isSelectCategoryOpen,
+    });
+
+    const activeCategoryIdsForModal = useMemo(() => {
+        if (!modalActiveData?.tasks) return new Set<string>();
+        return new Set<string>(modalActiveData.tasks.map((t: any) => t.category_id));
+    }, [modalActiveData]);
+
     const isClockedIn = authUser?.role !== "employee" ||
         attendanceData?.current_status === "CLOCK_IN" ||
         attendanceData?.current_status === "BREAK_END";
@@ -140,7 +154,7 @@ export default function EmployeeOrdersDashboard() {
 
     // Mutation to generate today's order tasks
     const generateTasksMutation = useMutation({
-        mutationFn: (categoryIds?: string[]) => apiPost("/daily-orders", { 
+        mutationFn: (categoryIds?: string[]) => apiPost("/daily-orders", {
             date: dateFilter || todayStr,
             force_category_ids: categoryIds
         }),
@@ -157,6 +171,7 @@ export default function EmployeeOrdersDashboard() {
                 toast.success(`Successfully generated ${created} ordering task(s) for today!`);
             }
             queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-modal-active", targetGenDate] });
         },
         onError: (err: any) => {
             toast.error(err.message || "Failed to generate ordering tasks");
@@ -184,21 +199,6 @@ export default function EmployeeOrdersDashboard() {
 
     const categoriesGrouped = reportData?.grouped || [];
     const tasks = reportData?.tasks || [];
-
-    const totalTasks = tasks.length;
-    const completedTasks = tasks.filter(
-        (t: any) => t.order_status !== "pending" && (t.order_status !== "issue" || t.comment_reason)
-    ).length;
-    const completionPercent = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
-    const globalOrderedCount = tasks.filter((t: any) => t.order_status === "ordered").length;
-    const globalIssueCount = tasks.filter((t: any) => t.order_status === "issue").length;
-    const globalNotRequiredCount = tasks.filter((t: any) => t.order_status === "not_required").length;
-    const globalOrderedPercent = totalTasks > 0 ? (globalOrderedCount / totalTasks) * 100 : 0;
-    const globalIssuePercent = totalTasks > 0 ? (globalIssueCount / totalTasks) * 100 : 0;
-    const globalNotRequiredPercent = totalTasks > 0 ? (globalNotRequiredCount / totalTasks) * 100 : 0;
-    const isGlobalCompleted = completedTasks === totalTasks && totalTasks > 0;
-
-
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
@@ -223,15 +223,63 @@ export default function EmployeeOrdersDashboard() {
                 )}
 
                 {/* Page Title & Description */}
-                <div className="mb-6">
-                    <h1 className="text-2xl font-bold tracking-tight text-[hsl(var(--foreground))]">
-                        {isManagerOrOwner ? "Checklist Items" : "Orders"}
-                    </h1>
-                    <p className="text-[hsl(var(--muted-foreground))] mt-1">
-                        {isManagerOrOwner
-                            ? "Replenishment checklist items across all dates. Filter by date, category, or status."
-                            : `Replenishment checklist for ${todayStr}. Verify counts and confirm supplier order placement.`}
-                    </p>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+                    <div className="hidden md:block">
+                        <h1 className="text-2xl font-bold tracking-tight text-[hsl(var(--foreground))]">
+                            {isManagerOrOwner ? "Checklist Items" : "Orders"}
+                        </h1>
+                        <p className="text-[hsl(var(--muted-foreground))] mt-1">
+                            Select a category below to manage and process daily ordering checklists.
+                        </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        {/* Category filter select styled as a button */}
+                        <select
+                            value={categoryFilter}
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                setCategoryFilter(val);
+                                updateFilters(dateFilter, val, "all");
+                            }}
+                            className="flex h-9 rounded-xl border border-input bg-background px-3 py-1.5 text-xs font-bold hover:bg-accent hover:text-accent-foreground cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand/20 transition-colors"
+                        >
+                            <option value="all">All Categories</option>
+                            {categoriesList.map((cat: any) => (
+                                <option key={cat.category_id} value={cat.category_id}>
+                                    {cat.category_name}
+                                </option>
+                            ))}
+                        </select>
+
+                        {authUser && authUser.role !== "employee" && (
+                            <>
+                                {categoriesGrouped.length === 0 ? (
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={handleOpenAddChecklist}
+                                        loading={generateTasksMutation.isPending}
+                                        className="h-9 gap-1.5 font-bold text-xs bg-[hsl(var(--brand))] text-white border-none hover:bg-[hsl(var(--brand))]/90"
+                                    >
+                                        <Plus className="h-3.5 w-3.5" />
+                                        Add Checklist
+                                    </Button>
+                                ) : (
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={handleOpenAddChecklist}
+                                        loading={generateTasksMutation.isPending}
+                                        className="h-9 gap-1.5 font-bold text-xs"
+                                    >
+                                        <RefreshCw className={`h-3.5 w-3.5 ${generateTasksMutation.isPending ? "animate-spin" : ""}`} />
+                                        Update Checklist
+                                    </Button>
+                                )}
+                            </>
+                        )}
+                    </div>
                 </div>
 
                 {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
@@ -243,159 +291,8 @@ export default function EmployeeOrdersDashboard() {
                     </div>
                 )}
 
-                {/* Filters Row (Managers/Owners Only) */}
-                {isManagerOrOwner && (
-                    <Card className="border border-[hsl(var(--border))]">
-                        <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            {/* Date Filter */}
-                            <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-muted-foreground uppercase">Filter by Date</label>
-                                <input
-                                    type="date"
-                                    value={dateFilter}
-                                    onChange={(e) => {
-                                        const val = e.target.value;
-                                        setDateFilter(val);
-                                        updateFilters(val, categoryFilter, statusFilter);
-                                    }}
-                                    className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]"
-                                />
-                            </div>
 
-                            {/* Category Filter */}
-                            <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-muted-foreground uppercase">Filter by Category</label>
-                                <select
-                                    value={categoryFilter}
-                                    onChange={(e) => {
-                                        const val = e.target.value;
-                                        setCategoryFilter(val);
-                                        updateFilters(dateFilter, val, statusFilter);
-                                    }}
-                                    className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]"
-                                >
-                                    <option value="all">All Categories</option>
-                                    {categoriesList.map((cat: any) => (
-                                        <option key={cat.category_id} value={cat.category_id}>
-                                            {cat.category_name}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
 
-                            {/* Status Filter */}
-                            <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-muted-foreground uppercase">Filter by Status</label>
-                                <select
-                                    value={statusFilter}
-                                    onChange={(e) => {
-                                        const val = e.target.value;
-                                        setStatusFilter(val);
-                                        updateFilters(dateFilter, categoryFilter, val);
-                                    }}
-                                    className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]"
-                                >
-                                    <option value="all">All Statuses</option>
-                                    <option value="pending">Pending</option>
-                                    <option value="ordered">Ordered</option>
-                                    <option value="not_required">Not Required</option>
-                                    <option value="issue">Issue</option>
-                                </select>
-                            </div>
-                        </CardContent>
-                    </Card>
-                )}
-                {/* Global Progress Bar */}
-                {totalTasks > 0 && (hasOrderingResponsibility || isManagerOrOwner) && (
-                    <Card className="border border-[hsl(var(--border))]">
-                        <CardContent className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                            <div className="space-y-1.5 flex-1">
-                                <div className="flex justify-between items-center text-xs font-semibold">
-                                    <span className="text-muted-foreground">Overall Stocktake Progress</span>
-                                    <span className="text-foreground font-semibold">
-                                        {isGlobalCompleted ? (
-                                            <span>
-                                                {globalOrderedCount} ordered
-                                                {globalIssueCount > 0 && ` · ${globalIssueCount} issue${globalIssueCount > 1 ? 's' : ''}`}
-                                                {globalNotRequiredCount > 0 && ` · ${globalNotRequiredCount} not needed`}
-                                                {` (100% checked)`}
-                                            </span>
-                                        ) : (
-                                            <span>
-                                                {completedTasks} / {totalTasks} items ({completionPercent}% checked)
-                                            </span>
-                                        )}
-                                    </span>
-                                </div>
-                                <div className="w-full h-2.5 bg-muted rounded-full overflow-hidden flex">
-                                    <div
-                                        className="h-full bg-green-500 transition-all duration-300"
-                                        style={{ width: `${globalOrderedPercent}%` }}
-                                    />
-                                    <div
-                                        className="h-full bg-amber-500 transition-all duration-300"
-                                        style={{ width: `${globalIssuePercent}%` }}
-                                    />
-                                    <div
-                                        className="h-full bg-slate-300 dark:bg-slate-700 transition-all duration-300"
-                                        style={{ width: `${globalNotRequiredPercent}%` }}
-                                    />
-                                </div>
-                            </div>
-                            <div className="flex gap-2 shrink-0 flex-wrap">
-                                {authUser && authUser.role !== "employee" && (
-                                    <>
-                                        {categoriesGrouped.length === 0 ? (
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={handleOpenAddChecklist}
-                                                loading={generateTasksMutation.isPending}
-                                                className="h-9 gap-1.5 font-bold text-xs bg-[hsl(var(--brand))] text-white border-none hover:bg-[hsl(var(--brand))]/90"
-                                            >
-                                                <Plus className="h-3.5 w-3.5" />
-                                                Add Checklist
-                                            </Button>
-                                        ) : (
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={handleOpenAddChecklist}
-                                                loading={generateTasksMutation.isPending}
-                                                className="h-9 gap-1.5 font-bold text-xs"
-                                            >
-                                                <RefreshCw className={`h-3.5 w-3.5 ${generateTasksMutation.isPending ? "animate-spin" : ""}`} />
-                                                Update Checklist
-                                            </Button>
-                                        )}
-                                    </>
-                                )}
-                                {isManagerOrOwner && categoriesGrouped.length > 0 && (
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={handleOpenDeleteChecklist}
-                                        loading={deleteTasksMutation.isPending}
-                                        className="h-9 gap-1.5 font-semibold text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30"
-                                    >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                        Delete Checklist
-                                    </Button>
-                                )}
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => refetch()}
-                                    className="h-9 gap-1.5 font-semibold text-xs"
-                                    disabled={isLoading}
-                                >
-                                    <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
-                                    Sync Status
-                                </Button>
-                            </div>
-                        </CardContent>
-                    </Card>
-                )}
 
                 {isLoading ? (
                     <div className="flex justify-center py-12">
@@ -420,10 +317,10 @@ export default function EmployeeOrdersDashboard() {
                                 {authUser?.role === "employee"
                                     ? "No order tasks assigned for you"
                                     : dateFilter === todayStr
-                                    ? "No tasks generated for today"
-                                    : dateFilter
-                                    ? `No tasks generated for ${dateFilter}`
-                                    : "No tasks generated yet"}
+                                        ? "No tasks generated for today"
+                                        : dateFilter
+                                            ? `No tasks generated for ${dateFilter}`
+                                            : "No tasks generated yet"}
                             </h4>
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
                                 {authUser?.role === "employee"
@@ -470,6 +367,7 @@ export default function EmployeeOrdersDashboard() {
                                     orderedCount={orderedCount}
                                     notRequiredCount={notRequiredCount}
                                     href={getCategoryHref(cat.category_id)}
+                                    onDelete={isManagerOrOwner ? () => setCategoryToDelete({ id: cat.category_id, name: cat.category_name }) : undefined}
                                 />
                             );
                         })}
@@ -477,87 +375,42 @@ export default function EmployeeOrdersDashboard() {
                 )}
             </div>
 
-            {/* Delete Categories Dialog */}
-            <Dialog open={isDeleteSelectOpen} onOpenChange={setIsDeleteSelectOpen}>
+            {/* Delete Category Confirmation Dialog */}
+            <Dialog open={!!categoryToDelete} onOpenChange={(open) => !open && setCategoryToDelete(null)}>
                 <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
                     <DialogHeader className="mb-4">
-                        <DialogTitle className="text-xl font-bold text-red-600">Delete Ordering Categories</DialogTitle>
+                        <DialogTitle className="text-xl font-bold text-red-600">Delete Checklist Category</DialogTitle>
                         <DialogDescription className="text-sm text-muted-foreground mt-2 leading-relaxed">
-                            Select which category checklists you want to delete for this date.
+                            Are you sure you want to delete the daily checklist for the category <strong className="text-slate-800">{categoryToDelete?.name}</strong>?
                         </DialogDescription>
                     </DialogHeader>
 
                     <div className="flex gap-3 p-4 bg-red-50 border border-red-100/50 rounded-2xl text-red-800 text-xs mb-4">
                         <AlertTriangle className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
                         <p className="leading-relaxed font-semibold">
-                            Warning: This will permanently delete all stock counts, suggested/adjusted quantities, and supplier PO numbers entered for the checked categories. It will also remove their ordering tasks from all employee shift checklists for this date. This action cannot be undone.
+                            Warning: This will permanently delete all stock counts, suggested/adjusted quantities, and supplier PO numbers entered for this category checklist today. This action cannot be undone.
                         </p>
                     </div>
 
-                    <div className="space-y-3 max-h-[250px] overflow-y-auto pr-1">
-                        <div className="flex justify-between items-center px-1 pb-1">
-                            <button
-                                onClick={() => setDeleteCategoryIds(categoriesGrouped.map((cg: any) => cg.category_id))}
-                                className="text-[10px] font-bold text-red-600 hover:underline"
-                            >
-                                Select All
-                            </button>
-                            <button
-                                onClick={() => setDeleteCategoryIds([])}
-                                className="text-[10px] font-bold text-muted-foreground hover:underline"
-                            >
-                                Clear All
-                            </button>
-                        </div>
-                        {categoriesGrouped.map((cg: any) => {
-                            const isSelected = deleteCategoryIds.includes(cg.category_id);
-                            return (
-                                <label
-                                    key={cg.category_id}
-                                    className={`flex items-center gap-3 p-3.5 border rounded-xl hover:bg-slate-50/50 cursor-pointer select-none transition-all ${
-                                        isSelected ? "border-red-200 bg-red-50/5" : "border-slate-100"
-                                    }`}
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={isSelected}
-                                        onChange={(e) => {
-                                            if (e.target.checked) {
-                                                setDeleteCategoryIds([...deleteCategoryIds, cg.category_id]);
-                                            } else {
-                                                setDeleteCategoryIds(deleteCategoryIds.filter(id => id !== cg.category_id));
-                                            }
-                                        }}
-                                        className="rounded border-gray-300 text-red-600 focus:ring-red-500/20 h-4 w-4 cursor-pointer"
-                                    />
-                                    <div className="flex-1 space-y-0.5 min-w-0">
-                                        <span className="text-xs font-bold text-slate-800 truncate block">{cg.category_name}</span>
-                                        <span className="text-[10px] text-muted-foreground block">
-                                            {cg.items?.length || 0} product(s) in checklist
-                                        </span>
-                                    </div>
-                                </label>
-                            );
-                        })}
-                    </div>
-
                     <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
-                        <Button variant="outline" onClick={() => setIsDeleteSelectOpen(false)} className="rounded-xl font-semibold">
+                        <Button variant="outline" onClick={() => setCategoryToDelete(null)} className="rounded-xl font-semibold">
                             Cancel
                         </Button>
                         <Button
                             onClick={() => {
-                                deleteTasksMutation.mutate(deleteCategoryIds, {
-                                    onSuccess: () => {
-                                        setIsDeleteSelectOpen(false);
-                                    }
-                                });
+                                if (categoryToDelete) {
+                                    deleteTasksMutation.mutate([categoryToDelete.id], {
+                                        onSuccess: () => {
+                                            setCategoryToDelete(null);
+                                        }
+                                    });
+                                }
                             }}
                             className="rounded-xl font-bold bg-red-600 hover:bg-red-700 text-white border-none"
-                            disabled={deleteTasksMutation.isPending || deleteCategoryIds.length === 0}
+                            disabled={deleteTasksMutation.isPending}
                             loading={deleteTasksMutation.isPending}
                         >
-                            Delete Selected
+                            Yes, Delete Checklist
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -598,14 +451,13 @@ export default function EmployeeOrdersDashboard() {
                                 const dayName = getClientDayAbbreviation(dateFilter || todayStr);
                                 const orderDays = c.order_days || [];
                                 const isScheduled = orderDays.includes("daily") || orderDays.includes(dayName);
-                                const isAlreadyGenerated = categoriesGrouped.some((cg: any) => cg.category_id === c.category_id);
+                                const isAlreadyGenerated = activeCategoryIdsForModal.has(c.category_id);
 
                                 return (
                                     <label
                                         key={c.category_id}
-                                        className={`flex items-center gap-3 p-3.5 border rounded-xl hover:bg-slate-50/50 cursor-pointer select-none transition-all ${
-                                            isSelected ? "border-brand/30 bg-brand/[0.02]" : "border-slate-100"
-                                        }`}
+                                        className={`flex items-center gap-3 p-3.5 border rounded-xl hover:bg-slate-50/50 cursor-pointer select-none transition-all ${isSelected ? "border-brand/30 bg-brand/[0.02]" : "border-slate-100"
+                                            }`}
                                     >
                                         <input
                                             type="checkbox"
@@ -656,7 +508,7 @@ export default function EmployeeOrdersDashboard() {
                                     }
                                 });
                             }}
-                            className="rounded-xl font-bold bg-brand text-white border-none"
+                            className="rounded-xl font-bold bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white border-none"
                             disabled={generateTasksMutation.isPending || selectedCategoryIds.length === 0}
                             loading={generateTasksMutation.isPending}
                         >

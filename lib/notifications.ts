@@ -26,7 +26,8 @@ export type NotificationType =
     | 'CHECKLIST_REMINDER'
     // ---- Order Guide ----
     | 'ORDER_REMINDER'         // Sent on clock-in when shift has ordering tasks
-    | 'ORDER_CUTOFF_REMINDER'; // Sent by cron before supplier cut-off time
+    | 'ORDER_CUTOFF_REMINDER'  // Sent by cron before supplier cut-off time
+    | 'ORDER_CONFIRMED';       // Sent to manager/owner when employee confirms order
 
 export interface CreateNotificationParams {
     business_id: string;

@@ -192,9 +192,7 @@ export default function OrderGuideDashboard() {
         {
             title: "Checklist Items",
             value: totalItems > 0 ? totalItems : totalPendingCount,
-            description: totalItems > 0 
-                ? `${pendingItems} pending checks` 
-                : `${totalPendingCount} pending checks`,
+            description: "",
             icon: ClipboardList,
             color: "text-amber-500 bg-amber-50 dark:bg-amber-950/20",
             href: user?.role === "owner" ? "/owner/orders" : "/manager/orders",
@@ -323,103 +321,7 @@ export default function OrderGuideDashboard() {
                     )}
                 </AnimatePresence>
 
-                {/* Today's Order Checklist Status */}
-                <Card className="border border-[hsl(var(--border))]">
-                    <CardHeader className="flex flex-col sm:flex-row justify-between sm:items-center gap-4">
-                        <div>
-                            <CardTitle className="flex items-center gap-2">
-                                <Clock className="h-5 w-5 text-brand" /> Ordering Status
-                            </CardTitle>
-                            <CardDescription>
-                                Monitor stocktaking and order placement progression ({todayStr}).
-                            </CardDescription>
-                        </div>
 
-                        {!isLoading && totalItems > 0 && (
-                            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-                                <Button
-                                    onClick={() => setIsDeleteDialogOpen(true)}
-                                    loading={deleteTodayTasksMutation.isPending}
-                                    className="w-full sm:w-auto font-semibold text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20 border-red-200 dark:border-red-900/30"
-                                    variant="outline"
-                                >
-                                    <Trash2 className="mr-2 h-4 w-4" /> Delete Checklist
-                                </Button>
-                            </div>
-                        )}
-                    </CardHeader>
-
-                    <CardContent className="p-6 pt-0">
-                        {isLoading ? (
-                            <div className="flex justify-center py-8">
-                                <Loader2 className="h-8 w-8 animate-spin text-brand" />
-                            </div>
-                        ) : displayTotalItems === 0 ? (
-                            <div className="text-center py-10 space-y-3 rounded-xl border-2 border-dashed bg-muted/10">
-                                <ClipboardList className="h-10 w-10 text-muted-foreground mx-auto" />
-                                <div className="space-y-1">
-                                    <h4 className="font-bold text-foreground">No tasks generated for today</h4>
-                                    <p className="text-sm text-muted-foreground max-w-sm mx-auto">
-                                        Ordering tasks are automatically triggered during staff clock-in.
-                                    </p>
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="space-y-6">
-                                {/* Progress bar */}
-                                <div className="space-y-2">
-                                    <div className="flex justify-between items-center text-sm font-semibold">
-                                        <span className="text-muted-foreground">
-                                            {totalItems > 0 ? "Checklist Progress" : "Pending Checks Progress"}
-                                        </span>
-                                        <span className="text-foreground">{displayCompletionPercent}% Complete</span>
-                                    </div>
-                                    <div className="w-full h-3 bg-muted rounded-full overflow-hidden">
-                                        <div
-                                            className="h-full bg-brand rounded-full transition-all duration-500"
-                                            style={{ width: `${displayCompletionPercent}%` }}
-                                        />
-                                    </div>
-                                </div>
-
-                                {/* Status indicators */}
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                    <div className="flex items-center gap-3 p-3.5 rounded-xl border bg-green-50/10 dark:bg-green-950/5">
-                                        <CheckCircle2 className="h-5 w-5 text-green-500" />
-                                        <div>
-                                            <p className="text-xs text-muted-foreground font-semibold">Completed Checks</p>
-                                            <p className="text-lg font-bold">{displayCompletedItems} Items</p>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-3 p-3.5 rounded-xl border bg-amber-50/10 dark:bg-amber-950/5">
-                                        <Clock className="h-5 w-5 text-amber-500" />
-                                        <div>
-                                            <p className="text-xs text-muted-foreground font-semibold">Pending Checks</p>
-                                            <p className="text-lg font-bold">{displayPendingItems} Items</p>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-3 p-3.5 rounded-xl border bg-red-50/10 dark:bg-red-950/5">
-                                        <AlertCircle className="h-5 w-5 text-red-500" />
-                                        <div>
-                                            <p className="text-xs text-muted-foreground font-semibold">Reported Issues</p>
-                                            <p className="text-lg font-bold">{displayIssueItems} Items</p>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="flex justify-end pt-2">
-                                    <Button asChild variant="outline" className="font-semibold text-xs h-8">
-                                        <Link href={user?.role === "owner" ? "/owner/orders" : "/manager/orders"}>
-                                            Open Checklist <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                                        </Link>
-                                    </Button>
-                                </div>
-                            </div>
-                        )}
-                    </CardContent>
-                </Card>
 
                 {/* ── Gap 2 & 3: Today's Category Schedule Preview ───────────────── */}
                 {!scheduleLoading && scheduleData.length > 0 && (
