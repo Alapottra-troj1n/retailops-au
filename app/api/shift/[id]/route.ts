@@ -73,11 +73,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
         if (findError || !existing) return errorResponse('Shift not found', 404);
 
-        // Check if shift has already started
+        // Check if shift has already ended
         const now = new Date();
-        const startTime = new Date(existing.start_time);
-        if (existing.shift_status !== 'draft' && now >= startTime) {
-            return errorResponse('Cannot update a shift that has already started.', 400);
+        const endTime = new Date(existing.end_time);
+        if (existing.shift_status !== 'draft' && now >= endTime) {
+            return errorResponse('Cannot update a shift that has already ended.', 400);
         }
 
 

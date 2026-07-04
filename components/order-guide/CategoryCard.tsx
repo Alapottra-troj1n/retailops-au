@@ -60,7 +60,7 @@ export function CategoryCard({
     }[cutoff.status];
 
     return (
-        <Link href={href} className="block transition-all hover:scale-[1.01] active:scale-[0.99]">
+        <Link href={href} className="block h-full transition-all hover:scale-[1.01] active:scale-[0.99]">
             <Card className="h-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] overflow-hidden hover:shadow-lg transition-shadow">
                 <CardContent className="p-5 flex flex-col justify-between h-full space-y-4">
                     {/* Header */}

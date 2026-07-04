@@ -38,8 +38,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const todayStr = `${yyyy}-${mm}-${dd}`;
 
     const dateParam = searchParams.get("date");
-    // Show all generated category task items without date query constraint
-    const queryDate = "";
+    const shiftIdParam = searchParams.get("shift_id") || "";
+    // Show all generated category task items respecting date query constraint from dashboard
+    const queryDate = dateParam || "";
 
     const backHref = React.useMemo(() => {
         if (authUser?.role === "owner") return `/owner/orders`;
@@ -69,22 +70,50 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         {
             table: 'DailyOrderTask',
             queryKeys: [
-                ['daily-orders-category', categoryId, queryDate]
+                ['daily-orders-category', categoryId, queryDate, shiftIdParam]
             ]
         }
-    ], [categoryId, queryDate]);
+    ], [categoryId, queryDate, shiftIdParam]);
 
     useRealtimeInvalidator(realtimeConfigs);
 
     // Fetch tasks/products for this category today
     const { data: categoryData, isLoading, error, isError } = useQuery<any, Error>({
-        queryKey: ["daily-orders-category", categoryId, queryDate],
-        queryFn: () => apiGet(`/daily-orders?date=${queryDate}&category_id=${categoryId}`),
+        queryKey: ["daily-orders-category", categoryId, queryDate, shiftIdParam],
+        queryFn: () => apiGet(`/daily-orders?date=${queryDate}&category_id=${categoryId}&shift_id=${shiftIdParam}`),
         retry: false,
+        staleTime: 0,
+        gcTime: 0,
     });
 
     // Derive isFinalized directly from the backend API response
     const isFinalized = categoryData?.is_finalized === true;
+
+    const isFinalizedRef = React.useRef(isFinalized);
+    React.useEffect(() => {
+        isFinalizedRef.current = isFinalized;
+    }, [isFinalized]);
+
+    React.useEffect(() => {
+        return () => {
+            // If the user leaves the route and they haven't confirmed/finalized the order,
+            // reset all inputs (count, suggestion, final qty) for this category back to null in the database.
+            if (!isFinalizedRef.current) {
+                console.log("[Unmount] Resetting checklist inputs because user left route without submitting.");
+                fetch("/api/daily-orders", {
+                    method: "PUT",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                        date: queryDate,
+                        category_id: categoryId,
+                        shift_id: shiftIdParam || undefined
+                    })
+                }).catch(err => console.error("Failed to reset inputs on leave:", err));
+            }
+        };
+    }, [categoryId, queryDate, shiftIdParam]);
 
     // Fetch employee clock status
     const { data: attendanceData } = useQuery<any>({

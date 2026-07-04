@@ -40,10 +40,6 @@ export async function DELETE(
             if (nowBusinessTimestamp > shift.end_time) {
                 return errorResponse('Cannot modify checklist after the shift has completed.', 400);
             }
-
-            if (nowBusinessTimestamp >= shift.start_time) {
-                return errorResponse('Cannot remove template tasks from a published shift once it has started.', 400);
-            }
         }
 
         // Fetch template category before deletion

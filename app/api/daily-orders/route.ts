@@ -66,8 +66,12 @@ export async function GET(request: NextRequest) {
             query = query.eq('order_date', queryDate);
         }
 
-        // For employees, restrict to their active shift tasks
-        if (authUser.role === 'employee') {
+        // Support explicit shift_id filter if provided
+        const shiftIdParam = searchParams.get('shift_id');
+        if (shiftIdParam && shiftIdParam !== '') {
+            query = query.eq('shift_id', shiftIdParam);
+        } else if (authUser.role === 'employee') {
+            // For employees, restrict to their active shift tasks
             const { getBusinessTimezone } = await import('@/lib/auth');
             const { getDateInTimezone } = await import('@/lib/timezone-utils');
 
@@ -306,6 +310,68 @@ export async function DELETE(request: NextRequest) {
         return successResponse(null, date === 'all' ? 'Deleted all ordering tasks' : `Deleted all ordering tasks for ${date}`);
     } catch (err) {
         console.error('[daily-orders DELETE]', err);
+        return errorResponse('Internal server error', 500);
+    }
+}
+
+/**
+ * PUT /api/daily-orders
+ * Reset/clear checklist items inputs (stock qty, suggested, final qty) for a category and date.
+ * Access: Owner, Manager, Employee
+ *
+ * Body:
+ * {
+ *   "date": "YYYY-MM-DD",
+ *   "category_id": "uuid",
+ *   "shift_id": "uuid" (optional)
+ * }
+ */
+export async function PUT(request: NextRequest) {
+    try {
+        const authUser = await requireRole('owner', 'manager', 'employee');
+        if (!authUser) return errorResponse('Unauthorized', 401);
+
+        const body = await request.json().catch(() => ({}));
+        const date = body.date;
+        const categoryId = body.category_id;
+        const shiftId = body.shift_id;
+
+        if (!date || !categoryId) {
+            return errorResponse('Missing required fields: date, category_id', 400);
+        }
+
+        const supabase = await createClient();
+        
+        let updateQuery = supabase
+            .from('DailyOrderTask')
+            .update({
+                current_stock_qty: null,
+                final_qty: null,
+                suggested_qty: null,
+                stock_status: 'not_checked',
+                order_status: 'pending',
+                ordered_by: null,
+                ordered_at: null,
+                comment_reason: null,
+                order_reference: null
+            })
+            .eq('business_id', authUser.business_id)
+            .eq('category_id', categoryId);
+
+        if (date !== 'all') {
+            updateQuery = updateQuery.eq('order_date', date);
+        }
+        
+        if (shiftId) {
+            updateQuery = updateQuery.eq('shift_id', shiftId);
+        }
+
+        const { error } = await updateQuery;
+        if (error) return errorResponse(error.message, 400);
+
+        return successResponse(null, 'Category order tasks reset successfully');
+    } catch (err) {
+        console.error('[daily-orders PUT]', err);
         return errorResponse('Internal server error', 500);
     }
 }

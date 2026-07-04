@@ -247,9 +247,9 @@ export default function OrderGuideDashboard() {
                                 animate={{ opacity: 1, y: 0 }}
                                 transition={{ duration: 0.3, delay: idx * 0.08 }}
                             >
-                                <Link href={card.href} className="block group">
-                                    <Card className="hover:shadow-md hover:border-brand/40 group-hover:border-brand/40 transition-all cursor-pointer">
-                                        <CardContent className="p-6 flex items-center justify-between">
+                                <Link href={card.href} className="block h-full group">
+                                    <Card className="h-full flex flex-col justify-between hover:shadow-md hover:border-brand/40 group-hover:border-brand/40 transition-all cursor-pointer">
+                                        <CardContent className="p-6 flex items-center justify-between flex-1">
                                             <div className="space-y-1">
                                                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                                                     {card.title}
@@ -257,11 +257,11 @@ export default function OrderGuideDashboard() {
                                                 <p className="text-3xl font-extrabold text-foreground">{isLoading ? "..." : card.value}</p>
                                                 <p className="text-xs text-muted-foreground font-medium">{card.description}</p>
                                             </div>
-                                            <div className={`p-4 rounded-xl ${card.color}`}>
+                                            <div className={`p-4 rounded-xl shrink-0 ${card.color}`}>
                                                 <Icon className="h-6 w-6" />
                                             </div>
                                         </CardContent>
-                                        <div className="px-6 py-3 border-t bg-muted/10 flex justify-between items-center text-xs font-semibold text-brand group-hover:bg-muted/20 group-hover:text-brand-hover transition-colors">
+                                        <div className="px-6 py-3 border-t bg-muted/10 flex justify-between items-center text-xs font-semibold text-brand group-hover:bg-muted/20 group-hover:text-brand-hover transition-colors mt-auto">
                                             <span className="flex items-center gap-1">
                                                 View Details <ArrowRight className="h-3 w-3 group-hover:translate-x-0.5 transition-transform" />
                                             </span>

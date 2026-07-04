@@ -370,8 +370,8 @@ export default function OwnerRosterPage() {
         if (!shift) return false;
         // Draft shifts are NEVER locked by time
         if (shift.shift_status === 'draft') return false;
-        // Published shifts are locked if they have already started
-        return new Date() >= new Date(shift.start_time);
+        // Published shifts are locked if they have already ended
+        return new Date() >= new Date(shift.end_time);
     }, [editingShiftId, shifts]);
 
     const currentEditingShift = useMemo(() => {

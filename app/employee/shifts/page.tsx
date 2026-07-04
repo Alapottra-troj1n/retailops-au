@@ -823,9 +823,9 @@ export default function EmployeeShiftsPage() {
                                                                             );
 
                                                                             if (matchedTask?.category_id) {
-                                                                                router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}` : `${targetPath}/${matchedTask.category_id}`);
+                                                                                router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${matchedTask.category_id}?shift_id=${selectedShiftDetails.shift_id}`);
                                                                             } else {
-                                                                                router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}` : targetPath);
+                                                                                router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}?shift_id=${selectedShiftDetails.shift_id}`);
                                                                             }
                                                                         }}
                                                                         className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
