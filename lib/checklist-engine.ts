@@ -203,26 +203,56 @@ export async function copyTemplateTasksToShift(
                     businessId,
                     cleanDate,
                     supabase,
-                    undefined,
+                    shiftId,
                     undefined,
                     forceIds
                 );
 
-                console.log('[ChecklistEngine] Linking daily order tasks for date:', cleanDate);
+                console.log('[ChecklistEngine] Copying global daily order tasks to shift:', shiftId);
                 for (const t of orderingTemplates) {
-                    let linkQuery = supabase
+                    let globalTasksQuery = supabase
                         .from('DailyOrderTask')
-                        .update({ shift_id: shiftId })
+                        .select('*')
+                        .eq('business_id', businessId)
                         .eq('order_date', cleanDate)
-                        .eq('business_id', businessId);
+                        .is('shift_id', null);
 
                     if (t.selected_categories && t.selected_categories.length > 0) {
-                        linkQuery = linkQuery.in('category_id', t.selected_categories);
+                        globalTasksQuery = globalTasksQuery.in('category_id', t.selected_categories);
                     }
 
-                    const { error: linkError } = await linkQuery;
-                    if (linkError) {
-                        console.error('[ChecklistEngine] Failed to link daily order tasks:', linkError.message);
+                    const { data: globalTasks } = await globalTasksQuery;
+                    if (globalTasks && globalTasks.length > 0) {
+                        const { data: existingShiftTasks } = await supabase
+                            .from('DailyOrderTask')
+                            .select('item_id')
+                            .eq('business_id', businessId)
+                            .eq('order_date', cleanDate)
+                            .eq('shift_id', shiftId);
+
+                        const existingShiftItemIds = new Set((existingShiftTasks || []).map(st => st.item_id));
+                        const tasksToClone = globalTasks.filter(gt => !existingShiftItemIds.has(gt.item_id));
+
+                        if (tasksToClone.length > 0) {
+                            const clonedInserts = tasksToClone.map(gt => ({
+                                business_id:       gt.business_id,
+                                order_date:        gt.order_date,
+                                category_id:       gt.category_id,
+                                item_id:           gt.item_id,
+                                supplier_id:       null,
+                                suggested_qty:     null,
+                                current_stock_qty: null,
+                                final_qty:         null,
+                                stock_status:      'not_checked',
+                                order_status:      'pending',
+                                ordered_by:        null,
+                                ordered_at:        null,
+                                comment_reason:    null,
+                                order_reference:   null,
+                                shift_id:          shiftId,
+                            }));
+                            await supabase.from('DailyOrderTask').insert(clonedInserts);
+                        }
                     }
                 }
             } catch (genError) {

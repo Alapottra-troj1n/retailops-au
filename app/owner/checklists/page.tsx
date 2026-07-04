@@ -29,6 +29,7 @@ import {
     AlertCircle,
     BarChart3,
     CheckCircle2,
+    ChevronDown,
     ChevronRight,
     ClipboardList,
     Clock,
@@ -83,6 +84,14 @@ export default function ChecklistsPage() {
     const [newSelectedCategories, setNewSelectedCategories] = useState<string[]>([]);
     const [editSelectedCategories, setEditSelectedCategories] = useState<string[]>([]);
     const [dialogSelectedCategories, setDialogSelectedCategories] = useState<string[]>([]);
+    const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>(() => {
+        const collapsed: Record<string, boolean> = {};
+        CATEGORIES.forEach(cat => {
+            collapsed[cat.id] = true;
+        });
+        return collapsed;
+    });
+    const [collapsedShiftTypes, setCollapsedShiftTypes] = useState<Record<string, boolean>>({});
 
     const realtimeConfigs = useMemo(() => {
         const configs = [
@@ -523,64 +532,79 @@ export default function ChecklistsPage() {
                                 {CATEGORIES.map(cat => {
                                     const catTemplates = templatesByCategory[cat.id];
                                     if (!catTemplates) return null;
+                                    const isCollapsed = !!collapsedCategories[cat.id];
                                     return (
                                         <div key={cat.id} className="space-y-1">
-                                            <h3 className="px-3 text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] mb-1 flex items-center justify-between">
-                                                {cat.label}
+                                            <h3
+                                                onClick={() => {
+                                                    setCollapsedCategories(prev => ({
+                                                        ...prev,
+                                                        [cat.id]: !prev[cat.id]
+                                                    }));
+                                                }}
+                                                className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] mb-1 flex items-center justify-between cursor-pointer hover:bg-[hsl(var(--muted))]/30 rounded-lg transition-colors select-none"
+                                            >
+                                                <span className="flex items-center gap-1.5">
+                                                    <ChevronDown
+                                                        size={12}
+                                                        className={cn("transition-transform duration-200", isCollapsed ? "-rotate-90" : "")}
+                                                    />
+                                                    {cat.label}
+                                                </span>
                                                 <span className="bg-[hsl(var(--muted))] px-1.5 py-0.5 rounded text-[8px]">{catTemplates.length}</span>
                                             </h3>
 
-
-                                            <Droppable droppableId={cat.id.toString()}>
-                                                {(provided, snapshot) => (
-                                                    <div
-                                                        ref={provided.innerRef}
-                                                        {...provided.droppableProps}
-                                                        className={cn(
-                                                            "space-y-1 min-h-[10px] transition-colors rounded-xl",
-                                                            snapshot.isDraggingOver && "bg-[hsl(var(--muted))]/20"
-                                                        )}
-                                                    >
-                                                        {catTemplates.map((t, index) => (
-
-                                                            <Draggable
-                                                                key={t.template_id}
-                                                                draggableId={t.template_id.toString()}
-                                                                index={index}
-                                                            >
-                                                                {(provided, snapshot) => (
-                                                                    <div
-                                                                        ref={provided.innerRef}
-                                                                        {...provided.draggableProps}
-                                                                        {...provided.dragHandleProps}
-                                                                        style={{
-                                                                            ...provided.draggableProps.style,
-                                                                        }}
-                                                                        onClick={() => setSelectedTemplateId(t.template_id)}
-                                                                        className={cn(
-                                                                            "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition-all group cursor-pointer select-none",
-                                                                            selectedTemplateId === t.template_id
-                                                                                ? "bg-[hsl(var(--brand))] text-white shadow-lg shadow-[hsl(var(--brand))]/20 scale-[1.02] z-10"
-                                                                                : "hover:bg-[hsl(var(--muted))]/50 text-[hsl(var(--foreground))]",
-                                                                            snapshot.isDragging && "shadow-xl bg-[hsl(var(--accent))] scale-[1.04]"
-                                                                        )}
-                                                                    >
-                                                                        <div className="truncate pr-2">
-                                                                            <p className="text-sm font-bold truncate leading-tight mb-0.5">{t.name}</p>
-                                                                            <p className={cn("text-[10px] font-medium opacity-60", selectedTemplateId === t.template_id ? "text-white" : "")}>
-                                                                                {(t as any).item_count} tasks
-                                                                            </p>
+                                            {!isCollapsed && (
+                                                <Droppable droppableId={cat.id.toString()}>
+                                                    {(provided, snapshot) => (
+                                                        <div
+                                                            ref={provided.innerRef}
+                                                            {...provided.droppableProps}
+                                                            className={cn(
+                                                                "space-y-1 min-h-[10px] transition-colors rounded-xl",
+                                                                snapshot.isDraggingOver && "bg-[hsl(var(--muted))]/20"
+                                                            )}
+                                                        >
+                                                            {catTemplates.map((t, index) => (
+                                                                <Draggable
+                                                                    key={t.template_id}
+                                                                    draggableId={t.template_id.toString()}
+                                                                    index={index}
+                                                                >
+                                                                    {(provided, snapshot) => (
+                                                                        <div
+                                                                            ref={provided.innerRef}
+                                                                            {...provided.draggableProps}
+                                                                            {...provided.dragHandleProps}
+                                                                            style={{
+                                                                                ...provided.draggableProps.style,
+                                                                            }}
+                                                                            onClick={() => setSelectedTemplateId(t.template_id)}
+                                                                            className={cn(
+                                                                                "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition-all group cursor-pointer select-none",
+                                                                                selectedTemplateId === t.template_id
+                                                                                    ? "bg-[hsl(var(--brand))] text-white shadow-lg shadow-[hsl(var(--brand))]/20 scale-[1.02] z-10"
+                                                                                    : "hover:bg-[hsl(var(--muted))]/50 text-[hsl(var(--foreground))]",
+                                                                                snapshot.isDragging && "shadow-xl bg-[hsl(var(--accent))] scale-[1.04]"
+                                                                            )}
+                                                                        >
+                                                                            <div className="truncate pr-2">
+                                                                                <p className="text-sm font-bold truncate leading-tight mb-0.5">{t.name}</p>
+                                                                                <p className={cn("text-[10px] font-medium opacity-60", selectedTemplateId === t.template_id ? "text-white" : "")}>
+                                                                                    {(t as any).item_count} tasks
+                                                                                </p>
+                                                                            </div>
+                                                                            <ChevronRight size={14} className={cn("shrink-0 opacity-0 group-hover:opacity-100 transition-opacity", selectedTemplateId === t.template_id ? "opacity-100" : "")} />
                                                                         </div>
-                                                                        <ChevronRight size={14} className={cn("shrink-0 opacity-0 group-hover:opacity-100 transition-opacity", selectedTemplateId === t.template_id ? "opacity-100" : "")} />
-                                                                    </div>
-                                                                )}
-                                                            </Draggable>
-                                                        ))}
-                                                        {/* 5. Crucial placeholder element to prevent structural collapse during drag */}
-                                                        {provided.placeholder}
-                                                    </div>
-                                                )}
-                                            </Droppable>
+                                                                    )}
+                                                                </Draggable>
+                                                            ))}
+                                                            {/* 5. Crucial placeholder element to prevent structural collapse during drag */}
+                                                            {provided.placeholder}
+                                                        </div>
+                                                    )}
+                                                </Droppable>
+                                            )}
                                         </div>
                                     );
                                 })}
@@ -910,42 +934,63 @@ export default function ChecklistsPage() {
                                         const typeMappings = mappings.filter(m => m.shift_type === shiftType);
                                         return (
                                             <div key={shiftType} className="p-5 bg-white border border-[hsl(var(--border))] rounded-3xl shadow-sm hover:shadow-md transition-all">
-                                                <div className="flex items-center justify-between mb-4">
-                                                    <h4 className="font-black capitalize flex items-center gap-2">
-                                                        <Clock size={16} className="text-[hsl(var(--brand))]" />
-                                                        {shiftType} Shift
-                                                    </h4>
-                                                    <Badge variant="secondary" className="bg-slate-100 text-slate-500 border-none font-bold">
-                                                        {typeMappings.length} assigned
-                                                    </Badge>
-                                                </div>
-
-                                                <div className="space-y-2">
-                                                    {templates.map(t => {
-                                                        const isAssigned = typeMappings.some(m => m.template_id === t.template_id);
-                                                        return (
-                                                            <button
-                                                                key={t.template_id}
+                                                {(() => {
+                                                    const isCollapsed = collapsedShiftTypes[shiftType] !== false;
+                                                    return (
+                                                        <>
+                                                            <div
                                                                 onClick={() => {
-                                                                    updateMappingMutation.mutate({
-                                                                        shiftType,
-                                                                        templateId: t.template_id,
-                                                                        action: isAssigned ? 'remove' : 'add'
-                                                                    });
+                                                                    setCollapsedShiftTypes(prev => ({
+                                                                        ...prev,
+                                                                        [shiftType]: prev[shiftType] === false ? true : false
+                                                                    }));
                                                                 }}
-                                                                className={cn(
-                                                                    "w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-xs font-bold transition-all",
-                                                                    isAssigned
-                                                                        ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border border-[hsl(var(--brand))]/20"
-                                                                        : "bg-slate-50 text-slate-400 hover:bg-slate-100"
-                                                                )}
+                                                                className="flex items-center justify-between cursor-pointer hover:bg-slate-50/80 p-2 -m-2 rounded-2xl select-none transition-colors"
                                                             >
-                                                                <span className="truncate">{t.name}</span>
-                                                                {isAssigned ? <CheckCircle2 size={14} className="shrink-0" /> : <div className="w-3.5 h-3.5 border-2 border-slate-200 rounded-full shrink-0" />}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
+                                                                <h4 className="font-black capitalize flex items-center gap-2 text-sm text-slate-800">
+                                                                    <ChevronDown
+                                                                        size={16}
+                                                                        className={cn("transition-transform duration-200 text-slate-500", isCollapsed ? "-rotate-90" : "")}
+                                                                    />
+                                                                    <Clock size={16} className="text-[hsl(var(--brand))]" />
+                                                                    {shiftType} Shift
+                                                                </h4>
+                                                                <Badge variant="secondary" className="bg-slate-100 text-slate-500 border-none font-bold text-[10px]">
+                                                                    {typeMappings.length} assigned
+                                                                </Badge>
+                                                            </div>
+
+                                                            {!isCollapsed && (
+                                                                <div className="space-y-2 mt-4 pt-4 border-t border-[hsl(var(--border))]">
+                                                                    {templates.map(t => {
+                                                                        const isAssigned = typeMappings.some(m => m.template_id === t.template_id);
+                                                                        return (
+                                                                            <button
+                                                                                key={t.template_id}
+                                                                                onClick={() => {
+                                                                                    updateMappingMutation.mutate({
+                                                                                        shiftType,
+                                                                                        templateId: t.template_id,
+                                                                                        action: isAssigned ? 'remove' : 'add'
+                                                                                    });
+                                                                                }}
+                                                                                className={cn(
+                                                                                    "w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-xs font-bold transition-all",
+                                                                                    isAssigned
+                                                                                        ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border border-[hsl(var(--brand))]/20"
+                                                                                        : "bg-slate-50 text-slate-400 hover:bg-slate-100"
+                                                                                )}
+                                                                            >
+                                                                                <span className="truncate">{t.name}</span>
+                                                                                {isAssigned ? <CheckCircle2 size={14} className="shrink-0" /> : <div className="w-3.5 h-3.5 border-2 border-slate-200 rounded-full shrink-0" />}
+                                                                            </button>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                            )}
+                                                        </>
+                                                    );
+                                                })()}
                                             </div>
                                         );
                                     })}

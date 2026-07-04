@@ -186,6 +186,16 @@ export default function ManagerShiftsPage() {
         enabled: !!selectedShiftDetails,
     });
 
+    const shiftDateCleanForDailyOrders = selectedShiftDetails?.shift_date?.includes('T')
+        ? selectedShiftDetails.shift_date.split('T')[0]
+        : selectedShiftDetails?.shift_date;
+
+    const { data: dailyOrdersData } = useQuery({
+        queryKey: ["daily-orders-shift-date", shiftDateCleanForDailyOrders],
+        queryFn: () => apiGet<any>(`/daily-orders?date=${shiftDateCleanForDailyOrders}`),
+        enabled: !!shiftDateCleanForDailyOrders,
+    });
+
     const toggleTaskMutation = useMutation({
         mutationFn: ({ shiftId, id, status, reason }: { shiftId: string, id: string, status: string, reason?: string | null }) => 
             apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason }),
@@ -763,7 +773,34 @@ export default function ManagerShiftsPage() {
                                                                         type="button"
                                                                         onClick={(e) => {
                                                                             e.stopPropagation();
-                                                                            router.push('/manager/orders');
+                                                                            const shiftDateClean = selectedShiftDetails?.shift_date?.includes('T')
+                                                                                ? selectedShiftDetails.shift_date.split('T')[0]
+                                                                                : selectedShiftDetails?.shift_date;
+                                                                            
+                                                                            // Determine role-based base path
+                                                                            let targetPath = "/employee/orders";
+                                                                            if (user?.role === "owner") {
+                                                                                targetPath = "/owner/orders";
+                                                                            } else if (user?.role === "manager") {
+                                                                                targetPath = "/manager/orders";
+                                                                            }
+
+                                                                            // Extract category name from task_text
+                                                                            const cleanTaskName = task.task_text.toLowerCase().trim();
+                                                                            const catNameFromTask = cleanTaskName.startsWith("order ")
+                                                                                ? cleanTaskName.substring(6).trim()
+                                                                                : cleanTaskName;
+
+                                                                            // Find match in daily orders
+                                                                            const matchedTask = dailyOrdersData?.tasks?.find(
+                                                                                (t: any) => t.category?.category_name?.toLowerCase().trim() === catNameFromTask
+                                                                            );
+
+                                                                            if (matchedTask?.category_id) {
+                                                                                router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${matchedTask.category_id}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                            } else {
+                                                                                router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                            }
                                                                         }}
                                                                         className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
                                                                     >

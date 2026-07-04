@@ -22,9 +22,9 @@ export async function GET(request: NextRequest) {
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
-        const date       = searchParams.get('date');
+        const date = searchParams.get('date');
         const categoryId = searchParams.get('category_id');
-        const status     = searchParams.get('status');
+        const status = searchParams.get('status');
 
         const supabase = await createClient();
 
@@ -47,18 +47,37 @@ export async function GET(request: NextRequest) {
             .eq('business_id', authUser.business_id)
             .order('category_id', { ascending: true });
 
-        if (date && date !== 'all') {
-            query = query.eq('order_date', date);
+        let queryDate = date;
+        if (!queryDate || queryDate === 'all' || queryDate === '') {
+            const { data: latestTask } = await supabase
+                .from('DailyOrderTask')
+                .select('order_date')
+                .eq('business_id', authUser.business_id)
+                .order('order_date', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (latestTask && latestTask.order_date) {
+                queryDate = latestTask.order_date;
+            }
         }
 
-        // For employees, restrict to their active shift tasks
-        if (authUser.role === 'employee') {
+        if (queryDate && queryDate !== 'all' && queryDate !== '') {
+            query = query.eq('order_date', queryDate);
+        }
+
+        // Support explicit shift_id filter if provided
+        const shiftIdParam = searchParams.get('shift_id');
+        if (shiftIdParam && shiftIdParam !== '') {
+            query = query.eq('shift_id', shiftIdParam);
+        } else if (authUser.role === 'employee') {
+            // For employees, restrict to their active shift tasks
             const { getBusinessTimezone } = await import('@/lib/auth');
             const { getDateInTimezone } = await import('@/lib/timezone-utils');
-            
+
             const timezone = await getBusinessTimezone(authUser.business_id);
             const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
-            const targetDate = (date && date !== 'all') ? date : todayStr;
+            const targetDate = (queryDate && queryDate !== 'all' && queryDate !== '') ? queryDate : todayStr;
 
             const { data: shift } = await supabase
                 .from('Shift')
@@ -72,12 +91,12 @@ export async function GET(request: NextRequest) {
             if (shift) {
                 query = query.eq('shift_id', shift.shift_id);
             } else {
-                return successResponse({ date, tasks: [], grouped: [] });
+                return successResponse({ date: queryDate, tasks: [], grouped: [] });
             }
         }
 
         if (categoryId) query = query.eq('category_id', categoryId);
-        if (status)     query = query.eq('order_status', status);
+        if (status) query = query.eq('order_status', status);
 
         const { data: tasks, error } = await query;
         if (error) return errorResponse(error.message, 400);
@@ -115,7 +134,61 @@ export async function GET(request: NextRequest) {
         // Group by category for the UI
         const grouped = groupByCategory(filteredTasks);
 
-        return successResponse({ date, tasks: filteredTasks, grouped });
+        // Fetch shift checklist items on the target date to check which categories are finalized (status = 'done')
+        const { getBusinessTimezone } = await import('@/lib/auth');
+        const { getDateInTimezone } = await import('@/lib/timezone-utils');
+        const timezone = await getBusinessTimezone(authUser.business_id);
+        const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+        const targetDate = (date && date !== 'all' && date !== '') ? date : todayStr;
+
+        const { data: dateShifts } = await supabase
+            .from('Shift')
+            .select('shift_id')
+            .eq('business_id', authUser.business_id)
+            .or(`shift_date.eq.${targetDate},shift_date.eq.${targetDate}T00:00:00`);
+
+        const dateShiftIds = (dateShifts ?? []).map((s: any) => s.shift_id);
+
+        let doneCategoryNames: string[] = [];
+        if (dateShiftIds.length > 0) {
+            const { data: checklistItems } = await supabase
+                .from('ShiftChecklistItem')
+                .select('task_text, status')
+                .in('shift_id', dateShiftIds)
+                .eq('status', 'done')
+                .eq('is_active', true);
+
+            if (checklistItems) {
+                doneCategoryNames = checklistItems
+                    .map((item: { task_text: string; }) => {
+                        const text = item.task_text.trim();
+                        if (text.toLowerCase().startsWith('order ')) {
+                            return text.substring(6).trim().toLowerCase();
+                        }
+                        return '';
+                    })
+                    .filter(Boolean);
+            }
+        }
+
+        let isFinalized = false;
+        if (categoryId) {
+            const matchedCategory = grouped.find((c: any) => c.category_id === categoryId);
+            if (matchedCategory) {
+                const catNameLower = matchedCategory.category_name.toLowerCase().trim();
+                isFinalized = doneCategoryNames.includes(catNameLower);
+            }
+        }
+
+        const groupedWithFinalized = grouped.map((g: any) => {
+            const catNameLower = g.category_name.toLowerCase().trim();
+            return {
+                ...g,
+                is_finalized: doneCategoryNames.includes(catNameLower)
+            };
+        });
+
+        return successResponse({ date: queryDate, tasks: filteredTasks, grouped: groupedWithFinalized, is_finalized: isFinalized });
     } catch (err) {
         console.error('[daily-orders GET]', err);
         return errorResponse('Internal server error', 500);
@@ -135,14 +208,14 @@ export async function POST(request: NextRequest) {
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));
-        const date             = body.date             ?? format(new Date(), 'yyyy-MM-dd');
-        const shiftId          = body.shift_id         ?? undefined;
+        const date = body.date ?? format(new Date(), 'yyyy-MM-dd');
+        const shiftId = body.shift_id ?? undefined;
         const forceCategoryIds: string[] = Array.isArray(body.force_category_ids)
             ? body.force_category_ids
             : [];
 
         const supabase = await createClient();
-        const result   = await generateDailyOrderTasks(
+        const result = await generateDailyOrderTasks(
             authUser.business_id,
             date,
             supabase,
@@ -241,6 +314,68 @@ export async function DELETE(request: NextRequest) {
     }
 }
 
+/**
+ * PUT /api/daily-orders
+ * Reset/clear checklist items inputs (stock qty, suggested, final qty) for a category and date.
+ * Access: Owner, Manager, Employee
+ *
+ * Body:
+ * {
+ *   "date": "YYYY-MM-DD",
+ *   "category_id": "uuid",
+ *   "shift_id": "uuid" (optional)
+ * }
+ */
+export async function PUT(request: NextRequest) {
+    try {
+        const authUser = await requireRole('owner', 'manager', 'employee');
+        if (!authUser) return errorResponse('Unauthorized', 401);
+
+        const body = await request.json().catch(() => ({}));
+        const date = body.date;
+        const categoryId = body.category_id;
+        const shiftId = body.shift_id;
+
+        if (!date || !categoryId) {
+            return errorResponse('Missing required fields: date, category_id', 400);
+        }
+
+        const supabase = await createClient();
+        
+        let updateQuery = supabase
+            .from('DailyOrderTask')
+            .update({
+                current_stock_qty: null,
+                final_qty: null,
+                suggested_qty: null,
+                stock_status: 'not_checked',
+                order_status: 'pending',
+                ordered_by: null,
+                ordered_at: null,
+                comment_reason: null,
+                order_reference: null
+            })
+            .eq('business_id', authUser.business_id)
+            .eq('category_id', categoryId);
+
+        if (date !== 'all') {
+            updateQuery = updateQuery.eq('order_date', date);
+        }
+        
+        if (shiftId) {
+            updateQuery = updateQuery.eq('shift_id', shiftId);
+        }
+
+        const { error } = await updateQuery;
+        if (error) return errorResponse(error.message, 400);
+
+        return successResponse(null, 'Category order tasks reset successfully');
+    } catch (err) {
+        console.error('[daily-orders PUT]', err);
+        return errorResponse('Internal server error', 500);
+    }
+}
+
 // ── Helper ────────────────────────────────────────────────────
 
 function groupByCategory(tasks: any[]) {
@@ -255,19 +390,19 @@ function groupByCategory(tasks: any[]) {
     }> = {};
 
     for (const task of tasks) {
-        const cat     = task.category ?? {};
-        const catId   = cat.category_id ?? task.category_id;
+        const cat = task.category ?? {};
+        const catId = cat.category_id ?? task.category_id;
         const catName = cat.category_name ?? 'Unknown';
 
         if (!map[catId]) {
             map[catId] = {
-                category_id:   catId,
+                category_id: catId,
                 category_name: catName,
-                cutoff_time:   cat.cutoff_time ?? null,
-                sort_order:    cat.sort_order  ?? 0,
+                cutoff_time: cat.cutoff_time ?? null,
+                sort_order: cat.sort_order ?? 0,
                 responsible_role: cat.responsible_role ?? 'employee',
-                tasks:         [],
-                stats:         { pending: 0, ordered: 0, not_required: 0, issue: 0 },
+                tasks: [],
+                stats: { pending: 0, ordered: 0, not_required: 0, issue: 0 },
             };
         }
         map[catId].tasks.push(task);

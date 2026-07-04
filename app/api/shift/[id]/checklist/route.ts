@@ -91,10 +91,6 @@ export async function POST(
             if (nowBusinessTimestamp > shift.end_time) {
                 return errorResponse('Cannot modify checklist after the shift has completed.', 400);
             }
-
-            if (nowBusinessTimestamp >= shift.start_time) {
-                return errorResponse('Cannot add tasks to a published shift once it has started.', 400);
-            }
         }
 
         // Get max sort_order
@@ -178,10 +174,6 @@ export async function PUT(
         if (shift.shift_status === 'published') {
             if (nowBusinessTimestamp > shift.end_time) {
                 return errorResponse('Cannot modify checklist after the shift has completed.', 400);
-            }
-
-            if (nowBusinessTimestamp >= shift.start_time) {
-                return errorResponse('Cannot attach templates to a published shift once it has started.', 400);
             }
         }
 

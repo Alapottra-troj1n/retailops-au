@@ -87,5 +87,12 @@ export function getNotificationRoute(
     return '/employee/shifts?tab=pool';
   }
 
+  if (type === 'ORDER_CONFIRMED') {
+    if (userRole === 'owner' || userRole === 'manager') {
+      return '/manager/order-guide/reports';
+    }
+    return '/employee/orders';
+  }
+
   return null;
 }

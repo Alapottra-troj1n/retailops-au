@@ -1,15 +1,15 @@
 "use client";
 
-import React, { useState, use } from "react";
+import React, { useState, use, useMemo } from "react";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiGet, apiPatch, apiDelete } from "@/lib/api-client";
+import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { toast } from "sonner";
-import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, Edit, FileText, Info, Check, Search, Star, SlidersHorizontal, ArrowLeft } from "lucide-react";
+import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X } from "lucide-react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 import { ProductOrderRow } from "@/components/order-guide/ProductOrderRow";
 import { ProductOrderCard } from "@/components/order-guide/ProductOrderCard";
 import { OrderingInstructionModal } from "@/components/order-guide/OrderingInstructionModal";
@@ -17,19 +17,20 @@ import { OrderGuideItem, DailyOrderTask, OrderSupplier } from "@/types/database"
 import { useAuth } from "@/hooks/use-auth";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
-import { useMemo } from "react";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 
 export default function EmployeeCategoryOrdering({ params }: { params: Promise<{ categoryId: string }> }) {
     const queryClient = useQueryClient();
+    const router = useRouter();
     const { user: authUser } = useAuth();
-    const isManagerOrOwner = authUser && (authUser.role === "manager" || authUser.role === "owner");
+    const isManagerOrOwner = !!(authUser && (authUser.role === "manager" || authUser.role === "owner"));
     const searchParams = useSearchParams();
 
     // Unwrapping Next.js params using React.use
     const resolvedParams = use(params);
     const categoryId = resolvedParams.categoryId;
 
-    // Local date string in YYYY-MM-DD format (prevents UTC timezone boundary drift)
+    // Local date string in YYYY-MM-DD format
     const today = new Date();
     const yyyy = today.getFullYear();
     const mm = String(today.getMonth() + 1).padStart(2, '0');
@@ -37,14 +38,15 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const todayStr = `${yyyy}-${mm}-${dd}`;
 
     const dateParam = searchParams.get("date");
-    const queryDate = dateParam === "all" ? "" : (dateParam || "");
+    const shiftIdParam = searchParams.get("shift_id") || "";
+    // Show all generated category task items respecting date query constraint from dashboard
+    const queryDate = dateParam || "";
 
     const backHref = React.useMemo(() => {
-        const dateQuery = dateParam ? `?date=${dateParam}` : "";
-        if (authUser?.role === "owner") return `/owner/orders${dateQuery}`;
-        if (authUser?.role === "manager") return `/manager/orders${dateQuery}`;
-        return `/employee/orders${dateQuery}`;
-    }, [authUser?.role, dateParam]);
+        if (authUser?.role === "owner") return `/owner/orders`;
+        if (authUser?.role === "manager") return `/manager/orders`;
+        return `/employee/orders`;
+    }, [authUser?.role]);
 
     // Instruction modal state
     const [selectedInstruction, setSelectedInstruction] = useState<{
@@ -53,44 +55,65 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         supplier: OrderSupplier | null;
     } | null>(null);
 
-    const [taskToDeleteId, setTaskToDeleteId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [priorityOnly, setPriorityOnly] = useState(false);
     const [sortBy, setSortBy] = useState("default");
-    const [forceShowCards, setForceShowCards] = useState(false);
-    const [isFinalized, setIsFinalized] = useState<boolean>(() => {
-        if (typeof window !== "undefined") {
-            const stored = localStorage.getItem(`order-finalized-${categoryId}-${queryDate}`);
-            return stored === "true";
-        }
-        return false;
-    });
-    const [orderReference, setOrderReference] = useState<string>(() => {
-        if (typeof window !== "undefined") {
-            return localStorage.getItem(`order-reference-${categoryId}-${queryDate}`) || "";
-        }
-        return "";
-    });
+    const [orderReference, setOrderReference] = useState<string>("");
     const [isReviewingFinalize, setIsReviewingFinalize] = useState(false);
     const [isOverstockConfirmOpen, setIsOverstockConfirmOpen] = useState(false);
+    const [isCelebrationOpen, setIsCelebrationOpen] = useState(false);
+    const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
+    const [isSearchExpanded, setIsSearchExpanded] = useState(false);
+    const [resetCounter, setResetCounter] = useState(0);
 
     const realtimeConfigs = useMemo(() => [
         {
             table: 'DailyOrderTask',
             queryKeys: [
-                ['daily-orders-category', categoryId, queryDate]
+                ['daily-orders-category', categoryId, queryDate, shiftIdParam]
             ]
         }
-    ], [categoryId, queryDate]);
+    ], [categoryId, queryDate, shiftIdParam]);
 
     useRealtimeInvalidator(realtimeConfigs);
 
     // Fetch tasks/products for this category today
-    const { data: categoryData, isLoading, refetch, error, isError } = useQuery<any, Error>({
-        queryKey: ["daily-orders-category", categoryId, queryDate],
-        queryFn: () => apiGet(`/daily-orders?date=${queryDate}&category_id=${categoryId}`),
+    const { data: categoryData, isLoading, error, isError } = useQuery<any, Error>({
+        queryKey: ["daily-orders-category", categoryId, queryDate, shiftIdParam],
+        queryFn: () => apiGet(`/daily-orders?date=${queryDate}&category_id=${categoryId}&shift_id=${shiftIdParam}`),
         retry: false,
+        staleTime: 0,
+        gcTime: 0,
     });
+
+    // Derive isFinalized directly from the backend API response
+    const isFinalized = categoryData?.is_finalized === true;
+
+    const isFinalizedRef = React.useRef(isFinalized);
+    React.useEffect(() => {
+        isFinalizedRef.current = isFinalized;
+    }, [isFinalized]);
+
+    React.useEffect(() => {
+        return () => {
+            // If the user leaves the route and they haven't confirmed/finalized the order,
+            // reset all inputs (count, suggestion, final qty) for this category back to null in the database.
+            if (!isFinalizedRef.current) {
+                console.log("[Unmount] Resetting checklist inputs because user left route without submitting.");
+                fetch("/api/daily-orders", {
+                    method: "PUT",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                        date: queryDate,
+                        category_id: categoryId,
+                        shift_id: shiftIdParam || undefined
+                    })
+                }).catch(err => console.error("Failed to reset inputs on leave:", err));
+            }
+        };
+    }, [categoryId, queryDate, shiftIdParam]);
 
     // Fetch employee clock status
     const { data: attendanceData } = useQuery<any>({
@@ -106,7 +129,25 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const hasOrderingResponsibility = authUser?.role !== "employee" ||
         attendanceData?.has_ordering_responsibility === true;
 
-    // Mutation to update a single order task
+    // Invalidate and reload when tasks load (populates selected items based on saved statuses)
+    React.useEffect(() => {
+        if (categoryData?.tasks) {
+            const initialSelected = new Set<string>();
+            let initialPO = "";
+            categoryData.tasks.forEach((t: any) => {
+                if (t.order_status === "ordered" || (t.final_qty !== null && t.final_qty > 0)) {
+                    initialSelected.add(t.order_task_id);
+                }
+                if (t.order_reference) {
+                    initialPO = t.order_reference;
+                }
+            });
+            setSelectedTaskIds(initialSelected);
+            setOrderReference(initialPO);
+        }
+    }, [categoryData?.tasks]);
+
+    // Mutation to update a single order task (stock check blur / manual edit)
     const updateTaskMutation = useMutation({
         mutationFn: ({ taskId, updates }: { taskId: string; updates: Partial<DailyOrderTask> }) =>
             apiPatch(`/daily-orders/${taskId}`, updates),
@@ -120,128 +161,87 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         },
     });
 
-    // Bulk update tasks mutation
-    const bulkUpdateMutation = useMutation({
-        mutationFn: async (updates: Array<{ taskId: string; updates: Partial<DailyOrderTask> }>) => {
-            // Update sequentially or concurrently using axios calls
-            await Promise.all(updates.map(u => apiPatch(`/daily-orders/${u.taskId}`, u.updates)));
+    // Mutation to bulk finalize/confirm tasks and save order report
+    const finalizeMutation = useMutation({
+        mutationFn: () => {
+            const totalQuantity = selectedTaskIds.size;
+
+            const totalTasks = categoryTasks.length;
+            const completedTasks = categoryTasks.filter((t: any) => t.current_stock_qty !== null).length;
+            const progress = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+
+            const itemsPayload = categoryTasks.map((t: any) => {
+                const finalQ = t.final_qty !== null ? t.final_qty : t.suggested_qty;
+                const qty = selectedTaskIds.has(t.order_task_id)
+                    ? (finalQ !== null ? Number(finalQ) : (t.item?.default_order_qty !== null ? Number(t.item.default_order_qty) : 0))
+                    : 0;
+                return {
+                    id: t.item_id,
+                    name: t.item?.product_name || '',
+                    quantity: qty,
+                    completed: selectedTaskIds.has(t.order_task_id)
+                };
+            });
+
+            return apiPost(`/order-reports`, {
+                date: categoryTasks[0]?.order_date || queryDate || todayStr,
+                categoryId,
+                categoryName: catName,
+                totalQuantity,
+                progress,
+                items: itemsPayload,
+                shiftId: categoryTasks[0]?.shift_id,
+            });
         },
         onSuccess: () => {
-            toast.success("All items updated successfully!");
             queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, queryDate] });
             queryClient.invalidateQueries({ queryKey: ["daily-orders-today", todayStr] });
             queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
+            setIsReviewingFinalize(false);
+            setIsOverstockConfirmOpen(false);
+            setSelectedTaskIds(new Set());
+            setResetCounter((prev) => prev + 1);
+
+            if (authUser?.role === "employee") {
+                setIsCelebrationOpen(true);
+                import("canvas-confetti").then((confetti) => {
+                    confetti.default({
+                        particleCount: 150,
+                        spread: 80,
+                        origin: { y: 0.6 }
+                    });
+                });
+            } else {
+                toast.success("Order confirmed and saved successfully!");
+                const reportsPath = authUser?.role === "owner" 
+                    ? "/owner/order-guide/reports" 
+                    : "/manager/order-guide/reports";
+                router.push(reportsPath);
+            }
         },
         onError: (err: any) => {
-            toast.error(err.message || "Failed to update items");
+            toast.error(err.message || "Failed to confirm order");
         },
     });
-
-    // Delete checklist task mutation
-    const deleteTaskMutation = useMutation({
-        mutationFn: (taskId: string) => apiDelete(`/daily-orders/${taskId}`),
-        onSuccess: () => {
-            toast.success("Checklist item deleted successfully");
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, queryDate] });
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-today", todayStr] });
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
-        },
-        onError: (err: any) => {
-            toast.error(err.message || "Failed to delete checklist item");
-        },
-    });
-
-    const handleDeleteTask = async (taskId: string) => {
-        await deleteTaskMutation.mutateAsync(taskId);
-    };
 
     const handleUpdateTask = async (taskId: string, updates: Partial<DailyOrderTask>) => {
         await updateTaskMutation.mutateAsync({ taskId, updates });
     };
 
-    const handleTaskCompleted = (completedTaskId: string) => {
-        const currentIndex = filteredAndSortedTasks.findIndex(t => t.order_task_id === completedTaskId);
-        if (currentIndex !== -1) {
-            const nextPendingTask = filteredAndSortedTasks
-                .slice(currentIndex + 1)
-                .find(t => t.order_status === "pending" || t.order_status === "not_checked");
-
-            if (nextPendingTask) {
-                setTimeout(() => {
-                    const nextEl = document.getElementById(`product-card-${nextPendingTask.order_task_id}`);
-                    if (nextEl) {
-                        nextEl.scrollIntoView({ behavior: "smooth", block: "center" });
-                    }
-                }, 100);
+    const handleSelectChange = (taskId: string, selected: boolean) => {
+        setSelectedTaskIds((prev) => {
+            const next = new Set(prev);
+            if (selected) {
+                next.add(taskId);
+            } else {
+                next.delete(taskId);
             }
-        }
+            return next;
+        });
     };
 
     const handleCompleteFinalize = () => {
-        setIsFinalized(true);
-        if (typeof window !== "undefined") {
-            localStorage.setItem(`order-finalized-${categoryId}-${queryDate}`, "true");
-            localStorage.setItem(`order-reference-${categoryId}-${queryDate}`, orderReference);
-        }
-        setForceShowCards(false);
-        setIsOverstockConfirmOpen(false);
-        toast.success("Order checklist finalized and locked!");
-    };
-
-    const handleBulkMarkOrdered = () => {
-        const tasks: any[] = categoryData?.tasks || [];
-        const pendingTasks = tasks.filter(t => t.order_status === "pending" || t.order_status === "not_checked");
-
-        if (pendingTasks.length === 0) {
-            toast.info("No pending items to mark as ordered.");
-            return;
-        }
-
-        // Filter for pending items that have a stock count entered (checked)
-        const checkedPendingTasks = pendingTasks.filter(
-            t => t.current_stock_qty !== null && t.current_stock_qty !== undefined
-        );
-
-        if (checkedPendingTasks.length === 0) {
-            toast.error("Please enter stock counts for at least one item before using bulk order.");
-            return;
-        }
-
-        const updates = pendingTasks.map(t => {
-            const hasStockCount = t.current_stock_qty !== null && t.current_stock_qty !== undefined;
-            if (hasStockCount) {
-                const finalQ = t.final_qty !== null ? t.final_qty : t.suggested_qty;
-                const shouldOrder = finalQ !== null && finalQ > 0;
-
-                if (shouldOrder) {
-                    return {
-                        taskId: t.order_task_id,
-                        updates: {
-                            order_status: "ordered" as const,
-                            final_qty: finalQ,
-                        }
-                    };
-                } else {
-                    return {
-                        taskId: t.order_task_id,
-                        updates: {
-                            order_status: "not_required" as const,
-                            final_qty: null,
-                        }
-                    };
-                }
-            } else {
-                return {
-                    taskId: t.order_task_id,
-                    updates: {
-                        order_status: "not_required" as const,
-                        final_qty: null,
-                    }
-                };
-            }
-        });
-
-        bulkUpdateMutation.mutate(updates);
+        finalizeMutation.mutate();
     };
 
     const categoryTasks: any[] = categoryData?.tasks || [];
@@ -250,40 +250,28 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const defaultSupplier = categoryInfo?.supplier;
     const supplierPortalUrl = defaultSupplier?.portal_url;
 
+    // Validate if at least one selected item has a valid quantity (> 0)
+    const hasValidSelectedItems = useMemo(() => {
+        return categoryTasks.some((t: any) => {
+            if (!selectedTaskIds.has(t.order_task_id)) return false;
+            const finalQ = t.final_qty !== null ? t.final_qty : t.suggested_qty;
+            const q = finalQ !== null ? Number(finalQ) : (t.item?.default_order_qty !== null ? Number(t.item.default_order_qty) : 0);
+            return q > 0 && !isNaN(q);
+        });
+    }, [categoryTasks, selectedTaskIds]);
+
+    // Filter overstocked tasks only from the items the user selected to order
     const overstockedTasks = useMemo(() => {
         return categoryTasks.filter((t: any) => 
+            selectedTaskIds.has(t.order_task_id) &&
             t.current_stock_qty !== null && 
             t.item?.max_stock_qty !== null && 
             t.current_stock_qty > t.item.max_stock_qty
         );
-    }, [categoryTasks]);
+    }, [categoryTasks, selectedTaskIds]);
 
-    const isCategoryCompleted = useMemo(() => {
-        if (categoryTasks.length === 0) return false;
-        return categoryTasks.every((t: any) => {
-            if (t.order_status === 'pending') return false;
-            if (t.order_status === 'issue' && (!t.comment_reason || t.comment_reason.trim() === '')) return false;
-            return true;
-        });
-    }, [categoryTasks]);
-
-    // Reset forceShowCards, finalized state, and reviewing state when category tasks change to uncompleted
-    React.useEffect(() => {
-        if (!isCategoryCompleted) {
-            setForceShowCards(false);
-            setIsFinalized(false);
-            setIsReviewingFinalize(false);
-            if (typeof window !== "undefined") {
-                localStorage.removeItem(`order-finalized-${categoryId}-${queryDate}`);
-            }
-        }
-    }, [isCategoryCompleted, categoryId, queryDate]);
-
-    const showSummaryView = isCategoryCompleted && isFinalized && !forceShowCards;
-    const showFinalizeReviewView = isCategoryCompleted && isReviewingFinalize && !isFinalized && !forceShowCards;
-
-    const taskToDelete = categoryTasks.find((t) => t.order_task_id === taskToDeleteId);
-    const productToDeleteName = taskToDelete?.item?.product_name || "this item";
+    const showSummaryView = isFinalized && !isReviewingFinalize;
+    const showFinalizeReviewView = isReviewingFinalize && !isFinalized;
 
     const filteredAndSortedTasks = useMemo(() => {
         let tasks = [...categoryTasks];
@@ -345,6 +333,24 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
 
         return tasks;
     }, [categoryTasks, searchQuery, priorityOnly, sortBy]);
+
+    // Select All logic for counted products only
+    const countedSelectableTasks = filteredAndSortedTasks.filter(t => t.current_stock_qty !== null && t.current_stock_qty !== undefined);
+    const isAllSelected = countedSelectableTasks.length > 0 && countedSelectableTasks.every(t => selectedTaskIds.has(t.order_task_id));
+
+    const handleSelectAllChange = (checked: boolean) => {
+        setSelectedTaskIds((prev) => {
+            const next = new Set(prev);
+            countedSelectableTasks.forEach(t => {
+                if (checked) {
+                    next.add(t.order_task_id);
+                } else {
+                    next.delete(t.order_task_id);
+                }
+            });
+            return next;
+        });
+    };
 
     // Compliance check for Liquor
     const isLiquor = catName.toLowerCase().includes("liquor");
@@ -456,17 +462,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         );
     }
 
-    const pageDescription = queryDate === "all"
-        ? "Perform inventory stock checks and log order placements across all dates."
-        : queryDate === todayStr
-            ? "Perform inventory stock checks and log order placements for today."
-            : `Perform inventory stock checks and log order placements for ${queryDate}.`;
-
-    const emptyMessage = queryDate === "all"
-        ? "No products assigned for ordering across all dates."
-        : queryDate === todayStr
-            ? "No products assigned for ordering today."
-            : `No products assigned for ordering on ${queryDate}.`;
+    const pageDescription = "Perform inventory stock checks and log order placements.";
+    const emptyMessage = "No products assigned for ordering.";
 
     if (showSummaryView) {
         const orderedItems = categoryTasks.filter((t: any) => t.order_status === "ordered");
@@ -493,14 +490,15 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     </Button>
 
                     {/* Centered Page Header */}
-                    <div className="text-center space-y-1 mb-2">
-                        <h1 className="text-3xl font-black text-black tracking-tight">
+                    <div className="text-center space-y-1 mb-2 hidden md:block">
+                        <h1 className="text-3xl font-black text-slate-900 tracking-tight">
                             Order Checklist Completed: {catName}
                         </h1>
                         <p className="text-sm text-muted-foreground font-semibold">
-                            This ordering checklist is fully checked and completed.
+                            This ordering checklist is fully completed and locked.
                         </p>
                     </div>
+
                     {/* Completion Card */}
                     <Card className="border border-emerald-100 bg-emerald-50/5 shadow-md rounded-2xl overflow-hidden animate-in fade-in zoom-in-95">
                         <CardContent className="p-6 text-center space-y-4">
@@ -508,9 +506,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 <CheckCircle2 className="h-6 w-6" />
                             </div>
                             <div className="space-y-1">
-                                <h3 className="text-lg font-bold text-slate-800">Checklist Fully Checked</h3>
+                                <h3 className="text-lg font-bold text-slate-800">Checklist Locked</h3>
                                 <p className="text-xs text-muted-foreground">
-                                    All items in <strong className="text-slate-700">{catName}</strong> category have been counted and processed.
+                                    All items in <strong className="text-slate-700">{catName}</strong> category have been confirmed and ordered.
                                 </p>
                             </div>
 
@@ -538,31 +536,15 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 </div>
                             )}
 
-                            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-4 border-t border-dashed">
-                                {supplierPortalUrl && (
+                            {supplierPortalUrl && (
+                                <div className="flex justify-center pt-2">
                                     <Button asChild variant="outline" size="sm" className="rounded-xl font-semibold text-brand border-brand hover:bg-brand/5 h-10 px-4">
                                         <a href={supplierPortalUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5">
                                             <FileText className="h-4 w-4" /> Open Category Portal
                                         </a>
                                     </Button>
-                                )}
-                                <Button
-                                    onClick={() => {
-                                        setIsFinalized(false);
-                                        if (typeof window !== "undefined") {
-                                            localStorage.removeItem(`order-finalized-${categoryId}-${queryDate}`);
-                                            localStorage.removeItem(`order-reference-${categoryId}-${queryDate}`);
-                                        }
-                                        setOrderReference("");
-                                        setForceShowCards(true);
-                                    }}
-                                    variant="default"
-                                    size="sm"
-                                    className="rounded-xl font-semibold h-10 px-4 flex items-center gap-1.5"
-                                >
-                                    <Edit className="h-4 w-4" /> Edit / Adjust Order
-                                </Button>
-                            </div>
+                                </div>
+                            )}
                         </CardContent>
                     </Card>
 
@@ -574,9 +556,6 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     <ClipboardCheck className="h-4.5 w-4.5 text-green-600" />
                                     Ordered Items Summary
                                 </CardTitle>
-                                <CardDescription className="text-xs">
-                                    Product counts and reference numbers submitted to suppliers.
-                                </CardDescription>
                             </CardHeader>
                             <CardContent className="p-0">
                                 <div className="divide-y divide-slate-100 max-h-[320px] overflow-y-auto pr-1">
@@ -615,9 +594,6 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     <AlertTriangle className="h-4.5 w-4.5 text-red-600" />
                                     Flagged Supply Issues
                                 </CardTitle>
-                                <CardDescription className="text-xs text-red-700/80">
-                                    Items that could not be ordered with reasons provided.
-                                </CardDescription>
                             </CardHeader>
                             <CardContent className="p-0">
                                 <div className="divide-y divide-red-100/50">
@@ -632,9 +608,6 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                                         </span>
                                                     )}
                                                 </div>
-                                                <span className="text-[10px] bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
-                                                    Issue
-                                                </span>
                                             </div>
                                             <p className="text-[11px] text-red-700 font-medium italic bg-red-50/30 p-2 rounded-lg border border-red-100/20">
                                                 Reason: "{task.comment_reason}"
@@ -651,9 +624,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     }
 
     if (showFinalizeReviewView) {
-        const orderedItems = categoryTasks.filter((t: any) => t.order_status === "ordered");
-        const issueItems = categoryTasks.filter((t: any) => t.order_status === "issue");
-        const notRequiredItems = categoryTasks.filter((t: any) => t.order_status === "not_required");
+        // Show only items that are checked/selected to be ordered
+        const selectedTasks = categoryTasks.filter((t: any) => selectedTaskIds.has(t.order_task_id));
 
         return (
             <DashboardLayout
@@ -700,24 +672,13 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                             </CardContent>
                         </Card>
                     )}
-                    {/* Status overview cards */}
-                    <div className="grid grid-cols-3 gap-4">
-                        <Card className="border border-green-100 bg-green-50/5 shadow-sm rounded-2xl">
+
+                    {/* Stats */}
+                    <div className="flex justify-center">
+                        <Card className="border border-green-100 bg-green-50/5 shadow-sm rounded-2xl w-full max-w-md">
                             <CardContent className="p-4 text-center">
-                                <div className="text-2xl font-black text-green-700">{orderedItems.length}</div>
-                                <div className="text-[10px] font-bold text-green-600 uppercase tracking-wide">To Order</div>
-                            </CardContent>
-                        </Card>
-                        <Card className="border border-red-100 bg-red-50/5 shadow-sm rounded-2xl">
-                            <CardContent className="p-4 text-center">
-                                <div className="text-2xl font-black text-red-700">{issueItems.length}</div>
-                                <div className="text-[10px] font-bold text-red-600 uppercase tracking-wide">Issues</div>
-                            </CardContent>
-                        </Card>
-                        <Card className="border border-slate-100 shadow-sm rounded-2xl">
-                            <CardContent className="p-4 text-center">
-                                <div className="text-2xl font-black text-slate-600">{notRequiredItems.length}</div>
-                                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Not Needed</div>
+                                <div className="text-2xl font-black text-green-700">{selectedTasks.length}</div>
+                                <div className="text-[10px] font-bold text-green-600 uppercase tracking-wide">Items to Order</div>
                             </CardContent>
                         </Card>
                     </div>
@@ -739,95 +700,44 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         </div>
                     </Card>
 
-                    {/* Table View */}
-                    {categoryTasks.some((t: any) => t.order_status === "ordered" || t.order_status === "issue") ? (
+                    {/* Selected items review table */}
+                    {selectedTasks.length > 0 ? (
                         <Card className="border border-slate-150 shadow-md rounded-2xl overflow-hidden">
                             <div className="overflow-auto max-h-[400px]">
                                 <table className="w-full border-collapse text-left text-xs">
                                     <thead>
                                         <tr className="bg-slate-50 border-b border-slate-100 text-slate-600 font-bold uppercase tracking-wider sticky top-0 z-10">
                                             <th className="p-4 text-[10px] bg-slate-50">Product Name</th>
+                                            <th className="p-4 text-[10px] text-center bg-slate-50">Current Stock</th>
+                                            <th className="p-4 text-[10px] text-center bg-slate-50">Order Qty</th>
                                             <th className="p-4 text-[10px] text-center bg-slate-50">Unit</th>
-                                            <th className="p-4 text-[10px] text-center bg-slate-50">Stock Count</th>
-                                            <th className="p-4 text-[10px] text-center bg-slate-50">Ordered Qty</th>
-                                            <th className="p-4 text-[10px] text-center bg-slate-50">Status</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
-                                        {categoryTasks
-                                            .filter((t: any) => t.order_status === "ordered" || t.order_status === "issue")
-                                            .map((task: any) => {
-                                                const finalQ = task.final_qty !== null ? task.final_qty : task.suggested_qty;
-                                                const isIssue = task.order_status === "issue";
-
-                                                return (
-                                                    <tr key={task.order_task_id} className={`hover:bg-slate-50/55 transition-colors ${isIssue ? "bg-red-50/10" : ""}`}>
-                                                        {/* Product Column - pure black text */}
-                                                        <td className="p-4 font-bold text-black">
-                                                            <div className="flex flex-col">
-                                                                <div className="flex items-center gap-1.5">
-                                                                    <span>{task.item?.product_name}</span>
-                                                                    {task.item?.product_code && (
-                                                                        <span className="text-[9px] text-muted-foreground font-semibold font-mono">
-                                                                            {task.item.product_code}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                {isIssue && task.comment_reason && (
-                                                                    <span className="text-[10px] text-red-600 font-semibold italic mt-1 bg-red-50/50 p-1.5 rounded border border-red-100/20 max-w-md">
-                                                                        Issue Reason: "{task.comment_reason}"
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                        </td>
-
-                                                        {/* Unit Column */}
-                                                        <td className="p-4 text-center text-slate-600 font-semibold">
-                                                            {task.item?.unit}
-                                                        </td>
-
-                                                        {/* Stock Count Column */}
-                                                        <td className="p-4 text-center text-slate-600 font-semibold">
-                                                            {task.current_stock_qty !== null ? (
-                                                                <div className="flex flex-col items-center justify-center">
-                                                                    <span>{task.current_stock_qty}</span>
-                                                                    {task.item?.max_stock_qty !== null && task.current_stock_qty > task.item.max_stock_qty && (
-                                                                        <span className="text-[9px] text-amber-600 font-bold flex items-center gap-0.5 mt-0.5" title="Overstock Limit Exceeded">
-                                                                            <AlertTriangle className="h-3 w-3 inline text-amber-500" /> Over Max ({task.item.max_stock_qty})
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                            ) : (
-                                                                <span className="text-slate-400 font-medium">—</span>
-                                                            )}
-                                                        </td>
-
-                                                        {/* Ordered Quantity Column */}
-                                                        <td className="p-4 text-center">
-                                                            {isIssue ? (
-                                                                <span className="text-slate-400 font-medium">—</span>
-                                                            ) : finalQ !== null ? (
-                                                                <span className="text-green-700 font-extrabold text-sm">{finalQ}</span>
-                                                            ) : (
-                                                                <span className="text-slate-400 font-medium">—</span>
-                                                            )}
-                                                        </td>
-
-                                                        {/* Status Badge Column */}
-                                                        <td className="p-4 text-center">
-                                                            {isIssue ? (
-                                                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-red-100 text-red-700 uppercase tracking-wide">
-                                                                    Issue
-                                                                </span>
-                                                            ) : (
-                                                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-green-100 text-green-700 uppercase tracking-wide">
-                                                                    Ordered
+                                        {selectedTasks.map((task: any) => {
+                                            const finalQ = task.final_qty !== null ? task.final_qty : task.suggested_qty;
+                                            return (
+                                                <tr key={task.order_task_id} className="hover:bg-slate-50/55 transition-colors">
+                                                    <td className="p-4 font-bold text-black">
+                                                        <div className="flex items-center gap-1.5">
+                                                            <span>{task.item?.product_name}</span>
+                                                            {task.item?.product_code && (
+                                                                <span className="text-[9px] text-muted-foreground font-semibold font-mono">
+                                                                    {task.item.product_code}
                                                                 </span>
                                                             )}
-                                                        </td>
-                                                    </tr>
-                                                );
-                                            })}
+                                                        </div>
+                                                    </td>
+                                                    <td className="p-4 text-center text-slate-800 font-bold">
+                                                        {task.current_stock_qty !== null ? task.current_stock_qty : "—"}
+                                                    </td>
+                                                    <td className="p-4 text-center">
+                                                        <span className="text-green-700 font-extrabold text-sm">{finalQ}</span>
+                                                    </td>
+                                                    <td className="p-4 text-center text-slate-600 font-semibold">{task.item?.unit}</td>
+                                                </tr>
+                                            );
+                                        })}
                                     </tbody>
                                 </table>
                             </div>
@@ -835,17 +745,18 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     ) : (
                         <Card className="border border-slate-150 border-dashed shadow-sm rounded-2xl p-8 text-center bg-slate-50/10">
                             <p className="text-sm font-semibold text-muted-foreground">
-                                No items to order or flag. All items resolved as Not Required.
+                                No items selected to order. All items will be marked as Not Required.
                             </p>
                         </Card>
                     )}
 
-                    {/* Bottom Actions Row */}
+                    {/* Actions */}
                     <div className="flex items-center justify-between gap-4 pt-4 border-t border-dashed">
                         <Button
                             variant="outline"
                             onClick={() => setIsReviewingFinalize(false)}
                             className="rounded-xl font-bold h-11 px-5 flex items-center gap-1.5"
+                            disabled={finalizeMutation.isPending}
                         >
                             <MoveLeft className="h-4 w-4" /> Go Back & Edit
                         </Button>
@@ -859,8 +770,14 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 }
                             }}
                             className="rounded-xl font-bold h-11 px-6 bg-emerald-600 hover:bg-emerald-700 text-white border-none flex items-center gap-1.5 shadow-md"
+                            disabled={finalizeMutation.isPending || !hasValidSelectedItems}
                         >
-                            <Check className="h-4 w-4" /> Confirm & Finalize Order
+                            {finalizeMutation.isPending ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                                <Check className="h-4 w-4" />
+                            )}
+                            Confirm Order
                         </Button>
                     </div>
                 </div>
@@ -874,20 +791,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             pageTitle=""
             pageDescription=""
         >
-            <div className="flex-1 min-h-0 flex flex-col gap-4 w-full">
-                <Button
-                    variant="ghost"
-                    size="sm"
-                    asChild
-                    className="flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/30 w-10 h-10 rounded-full transition-colors self-start"
-                >
-                    <Link href={backHref}>
-                        <MoveLeft size={28} strokeWidth={2.5} />
-                    </Link>
-                </Button>
-
-                {/* Page Title & Description */}
-                <div className="mb-2">
+            <div className="w-full space-y-4 md:space-y-0 md:flex md:flex-col md:gap-4 md:flex-1 md:min-h-0">
+                {/* Page Title */}
+                <div className="mb-2 hidden md:block">
                     <h1 className="text-2xl font-bold tracking-tight text-[hsl(var(--foreground))]">
                         Order Checklist: {catName}
                     </h1>
@@ -895,105 +801,183 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         <p className="text-[hsl(var(--muted-foreground))] mt-1">{pageDescription}</p>
                     )}
                 </div>
+
                 {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
                     <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))]/10 p-4 text-[hsl(var(--danger))]">
                         <AlertTriangle className="shrink-0" size={18} />
                         <p className="text-xs font-semibold">
-                            Checklist Locked: You must clock in to edit stock counts or mark items as ordered.
+                            Checklist Locked: You must clock in to edit stock counts or select items.
                         </p>
                     </div>
                 )}
-                {/* Search, Action, Filter, Sort Controls */}
-                {!isLoading && categoryTasks.length > 0 && (
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-transparent p-0">
-                        {/* Search Input on the Left */}
-                        <div className="relative flex-1 max-w-md">
-                            <span className="absolute left-3 top-2.5 text-muted-foreground">
-                                <Search className="h-4 w-4" />
-                            </span>
-                            <input
-                                type="text"
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                                placeholder="Search products by name or code..."
-                                className="w-full text-xs h-9 pl-9 pr-3 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 bg-[hsl(var(--background))] font-semibold"
-                            />
-                        </div>
 
-                        {/* Actions & Filters on the Right */}
-                        <div className="flex flex-wrap items-center gap-2">
-                            {supplierPortalUrl && (
-                                <Button
-                                    asChild
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-9 px-3 rounded-xl font-semibold text-brand border-brand hover:bg-brand/5 text-xs"
-                                >
-                                    <a href={supplierPortalUrl} target="_blank" rel="noopener noreferrer">
-                                        Open Category Portal
-                                    </a>
-                                </Button>
+                {/* Sticky Header Panel on Mobile (Back Button + Filters + Select All) */}
+                <div className="sticky top-[-13px] -mx-6 px-6 bg-[hsl(var(--background))] z-30 pb-3.5 pt-4.5 space-y-4 md:mt-0 md:pt-0 md:relative md:top-auto md:bg-transparent md:z-0 md:p-0 md:space-y-0 md:mb-4 md:mx-0 md:px-0">
+                    {/* Back Button */}
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        asChild
+                        className="flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/30 w-10 h-10 rounded-full transition-colors self-start"
+                    >
+                        <Link href={backHref}>
+                            <MoveLeft size={28} strokeWidth={2.5} />
+                        </Link>
+                    </Button>
+                    {/* Filters Row */}
+                    {!isLoading && categoryTasks.length > 0 && (
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-transparent p-0">
+                            {/* Toggleable Mobile Search Input (Visible only when expanded on mobile) */}
+                            {isSearchExpanded && (
+                                <div className="relative flex items-center w-full sm:hidden animate-in fade-in duration-200">
+                                    <span className="absolute left-3 top-2.5 text-muted-foreground">
+                                        <Search className="h-4 w-4" />
+                                    </span>
+                                    <input
+                                        type="text"
+                                        value={searchQuery}
+                                        onChange={(e) => setSearchQuery(e.target.value)}
+                                        placeholder="Search products..."
+                                        autoFocus
+                                        className="w-full text-xs h-9 pl-9 pr-8 border-transparent rounded-xl focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 bg-slate-50 font-semibold"
+                                    />
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7 hover:bg-transparent"
+                                        onClick={() => {
+                                            setIsSearchExpanded(false);
+                                            setSearchQuery("");
+                                        }}
+                                    >
+                                        <X className="h-4 w-4 text-slate-400" />
+                                    </Button>
+                                </div>
                             )}
 
-                            {!isCategoryCompleted ? (
+                            {/* Always show search bar on desktop */}
+                            <div className="hidden sm:block relative flex-1 max-w-md w-full">
+                                <span className="absolute left-3 top-2.5 text-muted-foreground">
+                                    <Search className="h-4 w-4" />
+                                </span>
+                                <input
+                                    type="text"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder="Search products by name or code..."
+                                    className="w-full text-xs h-9 pl-9 pr-3 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 bg-[hsl(var(--background))] font-semibold"
+                                />
+                            </div>                            {/* Action controls (including inline Mobile Search trigger button) */}
+                            <div className={`flex flex-wrap items-center justify-center sm:justify-start gap-2 ${isSearchExpanded ? "hidden sm:flex" : "flex"}`}>
+                                {/* Mobile Search Trigger Button - Inline on same row, borderless */}
                                 <Button
-                                    onClick={handleBulkMarkOrdered}
-                                    disabled={bulkUpdateMutation.isPending || !isClockedIn}
-                                    className="h-9 px-3 rounded-xl font-semibold gap-1.5 text-xs"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="sm:hidden h-9 w-9 rounded-xl bg-slate-50 border-none shadow-none text-slate-600 hover:bg-slate-100 active:scale-95 transition-all duration-100"
+                                    onClick={() => setIsSearchExpanded(true)}
+                                    title="Search Products"
                                 >
-                                    <ClipboardCheck className="h-4.5 w-4.5" />
-                                    Bulk Mark Checked as Ordered
+                                    <Search className="h-4.5 w-4.5 text-slate-500" />
                                 </Button>
-                            ) : (
+
+                                {supplierPortalUrl && (
+                                    <Button
+                                        asChild
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-9 w-9 sm:w-auto px-0 sm:px-3 rounded-xl font-semibold text-brand border-none sm:border sm:border-brand bg-slate-50 sm:bg-transparent hover:bg-brand/5 text-xs flex items-center justify-center shadow-none active:scale-95 transition-all duration-100"
+                                        title="Open Category Portal"
+                                    >
+                                        <a href={supplierPortalUrl} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1.5">
+                                            <FileText className="h-4.5 w-4.5" />
+                                            <span className="hidden sm:inline">Open Category Portal</span>
+                                        </a>
+                                    </Button>
+                                )}
+
                                 <Button
                                     onClick={() => setIsReviewingFinalize(true)}
-                                    disabled={!isClockedIn}
-                                    className="h-9 px-3 rounded-xl font-bold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white border-none shadow-sm text-xs"
+                                    disabled={!isClockedIn || !hasValidSelectedItems}
+                                    className="h-9 px-3 rounded-xl font-bold gap-1 bg-emerald-600 hover:bg-emerald-700 text-white border-none shadow-sm text-xs disabled:opacity-50 flex items-center justify-center active:scale-95 transition-all duration-100"
+                                    title={`Review & Confirm Order (${selectedTaskIds.size})`}
                                 >
                                     <Check className="h-4.5 w-4.5" />
-                                    Review & Finalize Order
+                                    <span className="hidden sm:inline">Review & Confirm Order</span>
+                                    <span>({selectedTaskIds.size})</span>
                                 </Button>
-                            )}
 
-                            {/* Priority Toggle Icon Button */}
-                            <Button
-                                variant={priorityOnly ? "default" : "outline"}
-                                size="sm"
-                                onClick={() => setPriorityOnly(!priorityOnly)}
-                                className={`h-9 px-3 rounded-xl gap-1.5 font-bold text-xs ${priorityOnly
-                                    ? "bg-amber-500 hover:bg-amber-600 text-white border-none"
-                                    : "text-slate-600 hover:text-slate-800"
-                                    }`}
-                                title="Show Priority Only"
-                            >
-                                <Star className={`h-4 w-4 ${priorityOnly ? "fill-white" : ""}`} />
-                                <span>Priority Only</span>
-                            </Button>
-
-                            {/* Sort Dropdown Selector */}
-                            <div className="relative flex items-center">
-                                <span className="absolute left-2.5 text-slate-500 z-10 pointer-events-none">
-                                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                                </span>
-                                <select
-                                    value={sortBy}
-                                    onChange={(e) => setSortBy(e.target.value)}
-                                    className="text-xs h-9 pl-8 pr-8 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 bg-[hsl(var(--background))] font-bold text-slate-600 cursor-pointer appearance-none min-w-[135px]"
+                                <Button
+                                    variant={priorityOnly ? "default" : "ghost"}
+                                    size="sm"
+                                    onClick={() => setPriorityOnly(!priorityOnly)}
+                                    className={`h-9 w-9 sm:w-auto px-0 sm:px-3 rounded-xl gap-1.5 font-bold text-xs flex items-center justify-center active:scale-95 transition-all duration-100 ${priorityOnly
+                                        ? "bg-amber-500 hover:bg-amber-600 text-white border-none"
+                                        : "text-slate-600 hover:text-slate-800 border-none sm:border sm:border-slate-250 bg-slate-50 sm:bg-transparent shadow-none"
+                                        }`}
+                                    title="Show Priority Only"
                                 >
-                                    <option value="default">Default Sort</option>
-                                    <option value="priority">★ Priority First</option>
-                                    <option value="name_asc">Name (A-Z)</option>
-                                    <option value="name_desc">Name (Z-A)</option>
-                                    <option value="stock_status">Out First</option>
-                                    <option value="order_status">Pending First</option>
-                                </select>
-                                <span className="absolute right-2.5 text-slate-400 pointer-events-none text-[8px] font-bold">
-                                    ▼
-                                </span>
+                                    <Star className={`h-4 w-4 ${priorityOnly ? "fill-white" : ""}`} />
+                                    <span className="hidden sm:inline">Priority Only</span>
+                                </Button>
+
+                                <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                        <Button
+                                            variant="ghost"
+                                            className="h-9 w-9 sm:w-auto px-0 sm:pl-8 sm:pr-8 rounded-xl font-bold text-xs flex items-center justify-center bg-slate-50 sm:bg-[hsl(var(--background))] text-transparent sm:text-slate-600 border-none shadow-none active:scale-95 transition-all duration-100 relative"
+                                            title="Sort Products"
+                                        >
+                                            <span className="absolute left-1/2 sm:left-3 top-1/2 -translate-x-1/2 sm:translate-x-0 -translate-y-1/2 text-slate-500 z-10 pointer-events-none">
+                                                <SlidersHorizontal className="h-4 w-4" />
+                                            </span>
+                                            <span className="hidden sm:inline">
+                                                {sortBy === "default" && "Default Sort"}
+                                                {sortBy === "name_asc" && "Name (A-Z)"}
+                                                {sortBy === "name_desc" && "Name (Z-A)"}
+                                                {sortBy === "stock_status" && "Out of Stock First"}
+                                            </span>
+                                            <span className="absolute right-2.5 text-slate-400 pointer-events-none text-[8px] font-bold hidden sm:inline">
+                                                ▼
+                                            </span>
+                                        </Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="border-none shadow-lg bg-white rounded-xl py-1 text-xs">
+                                        <DropdownMenuItem onClick={() => setSortBy("default")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "default" ? "bg-slate-50/50" : ""}`}>
+                                            Default Sort
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem onClick={() => setSortBy("name_asc")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "name_asc" ? "bg-slate-50/50" : ""}`}>
+                                            Name (A-Z)
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem onClick={() => setSortBy("name_desc")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "name_desc" ? "bg-slate-50/50" : ""}`}>
+                                            Name (Z-A)
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem onClick={() => setSortBy("stock_status")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "stock_status" ? "bg-slate-50/50" : ""}`}>
+                                            Out of Stock First
+                                        </DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                </DropdownMenu>
                             </div>
                         </div>
-                    </div>
-                )}
+                    )}
+
+                    {/* Mobile Sticky Select All bar */}
+                    {!isLoading && categoryTasks.length > 0 && (
+                        <div className="md:hidden">
+                            <div className="flex items-center justify-between px-3 py-2 bg-slate-50/70 rounded-xl text-xs font-bold text-slate-650 select-none">
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="checkbox"
+                                        checked={isAllSelected}
+                                        onChange={(e) => handleSelectAllChange(e.target.checked)}
+                                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                                        disabled={isClockedIn === false}
+                                    />
+                                    <span>Select All</span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
 
                 {isLoading ? (
                     <div className="flex justify-center py-12">
@@ -1015,25 +999,35 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 <table className="w-full border-collapse text-left text-xs">
                                     <thead>
                                         <tr className="bg-slate-50 border-b border-slate-100 text-slate-600 font-bold uppercase tracking-wider sticky top-0 z-10">
+                                            {/* Select All Checkbox */}
+                                            <th className="p-3 bg-slate-50 text-center w-12">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={isAllSelected}
+                                                    onChange={(e) => handleSelectAllChange(e.target.checked)}
+                                                    className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                                                    disabled={isClockedIn === false}
+                                                />
+                                            </th>
                                             <th className="p-3 bg-slate-50">Product Name</th>
+                                            <th className="p-3 bg-slate-50 text-center w-28">Current Stock</th>
+                                            <th className="p-3 bg-slate-50 text-center w-24">Suggested</th>
+                                            <th className="p-3 bg-slate-50 text-center w-28">Order Qty</th>
                                             <th className="p-3 bg-slate-50 text-center">Unit</th>
-                                            <th className="p-3 bg-slate-50">Stock Count</th>
-                                            <th className="p-3 bg-slate-50 text-center">Suggested</th>
-                                            <th className="p-3 bg-slate-50">Order Qty</th>
-                                            <th className="p-3 bg-slate-50">Status</th>
-                                            <th className="p-3 bg-slate-50 text-center">Actions</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
                                         {filteredAndSortedTasks.map((task) => (
                                             <ProductOrderRow
-                                                key={task.order_task_id}
+                                                key={`${task.order_task_id}-${resetCounter}`}
                                                 item={task.item}
                                                 task={task}
                                                 onUpdateTask={(updates) => handleUpdateTask(task.order_task_id, updates)}
                                                 isUpdating={updateTaskMutation.isPending && updateTaskMutation.variables?.taskId === task.order_task_id}
                                                 disabled={!isClockedIn}
-                                                onDeleteTask={isManagerOrOwner ? () => setTaskToDeleteId(task.order_task_id) : undefined}
+                                                isSelected={selectedTaskIds.has(task.order_task_id)}
+                                                onSelectChange={(selected) => handleSelectChange(task.order_task_id, selected)}
+                                                isFinalized={isFinalized}
                                             />
                                         ))}
                                     </tbody>
@@ -1042,19 +1036,22 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         </Card>
 
                         {/* Mobile Card-Based List View */}
-                        <div className="md:hidden flex-1 min-h-0 overflow-y-auto space-y-4 pb-6">
-                            {filteredAndSortedTasks.map((task) => (
-                                <ProductOrderCard
-                                    key={task.order_task_id}
-                                    item={task.item}
-                                    task={task}
-                                    onUpdateTask={(updates) => handleUpdateTask(task.order_task_id, updates)}
-                                    onCompleted={handleTaskCompleted}
-                                    isUpdating={updateTaskMutation.isPending && updateTaskMutation.variables?.taskId === task.order_task_id}
-                                    disabled={!isClockedIn}
-                                    onDeleteTask={isManagerOrOwner ? () => setTaskToDeleteId(task.order_task_id) : undefined}
-                                />
-                            ))}
+                        <div className="md:hidden flex-1 min-h-0 overflow-y-visible pb-6 relative" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+                            <div className="space-y-2">
+                                {filteredAndSortedTasks.map((task) => (
+                                    <ProductOrderCard
+                                        key={`${task.order_task_id}-${resetCounter}`}
+                                        item={task.item}
+                                        task={task}
+                                        onUpdateTask={(updates) => handleUpdateTask(task.order_task_id, updates)}
+                                        isUpdating={updateTaskMutation.isPending && updateTaskMutation.variables?.taskId === task.order_task_id}
+                                        disabled={!isClockedIn}
+                                        isSelected={selectedTaskIds.has(task.order_task_id)}
+                                        onSelectChange={(selected) => handleSelectChange(task.order_task_id, selected)}
+                                        isFinalized={isFinalized}
+                                    />
+                                ))}
+                            </div>
                         </div>
                     </>
                 )}
@@ -1073,42 +1070,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         }
                     />
                 )}
-
-
             </div>
-
-            <Dialog open={!!taskToDeleteId} onOpenChange={(open) => !open && setTaskToDeleteId(null)}>
-                <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
-                    <DialogHeader className="mb-4">
-                        <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">Delete Checklist Item?</DialogTitle>
-                        <DialogDescription className="text-sm text-muted-foreground mt-2">
-                            Are you sure you want to delete <strong className="text-foreground">"{productToDeleteName}"</strong> from today's ordering checklist? This action cannot be undone.
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
-                        <Button variant="outline" onClick={() => setTaskToDeleteId(null)} className="rounded-xl font-semibold">
-                            Cancel
-                        </Button>
-                        <Button
-                            variant="danger"
-                            className="rounded-xl font-semibold"
-                            onClick={async () => {
-                                if (taskToDeleteId) {
-                                    try {
-                                        await handleDeleteTask(taskToDeleteId);
-                                        setTaskToDeleteId(null);
-                                    } catch (err) {
-                                        // Mutation onError handles this, but we catch to avoid unhandled rejection warning
-                                    }
-                                }
-                            }}
-                            loading={deleteTaskMutation.isPending}
-                        >
-                            Delete Item
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
 
             {/* Overstock Warning Confirmation Dialog */}
             <Dialog open={isOverstockConfirmOpen} onOpenChange={setIsOverstockConfirmOpen}>
@@ -1118,7 +1080,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                             <AlertTriangle className="text-amber-500 h-5 w-5" /> Proceed with Overstock?
                         </DialogTitle>
                         <DialogDescription className="text-sm text-muted-foreground mt-2 leading-relaxed">
-                            You have <strong className="text-amber-600 font-bold">{overstockedTasks.length} product(s)</strong> that exceed their maximum configured stock limits. Are you sure you want to finalize this order anyway?
+                            You have <strong className="text-amber-600 font-bold">{overstockedTasks.length} product(s)</strong> that exceed their maximum configured stock limits. Are you sure you want to confirm this order anyway?
                         </DialogDescription>
                     </DialogHeader>
                     <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-6">
@@ -1128,8 +1090,40 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         <Button
                             className="rounded-xl font-bold bg-amber-500 hover:bg-amber-600 text-white border-none"
                             onClick={handleCompleteFinalize}
+                            disabled={finalizeMutation.isPending || !hasValidSelectedItems}
                         >
-                            Yes, Finalize Order
+                            {finalizeMutation.isPending ? (
+                                <Loader2 className="h-4 w-4 animate-spin mx-auto" />
+                            ) : (
+                                "Yes, Confirm Order"
+                            )}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Celebration Modal */}
+            <Dialog open={isCelebrationOpen} onOpenChange={setIsCelebrationOpen}>
+                <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6 text-center">
+                    <DialogHeader className="mb-4 flex flex-col items-center">
+                        <div className="h-16 w-16 bg-green-50 border border-green-100 rounded-full flex items-center justify-center text-green-600 mb-2 animate-bounce">
+                            <Check className="h-8 w-8" strokeWidth={3} />
+                        </div>
+                        <DialogTitle className="text-2xl font-black text-slate-900">Success!</DialogTitle>
+                    </DialogHeader>
+                    
+                    <p className="text-sm text-muted-foreground mt-2 leading-relaxed font-semibold">
+                        🎉 Great job! Your order has been submitted successfully. Your shift task has been marked as completed, and your manager has been notified.
+                    </p>
+
+                    <DialogFooter className="mt-8 flex justify-center w-full">
+                        <Button 
+                            onClick={() => {
+                                setIsCelebrationOpen(false);
+                            }} 
+                            className="rounded-xl font-bold bg-green-600 hover:bg-green-700 text-white border-none px-8 mx-auto"
+                        >
+                            Done
                         </Button>
                     </DialogFooter>
                 </DialogContent>

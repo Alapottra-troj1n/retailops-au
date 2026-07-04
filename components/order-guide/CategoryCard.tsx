@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Card, CardContent } from "@/components/ui/card";
-import { Clock, CheckCircle2, AlertCircle, HelpCircle, Timer } from "lucide-react";
+import { Clock, CheckCircle2, AlertCircle, HelpCircle, Timer, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useCutoffCountdown } from "@/hooks/use-cutoff-countdown";
 import { cn } from "@/lib/utils";
@@ -18,6 +18,7 @@ interface CategoryCardProps {
     orderedCount?: number;
     notRequiredCount?: number;
     href: string;
+    onDelete?: (e: React.MouseEvent) => void;
 }
 
 export function CategoryCard({
@@ -30,7 +31,8 @@ export function CategoryCard({
     issueCount,
     orderedCount = 0,
     notRequiredCount = 0,
-    href
+    href,
+    onDelete,
 }: CategoryCardProps) {
     const percent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
     const orderedPercent = totalItems > 0 ? (orderedCount / totalItems) * 100 : 0;
@@ -58,7 +60,7 @@ export function CategoryCard({
     }[cutoff.status];
 
     return (
-        <Link href={href} className="block transition-all hover:scale-[1.01] active:scale-[0.99]">
+        <Link href={href} className="block h-full transition-all hover:scale-[1.01] active:scale-[0.99]">
             <Card className="h-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] overflow-hidden hover:shadow-lg transition-shadow">
                 <CardContent className="p-5 flex flex-col justify-between h-full space-y-4">
                     {/* Header */}
@@ -70,8 +72,21 @@ export function CategoryCard({
                             </p>
                         </div>
 
-                        {/* Status Icon */}
-                        <div>
+                        {/* Status Icon & Delete Button */}
+                        <div className="flex items-center gap-2">
+                            {onDelete && (
+                                <button
+                                    onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        onDelete(e);
+                                    }}
+                                    className="p-1.5 text-muted-foreground hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg transition-colors"
+                                    title="Delete Checklist Category"
+                                >
+                                    <Trash2 className="h-4 w-4" />
+                                </button>
+                            )}
                             {isCompleted && !hasIssues ? (
                                 <CheckCircle2 className="h-6 w-6 text-green-500 fill-green-50 dark:fill-green-950/20" />
                             ) : hasIssues ? (
@@ -82,39 +97,10 @@ export function CategoryCard({
                         </div>
                     </div>
 
-                    {/* Progress Bar & Numbers */}
-                    <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs font-semibold">
-                            <span className="text-muted-foreground">Ordering Status</span>
-                            <span className="text-foreground">
-                                {isCompleted ? (
-                                    <span>
-                                        {orderedCount} ordered
-                                        {issueCount > 0 && ` · ${issueCount} issue${issueCount > 1 ? 's' : ''}`}
-                                        {notRequiredCount > 0 && ` · ${notRequiredCount} not needed`}
-                                        {` (100% checked)`}
-                                    </span>
-                                ) : (
-                                    <span>
-                                        {completedItems} / {totalItems} items ({percent}% checked)
-                                    </span>
-                                )}
-                            </span>
-                        </div>
-                        <div className="w-full h-2 bg-muted rounded-full overflow-hidden flex">
-                            <div
-                                className="h-full bg-green-500 transition-all duration-300"
-                                style={{ width: `${orderedPercent}%` }}
-                            />
-                            <div
-                                className="h-full bg-amber-500 transition-all duration-300"
-                                style={{ width: `${issuePercent}%` }}
-                            />
-                            <div
-                                className="h-full bg-slate-300 dark:bg-slate-700 transition-all duration-300"
-                                style={{ width: `${notRequiredPercent}%` }}
-                            />
-                        </div>
+                    {/* Item Count Label */}
+                    <div className="text-xs font-semibold text-muted-foreground flex items-center justify-between">
+                        <span>Items Count</span>
+                        <span className="text-foreground font-extrabold">{totalItems} items</span>
                     </div>
 
                     {/* Footer Info */}
@@ -151,4 +137,3 @@ export function CategoryCard({
         </Link>
     );
 }
-

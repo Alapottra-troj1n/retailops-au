@@ -49,15 +49,15 @@ export async function PATCH(
         const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
 
         if (shift.shift_status === 'published') {
-            if (nowBusinessTimestamp >= shift.start_time) {
-                // Check if attempting structural edits (only status/reason are allowed after shift starts, even after it ends)
+            if (nowBusinessTimestamp >= shift.end_time) {
+                // Check if attempting structural edits (only status/reason are allowed after shift ends)
                 if (
                     body.task_text !== undefined ||
                     body.instructions !== undefined ||
                     body.is_required !== undefined ||
                     body.sort_order !== undefined
                 ) {
-                    return errorResponse('Cannot edit task details on a published shift once it has started. Only status updates are allowed.', 400);
+                    return errorResponse('Cannot edit task details on a published shift once it has ended. Only status updates are allowed.', 400);
                 }
             }
         }
@@ -173,10 +173,6 @@ export async function DELETE(
         if (shift.shift_status === 'published') {
             if (nowBusinessTimestamp > shift.end_time) {
                 return errorResponse('Cannot modify checklist after the shift has completed.', 400);
-            }
-
-            if (nowBusinessTimestamp >= shift.start_time) {
-                return errorResponse('Cannot remove tasks from a published shift once it has started.', 400);
             }
         }
 
