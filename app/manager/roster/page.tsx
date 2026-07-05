@@ -197,6 +197,11 @@ export default function ManagerRosterPage() {
     const rangeStart = formatDate(rosterDates[0]);
     const rangeEnd = formatDate(rosterDates[rosterDates.length - 1]);
 
+    const { data: shifts = [], isLoading, isFetching } = useQuery({
+        queryKey: ["shifts", rangeStart, rangeEnd],
+        queryFn: () => apiGet<any[]>("/shift", { from: rangeStart, to: rangeEnd }),
+    });
+
     // Default mobile day view to today when the roster period changes
     useEffect(() => {
         const dialogsJSX = (
@@ -1392,6 +1397,8 @@ export default function ManagerRosterPage() {
             const index = rosterDates.findIndex(d => formatDate(d) === formatDate(new Date()));
             if (index !== -1) {
                 setSelectedDayIndex(index);
+            } else {
+                setSelectedDayIndex(0);
             }
         }
     }, [isMobile, rosterDates]);
@@ -1556,10 +1563,10 @@ export default function ManagerRosterPage() {
 
         return sorted.filter((e: any) => {
             const matchesSearch = `${e.first_name} ${e.last_name}`.toLowerCase().includes(searchQuery.toLowerCase());
-            const matchesRole = roleFilter === "all" || e.role?.toLowerCase() === roleFilter;
+            const matchesRole = roleFilter === "all" || (roleFilter === "rostered" ? shifts.some((s: any) => s.employee_id === e.employee_id) : e.role?.toLowerCase() === roleFilter);
             return matchesSearch && matchesRole;
         });
-    }, [employees, searchQuery, roleFilter, orderedEmployeeIds]);
+    }, [employees, searchQuery, roleFilter, orderedEmployeeIds, shifts]);
 
     const paginatedEmployees = useMemo(() => {
         const start = (currentPage - 1) * pageSize;
@@ -1568,10 +1575,7 @@ export default function ManagerRosterPage() {
 
     const totalPages = Math.ceil(filteredEmployees.length / pageSize);
 
-    const { data: shifts = [], isLoading, isFetching } = useQuery({
-        queryKey: ["shifts", rangeStart, rangeEnd],
-        queryFn: () => apiGet<any[]>("/shift", { from: rangeStart, to: rangeEnd }),
-    });
+
 
     const dynamicRosterShiftTypes = useMemo(() => {
         const baseTypes = ['morning', 'day', 'afternoon', 'evening', 'night', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
@@ -3550,6 +3554,18 @@ export default function ManagerRosterPage() {
     );
 
     if (isMobile) {
+        const selectedDateStr = formatDate(rosterDates[selectedDayIndex]);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const selectedDateObj = new Date(rosterDates[selectedDayIndex]);
+        selectedDateObj.setHours(0, 0, 0, 0);
+        const isPastDay = selectedDateObj < today;
+
+        const dayDrafts = employees.reduce((acc: any, emp: any) => {
+            const shifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
+            return acc + shifts.filter((s: any) => !isShiftPublished(s)).length;
+        }, 0);
+
         return (
             <DashboardLayout
                 role="owner"
@@ -3673,17 +3689,15 @@ export default function ManagerRosterPage() {
                                 ) : (
                                     statusSummary.total > 0 ? (
                                         <div className="flex items-center gap-2">
-                                            <Badge
-                                                variant={statusSummary.allPublished ? "default" : "outline"}
-                                                className={cn(
-                                                    "text-[9px] px-1.5 py-0.5",
-                                                    statusSummary.allPublished
-                                                        ? "bg-[hsl(var(--success))] hover:bg-[hsl(var(--success))] text-white"
-                                                        : " text-[hsl(var(--warning-foreground))] bg-[hsl(var(--warning))]/10"
-                                                )}
-                                            >
-                                                {statusSummary.allPublished ? "Published" : `Draft (${statusSummary.drafts})`}
-                                            </Badge>
+                                            {statusSummary.allPublished ? (
+                                                <div className="h-7 w-7 flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600" title="Published">
+                                                    <CheckCircle2 size={12} />
+                                                </div>
+                                            ) : (
+                                                <div className="h-7 w-7 flex items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600" title={`Draft (${statusSummary.drafts})`}>
+                                                    <FileText size={12} />
+                                                </div>
+                                            )}
                                             {currentRoster && (
                                                 <div className="flex items-center gap-1">
                                                     <Button
@@ -3695,17 +3709,20 @@ export default function ManagerRosterPage() {
                                                             setTargetDuplicateDate(formatDate(nextDate));
                                                             setDuplicateOpen(true);
                                                         }}
-                                                        className="h-7 px-2 text-[10px]"
+                                                        className="h-7 w-7 p-0"
+                                                        title="Duplicate Roster"
                                                     >
                                                         <Copy size={12} />
                                                     </Button>
                                                     {statusSummary.drafts > 0 && (
                                                         <Button
                                                             size="sm"
+                                                            variant="outline"
                                                             onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                                            className="h-7 px-2 text-[10px] bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white"
+                                                            className="h-7 w-7 p-0 text-emerald-600 border-emerald-200 hover:bg-emerald-50"
+                                                            title="Publish Roster"
                                                         >
-                                                            Publish
+                                                            <Bell size={12} />
                                                         </Button>
                                                     )}
                                                 </div>
@@ -3717,9 +3734,10 @@ export default function ManagerRosterPage() {
                                                 size="sm"
                                                 variant="outline"
                                                 onClick={() => setDeleteRosterConfirmOpen(true)}
-                                                className="h-7 px-2 text-[10px] text-red-600 border-red-200 hover:bg-red-50"
+                                                className="h-7 w-7 p-0 text-red-600 border-red-200 hover:bg-red-50"
+                                                title="Delete Roster"
                                             >
-                                                Delete
+                                                <Trash2 size={12} />
                                             </Button>
                                         )
                                     )
@@ -3859,10 +3877,23 @@ export default function ManagerRosterPage() {
                         </AnimatePresence>
 
                         {/* Search, Filters & Employee Count Sticky Info */}
-                        <div className="px-6 pb-3 pt-1 flex items-center justify-between ">
-                            <h3 className="text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] shrink-0">
-                                {paginatedEmployees.length} {paginatedEmployees.length === 1 ? 'Employee' : 'Employees'}
-                            </h3>
+                        <div className="px-4 pb-3 pt-1 flex items-center justify-between ">
+                            {!isSearchExpanded && (
+                                <div className="flex items-center gap-3">
+                                    <h3 className="text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] shrink-0">
+                                        {paginatedEmployees.length} {paginatedEmployees.length === 1 ? 'Employee' : 'Employees'}
+                                    </h3>
+                                    {dayDrafts > 0 && !isPastDay && !readOnly && (
+                                        <Button
+                                            size="sm"
+                                            className="h-6 text-[9px] font-black uppercase tracking-wider px-2 bg-green-600 hover:bg-green-700 text-white rounded-lg shadow-sm"
+                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
+                                        >
+                                            Publish {dayDrafts} Shift{dayDrafts > 1 ? 's' : ''}
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
                             {!isSearchExpanded ? (
                                 <div className="flex items-center justify-end gap-2 pr-2">
                                     <Button variant="outline" size="icon" className="h-10 w-10 rounded-xl " onClick={() => setIsSearchExpanded(true)}>
@@ -3872,12 +3903,14 @@ export default function ManagerRosterPage() {
                                         <DropdownMenuTrigger asChild>
                                             <Button variant="outline" className="h-10 rounded-xl gap-2 px-4  hover:bg-[hsl(var(--muted))]/30 text-xs  focus:ring-[hsl(var(--brand))]/10">
                                                 <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                                <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
                                                 <ChevronDown size={14} className="opacity-50" />
                                             </Button>
                                         </DropdownMenuTrigger>
                                         <DropdownMenuContent align="center" className="w-48 rounded-2xl shadow-xl p-1.5  animate-in fade-in zoom-in-95 duration-200">
                                             <DropdownMenuItem onClick={() => { setRoleFilter("all"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "all" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>All Roles</DropdownMenuItem>
+                                            <DropdownMenuSeparator className="my-1" />
+                                            <DropdownMenuItem onClick={() => { setRoleFilter("rostered"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "rostered" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>Rostered Only</DropdownMenuItem>
                                             <DropdownMenuSeparator className="my-1" />
                                             {roles.map(r => (
                                                 <DropdownMenuItem
@@ -3895,7 +3928,7 @@ export default function ManagerRosterPage() {
                                     </DropdownMenu>
                                 </div>
                             ) : (
-                                <div className="flex items-center w-full gap-2 relative">
+                                <div className="flex items-center w-full gap-2 relative flex-1">
                                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" />
                                     <Input
                                         placeholder="Search employee..."
@@ -3936,21 +3969,7 @@ export default function ManagerRosterPage() {
 
                         return (
                             <>
-                                {/* Day Header/Actions */}
-                                <div className="flex items-center justify-between mb-4">
-                                    <h3 className="text-[10px] sm:text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] hidden">
-                                        {activeEmployees.length} {activeEmployees.length === 1 ? 'Employee' : 'Employees'}
-                                    </h3>
-                                    {dayDrafts > 0 && !isPastDay && (
-                                        <Button
-                                            size="sm"
-                                            className="h-7 text-[10px] font-black uppercase tracking-wider px-2 bg-green-600 hover:bg-green-700 text-white"
-                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                        >
-                                            Publish {dayDrafts} Shift{dayDrafts > 1 ? 's' : ''}
-                                        </Button>
-                                    )}
-                                </div>
+
 
                                 {activeEmployees.length === 0 ? (
                                     <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -4155,12 +4174,14 @@ export default function ManagerRosterPage() {
                             <DropdownMenuTrigger asChild>
                                 <Button variant="outline" className="h-10 rounded-xl gap-2 px-3 border-[hsl(var(--border))] bg-white hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10 focus:border-transparent">
                                     <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
                                     <ChevronDown size={14} className="opacity-50" />
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-40 rounded-2xl shadow-xl p-1.5 border-[hsl(var(--border))] animate-in fade-in zoom-in-95 duration-200">
                                 <DropdownMenuItem onClick={() => { setRoleFilter("all"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "all" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>All Roles</DropdownMenuItem>
+                                <DropdownMenuSeparator className="my-1" />
+                                <DropdownMenuItem onClick={() => { setRoleFilter("rostered"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "rostered" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>Rostered Only</DropdownMenuItem>
                                 <DropdownMenuSeparator className="my-1" />
                                 {roles.map(r => (
                                     <DropdownMenuItem
@@ -4540,7 +4561,7 @@ export default function ManagerRosterPage() {
                                             <DropdownMenuTrigger asChild>
                                                 <Button variant="outline" className="h-10 rounded-xl gap-2 px-4 bg-white border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10">
                                                     <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
                                                     <ChevronDown size={14} className="opacity-50" />
                                                 </Button>
                                             </DropdownMenuTrigger>
@@ -4563,7 +4584,7 @@ export default function ManagerRosterPage() {
                                         </DropdownMenu>
                                     </div>
                                 ) : (
-                                    <div className="flex items-center w-full gap-2 relative">
+                                    <div className="flex items-center w-full gap-2 relative flex-1">
                                         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" />
                                         <Input
                                             placeholder="Search employee..."
@@ -4604,21 +4625,7 @@ export default function ManagerRosterPage() {
 
                                 return (
                                     <>
-                                        {/* Day Header/Actions */}
-                                        <div className="flex items-center justify-between mb-4">
-                                            <h3 className="text-[10px] sm:text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] hidden">
-                                                {activeEmployees.length} {activeEmployees.length === 1 ? 'Employee' : 'Employees'}
-                                            </h3>
-                                            {dayDrafts > 0 && !isPastDay && !readOnly && (
-                                                <Button
-                                                    size="sm"
-                                                    className="h-7 text-[10px] font-black uppercase tracking-wider px-2 bg-green-600 hover:bg-green-700 text-white"
-                                                    onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                                >
-                                                    Publish {dayDrafts} Shift{dayDrafts > 1 ? 's' : ''}
-                                                </Button>
-                                            )}
-                                        </div>
+
 
                                         {activeEmployees.length === 0 ? (
                                             <div className="flex flex-col items-center justify-center py-12 text-center">

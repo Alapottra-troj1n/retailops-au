@@ -195,6 +195,11 @@ export default function OwnerRosterPage() {
     const rangeStart = formatDate(rosterDates[0]);
     const rangeEnd = formatDate(rosterDates[rosterDates.length - 1]);
 
+    const { data: shifts = [], isLoading, isFetching } = useQuery({
+        queryKey: ["shifts", rangeStart, rangeEnd],
+        queryFn: () => apiGet<any[]>("/shift", { from: rangeStart, to: rangeEnd }),
+    });
+
     // Scroll mobile day picker to selected day on mount
     useEffect(() => {
         const dialogsJSX = (
@@ -1417,6 +1422,8 @@ export default function OwnerRosterPage() {
             const index = rosterDates.findIndex(d => formatDate(d) === formatDate(new Date()));
             if (index !== -1) {
                 setSelectedDayIndex(index);
+            } else {
+                setSelectedDayIndex(0);
             }
         }
     }, [isMobile, rosterDates]);
@@ -1515,6 +1522,8 @@ export default function OwnerRosterPage() {
         queryFn: () => apiGet<any[]>("/employees"),
     });
 
+
+
     // Local order for drag-and-drop reordering
     const [orderedEmployeeIds, setOrderedEmployeeIds] = useState<string[]>([]);
 
@@ -1557,10 +1566,10 @@ export default function OwnerRosterPage() {
 
         return sorted.filter((e: any) => {
             const matchesSearch = `${e.first_name} ${e.last_name}`.toLowerCase().includes(searchQuery.toLowerCase());
-            const matchesRole = roleFilter === "all" || e.role?.toLowerCase() === roleFilter;
+            const matchesRole = roleFilter === "all" || (roleFilter === "rostered" ? shifts.some((s: any) => s.employee_id === e.employee_id) : e.role?.toLowerCase() === roleFilter);
             return matchesSearch && matchesRole;
         });
-    }, [employees, searchQuery, roleFilter, orderedEmployeeIds]);
+    }, [employees, searchQuery, roleFilter, orderedEmployeeIds, shifts]);
 
     const paginatedEmployees = useMemo(() => {
         const start = (currentPage - 1) * pageSize;
@@ -1568,12 +1577,6 @@ export default function OwnerRosterPage() {
     }, [filteredEmployees, currentPage, pageSize]);
 
     const totalPages = Math.ceil(filteredEmployees.length / pageSize);
-
-    const { data: shifts = [], isLoading, isFetching } = useQuery({
-        queryKey: ["shifts", rangeStart, rangeEnd],
-        queryFn: () => apiGet<any[]>("/shift", { from: rangeStart, to: rangeEnd }),
-    });
-
     const dynamicRosterShiftTypes = useMemo(() => {
         const baseTypes = ['morning', 'day', 'afternoon', 'evening', 'night', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
         const activeTypes = shifts.map((s: any) => s.shift_type?.toLowerCase()).filter(Boolean);
@@ -3599,6 +3602,18 @@ export default function OwnerRosterPage() {
     );
 
     if (isMobile) {
+        const selectedDateStr = formatDate(rosterDates[selectedDayIndex]);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const selectedDateObj = new Date(rosterDates[selectedDayIndex]);
+        selectedDateObj.setHours(0, 0, 0, 0);
+        const isPastDay = selectedDateObj < today;
+
+        const dayDrafts = employees.reduce((acc: any, emp: any) => {
+            const shifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
+            return acc + shifts.filter((s: any) => !isShiftPublished(s)).length;
+        }, 0);
+
         return (
             <DashboardLayout
                 role="owner"
@@ -3607,6 +3622,132 @@ export default function OwnerRosterPage() {
                 pageDescription={`${rosterPeriod.charAt(0).toUpperCase() + rosterPeriod.slice(1)} Roster: ${rosterDates[0].toLocaleDateString("en-AU", { month: "short", day: "numeric" })} – ${rosterDates[rosterDates.length - 1].toLocaleDateString("en-AU", { month: "short", day: "numeric", year: "numeric" })}`}
             >
                 <div className="flex flex-col overflow-hidden bg-[hsl(var(--background))]">
+
+                    {/* Day Selector Carousel */}
+                    <div className="sticky top-0 z-30 -mx-6 -mt-3 px-6 py-2 flex flex-col items-center justify-center gap-1.5 shrink-0">
+                        <button
+                            onClick={() => setIsCalendarExpanded(!isCalendarExpanded)}
+                            className="text-[hsl(var(--brand))] hover:opacity-85 transition-opacity"
+                        >
+                            <CalendarDays size={25} />
+                        </button>
+                        <div className="flex items-center justify-center gap-4">
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 rounded-full text-slate-500 hover:bg-slate-100"
+                                onClick={() => setSelectedDayIndex(i => Math.max(0, i - 1))}
+                                disabled={selectedDayIndex === 0}
+                            >
+                                <ChevronLeft size={16} />
+                            </Button>
+                            <span className="text-sm font-black text-slate-800 tracking-tight">
+                                {format(rosterDates[selectedDayIndex], "EEE d MMM")}
+                            </span>
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 rounded-full text-slate-500 hover:bg-slate-100"
+                                onClick={() => setSelectedDayIndex(i => Math.min(rosterDates.length - 1, i + 1))}
+                                disabled={selectedDayIndex === rosterDates.length - 1}
+                            >
+                                <ChevronRight size={16} />
+                            </Button>
+                        </div>
+                    </div>
+
+                    {/* Expandable Month Calendar */}
+                    <AnimatePresence>
+                        {isCalendarExpanded && (
+                            <motion.div
+                                initial={{ height: 0, opacity: 0 }}
+                                animate={{ height: "auto", opacity: 1 }}
+                                exit={{ height: 0, opacity: 0 }}
+                                transition={{ type: "spring", damping: 25, stiffness: 200 }}
+                                className="overflow-hidden bg-white border-b border-slate-100 shrink-0"
+                                drag="y"
+                                dragConstraints={{ top: 0, bottom: 0 }}
+                                onDragEnd={(_e, info) => {
+                                    if (info.offset.y < -50) setIsCalendarExpanded(false);
+                                }}
+                            >
+                                <div className="p-4 pt-2">
+                                    <div className="flex items-center justify-between mb-4">
+                                        <span className="text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
+                                            {format(viewDate, "MMMM yyyy")}
+                                        </span>
+                                        <div className="flex items-center gap-2">
+                                            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewDate(subMonths(viewDate, 1))}>
+                                                <ChevronLeft size={16} />
+                                            </Button>
+                                            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewDate(addMonths(viewDate, 1))}>
+                                                <ChevronRight size={16} />
+                                            </Button>
+                                        </div>
+                                    </div>
+
+                                    {/* Day Names Grid */}
+                                    <div className="grid grid-cols-7 mb-2">
+                                        {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => (
+                                            <div key={i} className="text-center text-[10px] font-black text-[hsl(var(--muted-foreground))]/60">
+                                                {d}
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    {/* Days Grid */}
+                                    <div className="grid grid-cols-7 gap-1">
+                                        {(() => {
+                                            const monthStart = startOfMonth(viewDate);
+                                            const monthEnd = endOfMonth(monthStart);
+                                            const startDate = startOfWeek(monthStart);
+                                            const endDate = endOfWeek(monthEnd);
+                                            const days = eachDayOfInterval({ start: startDate, end: endDate });
+
+                                            return days.map((day, i) => {
+                                                const isSelected = isSameDay(day, rosterDates[selectedDayIndex]);
+                                                const isCurrentMonth = isSameMonth(day, monthStart);
+                                                const isToday = isSameDay(day, new Date());
+
+                                                // Find if this day exists in current roster range
+                                                const rosterIndex = rosterDates.findIndex(rd => isSameDay(rd, day));
+
+                                                return (
+                                                    <button
+                                                        key={i}
+                                                        onClick={() => {
+                                                            if (rosterIndex !== -1) {
+                                                                setSelectedDayIndex(rosterIndex);
+                                                                setIsCalendarExpanded(false);
+                                                            } else {
+                                                                toast.info(`Selection jumps to ${format(day, "MMM d")}. Update roster period to view.`);
+                                                            }
+                                                        }}
+                                                        className={cn(
+                                                            "h-10 w-full flex items-center justify-center rounded-lg text-sm transition-all",
+                                                            isSelected
+                                                                ? "bg-[hsl(var(--brand))] text-white font-bold shadow-sm"
+                                                                : isToday
+                                                                    ? "text-[hsl(var(--brand))] font-bold bg-[hsl(var(--brand-light))]/20"
+                                                                    : isCurrentMonth ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]/40",
+                                                            rosterIndex === -1 && isCurrentMonth && "opacity-40"
+                                                        )}
+                                                    >
+                                                        {day.getDate()}
+                                                    </button>
+                                                );
+                                            });
+                                        })()}
+                                    </div>
+
+                                    {/* Drag Handle */}
+                                    <div className="flex justify-center mt-4">
+                                        <div className="w-12 h-1 rounded-full bg-[hsl(var(--muted))]" />
+                                    </div>
+                                </div>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
 
                     {/* 1. Page Controls (Date nav & Publish status) */}
                     <div className="flex flex-col gap-3 pt-2 pb-3 px-6 shrink-0">
@@ -3722,17 +3863,15 @@ export default function OwnerRosterPage() {
                                 ) : (
                                     statusSummary.total > 0 ? (
                                         <div className="flex items-center gap-2">
-                                            <Badge
-                                                variant={statusSummary.allPublished ? "default" : "outline"}
-                                                className={cn(
-                                                    "text-[9px] px-1.5 py-0.5",
-                                                    statusSummary.allPublished
-                                                        ? "bg-[hsl(var(--success))] hover:bg-[hsl(var(--success))] text-white"
-                                                        : " text-[hsl(var(--warning-foreground))] bg-[hsl(var(--warning))]/10"
-                                                )}
-                                            >
-                                                {statusSummary.allPublished ? "Published" : `Draft (${statusSummary.drafts})`}
-                                            </Badge>
+                                            {statusSummary.allPublished ? (
+                                                <div className="h-7 w-7 flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600" title="Published">
+                                                    <CheckCircle2 size={12} />
+                                                </div>
+                                            ) : (
+                                                <div className="h-7 w-7 flex items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600" title={`Draft (${statusSummary.drafts})`}>
+                                                    <FileText size={12} />
+                                                </div>
+                                            )}
                                             {currentRoster && (
                                                 <div className="flex items-center gap-1">
                                                     <Button
@@ -3744,17 +3883,20 @@ export default function OwnerRosterPage() {
                                                             setTargetDuplicateDate(formatDate(nextDate));
                                                             setDuplicateOpen(true);
                                                         }}
-                                                        className="h-7 px-2 text-[10px]"
+                                                        className="h-7 w-7 p-0"
+                                                        title="Duplicate Roster"
                                                     >
                                                         <Copy size={12} />
                                                     </Button>
                                                     {statusSummary.drafts > 0 && (
                                                         <Button
                                                             size="sm"
+                                                            variant="outline"
                                                             onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                                            className="h-7 px-2 text-[10px] bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white"
+                                                            className="h-7 w-7 p-0 text-emerald-600 border-emerald-200 hover:bg-emerald-50"
+                                                            title="Publish Roster"
                                                         >
-                                                            Publish
+                                                            <Bell size={12} />
                                                         </Button>
                                                     )}
                                                 </div>
@@ -3766,154 +3908,42 @@ export default function OwnerRosterPage() {
                                                 size="sm"
                                                 variant="outline"
                                                 onClick={() => setDeleteRosterConfirmOpen(true)}
-                                                className="h-7 px-2 text-[10px] text-red-600 border-red-200 hover:bg-red-50"
+                                                className="h-7 w-7 p-0 text-red-600 border-red-200 hover:bg-red-50"
+                                                title="Delete Roster"
                                             >
-                                                Delete
+                                                <Trash2 size={12} />
                                             </Button>
                                         )
                                     )
                                 )}
                             </div>
                         </div>
-
-
                     </div>
-
                     {/* 2. Day selector & Search/filters */}
                     <div className="flex flex-col  shrink-0 ">
-                        {/* Day Selector Carousel */}
-                        <div className=" px-3 py-2 flex flex-col items-center justify-center gap-1.5">
-                            <button
-                                onClick={() => setIsCalendarExpanded(!isCalendarExpanded)}
-                                className="text-[hsl(var(--brand))] hover:opacity-85 transition-opacity"
-                            >
-                                <CalendarDays size={18} />
-                            </button>
-                            <div className="flex items-center justify-center gap-4">
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-8 w-8 rounded-full text-slate-500 hover:bg-slate-100"
-                                    onClick={() => setSelectedDayIndex(i => Math.max(0, i - 1))}
-                                    disabled={selectedDayIndex === 0}
-                                >
-                                    <ChevronLeft size={16} />
-                                </Button>
-                                <span className="text-sm font-black text-slate-800 tracking-tight">
-                                    {format(rosterDates[selectedDayIndex], "EEE d MMM")}
-                                </span>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-8 w-8 rounded-full text-slate-500 hover:bg-slate-100"
-                                    onClick={() => setSelectedDayIndex(i => Math.min(rosterDates.length - 1, i + 1))}
-                                    disabled={selectedDayIndex === rosterDates.length - 1}
-                                >
-                                    <ChevronRight size={16} />
-                                </Button>
-                            </div>
-                        </div>
-
-                        {/* Expandable Month Calendar */}
-                        <AnimatePresence>
-                            {isCalendarExpanded && (
-                                <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
-                                    animate={{ height: "auto", opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
-                                    transition={{ type: "spring", damping: 25, stiffness: 200 }}
-                                    className="overflow-hidden bg-white"
-                                    drag="y"
-                                    dragConstraints={{ top: 0, bottom: 0 }}
-                                    onDragEnd={(_e, info) => {
-                                        if (info.offset.y < -50) setIsCalendarExpanded(false);
-                                    }}
-                                >
-                                    <div className="p-4 pt-2">
-                                        <div className="flex items-center justify-between mb-4">
-                                            <span className="text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
-                                                {format(viewDate, "MMMM yyyy")}
-                                            </span>
-                                            <div className="flex items-center gap-2">
-                                                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewDate(subMonths(viewDate, 1))}>
-                                                    <ChevronLeft size={16} />
-                                                </Button>
-                                                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewDate(addMonths(viewDate, 1))}>
-                                                    <ChevronRight size={16} />
-                                                </Button>
-                                            </div>
-                                        </div>
-
-                                        {/* Day Names Grid */}
-                                        <div className="grid grid-cols-7 mb-2">
-                                            {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => (
-                                                <div key={i} className="text-center text-[10px] font-black text-[hsl(var(--muted-foreground))]/60">
-                                                    {d}
-                                                </div>
-                                            ))}
-                                        </div>
-
-                                        {/* Days Grid */}
-                                        <div className="grid grid-cols-7 gap-1">
-                                            {(() => {
-                                                const monthStart = startOfMonth(viewDate);
-                                                const monthEnd = endOfMonth(monthStart);
-                                                const startDate = startOfWeek(monthStart);
-                                                const endDate = endOfWeek(monthEnd);
-                                                const days = eachDayOfInterval({ start: startDate, end: endDate });
-
-                                                return days.map((day, i) => {
-                                                    const isSelected = isSameDay(day, rosterDates[selectedDayIndex]);
-                                                    const isCurrentMonth = isSameMonth(day, monthStart);
-                                                    const isToday = isSameDay(day, new Date());
-
-                                                    // Find if this day exists in current roster range
-                                                    const rosterIndex = rosterDates.findIndex(rd => isSameDay(rd, day));
-
-                                                    return (
-                                                        <button
-                                                            key={i}
-                                                            onClick={() => {
-                                                                if (rosterIndex !== -1) {
-                                                                    setSelectedDayIndex(rosterIndex);
-                                                                    setIsCalendarExpanded(false);
-                                                                } else {
-                                                                    toast.info(`Selection jumps to ${format(day, "MMM d")}. Update roster period to view.`);
-                                                                }
-                                                            }}
-                                                            className={cn(
-                                                                "h-10 w-full flex items-center justify-center rounded-lg text-sm transition-all",
-                                                                isSelected
-                                                                    ? "bg-[hsl(var(--brand))] text-white font-bold shadow-sm"
-                                                                    : isToday
-                                                                        ? "text-[hsl(var(--brand))] font-bold bg-[hsl(var(--brand-light))]/20"
-                                                                        : isCurrentMonth ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]/40",
-                                                                rosterIndex === -1 && isCurrentMonth && "opacity-40"
-                                                            )}
-                                                        >
-                                                            {day.getDate()}
-                                                        </button>
-                                                    );
-                                                });
-                                            })()}
-                                        </div>
-
-                                        {/* Drag Handle */}
-                                        <div className="flex justify-center mt-4">
-                                            <div className="w-12 h-1 rounded-full bg-[hsl(var(--muted))]" />
-                                        </div>
-                                    </div>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
-
                         {/* Search, Filters & Employee Count Sticky Info */}
                         <div className="px-6 pb-3 pt-1 flex items-center justify-between ">
-                            <h3 className="text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] shrink-0">
-                                {paginatedEmployees.length} {paginatedEmployees.length === 1 ? 'Employee' : 'Employees'}
-                            </h3>
+                            {!isSearchExpanded && (
+                                <h3 className="text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] shrink-0">
+                                    {paginatedEmployees.length} {paginatedEmployees.length === 1 ? 'Employee' : 'Employees'}
+                                </h3>
+                            )}
                             {!isSearchExpanded ? (
                                 <div className="flex items-center justify-end gap-2 pr-2">
+                                    {dayDrafts > 0 && !isPastDay && (
+                                        <Button
+                                            size="icon"
+                                            variant="outline"
+                                            className="h-10 w-10 border-green-600 text-green-600 hover:bg-green-50 rounded-xl relative flex items-center justify-center shrink-0"
+                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
+                                            title={`Publish ${dayDrafts} Shift${dayDrafts > 1 ? 's' : ''}`}
+                                        >
+                                            <Bell size={16} />
+                                            <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[8px] font-black h-4.5 w-4.5 rounded-full flex items-center justify-center border border-white">
+                                                {dayDrafts}
+                                            </span>
+                                        </Button>
+                                    )}
                                     <Button variant="outline" size="icon" className="h-10 w-10 rounded-xl " onClick={() => setIsSearchExpanded(true)}>
                                         <Search size={16} className="text-[hsl(var(--muted-foreground))]" />
                                     </Button>
@@ -3921,12 +3951,14 @@ export default function OwnerRosterPage() {
                                         <DropdownMenuTrigger asChild>
                                             <Button variant="outline" className="h-10 rounded-xl gap-2 px-4  hover:bg-[hsl(var(--muted))]/30 text-xs  focus:ring-[hsl(var(--brand))]/10">
                                                 <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                                <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
                                                 <ChevronDown size={14} className="opacity-50" />
                                             </Button>
                                         </DropdownMenuTrigger>
                                         <DropdownMenuContent align="center" className="w-48 rounded-2xl shadow-xl p-1.5  animate-in fade-in zoom-in-95 duration-200">
                                             <DropdownMenuItem onClick={() => { setRoleFilter("all"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "all" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>All Roles</DropdownMenuItem>
+                                            <DropdownMenuSeparator className="my-1" />
+                                            <DropdownMenuItem onClick={() => { setRoleFilter("rostered"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "rostered" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>Rostered Only</DropdownMenuItem>
                                             <DropdownMenuSeparator className="my-1" />
                                             {roles.map(r => (
                                                 <DropdownMenuItem
@@ -3944,7 +3976,7 @@ export default function OwnerRosterPage() {
                                     </DropdownMenu>
                                 </div>
                             ) : (
-                                <div className="flex items-center w-full gap-2 relative">
+                                <div className="flex items-center w-full gap-2 relative flex-1">
                                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" />
                                     <Input
                                         placeholder="Search employee..."
@@ -3985,21 +4017,7 @@ export default function OwnerRosterPage() {
 
                         return (
                             <>
-                                {/* Day Header/Actions */}
-                                <div className="flex items-center justify-between mb-4">
-                                    <h3 className="text-[10px] sm:text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] hidden">
-                                        {activeEmployees.length} {activeEmployees.length === 1 ? 'Employee' : 'Employees'}
-                                    </h3>
-                                    {dayDrafts > 0 && !isPastDay && (
-                                        <Button
-                                            size="sm"
-                                            className="h-7 text-[10px] font-black uppercase tracking-wider px-2 bg-green-600 hover:bg-green-700 text-white"
-                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                        >
-                                            Publish {dayDrafts} Shift{dayDrafts > 1 ? 's' : ''}
-                                        </Button>
-                                    )}
-                                </div>
+
 
                                 {activeEmployees.length === 0 ? (
                                     <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -4091,9 +4109,11 @@ export default function OwnerRosterPage() {
                                                                     </div>
                                                                     <div className={cn(
                                                                         "flex h-7 w-7 items-center justify-center rounded-lg transition-colors shadow-sm",
-                                                                        isPublished ? "bg-green-50 text-green-600 border border-green-200" : ""
+                                                                        isPublished
+                                                                            ? "bg-green-50 text-green-600 border border-green-200"
+                                                                            : "bg-amber-50 text-amber-600 border border-amber-200"
                                                                     )}>
-                                                                        {isPublished && <Clock size={14} className="text-green-600" />}
+                                                                        <Clock size={14} className={isPublished ? "text-green-600" : "text-amber-600"} />
                                                                     </div>
                                                                 </div>
                                                             );
@@ -4196,12 +4216,14 @@ export default function OwnerRosterPage() {
                             <DropdownMenuTrigger asChild>
                                 <Button variant="outline" className="h-10 rounded-xl gap-2 px-3 border-[hsl(var(--border))] bg-white hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10 focus:border-transparent">
                                     <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
                                     <ChevronDown size={14} className="opacity-50" />
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-40 rounded-2xl shadow-xl p-1.5 border-[hsl(var(--border))] animate-in fade-in zoom-in-95 duration-200">
                                 <DropdownMenuItem onClick={() => { setRoleFilter("all"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "all" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>All Roles</DropdownMenuItem>
+                                <DropdownMenuSeparator className="my-1" />
+                                <DropdownMenuItem onClick={() => { setRoleFilter("rostered"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "rostered" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>Rostered Only</DropdownMenuItem>
                                 <DropdownMenuSeparator className="my-1" />
                                 {roles.map(r => (
                                     <DropdownMenuItem
@@ -4605,7 +4627,7 @@ export default function OwnerRosterPage() {
                                                         <DropdownMenuTrigger asChild>
                                                             <Button variant="outline" className="h-10 rounded-xl gap-2 px-4 bg-white border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10">
                                                                 <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                                <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : 'Staff')}</span>
+                                                                <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
                                                                 <ChevronDown size={14} className="opacity-50" />
                                                             </Button>
                                                         </DropdownMenuTrigger>
@@ -4628,7 +4650,7 @@ export default function OwnerRosterPage() {
                                                     </DropdownMenu>
                                                 </div>
                                             ) : (
-                                                <div className="flex items-center w-full gap-2 relative">
+                                                <div className="flex items-center w-full gap-2 relative flex-1">
                                                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" />
                                                     <Input
                                                         placeholder="Search employee..."
@@ -4647,22 +4669,7 @@ export default function OwnerRosterPage() {
                                             )}
                                         </div>
 
-                                        {/* Day Header/Actions */}
-                                        <div className="flex items-center justify-between mb-4">
-                                            <h3 className="text-[10px] sm:text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] hidden">
-                                                {activeEmployees.length} {activeEmployees.length === 1 ? 'Employee' : 'Employees'}
-                                            </h3>
-                                            {dayDrafts > 0 && !isPastDay && (
-                                                <Button
-                                                    size="sm"
-                                                    variant="success"
-                                                    className="h-7 text-[10px] font-black uppercase tracking-wider px-2"
-                                                    onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                                >
-                                                    Publish {dayDrafts} Shift{dayDrafts > 1 ? 's' : ''}
-                                                </Button>
-                                            )}
-                                        </div>
+
 
                                         {activeEmployees.length === 0 ? (
                                             <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -4733,9 +4740,13 @@ export default function OwnerRosterPage() {
                                                                             </div>
                                                                             <div className={cn(
                                                                                 "flex h-7 w-7 items-center justify-center rounded-lg transition-colors shadow-sm",
-                                                                                isPastDay ? "bg-slate-400 text-white" : isPublished ? "bg-green-50 text-green-600 border border-green-200" : ""
+                                                                                isPastDay
+                                                                                    ? "bg-slate-100 text-slate-400 border border-slate-200"
+                                                                                    : isPublished
+                                                                                        ? "bg-green-50 text-green-600 border border-green-200"
+                                                                                        : "bg-amber-50 text-amber-600 border border-amber-200"
                                                                             )}>
-                                                                                {isPublished && <Clock size={14} className="text-green-600" />}
+                                                                                <Clock size={14} className={isPastDay ? "text-slate-400" : isPublished ? "text-green-600" : "text-amber-600"} />
                                                                             </div>
                                                                         </div>
                                                                     );
