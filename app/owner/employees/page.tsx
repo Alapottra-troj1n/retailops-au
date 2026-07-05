@@ -551,7 +551,12 @@ export default function OwnerEmployeesPage() {
     return (
         <DashboardLayout
             role="owner"
-            pageTitle="Employees"
+            pageTitle={
+                <div className="flex items-center gap-2.5">
+                    <Users className="h-6 w-6 text-[hsl(var(--brand))]" />
+                    <span>Employees</span>
+                </div>
+            }
             pageDescription="Manage your team"
         >
             <DataTable
@@ -575,22 +580,35 @@ export default function OwnerEmployeesPage() {
                 loading={isLoading}
                 onRowClick={(row) => router.push(`/owner/employees/${row.employee_id}`)}
                 mobileCardRender={(row) => (
-                    <div className="p-4 flex items-center justify-between border-b border-[hsl(var(--border))] last:border-0 active:bg-[hsl(var(--muted))]/30 transition-colors">
-                        <div className="flex items-center gap-3">
-                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-sm font-bold shadow-sm">
-                                {(row.first_name?.[0] ?? "")}{(row.last_name?.[0] ?? "")}
+                    <div className="p-5 flex items-center justify-between active:bg-[hsl(var(--muted))]/30 transition-colors">
+                        <div className="flex items-center gap-2.5">
+                            <div className="relative shrink-0">
+                                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs font-bold shadow-sm">
+                                    {(row.first_name?.[0] ?? "")}{(row.last_name?.[0] ?? "")}
+                                </div>
+                                <span className={cn(
+                                    "absolute bottom-0 right-0 block h-2 w-2 rounded-full ring-1 ring-white",
+                                    row.status === 'active' ? "bg-emerald-500" :
+                                    row.status === 'invited' ? "bg-amber-400" : "bg-slate-300"
+                                )} />
                             </div>
-                            <div className="flex flex-col">
-                                <span className="font-bold text-[hsl(var(--foreground))]">{row.first_name} {row.last_name}</span>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider">
-                                        {row.role_title || "No Role"}
+                            <div className="flex flex-col min-w-0">
+                                <span className="font-bold text-xs text-[hsl(var(--foreground))] truncate leading-tight">
+                                    {row.first_name} {row.last_name}
+                                </span>
+                                <div className="flex items-center gap-1 mt-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                                    <Shield size={10} className="text-[hsl(var(--brand))] shrink-0" />
+                                    <span className="capitalize font-semibold">
+                                        {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
                                     </span>
-                                    <StatusBadge status={row.status} className="scale-75 origin-left h-4" />
+                                    <span className="text-slate-300">•</span>
+                                    <Briefcase size={10} className="text-slate-400 shrink-0" />
+                                    <span className="font-semibold truncate max-w-[100px]">
+                                        {row.role_title || "No Title"}
+                                    </span>
                                 </div>
                             </div>
                         </div>
-
                     </div>
                 )}
                 filters={
@@ -600,7 +618,6 @@ export default function OwnerEmployeesPage() {
                                 <Button variant="outline" className="h-9 gap-2 rounded-lg border-[hsl(var(--border))] px-3 shadow-sm shrink-0">
                                     <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
                                     <span className="hidden sm:inline-block font-semibold">Status: {statusFilter.charAt(0).toUpperCase() + statusFilter.slice(1)}</span>
-                                    <span className="sm:hidden font-semibold">{statusFilter.charAt(0).toUpperCase() + statusFilter.slice(1)}</span>
                                     <span className="ml-1 px-1.5 py-0.5 rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-[9px] font-black">
                                         {counts[statusFilter]}
                                     </span>
@@ -638,7 +655,6 @@ export default function OwnerEmployeesPage() {
                                 <Button variant="outline" className="h-9 gap-2 rounded-lg border-[hsl(var(--border))] px-3 shadow-sm shrink-0">
                                     <ShieldCheck size={14} className="text-[hsl(var(--muted-foreground))]" />
                                     <span className="hidden sm:inline-block font-semibold">Access: {roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : 'Staff'))}</span>
-                                    <span className="sm:hidden font-semibold">{roleFilter === 'all' ? 'Access' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : 'Staff'))}</span>
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-48 rounded-xl shadow-xl">
@@ -675,7 +691,7 @@ export default function OwnerEmployeesPage() {
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                             <Button className="fixed bottom-24 right-6 size-10 lg:h-9 lg:w-auto p-0 lg:px-4 lg:py-2 gap-2 shadow-2xl shadow-[hsl(var(--brand))]/40 lg:shadow-md hover:shadow-lg transition-all lg:ml-2 rounded-full lg:rounded-lg z-40 lg:static">
-                                <Plus size={24} className="lg:w-4 lg:h-4" />
+                                <UserPlus size={18} className="lg:w-4 lg:h-4" />
                                 <span className="hidden lg:inline">Add People</span>
                             </Button>
                         </DropdownMenuTrigger>
