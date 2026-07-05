@@ -753,7 +753,7 @@ export default function ManagerAttendancePage() {
                     pageSize={10}
                     maxHeight="calc(100vh - 430px)"
                     mobileCardRender={(row) => (
-                        <div className="p-4 flex flex-col gap-3 border-b border-[hsl(var(--border))] last:border-0 active:bg-[hsl(var(--muted))]/30 transition-colors">
+                        <div className="p-4 flex flex-col gap-3 active:bg-[hsl(var(--muted))]/30 transition-colors">
                             <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-3">
                                     <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-sm font-bold shadow-sm">

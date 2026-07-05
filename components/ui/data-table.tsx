@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 /* ============================================
@@ -71,9 +71,10 @@ export function DataTable<T extends Record<string, any>>({
     const [search, setSearch] = React.useState("");
     const [sortKey, setSortKey] = React.useState<string | null>(null);
     const [sortDir, setSortDir] = React.useState<"asc" | "desc">("asc");
+    const [showMobileSearch, setShowMobileSearch] = React.useState(false);
 
     const [currentPage, setCurrentPage] = React.useState(1);
-    
+
     // Default to controlled if provided
     const actualPage = serverPagination && controlledPage !== undefined ? controlledPage : currentPage;
 
@@ -141,7 +142,7 @@ export function DataTable<T extends Record<string, any>>({
             onSort(key, newDir);
         }
     };
-    
+
     const handlePageChange = (newPage: number) => {
         if (serverPagination && onPageChange) {
             onPageChange(newPage);
@@ -149,17 +150,17 @@ export function DataTable<T extends Record<string, any>>({
             setCurrentPage(newPage);
         }
     };
-    
+
     // Generate page numbers for pagination
     const getPageNumbers = () => {
         const maxVisible = 5;
         let start = Math.max(1, actualPage - 2);
         let end = Math.min(totalPages, start + maxVisible - 1);
-        
+
         if (end - start < maxVisible - 1) {
             start = Math.max(1, end - maxVisible + 1);
         }
-        
+
         const pages = [];
         for (let p = start; p <= end; p++) {
             pages.push(p);
@@ -168,32 +169,87 @@ export function DataTable<T extends Record<string, any>>({
     };
 
     return (
-        <div className={cn("space-y-4", className)}>
+        <div className={cn("space-y-4 flex flex-col h-full", className)}>
             {/* Toolbar (Search & Actions) */}
             {(searchable || filters || actions) && (
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 lg:gap-3 w-full sm:w-auto flex-1">
-                        {searchable && (
-                            <div className="relative w-full sm:max-w-sm shrink-0">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[hsl(var(--muted-foreground))]" />
-                                <input
-                                    type="text"
-                                    placeholder={searchPlaceholder}
-                                    value={search}
-                                    onChange={(e) => setSearch(e.target.value)}
-                                    className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent pl-9 pr-3 py-2 text-sm transition-all placeholder:text-[hsl(var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]"
-                                />
+                <div className={cn(
+                    "flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4",
+                    isMobile && "sticky top-0 z-20 py-2 shrink-0"
+                )}>
+                    {isMobile ? (
+                        <div className="flex items-center justify-between w-full gap-2">
+                            {showMobileSearch ? (
+                                <div className="flex items-center gap-2 w-full">
+                                    <div className="relative flex-1">
+                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[hsl(var(--muted-foreground))]" />
+                                        <input
+                                            type="text"
+                                            placeholder={searchPlaceholder}
+                                            value={search}
+                                            onChange={(e) => setSearch(e.target.value)}
+                                            autoFocus
+                                            className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent pl-9 pr-3 py-2 text-sm transition-all placeholder:text-[hsl(var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]"
+                                        />
+                                    </div>
+                                    <button
+                                        onClick={() => {
+                                            setShowMobileSearch(false);
+                                            setSearch("");
+                                        }}
+                                        className="h-10 w-10 flex items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] active:bg-slate-100 dark:active:bg-slate-800"
+                                    >
+                                        <X size={18} />
+                                    </button>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            onClick={() => setShowMobileSearch(true)}
+                                            className="h-10 w-10 flex items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] bg-transparent active:bg-slate-100 dark:active:bg-slate-800"
+                                        >
+                                            <Search size={18} />
+                                        </button>
+                                        {filters && (
+                                            <div className="flex items-center gap-1.5">
+                                                {filters}
+                                            </div>
+                                        )}
+                                    </div>
+                                    {actions && (
+                                        <div className="flex items-center">
+                                            {actions}
+                                        </div>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    ) : (
+                        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 w-full">
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 lg:gap-3 w-full sm:w-auto flex-1">
+                                {searchable && (
+                                    <div className="relative w-full sm:max-w-sm shrink-0">
+                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[hsl(var(--muted-foreground))]" />
+                                        <input
+                                            type="text"
+                                            placeholder={searchPlaceholder}
+                                            value={search}
+                                            onChange={(e) => setSearch(e.target.value)}
+                                            className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent pl-9 pr-3 py-2 text-sm transition-all placeholder:text-[hsl(var(--muted-foreground))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]"
+                                        />
+                                    </div>
+                                )}
+                                {filters && (
+                                    <div className="flex items-center gap-2 w-full sm:w-auto mt-2 sm:mt-0 shrink-0">
+                                        {filters}
+                                    </div>
+                                )}
                             </div>
-                        )}
-                        {filters && (
-                            <div className="flex items-center gap-2 w-full sm:w-auto mt-2 sm:mt-0 shrink-0">
-                                {filters}
-                            </div>
-                        )}
-                    </div>
-                    {actions && (
-                        <div className="w-full sm:w-auto flex justify-end shrink-0">
-                            {actions}
+                            {actions && (
+                                <div className="w-full sm:w-auto flex justify-end shrink-0">
+                                    {actions}
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>
@@ -201,12 +257,15 @@ export function DataTable<T extends Record<string, any>>({
 
             {/* Table / Card View */}
             <div className={cn(
-                "rounded-xl overflow-hidden",
+                "rounded-xl overflow-hidden flex-1 flex flex-col min-h-0",
                 !isMobile && "border border-[hsl(var(--border))]"
             )}>
                 {isMobile ? (
                     /* Mobile Card View */
-                    <div className="space-y-4">
+                    <div
+                        className="space-y-3 overflow-y-auto pb-24 pr-1 flex-1 min-h-0 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+                        style={{ maxHeight: "calc(100vh - 190px)" }}
+                    >
                         {loading ? (
                             Array.from({ length: 3 }).map((_, i) => (
                                 <div key={i} className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 animate-pulse">
@@ -219,10 +278,7 @@ export function DataTable<T extends Record<string, any>>({
                             ))
                         ) : sorted.length === 0 ? (
                             <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-12 text-center">
-                                <div className="flex flex-col items-center gap-2">
-                                    {emptyIcon && <div className="text-[hsl(var(--muted-foreground))]">{emptyIcon}</div>}
-                                    <p className="text-[hsl(var(--muted-foreground))]">{emptyMessage}</p>
-                                </div>
+                                <p className="text-[hsl(var(--muted-foreground))]">{emptyMessage}</p>
                             </div>
                         ) : (
                             paginated.map((row, i) => (
@@ -230,24 +286,18 @@ export function DataTable<T extends Record<string, any>>({
                                     key={i}
                                     onClick={() => onRowClick?.(row)}
                                     className={cn(
-                                        "rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-sm active:scale-[0.98] transition-all",
+                                        isMobile
+                                            ? "border border-[hsl(var(--border))] bg-[hsl(var(--card))] rounded-xl shadow-sm mb-3 active:scale-[0.98] transition-all overflow-hidden"
+                                            : "rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-sm active:scale-[0.98] transition-all",
                                         onRowClick && "cursor-pointer"
                                     )}
                                 >
                                     {mobileCardRender ? (
                                         mobileCardRender(row)
                                     ) : (
-                                        <div className="space-y-3">
-                                            {/* Default Card Layout using columns */}
+                                        <div className="space-y-1 p-3">
                                             {columns.map((col, idx) => {
                                                 const value = col.render ? col.render(row) : row[col.key];
-                                                if (idx === 0) {
-                                                    return (
-                                                        <div key={col.key} className="flex justify-between items-start border-b border-[hsl(var(--border))] pb-2 mb-2">
-                                                            <div className="font-bold text-base text-[hsl(var(--foreground))]">{value}</div>
-                                                        </div>
-                                                    );
-                                                }
                                                 return (
                                                     <div key={col.key} className="flex justify-between text-sm py-0.5">
                                                         <span className="text-[hsl(var(--muted-foreground))]">{col.label}</span>
@@ -259,11 +309,11 @@ export function DataTable<T extends Record<string, any>>({
                                     )}
                                 </div>
                             ))
-                        ) }
+                        )}
                     </div>
                 ) : (
                     /* Desktop Table View */
-                    <div 
+                    <div
                         className="overflow-auto custom-scrollbar"
                         style={{ maxHeight: maxHeight || undefined }}
                     >
@@ -299,18 +349,15 @@ export function DataTable<T extends Record<string, any>>({
                                         <tr key={i} className="border-b border-[hsl(var(--border))]">
                                             {columns.map((col) => (
                                                 <td key={col.key} className="px-4 py-3">
-                                                    <div className="skeleton h-4 w-3/4 rounded" />
+                                                    <div className="h-4 bg-[hsl(var(--muted))] rounded w-3/4 animate-pulse" />
                                                 </td>
                                             ))}
                                         </tr>
                                     ))
                                 ) : sorted.length === 0 ? (
                                     <tr>
-                                        <td colSpan={columns.length} className="px-4 py-12 text-center">
-                                            <div className="flex flex-col items-center gap-2">
-                                                {emptyIcon && <div className="text-[hsl(var(--muted-foreground))]">{emptyIcon}</div>}
-                                                <p className="text-[hsl(var(--muted-foreground))]">{emptyMessage}</p>
-                                            </div>
+                                        <td colSpan={columns.length} className="px-4 py-8 text-center text-[hsl(var(--muted-foreground))]">
+                                            {emptyMessage}
                                         </td>
                                     </tr>
                                 ) : (
@@ -339,11 +386,14 @@ export function DataTable<T extends Record<string, any>>({
 
             {/* Pagination Controls */}
             {totalPages > 1 && (
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-4 border-t border-[hsl(var(--border))]">
-                    <span className="text-sm text-[hsl(var(--muted-foreground))] font-medium">
+                <div className="flex flex-col-reverse sm:flex-row items-center justify-between gap-2 sm:pt-4">
+                    <span className="text-xs text-[hsl(var(--muted-foreground))] font-semibold">
                         Showing {((actualPage - 1) * pageSize) + 1} to {serverPagination ? Math.min(actualPage * pageSize, totalItems) : Math.min(actualPage * pageSize, sorted.length)} of {serverPagination ? totalItems : sorted.length} entries
                     </span>
-                    <div className="flex items-center gap-1.5 bg-[hsl(var(--muted))]/30 p-1 rounded-xl border border-[hsl(var(--border))]">
+                    <div className={cn(
+                        "flex items-center gap-1.5 p-0.5 rounded-xl",
+                        isMobile ? "bg-transparent" : "bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))] p-1"
+                    )}>
                         <button
                             disabled={actualPage === 1}
                             onClick={() => handlePageChange(Math.max(1, actualPage - 1))}
@@ -352,7 +402,7 @@ export function DataTable<T extends Record<string, any>>({
                         >
                             <ChevronLeft size={16} />
                         </button>
-                        
+
                         <div className="flex items-center gap-1 px-1">
                             {getPageNumbers().start > 1 && (
                                 <>
@@ -360,15 +410,17 @@ export function DataTable<T extends Record<string, any>>({
                                     {getPageNumbers().start > 2 && <span className="text-[hsl(var(--muted-foreground))] px-1">...</span>}
                                 </>
                             )}
-                            
+
                             {getPageNumbers().pages.map(p => (
                                 <button
                                     key={p}
                                     onClick={() => handlePageChange(p)}
                                     className={cn(
                                         "h-8 w-8 rounded-lg text-sm font-medium transition-all",
-                                        actualPage === p 
-                                            ? "bg-[hsl(var(--brand))] text-white shadow-sm" 
+                                        actualPage === p
+                                            ? isMobile
+                                                ? "bg-transparent text-[hsl(var(--brand))] font-bold"
+                                                : "bg-[hsl(var(--brand))] text-white shadow-sm"
                                             : "hover:bg-[hsl(var(--background))] hover:shadow-sm text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                                     )}
                                 >
