@@ -28,7 +28,10 @@ export async function GET(request: NextRequest) {
 
         let query = supabase
             .from('AttendanceLog')
-            .select('*, Employee:employee_id(first_name, last_name, role_title)')
+            .select(`
+                *,
+                Employee:employee_id(first_name, last_name, role_title)
+            `)
             .eq('business_id', authUser.business_id)
             .order('timestamp', { ascending: false });
 
@@ -69,7 +72,39 @@ export async function GET(request: NextRequest) {
         const { data: logs, error } = await query;
 
         if (error) return errorResponse(error.message, 400);
-        return successResponse(logs);
+
+        // Fetch override creator details if any manual overrides exist
+        const overrideUserIds = [...new Set((logs || []).map((log: any) => log.override_by).filter(Boolean))];
+        let overrideUsersMap = new Map();
+        if (overrideUserIds.length > 0) {
+            const { data: usersList } = await supabase
+                .from('User')
+                .select('user_id, first_name, last_name, role')
+                .in('user_id', overrideUserIds);
+            const { data: employeesList } = await supabase
+                .from('Employee')
+                .select('user_id, role, role_title')
+                .in('user_id', overrideUserIds);
+
+            if (usersList) {
+                const employeeMap = new Map<string, any>((employeesList || []).map((e: any) => [e.user_id, e]));
+                overrideUsersMap = new Map(usersList.map((u: any) => {
+                    const emp = employeeMap.get(u.user_id);
+                    let finalRole = u.role;
+                    if (!finalRole || finalRole === 'employee') {
+                        finalRole = emp?.role || emp?.role_title || 'manager';
+                    }
+                    return [u.user_id, { ...u, role: finalRole }];
+                }));
+            }
+        }
+
+        const logsWithOverrideUser = (logs || []).map((log: any) => ({
+            ...log,
+            override_user: log.override_by ? overrideUsersMap.get(log.override_by) || null : null
+        }));
+
+        return successResponse(logsWithOverrideUser);
     } catch (err) {
         console.error('List attendance error:', err);
         return errorResponse('Internal server error', 500);

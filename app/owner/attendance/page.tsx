@@ -114,9 +114,12 @@ function formatTime(iso: string | null, timezone: string) {
     }).format(date);
 }
 
+import { useAuth } from "@/hooks/use-auth";
+
 /* ===== Component ===== */
 
 export default function OwnerAttendancePage() {
+    const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
     const [fromDate, setFromDate] = useState<string>("");
     const [toDate, setToDate] = useState<string>("");
@@ -1064,6 +1067,75 @@ export default function OwnerAttendancePage() {
                                 })}
                             </div>
 
+                            {/* Manual Entry / Override History Section (Owner Only) */}
+                            {detailRow.is_manual && user?.role === 'owner' && (
+                                <div className="mt-6 pt-6 border-t border-[hsl(var(--border))]">
+                                    <p className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider mb-3 flex items-center gap-1.5">
+                                        <AlertCircle size={12} className="text-amber-500" />
+                                        Manual Audit History (Owner Only)
+                                    </p>
+                                    <div className="space-y-3">
+                                        {detailRow.raw_logs
+                                            .filter((log: any) => log.override_by)
+                                            .map((log: any, idx: number) => {
+                                                const overrideDate = new Date(log.created_at);
+                                                const formattedOverrideTime = isNaN(overrideDate.getTime())
+                                                    ? "Unknown"
+                                                    : new Intl.DateTimeFormat("en-AU", {
+                                                          day: "2-digit",
+                                                          month: "2-digit",
+                                                          year: "numeric",
+                                                          hour: "2-digit",
+                                                          minute: "2-digit",
+                                                          hour12: false,
+                                                          timeZone: businessTimezone
+                                                      }).format(overrideDate);
+
+                                                const logTime = new Date(log.timestamp);
+                                                const formattedLogTime = isNaN(logTime.getTime())
+                                                    ? "Unknown"
+                                                    : new Intl.DateTimeFormat("en-AU", {
+                                                          hour: "2-digit",
+                                                          minute: "2-digit",
+                                                          hour12: false,
+                                                          timeZone: businessTimezone
+                                                      }).format(logTime);
+
+                                                return (
+                                                    <div key={idx} className="p-3.5 rounded-xl border border-amber-200/40 bg-amber-50/20 text-xs space-y-2">
+                                                        <div className="flex items-center justify-between font-bold text-[hsl(var(--foreground))]">
+                                                            <span className="text-[10px] uppercase bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                                                {log.event_type.replace('_', ' ')}
+                                                            </span>
+                                                            <span className="text-amber-600">
+                                                                Set to {formattedLogTime}
+                                                            </span>
+                                                        </div>
+                                                        <div className="grid grid-cols-2 gap-2 text-[11px] text-[hsl(var(--muted-foreground))] pt-1 border-t border-dashed border-[hsl(var(--border))]">
+                                                            <div>
+                                                                <span className="font-semibold text-[hsl(var(--foreground))]">Submitted At:</span>
+                                                                <p className="mt-0.5">{formattedOverrideTime}</p>
+                                                            </div>
+                                                            <div>
+                                                                <span className="font-semibold text-[hsl(var(--foreground))]">Submitted By:</span>
+                                                                <p className="mt-0.5 font-bold text-amber-900">
+                                                                    {log.override_user 
+                                                                        ? `${log.override_user.first_name} ${log.override_user.last_name} (${log.override_user.role ? log.override_user.role.charAt(0).toUpperCase() + log.override_user.role.slice(1) : 'User'})`
+                                                                        : "Unknown"}
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                        <div className="pt-1.5">
+                                                            <span className="font-semibold text-[hsl(var(--foreground))] text-[11px]">Reason:</span>
+                                                            <p className="italic text-slate-600 mt-0.5">"{log.override_reason || "No reason provided"}"</p>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                    </div>
+                                </div>
+                            )}
+
                             {/* Checklist Section */}
                             <div className="mt-6 pt-6 border-t border-[hsl(var(--border))]">
                                 <p className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider mb-3 flex items-center gap-1.5">
@@ -1108,82 +1180,126 @@ export default function OwnerAttendancePage() {
                                         })()}
 
                                         {/* Tasks List */}
-                                        <div className="space-y-2">
-                                            {checklistItems.map((item: any) => {
-                                                const isDone = item.status === 'done';
-                                                const isNotDone = item.status === 'not_done';
-                                                const isNa = item.status === 'not_applicable';
-                                                const isPending = item.status === 'pending';
-
+                                        <div className="space-y-4">
+                                            {/* Completed Tasks */}
+                                            {(() => {
+                                                const completedItems = checklistItems.filter((item: any) => item.status === 'done');
+                                                if (completedItems.length === 0) return null;
                                                 return (
-                                                    <div
-                                                        key={item.checklist_item_id}
-                                                        className="flex flex-col gap-2 p-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20"
-                                                    >
-                                                        <div className="flex items-start justify-between gap-3">
-                                                            <div className="flex flex-col gap-1 min-w-0">
-                                                                <div className="flex items-center gap-1.5 flex-wrap">
-                                                                    <span className={cn(
-                                                                        "text-sm font-semibold text-[hsl(var(--foreground))]",
-                                                                        isDone && "line-through text-[hsl(var(--muted-foreground))]"
-                                                                    )}>
-                                                                        {item.task_text}
-                                                                    </span>
-                                                                    {item.is_required && (
-                                                                        <span className="text-[9px] uppercase font-black tracking-wider text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/30 px-1.5 py-0.5 rounded">
-                                                                            Required
+                                                    <div className="space-y-2">
+                                                        <h4 className="text-[11px] font-black text-[hsl(var(--success))] flex items-center gap-1.5 uppercase tracking-wider">
+                                                            <CheckCircle2 size={12} />
+                                                            Completed Tasks ({completedItems.length})
+                                                        </h4>
+                                                        <div className="space-y-2">
+                                                            {completedItems.map((item: any) => (
+                                                                <div
+                                                                    key={item.checklist_item_id}
+                                                                    className="flex flex-col gap-2 p-3 rounded-xl border border-[hsl(var(--success))]/20 bg-[hsl(var(--success-light))]/5"
+                                                                >
+                                                                    <div className="flex items-start justify-between gap-3">
+                                                                        <div className="flex flex-col gap-0.5 min-w-0">
+                                                                            <span className="text-xs font-semibold text-[hsl(var(--foreground))] line-through opacity-70">
+                                                                                {item.task_text}
+                                                                            </span>
+                                                                            {item.instructions && (
+                                                                                <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                                                                                    {item.instructions}
+                                                                                </p>
+                                                                            )}
+                                                                        </div>
+                                                                        <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--success))] bg-[hsl(var(--success-light))]/20 px-2 py-0.5 rounded-lg border border-[hsl(var(--success))]/10 shrink-0">
+                                                                            <CheckCircle2 size={10} />
+                                                                            Done
                                                                         </span>
-                                                                    )}
+                                                                    </div>
                                                                 </div>
-                                                                {item.instructions && (
-                                                                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                                                                        {item.instructions}
-                                                                    </p>
-                                                                )}
-                                                            </div>
-
-                                                            {/* Status Badge */}
-                                                            <div>
-                                                                {isDone && (
-                                                                    <span className="flex items-center gap-1 text-[11px] font-bold text-[hsl(var(--success))] bg-[hsl(var(--success-light))]/20 px-2 py-0.5 rounded-lg border border-[hsl(var(--success))]/10">
-                                                                        <CheckCircle2 size={12} />
-                                                                        Done
-                                                                    </span>
-                                                                )}
-                                                                {isNotDone && (
-                                                                    <span className="flex items-center gap-1 text-[11px] font-bold text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/20 px-2 py-0.5 rounded-lg border border-[hsl(var(--danger))]/10">
-                                                                        <XCircle size={12} />
-                                                                        Not Done
-                                                                    </span>
-                                                                )}
-                                                                {isNa && (
-                                                                    <span className="flex items-center gap-1 text-[11px] font-bold text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/50 px-2 py-0.5 rounded-lg border border-[hsl(var(--border))]">
-                                                                        <MinusCircle size={12} />
-                                                                        N/A
-                                                                    </span>
-                                                                )}
-                                                                {isPending && (
-                                                                    <span className="flex items-center gap-1 text-[11px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-lg border border-amber-200">
-                                                                        <Clock size={12} className="text-amber-500" />
-                                                                        Pending
-                                                                    </span>
-                                                                )}
-                                                            </div>
+                                                            ))}
                                                         </div>
-
-                                                        {/* Audit Reason Callout */}
-                                                        {item.reason && (
-                                                            <div className="flex items-start gap-1.5 p-2 rounded-lg bg-[hsl(var(--muted))]/50 border border-[hsl(var(--border))] text-xs text-[hsl(var(--muted-foreground))] mt-1">
-                                                                <AlertCircle size={13} className="text-[hsl(var(--muted-foreground))] shrink-0 mt-0.5" />
-                                                                <div className="min-w-0">
-                                                                    <span className="font-semibold text-[hsl(var(--foreground))]">Reason: </span>
-                                                                    <span className="italic">"{item.reason}"</span>
-                                                                </div>
-                                                            </div>
-                                                        )}
                                                     </div>
                                                 );
-                                            })}
+                                            })()}
+
+                                            {/* Not Completed Tasks */}
+                                            {(() => {
+                                                const notCompletedItems = checklistItems.filter((item: any) => item.status !== 'done');
+                                                if (notCompletedItems.length === 0) return null;
+                                                return (
+                                                    <div className="space-y-2">
+                                                        <h4 className="text-[11px] font-black text-[hsl(var(--danger))] flex items-center gap-1.5 uppercase tracking-wider">
+                                                            <XCircle size={12} />
+                                                            Not Completed Tasks ({notCompletedItems.length})
+                                                        </h4>
+                                                        <div className="space-y-2">
+                                                            {notCompletedItems.map((item: any) => {
+                                                                const isNotDone = item.status === 'not_done';
+                                                                const isNa = item.status === 'not_applicable';
+                                                                const isPending = item.status === 'pending';
+
+                                                                return (
+                                                                    <div
+                                                                        key={item.checklist_item_id}
+                                                                        className="flex flex-col gap-2 p-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20"
+                                                                    >
+                                                                        <div className="flex items-start justify-between gap-3">
+                                                                            <div className="flex flex-col gap-1 min-w-0">
+                                                                                <div className="flex items-center gap-1.5 flex-wrap">
+                                                                                    <span className="text-xs font-bold text-[hsl(var(--foreground))]">
+                                                                                        {item.task_text}
+                                                                                    </span>
+                                                                                    {item.is_required && (
+                                                                                        <span className="text-[9px] uppercase font-black tracking-wider text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/30 px-1.5 py-0.5 rounded">
+                                                                                            Required
+                                                                                        </span>
+                                                                                    )}
+                                                                                </div>
+                                                                                {item.instructions && (
+                                                                                    <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                                                                                        {item.instructions}
+                                                                                    </p>
+                                                                                )}
+                                                                            </div>
+
+                                                                            {/* Status Badge */}
+                                                                            <div className="shrink-0">
+                                                                                {isNotDone && (
+                                                                                    <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/20 px-2 py-0.5 rounded-lg border border-[hsl(var(--danger))]/10">
+                                                                                        <XCircle size={10} />
+                                                                                        Not Done
+                                                                                    </span>
+                                                                                )}
+                                                                                {isNa && (
+                                                                                    <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/50 px-2 py-0.5 rounded-lg border border-[hsl(var(--border))]">
+                                                                                        <MinusCircle size={10} />
+                                                                                        N/A
+                                                                                    </span>
+                                                                                )}
+                                                                                {isPending && (
+                                                                                    <span className="flex items-center gap-1 text-[10px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-lg border border-amber-200">
+                                                                                        <Clock size={10} className="text-amber-500" />
+                                                                                        Pending
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                        </div>
+
+                                                                        {/* Audit Reason Callout */}
+                                                                        {item.reason && (
+                                                                            <div className="flex items-start gap-1.5 p-2 rounded-lg bg-orange-500/5 border border-orange-500/10 text-[11px] text-orange-800 mt-1">
+                                                                                <AlertCircle size={13} className="text-orange-600 shrink-0 mt-0.5" />
+                                                                                <div className="min-w-0">
+                                                                                    <span className="font-semibold text-orange-950">Reason: </span>
+                                                                                    <span className="italic">"{item.reason}"</span>
+                                                                                </div>
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })()}
                                         </div>
                                     </div>
                                 )}

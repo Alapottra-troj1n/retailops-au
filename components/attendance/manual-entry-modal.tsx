@@ -150,6 +150,11 @@ export function ManualEntryModal({
             return;
         }
 
+        if (!formData.override_reason?.trim()) {
+            setError("Please provide a reason for this manual entry");
+            return;
+        }
+
         if (formData.event_type === "FULL_SHIFT") {
             if (!formData.date || !formData.inTime || !formData.outTime) {
                 setError("Please select date, clock-in and clock-out times");
@@ -672,10 +677,10 @@ export function ManualEntryModal({
                         </div>
                     </div>
 
-                    {/* 4. Reason (Optional) */}
+                    {/* 4. Reason (Required) */}
                     <div className="space-y-2">
                         <label className="text-sm font-semibold text-[hsl(var(--foreground))]">
-                            4. Reason (Optional)
+                            4. Reason <span className="text-red-500">*</span>
                         </label>
                         <textarea
                             value={formData.override_reason}
