@@ -262,12 +262,14 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
 
     // Filter overstocked tasks only from the items the user selected to order
     const overstockedTasks = useMemo(() => {
-        return categoryTasks.filter((t: any) => 
-            selectedTaskIds.has(t.order_task_id) &&
-            t.current_stock_qty !== null && 
-            t.item?.max_stock_qty !== null && 
-            t.current_stock_qty > t.item.max_stock_qty
-        );
+        return categoryTasks.filter((t: any) => {
+            if (!selectedTaskIds.has(t.order_task_id)) return false;
+            const finalQ = t.final_qty !== null ? t.final_qty : t.suggested_qty;
+            const q = finalQ !== null ? Number(finalQ) : (t.item?.default_order_qty !== null ? Number(t.item.default_order_qty) : 0);
+            const currentStock = t.current_stock_qty !== null ? Number(t.current_stock_qty) : 0;
+            const maxStock = t.item?.max_stock_qty !== null ? Number(t.item.max_stock_qty) : null;
+            return maxStock !== null && (currentStock + q) > maxStock;
+        });
     }, [categoryTasks, selectedTaskIds]);
 
     const showSummaryView = isFinalized && !isReviewingFinalize;
@@ -636,38 +638,46 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 <div className="flex flex-col gap-6 w-full max-w-4xl mx-auto animate-in fade-in zoom-in-95">
                     {/* Centered Page Header */}
                     <div className="text-center space-y-1 mb-8 pt-4">
-                        <h1 className="text-3xl font-black text-black tracking-tight">
+                        <h1 className="text-xl md:text-3xl font-black text-black tracking-tight">
                             Review & Finalize Order: {catName}
                         </h1>
-                        <p className="text-sm text-muted-foreground font-semibold">
+                        <p className="hidden md:block text-sm text-muted-foreground font-semibold">
                             Review your stock checks and ordered quantities before final submission.
                         </p>
                     </div>
 
-                    {/* Overstock Warning banner */}
+                    {/* Overstock Warning banner - Desktop Only */}
                     {overstockedTasks.length > 0 && (
-                        <Card className="border border-amber-200 bg-amber-50/20 dark:border-amber-900/30 rounded-2xl shadow-sm overflow-hidden animate-in fade-in duration-300">
+                        <Card className="hidden md:block border border-red-200 bg-red-50/10 dark:border-red-900/30 rounded-2xl shadow-sm overflow-hidden animate-in fade-in duration-300">
                             <CardHeader className="pb-3 flex flex-row items-center gap-3.5 p-5">
-                                <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0 shadow-lg shadow-amber-500/10">
+                                <div className="p-2 rounded-xl bg-red-500 text-white shrink-0 shadow-lg shadow-red-500/10">
                                     <AlertTriangle className="h-5 w-5" />
                                 </div>
                                 <div className="space-y-0.5">
-                                    <CardTitle className="text-sm font-bold text-amber-800 dark:text-amber-400">Overstock Limit Exceeded</CardTitle>
-                                    <CardDescription className="text-xs text-amber-700/80 dark:text-amber-400/80">
+                                    <CardTitle className="text-sm font-bold text-red-800 dark:text-red-400">Overstock Limit Exceeded</CardTitle>
+                                    <CardDescription className="text-xs text-red-700/80 dark:text-red-400/80">
                                         The following items exceed their configured maximum stock capacity. Please double check counts before finalizing.
                                     </CardDescription>
                                 </div>
                             </CardHeader>
                             <CardContent className="px-5 pb-5 pt-0 pl-16">
-                                <div className="text-xs font-semibold text-amber-700/90 dark:text-amber-400/90 space-y-1.5 max-h-[120px] overflow-y-auto pr-1">
-                                    {overstockedTasks.map((t: any) => (
-                                        <div key={t.order_task_id} className="flex justify-between items-center py-0.5 border-b border-amber-100/50 dark:border-amber-900/10 last:border-b-0">
-                                            <span>{t.item?.product_name}</span>
-                                            <span>
-                                                Count: <strong className="text-amber-900 dark:text-amber-300">{t.current_stock_qty}</strong> / Max: {t.item.max_stock_qty}
-                                            </span>
-                                        </div>
-                                    ))}
+                                <div className="text-xs font-semibold text-red-700/90 dark:text-red-400/90 space-y-1.5 max-h-[120px] overflow-y-auto pr-1">
+                                    {overstockedTasks.map((t: any) => {
+                                        const finalQ = t.final_qty !== null ? t.final_qty : t.suggested_qty;
+                                        const q = finalQ !== null ? Number(finalQ) : (t.item?.default_order_qty !== null ? Number(t.item.default_order_qty) : 0);
+                                        const currentStock = t.current_stock_qty !== null ? Number(t.current_stock_qty) : 0;
+                                        const maxStock = Number(t.item.max_stock_qty);
+                                        const overstockAmount = (currentStock + q) - maxStock;
+
+                                        return (
+                                            <div key={t.order_task_id} className="flex justify-between items-center py-0.5 border-b border-red-100/50 dark:border-red-900/10 last:border-b-0">
+                                                <span>{t.item?.product_name}</span>
+                                                <span className="text-right">
+                                                    Ordered: <strong className="text-red-900 dark:text-red-300">{q}</strong> {t.current_stock_qty !== null && `(Stock: ${currentStock})`} / Max: {maxStock} • <strong className="text-red-600 font-extrabold">{overstockAmount} unit{overstockAmount > 1 ? 's' : ''} overstock</strong>
+                                                </span>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             </CardContent>
                         </Card>
@@ -716,14 +726,28 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     <tbody className="divide-y divide-slate-100">
                                         {selectedTasks.map((task: any) => {
                                             const finalQ = task.final_qty !== null ? task.final_qty : task.suggested_qty;
+                                            const q = finalQ !== null ? Number(finalQ) : (task.item?.default_order_qty !== null ? Number(task.item.default_order_qty) : 0);
+                                            const currentStock = task.current_stock_qty !== null ? Number(task.current_stock_qty) : 0;
+                                            const maxStock = task.item?.max_stock_qty !== null ? Number(task.item.max_stock_qty) : null;
+                                            const isOverstocked = maxStock !== null && (currentStock + q) > maxStock;
+                                            const overstockAmount = isOverstocked ? (currentStock + q) - maxStock : 0;
+
                                             return (
-                                                <tr key={task.order_task_id} className="hover:bg-slate-50/55 transition-colors">
+                                                <tr key={task.order_task_id} className={`hover:bg-slate-50/55 transition-colors ${isOverstocked ? "bg-red-50/30 hover:bg-red-50/50" : ""}`}>
                                                     <td className="p-4 font-bold text-black">
-                                                        <div className="flex items-center gap-1.5">
-                                                            <span>{task.item?.product_name}</span>
-                                                            {task.item?.product_code && (
-                                                                <span className="text-[9px] text-muted-foreground font-semibold font-mono">
-                                                                    {task.item.product_code}
+                                                        <div className="flex flex-col gap-0.5">
+                                                            <div className="flex items-center gap-1.5">
+                                                                <span className={`font-bold text-black ${isOverstocked ? "text-red-700" : ""}`}>{task.item?.product_name}</span>
+                                                                {task.item?.product_code && (
+                                                                    <span className="text-[9px] text-muted-foreground font-semibold font-mono">
+                                                                        {task.item.product_code}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            {isOverstocked && (
+                                                                <span className="text-[10px] text-red-650 font-bold flex items-center gap-1 mt-0.5">
+                                                                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                                                                    Overstock: max {maxStock} ({overstockAmount} unit{overstockAmount > 1 ? 's' : ''} over)
                                                                 </span>
                                                             )}
                                                         </div>
@@ -732,7 +756,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                                         {task.current_stock_qty !== null ? task.current_stock_qty : "—"}
                                                     </td>
                                                     <td className="p-4 text-center">
-                                                        <span className="text-green-700 font-extrabold text-sm">{finalQ}</span>
+                                                        <span className={`text-green-700 font-extrabold text-sm ${isOverstocked ? "text-red-700 font-black" : ""}`}>{finalQ}</span>
                                                     </td>
                                                     <td className="p-4 text-center text-slate-600 font-semibold">{task.item?.unit}</td>
                                                 </tr>
@@ -812,7 +836,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 )}
 
                 {/* Sticky Header Panel on Mobile (Back Button + Filters + Select All) */}
-                <div className="sticky top-[-13px] -mx-6 px-6 bg-[hsl(var(--background))] z-30 pb-3.5 pt-4.5 space-y-4 md:mt-0 md:pt-0 md:relative md:top-auto md:bg-transparent md:z-0 md:p-0 md:space-y-0 md:mb-4 md:mx-0 md:px-0">
+                <div className="sticky top-[-13px] -mx-6 px-6 bg-[hsl(var(--background))] z-30 pb-3.5 pt-0 space-y-4 md:mt-0 md:pt-0 md:relative md:top-auto md:bg-transparent md:z-0 md:p-0 md:space-y-0 md:mb-4 md:mx-0 md:px-0">
                     {/* Back Button */}
                     <Button
                         variant="ghost"
@@ -867,104 +891,11 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     placeholder="Search products by name or code..."
                                     className="w-full text-xs h-9 pl-9 pr-3 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 bg-[hsl(var(--background))] font-semibold"
                                 />
-                            </div>                            {/* Action controls (including inline Mobile Search trigger button) */}
-                            <div className={`flex flex-wrap items-center justify-center sm:justify-start gap-2 ${isSearchExpanded ? "hidden sm:flex" : "flex"}`}>
-                                {/* Mobile Search Trigger Button - Inline on same row, borderless */}
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="sm:hidden h-9 w-9 rounded-xl bg-slate-50 border-none shadow-none text-slate-600 hover:bg-slate-100 active:scale-95 transition-all duration-100"
-                                    onClick={() => setIsSearchExpanded(true)}
-                                    title="Search Products"
-                                >
-                                    <Search className="h-4.5 w-4.5 text-slate-500" />
-                                </Button>
-
-                                {supplierPortalUrl && (
-                                    <Button
-                                        asChild
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-9 w-9 sm:w-auto px-0 sm:px-3 rounded-xl font-semibold text-brand border-none sm:border sm:border-brand bg-slate-50 sm:bg-transparent hover:bg-brand/5 text-xs flex items-center justify-center shadow-none active:scale-95 transition-all duration-100"
-                                        title="Open Category Portal"
-                                    >
-                                        <a href={supplierPortalUrl} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1.5">
-                                            <FileText className="h-4.5 w-4.5" />
-                                            <span className="hidden sm:inline">Open Category Portal</span>
-                                        </a>
-                                    </Button>
-                                )}
-
-                                <Button
-                                    onClick={() => setIsReviewingFinalize(true)}
-                                    disabled={!isClockedIn || !hasValidSelectedItems}
-                                    className="h-9 px-3 rounded-xl font-bold gap-1 bg-emerald-600 hover:bg-emerald-700 text-white border-none shadow-sm text-xs disabled:opacity-50 flex items-center justify-center active:scale-95 transition-all duration-100"
-                                    title={`Review & Confirm Order (${selectedTaskIds.size})`}
-                                >
-                                    <Check className="h-4.5 w-4.5" />
-                                    <span className="hidden sm:inline">Review & Confirm Order</span>
-                                    <span>({selectedTaskIds.size})</span>
-                                </Button>
-
-                                <Button
-                                    variant={priorityOnly ? "default" : "ghost"}
-                                    size="sm"
-                                    onClick={() => setPriorityOnly(!priorityOnly)}
-                                    className={`h-9 w-9 sm:w-auto px-0 sm:px-3 rounded-xl gap-1.5 font-bold text-xs flex items-center justify-center active:scale-95 transition-all duration-100 ${priorityOnly
-                                        ? "bg-amber-500 hover:bg-amber-600 text-white border-none"
-                                        : "text-slate-600 hover:text-slate-800 border-none sm:border sm:border-slate-250 bg-slate-50 sm:bg-transparent shadow-none"
-                                        }`}
-                                    title="Show Priority Only"
-                                >
-                                    <Star className={`h-4 w-4 ${priorityOnly ? "fill-white" : ""}`} />
-                                    <span className="hidden sm:inline">Priority Only</span>
-                                </Button>
-
-                                <DropdownMenu>
-                                    <DropdownMenuTrigger asChild>
-                                        <Button
-                                            variant="ghost"
-                                            className="h-9 w-9 sm:w-auto px-0 sm:pl-8 sm:pr-8 rounded-xl font-bold text-xs flex items-center justify-center bg-slate-50 sm:bg-[hsl(var(--background))] text-transparent sm:text-slate-600 border-none shadow-none active:scale-95 transition-all duration-100 relative"
-                                            title="Sort Products"
-                                        >
-                                            <span className="absolute left-1/2 sm:left-3 top-1/2 -translate-x-1/2 sm:translate-x-0 -translate-y-1/2 text-slate-500 z-10 pointer-events-none">
-                                                <SlidersHorizontal className="h-4 w-4" />
-                                            </span>
-                                            <span className="hidden sm:inline">
-                                                {sortBy === "default" && "Default Sort"}
-                                                {sortBy === "name_asc" && "Name (A-Z)"}
-                                                {sortBy === "name_desc" && "Name (Z-A)"}
-                                                {sortBy === "stock_status" && "Out of Stock First"}
-                                            </span>
-                                            <span className="absolute right-2.5 text-slate-400 pointer-events-none text-[8px] font-bold hidden sm:inline">
-                                                ▼
-                                            </span>
-                                        </Button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end" className="border-none shadow-lg bg-white rounded-xl py-1 text-xs">
-                                        <DropdownMenuItem onClick={() => setSortBy("default")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "default" ? "bg-slate-50/50" : ""}`}>
-                                            Default Sort
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem onClick={() => setSortBy("name_asc")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "name_asc" ? "bg-slate-50/50" : ""}`}>
-                                            Name (A-Z)
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem onClick={() => setSortBy("name_desc")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "name_desc" ? "bg-slate-50/50" : ""}`}>
-                                            Name (Z-A)
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem onClick={() => setSortBy("stock_status")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "stock_status" ? "bg-slate-50/50" : ""}`}>
-                                            Out of Stock First
-                                        </DropdownMenuItem>
-                                    </DropdownMenuContent>
-                                </DropdownMenu>
                             </div>
-                        </div>
-                    )}
-
-                    {/* Mobile Sticky Select All bar */}
-                    {!isLoading && categoryTasks.length > 0 && (
-                        <div className="md:hidden">
-                            <div className="flex items-center justify-between px-3 py-2 bg-slate-50/70 rounded-xl text-xs font-bold text-slate-650 select-none">
-                                <div className="flex items-center gap-2">
+                            {/* Action controls (including inline Mobile Search trigger button) */}
+                            <div className="flex flex-row items-center justify-between w-full sm:w-auto gap-2">
+                                {/* Left Side: Select All (Mobile Only) */}
+                                <div className="flex items-center gap-2 sm:hidden bg-slate-50/70 py-1.5 px-2.5 rounded-xl text-xs font-bold text-slate-600 select-none shrink-0 border border-slate-200/50">
                                     <input
                                         type="checkbox"
                                         checked={isAllSelected}
@@ -973,6 +904,97 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                         disabled={isClockedIn === false}
                                     />
                                     <span>Select All</span>
+                                </div>
+
+                                {/* Right Side: Buttons */}
+                                <div className={`flex items-center justify-end gap-1.5 sm:gap-2 ml-auto ${isSearchExpanded ? "hidden sm:flex" : "flex"}`}>
+                                    {/* Mobile Search Trigger Button - Inline on same row, borderless */}
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="sm:hidden h-9 w-9 rounded-xl bg-slate-50 border-none shadow-none text-slate-600 hover:bg-slate-100 active:scale-95 transition-all duration-100"
+                                        onClick={() => setIsSearchExpanded(true)}
+                                        title="Search Products"
+                                    >
+                                        <Search className="h-4.5 w-4.5 text-slate-500" />
+                                    </Button>
+
+                                    {supplierPortalUrl && (
+                                        <Button
+                                            asChild
+                                            variant="ghost"
+                                            size="sm"
+                                            className="h-9 w-9 sm:w-auto px-0 sm:px-3 rounded-xl font-semibold text-brand border-none sm:border sm:border-brand bg-slate-50 sm:bg-transparent hover:bg-brand/5 text-xs flex items-center justify-center shadow-none active:scale-95 transition-all duration-100"
+                                            title="Open Category Portal"
+                                        >
+                                            <a href={supplierPortalUrl} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1.5">
+                                                <FileText className="h-4.5 w-4.5" />
+                                                <span className="hidden sm:inline">Open Category Portal</span>
+                                            </a>
+                                        </Button>
+                                    )}
+
+                                    <Button
+                                        onClick={() => setIsReviewingFinalize(true)}
+                                        disabled={!isClockedIn || !hasValidSelectedItems}
+                                        className="h-9 px-3 rounded-xl font-bold gap-1 bg-emerald-600 hover:bg-emerald-700 text-white border-none shadow-sm text-xs disabled:opacity-50 flex items-center justify-center active:scale-95 transition-all duration-100"
+                                        title={`Review & Confirm Order (${selectedTaskIds.size})`}
+                                    >
+                                        <Check className="h-4.5 w-4.5" />
+                                        <span className="hidden sm:inline">Review & Confirm Order</span>
+                                        <span>({selectedTaskIds.size})</span>
+                                    </Button>
+
+                                    <Button
+                                        variant={priorityOnly ? "default" : "ghost"}
+                                        size="sm"
+                                        onClick={() => setPriorityOnly(!priorityOnly)}
+                                        className={`h-9 w-9 sm:w-auto px-0 sm:px-3 rounded-xl gap-1.5 font-bold text-xs flex items-center justify-center active:scale-95 transition-all duration-100 ${priorityOnly
+                                            ? "bg-amber-500 hover:bg-amber-600 text-white border-none"
+                                            : "text-slate-600 hover:text-slate-800 border-none sm:border sm:border-slate-250 bg-slate-50 sm:bg-transparent shadow-none"
+                                            }`}
+                                        title="Show Priority Only"
+                                    >
+                                        <Star className={`h-4 w-4 ${priorityOnly ? "fill-white" : ""}`} />
+                                        <span className="hidden sm:inline">Priority Only</span>
+                                    </Button>
+
+                                    <DropdownMenu>
+                                        <DropdownMenuTrigger asChild>
+                                            <Button
+                                                variant="ghost"
+                                                className="h-9 w-9 sm:w-auto px-0 sm:pl-8 sm:pr-8 rounded-xl font-bold text-xs flex items-center justify-center bg-slate-50 sm:bg-[hsl(var(--background))] text-transparent sm:text-slate-600 border-none shadow-none active:scale-95 transition-all duration-100 relative"
+                                                title="Sort Products"
+                                            >
+                                                <span className="absolute left-1/2 sm:left-3 top-1/2 -translate-x-1/2 sm:translate-x-0 -translate-y-1/2 text-slate-500 z-10 pointer-events-none">
+                                                    <SlidersHorizontal className="h-4 w-4" />
+                                                </span>
+                                                <span className="hidden sm:inline">
+                                                    {sortBy === "default" && "Default Sort"}
+                                                    {sortBy === "name_asc" && "Name (A-Z)"}
+                                                    {sortBy === "name_desc" && "Name (Z-A)"}
+                                                    {sortBy === "stock_status" && "Out of Stock First"}
+                                                </span>
+                                                <span className="absolute right-2.5 text-slate-400 pointer-events-none text-[8px] font-bold hidden sm:inline">
+                                                    ▼
+                                                </span>
+                                            </Button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent align="end" className="border-none shadow-lg bg-white rounded-xl py-1 text-xs">
+                                            <DropdownMenuItem onClick={() => setSortBy("default")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "default" ? "bg-slate-50/50" : ""}`}>
+                                                Default Sort
+                                            </DropdownMenuItem>
+                                            <DropdownMenuItem onClick={() => setSortBy("name_asc")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "name_asc" ? "bg-slate-50/50" : ""}`}>
+                                                Name (A-Z)
+                                            </DropdownMenuItem>
+                                            <DropdownMenuItem onClick={() => setSortBy("name_desc")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "name_desc" ? "bg-slate-50/50" : ""}`}>
+                                                Name (Z-A)
+                                            </DropdownMenuItem>
+                                            <DropdownMenuItem onClick={() => setSortBy("stock_status")} className={`cursor-pointer px-3 py-2 text-[11px] text-slate-700 font-medium hover:bg-slate-50 focus:bg-slate-50 ${sortBy === "stock_status" ? "bg-slate-50/50" : ""}`}>
+                                                Out of Stock First
+                                            </DropdownMenuItem>
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
                                 </div>
                             </div>
                         </div>

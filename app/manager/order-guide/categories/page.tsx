@@ -364,7 +364,7 @@ export default function CategoryManagement() {
 
                 {/* Create Modal */}
                 <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-                    <DialogContent className="max-w-lg">
+                    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
                         <DialogHeader>
                             <DialogTitle>Create New Category</DialogTitle>
                             <DialogDescription>
@@ -382,7 +382,7 @@ export default function CategoryManagement() {
 
                 {/* Edit Modal */}
                 <Dialog open={!!editingCategory} onOpenChange={(open) => !open && setEditingCategory(null)}>
-                    <DialogContent className="max-w-lg">
+                    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
                         <DialogHeader>
                             <DialogTitle>Edit Category Settings</DialogTitle>
                             <DialogDescription>

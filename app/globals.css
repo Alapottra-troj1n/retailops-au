@@ -225,3 +225,28 @@ input::-ms-clear {
   width: 0 !important;
   height: 0 !important;
 }
+
+/* Prevent auto-zooming on iOS devices by ensuring a minimum font size of 16px for inputs/selectors */
+@media screen and (max-width: 767px) {
+  input,
+  select,
+  textarea,
+  input[type="text"],
+  input[type="search"],
+  input[type="number"],
+  input[type="email"],
+  input[type="password"] {
+    font-size: 16px !important;
+  }
+}
+
+/* Fix Radix UI body lock freezing issue on route changes */
+body {
+  pointer-events: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Ensure scrollable containers scroll smoothly on iOS */
+.overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+}

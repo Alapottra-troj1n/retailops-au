@@ -221,7 +221,7 @@ export function NotificationBell() {
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={{ opacity: 0, y: -4, scale: 0.97 }}
                         transition={{ duration: 0.15, ease: [0.4, 0, 0.2, 1] }}
-                        className="absolute right-0 top-full mt-2 w-80 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-xl shadow-black/10 origin-top-right z-150"
+                        className="fixed left-1/2 -translate-x-1/2 top-16 w-[calc(100vw-32px)] max-w-sm md:absolute md:left-auto md:right-0 md:translate-x-0 md:top-full md:w-80 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-xl shadow-black/10 origin-top md:origin-top-right z-150"
                     >
                         {/* Header */}
                         <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">

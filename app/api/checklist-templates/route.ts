@@ -58,9 +58,9 @@ export async function GET(request: NextRequest) {
         const formattedTemplates = templates.map((t: any) => {
             let count = (t.item_count as any)?.[0]?.count || 0;
             if (t.category === 'ordering') {
-                count = t.selected_categories && t.selected_categories.length > 0
+                count = count + (t.selected_categories && t.selected_categories.length > 0
                     ? t.selected_categories.length
-                    : categoriesCount;
+                    : categoriesCount);
             }
             return {
                 ...t,

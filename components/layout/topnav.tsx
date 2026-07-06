@@ -125,10 +125,7 @@ export function TopNav() {
     return (
         <header className="sticky top-0 z-50 flex h-16 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))]/80 px-6 backdrop-blur-md">
             {/* Left — Business Brand (mobile only) */}
-            <div className="flex items-center gap-3 lg:hidden">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[hsl(var(--brand))] text-white font-bold text-sm shadow-sm shadow-[hsl(var(--brand))]/20">
-                    {(user?.business?.business_name || "A").charAt(0).toUpperCase()}
-                </div>
+            <div className="flex items-center lg:hidden">
                 <span className="text-sm font-bold tracking-tight text-[hsl(var(--foreground))]">
                     {user?.business?.business_name || "AU Payroll"}
                 </span>
