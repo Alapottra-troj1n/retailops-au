@@ -230,12 +230,12 @@ export async function PUT(
         let currentSortOrder = (lastItem?.sort_order ?? -1) + 1;
         const newItems: any[] = [];
 
-        // Fetch general template items
-        if (generalTemplateIds.length > 0) {
+        // Fetch template items (including ordering templates' additional tasks)
+        if (template_ids.length > 0) {
             const { data: templateItems, error: itemsError } = await supabase
                 .from('ChecklistTemplateItem')
                 .select('*')
-                .in('template_id', generalTemplateIds)
+                .in('template_id', template_ids)
                 .eq('is_active', true);
 
             if (itemsError) return errorResponse(itemsError.message, 400);

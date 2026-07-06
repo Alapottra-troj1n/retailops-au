@@ -3899,6 +3899,17 @@ export default function OwnerRosterPage() {
                                                             <Bell size={12} />
                                                         </Button>
                                                     )}
+                                                    {currentRoster.status === 'draft' && (
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            onClick={() => setDeleteRosterConfirmOpen(true)}
+                                                            className="h-7 w-7 p-0 text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
+                                                            title="Delete Roster"
+                                                        >
+                                                            <Trash2 size={12} />
+                                                        </Button>
+                                                    )}
                                                 </div>
                                             )}
                                         </div>
