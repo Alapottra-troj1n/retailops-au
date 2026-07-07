@@ -24,6 +24,8 @@ import {
     Layers,
     Timer,
     ChevronRight,
+    ChevronDown,
+    ChevronUp,
     Plus,
     Edit2,
     Coffee,
@@ -42,7 +44,7 @@ import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { EditAttendanceModal } from "@/components/attendance/edit-attendance-modal";
 import { useBusinessTimezone } from "@/lib/timezone-context";
-import { getDateInTimezone } from "@/lib/timezone-utils";
+import { getDateInTimezone, createBusinessTimestamp } from "@/lib/timezone-utils";
 
 /* ===== Types ===== */
 
@@ -115,12 +117,32 @@ function formatTime(iso: string | null, timezone: string) {
 }
 
 import { useAuth } from "@/hooks/use-auth";
+import { useSearchParams } from "next/navigation";
 
 /* ===== Component ===== */
 
 export default function OwnerAttendancePage() {
+    return (
+        <React.Suspense fallback={<div className="p-8 text-center text-sm text-[hsl(var(--muted-foreground))] animate-pulse">Loading Attendance...</div>}>
+            <OwnerAttendanceContent />
+        </React.Suspense>
+    );
+}
+
+function OwnerAttendanceContent() {
     const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
+
+    const parseShiftTime = useCallback((isoStr: string): Date => {
+        if (!isoStr) return new Date(0);
+        if (isoStr.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(isoStr)) {
+            return new Date(isoStr);
+        }
+        const [datePart, timePart] = isoStr.split('T');
+        const hhmm = (timePart || '00:00').substring(0, 5);
+        const utcIso = createBusinessTimestamp(datePart, hhmm, businessTimezone);
+        return new Date(utcIso);
+    }, [businessTimezone]);
     const [fromDate, setFromDate] = useState<string>("");
     const [toDate, setToDate] = useState<string>("");
 
@@ -190,12 +212,80 @@ export default function OwnerAttendancePage() {
         enabled: !!fromDate && !!toDate
     });
 
+    const searchParams = useSearchParams();
+    const queryShiftId = searchParams?.get("shift_id");
+    const [pendingEmployeeId, setPendingEmployeeId] = useState<string | null>(null);
+
+    const { data: targetShift } = useQuery({
+        queryKey: ["target-shift", queryShiftId],
+        queryFn: () => apiGet<any>(`/shift/${queryShiftId}`),
+        enabled: !!queryShiftId
+    });
+
+    // If targetShift is fetched, automatically set filters to that shift's date to load the correct logs
+    useEffect(() => {
+        if (targetShift) {
+            const cleanDate = targetShift.shift_date?.split('T')[0] || targetShift.shift_date;
+            setFromDate(cleanDate);
+            setToDate(cleanDate);
+            setPendingEmployeeId(targetShift.employee_id);
+        }
+    }, [targetShift]);
+
+
+
+    const { data: fallbackShifts = [] } = useQuery({
+        queryKey: ["fallback-shift", detailRow?.employee_id, detailRow?.date],
+        queryFn: () => apiGet<any[]>(`/shift`, {
+            employee_id: detailRow?.employee_id,
+            from: detailRow?.date,
+            to: detailRow?.date
+        }),
+        enabled: !!detailRow
+    });
+
     const activeShift = useMemo(() => {
         if (!detailRow) return null;
-        return shifts.find(
-            (s: any) => s.employee_id === detailRow.employee_id && s.shift_date === detailRow.date
+        
+        const cleanShiftDate = (sDate: string) => sDate?.split("T")[0] || sDate;
+        
+        // If we fetched a specific targetShift via query param, check if it matches the current detailRow
+        if (targetShift && targetShift.employee_id === detailRow.employee_id && cleanShiftDate(targetShift.shift_date) === detailRow.date) {
+            return targetShift;
+        }
+
+        // 1. Direct date match in main shifts list
+        let match = shifts.find(
+            (s: any) => s.employee_id === detailRow.employee_id && cleanShiftDate(s.shift_date) === detailRow.date
         );
-    }, [detailRow, shifts]);
+        if (match) return match;
+        
+        // 2. Direct date match in fallback/targeted shift query
+        match = (fallbackShifts || []).find(
+            (s: any) => s.employee_id === detailRow.employee_id && cleanShiftDate(s.shift_date) === detailRow.date
+        );
+        if (match) return match;
+
+        // 3. Time window overlap match (especially for cross-midnight shifts or timezone issues)
+        if (detailRow.first_in) {
+            const clockInTime = new Date(detailRow.first_in).getTime();
+            const findOverlap = (list: any[]) => (list || []).find((s: any) => {
+                if (s.employee_id !== detailRow.employee_id) return false;
+                const shiftStart = new Date(s.start_time).getTime();
+                const shiftEnd = new Date(s.end_time).getTime();
+                const twoHours = 2 * 60 * 60 * 1000;
+                return (clockInTime >= shiftStart - twoHours && clockInTime <= shiftEnd);
+            });
+            
+            match = findOverlap(shifts);
+            if (match) return match;
+            
+            match = findOverlap(fallbackShifts);
+            if (match) return match;
+        }
+        
+        return null;
+    }, [detailRow, shifts, targetShift, fallbackShifts]);
 
     const { data: checklistItems = [], isLoading: isLoadingChecklist } = useQuery({
         queryKey: ["shift-checklist-attendance", activeShift?.shift_id],
@@ -203,7 +293,42 @@ export default function OwnerAttendancePage() {
         enabled: !!activeShift?.shift_id
     });
 
-    const isLoading = isLoadingAttendance || isLoadingShifts;
+    const { data: templates = [] } = useQuery({
+        queryKey: ["checklist-templates-active"],
+        queryFn: () => apiGet<any[]>("/checklist-templates"),
+        enabled: !!activeShift?.shift_id
+    });
+
+    const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+    const groupedChecklist = useMemo(() => {
+        const groups: { [key: string]: { name: string; items: any[] } } = {};
+        
+        checklistItems.forEach((item: any) => {
+            const tempId = item.source_template_id || 'custom';
+            if (!groups[tempId]) {
+                let name = '🔧 Custom Tasks';
+                if (tempId !== 'custom') {
+                    const matchedTemplate = templates.find((t: any) => t.template_id === tempId);
+                    name = matchedTemplate ? `📋 ${matchedTemplate.name}` : '📋 Attached Template Tasks';
+                }
+                groups[tempId] = { name, items: [] };
+            }
+            groups[tempId].items.push(item);
+        });
+
+        return Object.keys(groups).map((key) => ({
+            id: key,
+            name: groups[key].name,
+            items: groups[key].items
+        })).sort((a, b) => {
+            if (a.id === 'custom') return 1;
+            if (b.id === 'custom') return -1;
+            return a.name.localeCompare(b.name);
+        });
+    }, [checklistItems, templates]);
+
+    const isLoading = isLoadingAttendance || isLoadingShifts || isLoadingChecklist;
 
     /* ── Session-aware grouping ── */
     const groupedRecords = useMemo(() => {
@@ -304,6 +429,20 @@ export default function OwnerAttendancePage() {
                 return dateB - dateA;
             });
     }, [records, shifts, fromDate, toDate, businessTimezone]);
+
+    // Auto-open target attendance log when details are ready
+    useEffect(() => {
+        if (pendingEmployeeId && groupedRecords.length > 0 && targetShift) {
+            const cleanShiftDate = targetShift.shift_date?.split('T')[0] || targetShift.shift_date;
+            const matchingRecord = groupedRecords.find(
+                (r) => r.employee_id === pendingEmployeeId && r.date === cleanShiftDate
+            );
+            if (matchingRecord) {
+                setDetailRow(matchingRecord);
+                setPendingEmployeeId(null); // Reset once opened
+            }
+        }
+    }, [pendingEmployeeId, groupedRecords, targetShift]);
 
     // Extract unique employees for manual entry modal
     const uniqueEmployees = useMemo(() => {
@@ -916,6 +1055,25 @@ export default function OwnerAttendancePage() {
 
                         {/* Sessions */}
                         <div className="flex-1 overflow-y-auto px-6 py-4 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                            {/* Scheduled Shift Info */}
+                            {activeShift && (
+                                <div className="mb-4 p-3.5 rounded-xl border border-[hsl(var(--brand))]/20 bg-[hsl(var(--brand-light))]/5 text-xs animate-in fade-in">
+                                    <div className="flex items-start gap-2.5">
+                                        <Clock size={14} className="text-[hsl(var(--brand))] shrink-0 mt-0.5" />
+                                        <div className="min-w-0">
+                                            <p className="font-semibold text-[hsl(var(--foreground))] mb-0.5">Scheduled Shift</p>
+                                            <p className="text-[hsl(var(--muted-foreground))]">
+                                                {formatTime(parseShiftTime(activeShift.start_time).toISOString(), businessTimezone)} – {formatTime(parseShiftTime(activeShift.end_time).toISOString(), businessTimezone)} ({(() => {
+                                                    const start = parseShiftTime(activeShift.start_time);
+                                                    const end = parseShiftTime(activeShift.end_time);
+                                                    const diff = Math.max(0, (end.getTime() - start.getTime()) / (1000 * 60));
+                                                    return formatDuration(diff);
+                                                })()})
+                                            </p>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
                             {detailRow.override_reason && (
                                 <div className="mb-4 p-3.5 rounded-xl border border-amber-200/50 bg-amber-50/40 text-xs text-amber-800 animate-in fade-in">
                                     <div className="flex items-start gap-2">
@@ -1179,127 +1337,117 @@ export default function OwnerAttendancePage() {
                                             );
                                         })()}
 
-                                        {/* Tasks List */}
-                                        <div className="space-y-4">
-                                            {/* Completed Tasks */}
-                                            {(() => {
-                                                const completedItems = checklistItems.filter((item: any) => item.status === 'done');
-                                                if (completedItems.length === 0) return null;
+                                        {/* Tasks List grouped by template, collapsible, and scrollable */}
+                                        <div className="max-h-[350px] overflow-y-auto pr-1.5 space-y-3">
+                                            {groupedChecklist.map((group) => {
+                                                const isCollapsed = collapsedGroups[group.id] === true;
                                                 return (
-                                                    <div className="space-y-2">
-                                                        <h4 className="text-[11px] font-black text-[hsl(var(--success))] flex items-center gap-1.5 uppercase tracking-wider">
-                                                            <CheckCircle2 size={12} />
-                                                            Completed Tasks ({completedItems.length})
-                                                        </h4>
-                                                        <div className="space-y-2">
-                                                            {completedItems.map((item: any) => (
-                                                                <div
-                                                                    key={item.checklist_item_id}
-                                                                    className="flex flex-col gap-2 p-3 rounded-xl border border-[hsl(var(--success))]/20 bg-[hsl(var(--success-light))]/5"
-                                                                >
-                                                                    <div className="flex items-start justify-between gap-3">
-                                                                        <div className="flex flex-col gap-0.5 min-w-0">
-                                                                            <span className="text-xs font-semibold text-[hsl(var(--foreground))] line-through opacity-70">
-                                                                                {item.task_text}
-                                                                            </span>
-                                                                            {item.instructions && (
-                                                                                <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                                                                                    {item.instructions}
-                                                                                </p>
+                                                    <div key={group.id} className="border border-[hsl(var(--border))] rounded-xl overflow-hidden bg-[hsl(var(--card))]">
+                                                        {/* Header */}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setCollapsedGroups(prev => ({ ...prev, [group.id]: !prev[group.id] }))}
+                                                            className="w-full flex items-center justify-between px-3 py-2.5 bg-[hsl(var(--muted))]/10 hover:bg-[hsl(var(--muted))]/20 transition-colors text-left focus:outline-none"
+                                                        >
+                                                            <div className="flex items-center gap-2">
+                                                                <span className="text-xs font-bold text-[hsl(var(--foreground))] uppercase tracking-wider">
+                                                                    {group.name}
+                                                                </span>
+                                                                <span className="bg-[hsl(var(--muted))]/50 text-[hsl(var(--muted-foreground))] text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                                                                    {group.items.length}
+                                                                </span>
+                                                            </div>
+                                                            {isCollapsed ? <ChevronDown size={14} className="text-[hsl(var(--muted-foreground))]" /> : <ChevronUp size={14} className="text-[hsl(var(--muted-foreground))]" />}
+                                                        </button>
+
+                                                        {/* Collapsible Content */}
+                                                        {!isCollapsed && (
+                                                            <div className="p-3 space-y-2 border-t border-[hsl(var(--border))]">
+                                                                {group.items.map((item: any) => {
+                                                                    const isDone = item.status === 'done';
+                                                                    const isNotDone = item.status === 'not_done';
+                                                                    const isNa = item.status === 'not_applicable';
+                                                                    const isPending = item.status === 'pending';
+
+                                                                    return (
+                                                                        <div
+                                                                            key={item.checklist_item_id}
+                                                                            className={cn(
+                                                                                "flex flex-col gap-2 p-3 rounded-lg border text-xs transition-colors",
+                                                                                isDone 
+                                                                                    ? "border-[hsl(var(--success))]/25 bg-[hsl(var(--success-light))]/5" 
+                                                                                    : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20"
                                                                             )}
-                                                                        </div>
-                                                                        <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--success))] bg-[hsl(var(--success-light))]/20 px-2 py-0.5 rounded-lg border border-[hsl(var(--success))]/10 shrink-0">
-                                                                            <CheckCircle2 size={10} />
-                                                                            Done
-                                                                        </span>
-                                                                    </div>
-                                                                </div>
-                                                            ))}
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })()}
+                                                                        >
+                                                                            <div className="flex items-start justify-between gap-3">
+                                                                                <div className="flex flex-col gap-1 min-w-0">
+                                                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                                                        <span className={cn(
+                                                                                            "font-semibold text-[hsl(var(--foreground))]",
+                                                                                            isDone && "line-through opacity-70"
+                                                                                        )}>
+                                                                                            {item.task_text}
+                                                                                        </span>
+                                                                                        {item.is_required && (
+                                                                                            <span className="text-[9px] uppercase font-black tracking-wider text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/30 px-1.5 py-0.5 rounded">
+                                                                                                Required
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                    {item.instructions && (
+                                                                                        <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                                                                                            {item.instructions}
+                                                                                        </p>
+                                                                                    )}
+                                                                                </div>
 
-                                            {/* Not Completed Tasks */}
-                                            {(() => {
-                                                const notCompletedItems = checklistItems.filter((item: any) => item.status !== 'done');
-                                                if (notCompletedItems.length === 0) return null;
-                                                return (
-                                                    <div className="space-y-2">
-                                                        <h4 className="text-[11px] font-black text-[hsl(var(--danger))] flex items-center gap-1.5 uppercase tracking-wider">
-                                                            <XCircle size={12} />
-                                                            Not Completed Tasks ({notCompletedItems.length})
-                                                        </h4>
-                                                        <div className="space-y-2">
-                                                            {notCompletedItems.map((item: any) => {
-                                                                const isNotDone = item.status === 'not_done';
-                                                                const isNa = item.status === 'not_applicable';
-                                                                const isPending = item.status === 'pending';
-
-                                                                return (
-                                                                    <div
-                                                                        key={item.checklist_item_id}
-                                                                        className="flex flex-col gap-2 p-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20"
-                                                                    >
-                                                                        <div className="flex items-start justify-between gap-3">
-                                                                            <div className="flex flex-col gap-1 min-w-0">
-                                                                                <div className="flex items-center gap-1.5 flex-wrap">
-                                                                                    <span className="text-xs font-bold text-[hsl(var(--foreground))]">
-                                                                                        {item.task_text}
-                                                                                    </span>
-                                                                                    {item.is_required && (
-                                                                                        <span className="text-[9px] uppercase font-black tracking-wider text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/30 px-1.5 py-0.5 rounded">
-                                                                                            Required
+                                                                                {/* Status Badge */}
+                                                                                <div className="shrink-0">
+                                                                                    {isDone && (
+                                                                                        <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--success))] bg-[hsl(var(--success-light))]/25 px-2 py-0.5 rounded-lg border border-[hsl(var(--success))]/15">
+                                                                                            <CheckCircle2 size={10} />
+                                                                                            Done
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {isNotDone && (
+                                                                                        <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/20 px-2 py-0.5 rounded-lg border border-[hsl(var(--danger))]/10">
+                                                                                            <XCircle size={10} />
+                                                                                            Not Done
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {isNa && (
+                                                                                        <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/50 px-2 py-0.5 rounded-lg border border-[hsl(var(--border))]">
+                                                                                            <MinusCircle size={10} />
+                                                                                            N/A
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {isPending && (
+                                                                                        <span className="flex items-center gap-1 text-[10px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-lg border border-amber-200">
+                                                                                            <Clock size={10} className="text-amber-500" />
+                                                                                            Pending
                                                                                         </span>
                                                                                     )}
                                                                                 </div>
-                                                                                {item.instructions && (
-                                                                                    <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                                                                                        {item.instructions}
-                                                                                    </p>
-                                                                                )}
                                                                             </div>
 
-                                                                            {/* Status Badge */}
-                                                                            <div className="shrink-0">
-                                                                                {isNotDone && (
-                                                                                    <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/20 px-2 py-0.5 rounded-lg border border-[hsl(var(--danger))]/10">
-                                                                                        <XCircle size={10} />
-                                                                                        Not Done
-                                                                                    </span>
-                                                                                )}
-                                                                                {isNa && (
-                                                                                    <span className="flex items-center gap-1 text-[10px] font-bold text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/50 px-2 py-0.5 rounded-lg border border-[hsl(var(--border))]">
-                                                                                        <MinusCircle size={10} />
-                                                                                        N/A
-                                                                                    </span>
-                                                                                )}
-                                                                                {isPending && (
-                                                                                    <span className="flex items-center gap-1 text-[10px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-lg border border-amber-200">
-                                                                                        <Clock size={10} className="text-amber-500" />
-                                                                                        Pending
-                                                                                    </span>
-                                                                                )}
-                                                                            </div>
-                                                                        </div>
-
-                                                                        {/* Audit Reason Callout */}
-                                                                        {item.reason && (
-                                                                            <div className="flex items-start gap-1.5 p-2 rounded-lg bg-orange-500/5 border border-orange-500/10 text-[11px] text-orange-800 mt-1">
-                                                                                <AlertCircle size={13} className="text-orange-600 shrink-0 mt-0.5" />
-                                                                                <div className="min-w-0">
-                                                                                    <span className="font-semibold text-orange-950">Reason: </span>
-                                                                                    <span className="italic">"{item.reason}"</span>
+                                                                            {/* Audit Reason Callout */}
+                                                                            {item.reason && (
+                                                                                <div className="flex items-start gap-1.5 p-2 rounded-lg bg-orange-500/5 border border-orange-500/10 text-[11px] text-orange-800 mt-1">
+                                                                                    <AlertCircle size={13} className="text-orange-600 shrink-0 mt-0.5" />
+                                                                                    <div className="min-w-0">
+                                                                                        <span className="font-semibold text-orange-950">Reason: </span>
+                                                                                        <span className="italic">"{item.reason}"</span>
+                                                                                    </div>
                                                                                 </div>
-                                                                            </div>
-                                                                        )}
-                                                                    </div>
-                                                                );
-                                                            })}
-                                                        </div>
+                                                                            )}
+                                                                        </div>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 );
-                                            })()}
+                                            })}
                                         </div>
                                     </div>
                                 )}

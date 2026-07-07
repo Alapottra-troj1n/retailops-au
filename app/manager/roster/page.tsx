@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
+import { useSearchParams } from "next/navigation";
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from "@/lib/api-client";
 import { getShiftTypeFromTime, calculateShiftDuration, formatDurationHours } from "@/lib/shift-utils";
 import { EmployeeSearchPicker } from "@/components/roster/employee-search-picker";
@@ -157,6 +158,9 @@ const getDayName = (dateStr: string) => {
 
 export default function ManagerRosterPage() {
     const queryClient = useQueryClient();
+    const searchParams = useSearchParams();
+    const [activeDialogTab, setActiveDialogTab] = useState("details");
+    const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
     const [offset, setOffset] = useState(0);
     const [isSavingDraft, setIsSavingDraft] = useState(false);
     const [isSavingPublish, setIsSavingPublish] = useState(false);
@@ -166,6 +170,22 @@ export default function ManagerRosterPage() {
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [selectedDate, setSelectedDate] = useState("");
     const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
+
+    // Auto-open shift checklist editor if query parameters are present
+    useEffect(() => {
+        const shiftId = searchParams.get('shift_id');
+        const openChecklist = searchParams.get('open_checklist');
+        const itemId = searchParams.get('item_id');
+
+        if (shiftId && openChecklist === 'true') {
+            setEditingShiftId(shiftId);
+            setAddShiftOpen(true);
+            setActiveDialogTab("checklist");
+            if (itemId) {
+                setHighlightedItemId(itemId);
+            }
+        }
+    }, [searchParams]);
     const [duplicateOpen, setDuplicateOpen] = useState(false);
     const [targetDuplicateDate, setTargetDuplicateDate] = useState("");
     const [sourceOffset, setSourceOffset] = useState(0);
@@ -655,7 +675,16 @@ export default function ManagerRosterPage() {
                                                             {!isCollapsed && (
                                                                 <div className="p-3 space-y-2 bg-white divide-y divide-slate-50">
                                                                     {group.items.map((item) => (
-                                                                        <div key={item.checklist_item_id} className="group flex items-center gap-3 py-2.5 bg-white border border-transparent rounded-xl hover:border-[hsl(var(--brand))]/10 px-2 transition-all">
+                                                                        <div
+                                                                            key={item.checklist_item_id}
+                                                                            id={`checklist-item-${item.checklist_item_id}`}
+                                                                            className={cn(
+                                                                                "group flex items-center gap-3 py-2.5 bg-white border rounded-xl px-2 transition-all",
+                                                                                item.checklist_item_id === highlightedItemId
+                                                                                    ? "border-orange-500 bg-orange-50/50 shadow-md scale-[1.01] ring-2 ring-orange-500/20 animate-pulse duration-1000"
+                                                                                    : "border-transparent hover:border-[hsl(var(--brand))]/10"
+                                                                            )}
+                                                                        >
                                                                             <div className={cn(
                                                                                 "w-5 h-5 rounded-full flex items-center justify-center shrink-0 border-2 transition-all",
                                                                                 item.status === 'done' ? "bg-emerald-500 border-emerald-500 text-white" : "border-slate-200 text-slate-100"
@@ -1624,12 +1653,24 @@ export default function ManagerRosterPage() {
         queryFn: () => apiGet<any[]>("/availability", { from: rangeStart, to: rangeEnd }),
     });
 
-    // Checklist Queries
     const { data: shiftChecklist = [], isLoading: isLoadingChecklist } = useQuery({
         queryKey: ["shift-checklist", editingShiftId],
         queryFn: () => apiGet<any[]>(`/shift/${editingShiftId}/checklist`),
         enabled: !!editingShiftId && addShiftOpen,
     });
+
+    // Auto-scroll to highlighted checklist item once loaded
+    useEffect(() => {
+        if (highlightedItemId && shiftChecklist.length > 0) {
+            const timer = setTimeout(() => {
+                const el = document.getElementById(`checklist-item-${highlightedItemId}`);
+                if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }, 800);
+            return () => clearTimeout(timer);
+        }
+    }, [highlightedItemId, shiftChecklist]);
 
     const { data: templates = [] } = useQuery({
         queryKey: ["checklist-templates"],
@@ -2368,7 +2409,7 @@ export default function ManagerRosterPage() {
         <>
             <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                 <DialogContent className="max-w-md sm:max-w-xl p-0 overflow-hidden rounded-2xl border-none shadow-2xl bg-white">
-                    <Tabs defaultValue="details" className="w-full">
+                    <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="w-full">
                         <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2">
                             <DialogHeader className="mb-4">
                                 <DialogTitle className="text-2xl font-bold flex items-center justify-between">

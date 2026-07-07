@@ -94,5 +94,18 @@ export function getNotificationRoute(
     return '/employee/orders';
   }
 
+  if (type === 'CHECKLIST_TASK_NOT_DONE') {
+    if (!entityId) return null;
+    const parts = entityId.split(':');
+    const shiftId = parts[0];
+    if (userRole === 'owner') {
+      return `/owner/attendance?shift_id=${shiftId}`;
+    }
+    if (userRole === 'manager') {
+      return `/manager/attendance?shift_id=${shiftId}`;
+    }
+    return null;
+  }
+
   return null;
 }
