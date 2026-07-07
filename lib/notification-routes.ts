@@ -94,7 +94,7 @@ export function getNotificationRoute(
     return '/employee/orders';
   }
 
-  if (type === 'CHECKLIST_TASK_NOT_DONE') {
+  if (type === 'CHECKLIST_TASK_NOT_DONE' || type === 'CHECKLIST_TASK_NA') {
     if (!entityId) return null;
     const parts = entityId.split(':');
     const shiftId = parts[0];

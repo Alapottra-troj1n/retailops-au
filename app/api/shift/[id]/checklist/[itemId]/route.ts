@@ -131,7 +131,7 @@ export async function PATCH(
 
         if (error) return errorResponse(error.message, 400);
 
-        if (item.status === 'not_done') {
+        if (item.status === 'not_done' || item.status === 'na') {
             (async () => {
                 try {
                     const { data: shiftWithEmployee } = await supabase
@@ -155,19 +155,22 @@ export async function PATCH(
 
                     if (ownerUserIds.length > 0) {
                         const { createNotification } = await import('@/lib/notifications');
+                        const isNa = item.status === 'na';
                         await createNotification({
                             business_id: shift.business_id,
                             user_ids: ownerUserIds,
-                            type: 'CHECKLIST_TASK_NOT_DONE',
-                            title: 'Task Marked Not Done',
-                            message: `${employeeName} marked task "${item.task_text}" as not done. Reason: "${item.reason || 'No reason provided'}"`,
+                            type: isNa ? 'CHECKLIST_TASK_NA' : 'CHECKLIST_TASK_NOT_DONE',
+                            title: isNa ? 'Task Marked N/A' : 'Task Marked Not Done',
+                            message: isNa 
+                                ? `${employeeName} marked task "${item.task_text}" as N/A. Reason: "${item.reason || 'No reason provided'}"`
+                                : `${employeeName} marked task "${item.task_text}" as not done. Reason: "${item.reason || 'No reason provided'}"`,
                             entity_id: `${id}:${itemId}`,
                             entity_type: 'checklist_item',
                             link_url: `/attendance?shift_id=${id}`
                         });
                     }
                 } catch (notifyErr) {
-                    console.error('[Notify] Failed to send not_done task notification:', notifyErr);
+                    console.error('[Notify] Failed to send task notification:', notifyErr);
                 }
             })().catch(err => console.error('[Notify] Background task error:', err));
         }
