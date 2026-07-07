@@ -62,14 +62,15 @@ export async function GET(request: NextRequest) {
             const targetDate = searchParams.get('date') || todayStr;
             const cleanDate = targetDate.includes('T') ? targetDate.split('T')[0] : targetDate;
 
-            const { data: shift } = await supabase
+            const { data: shifts } = await supabase
                 .from('Shift')
-                .select('shift_id')
+                .select('shift_id, start_time, end_time')
                 .eq('employee_id', authUser.employee_id)
                 .eq('shift_date', cleanDate)
-                .eq('shift_status', 'published')
-                .limit(1)
-                .maybeSingle();
+                .eq('shift_status', 'published');
+
+            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+            const shift = resolveActiveOrClosestShift(shifts || [], timezone);
 
             if (shift) {
                 hasOrderingResponsibility = await detectShiftHasOrdering(shift.shift_id, supabase);
@@ -146,14 +147,15 @@ export async function POST(request: NextRequest) {
                 targetDate = getDateInTimezone(lastLog.timestamp, tz);
             }
             
-            const { data: shift } = await supabase
+            const { data: shifts } = await supabase
                 .from('Shift')
                 .select('*')
                 .eq('employee_id', authUser.employee_id)
                 .eq('shift_date', targetDate)
-                .eq('shift_status', 'published')
-                .limit(1)
-                .maybeSingle();
+                .eq('shift_status', 'published');
+
+            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+            const shift = resolveActiveOrClosestShift(shifts || [], tz);
 
             if (shift) {
                 // 1. Regular checklist
@@ -182,11 +184,11 @@ export async function POST(request: NextRequest) {
                 const { blocked: orderBlocked, pendingCount: orderPendingCount, pendingCategories } = await validateClockOutOrdering(shift.shift_id, authUser.business_id, targetDate, supabase);
                 if (orderBlocked) {
                     if (authUser.user_id) {
-                        notifyOrderStatus(
+                         notifyOrderStatus(
                             authUser.user_id,
                             authUser.business_id,
                             'clock_out',
-                            { pendingCount: orderPendingCount, categories: pendingCategories }
+                            { pendingCount: orderPendingCount, categories: pendingCategories, shiftId: shift.shift_id }
                         ).catch(err => console.error('Failed to send order clock out notification:', err));
                     }
 
@@ -232,14 +234,15 @@ export async function POST(request: NextRequest) {
                 try {
                     const tz = await getBusinessTimezone(authUser.business_id);
                     const today = getDateInTimezone(now, tz);
-                    const { data: shift } = await supabase
+                    const { data: shifts } = await supabase
                         .from('Shift')
                         .select('*')
                         .eq('employee_id', authUser.employee_id)
                         .eq('shift_date', today)
-                        .eq('shift_status', 'published')
-                        .limit(1)
-                        .maybeSingle();
+                        .eq('shift_status', 'published');
+
+                    const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+                    const shift = resolveActiveOrClosestShift(shifts || [], tz);
 
                     if (shift) {
                         // 1. Regular checklist reminder
@@ -262,7 +265,8 @@ export async function POST(request: NextRequest) {
                             await notifyOrderStatus(
                                 authUser.user_id!,
                                 authUser.business_id,
-                                'clock_in'
+                                'clock_in',
+                                { shiftId: shift.shift_id }
                             );
                         }
                     }

@@ -50,14 +50,15 @@ export async function PATCH(
             const timezone = await getBusinessTimezone(authUser.business_id);
             const today = getDateInTimezone(new Date().toISOString(), timezone);
 
-            const { data: shift } = await supabase
+            const { data: shifts } = await supabase
                 .from('Shift')
-                .select('shift_id')
+                .select('shift_id, start_time, end_time')
                 .eq('employee_id', authUser.employee_id)
                 .eq('shift_date', today)
-                .eq('shift_status', 'published')
-                .limit(1)
-                .maybeSingle();
+                .eq('shift_status', 'published');
+
+            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+            const shift = resolveActiveOrClosestShift(shifts || [], timezone);
 
             if (!shift) {
                 return errorResponse('Access Denied: You do not have a published rostered shift today.', 403);

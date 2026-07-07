@@ -316,11 +316,13 @@ export async function validateOrderCompletion(
             return { hasOrderingTasks: false, blocked: false, pendingCount: 0, pendingCategories: [] };
         }
 
+        // Fetch tasks
         const { data: tasks, error } = await supabase
             .from('DailyOrderTask')
             .select(`
                 order_status,
                 comment_reason,
+                category_id,
                 category:OrderCategory(category_name)
             `)
             .eq('business_id', businessId)
@@ -332,7 +334,26 @@ export async function validateOrderCompletion(
             return { hasOrderingTasks: true, blocked: false, pendingCount: 0, pendingCategories: [] };
         }
 
+        // Check if there are confirmed order reports for categories today
+        const { data: auditReports } = await supabase
+            .from('AuditLog')
+            .select('record_id, after_value')
+            .eq('business_id', businessId)
+            .eq('table_name', 'OrderReport');
+
+        const confirmedCategoryIds = new Set<string>();
+        if (auditReports) {
+            for (const r of auditReports) {
+                if (r.after_value?.date === date) {
+                    confirmedCategoryIds.add(r.record_id);
+                }
+            }
+        }
+
         const pendingTasks = tasks.filter(t => {
+            // If the category for this task has already been confirmed/reported today, it does not block clock-out
+            if (confirmedCategoryIds.has((t as any).category_id)) return false;
+
             if (t.order_status === 'pending') return true;
             // Issue without a reason counts as still pending
             if (t.order_status === 'issue' && (!t.comment_reason || t.comment_reason.trim() === '')) return true;
@@ -369,7 +390,7 @@ export async function notifyOrderStatus(
     userId: string,
     businessId: string,
     type: 'clock_in' | 'clock_out' | 'cutoff',
-    context?: { pendingCount?: number; categories?: string[] }
+    context?: { pendingCount?: number; categories?: string[]; shiftId?: string }
 ) {
     const pending = context?.pendingCount ?? 0;
     const cats    = context?.categories?.join(', ') ?? '';
@@ -408,6 +429,8 @@ export async function notifyOrderStatus(
                 linkUrl = '/owner/order-guide';
             } else if (userRec.role === 'manager' || userRec.role === 'supervisor') {
                 linkUrl = '/manager/order-guide';
+            } else if (context?.shiftId) {
+                linkUrl = `/shifts?shiftId=${context.shiftId}`;
             }
         }
     } catch (err) {

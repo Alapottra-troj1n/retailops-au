@@ -349,10 +349,12 @@ export default function EmployeeOrdersDashboard() {
                             const notRequiredCount = cat.tasks.filter((t: any) => t.order_status === "not_required").length;
 
                             const getCategoryHref = (categoryId: string) => {
+                                const shiftId = searchParams.get("shift_id") || searchParams.get("shiftId");
                                 const dateParam = dateFilter ? `?date=${dateFilter}` : "?date=all";
-                                if (authUser?.role === "owner") return `/owner/orders/${categoryId}${dateParam}`;
-                                if (authUser?.role === "manager") return `/manager/orders/${categoryId}${dateParam}`;
-                                return `/employee/orders/${categoryId}${dateParam}`;
+                                const shiftParam = shiftId ? `&shift_id=${shiftId}` : "";
+                                if (authUser?.role === "owner") return `/owner/orders/${categoryId}${dateParam}${shiftParam}`;
+                                if (authUser?.role === "manager") return `/manager/orders/${categoryId}${dateParam}${shiftParam}`;
+                                return `/employee/orders/${categoryId}${dateParam}${shiftParam}`;
                             };
 
                             return (
