@@ -131,6 +131,47 @@ export async function PATCH(
 
         if (error) return errorResponse(error.message, 400);
 
+        if (item.status === 'not_done') {
+            (async () => {
+                try {
+                    const { data: shiftWithEmployee } = await supabase
+                        .from('Shift')
+                        .select('shift_id, Employee:employee_id(first_name, last_name)')
+                        .eq('shift_id', id)
+                        .single();
+
+                    const employee = shiftWithEmployee?.Employee;
+                    const employeeName = employee 
+                        ? `${(employee as any).first_name} ${(employee as any).last_name}`.trim()
+                        : 'An employee';
+
+                    const { data: owners } = await supabase
+                        .from('User')
+                        .select('user_id')
+                        .eq('business_id', shift.business_id)
+                        .eq('role', 'owner');
+
+                    const ownerUserIds = (owners || []).map((o: { user_id: string }) => o.user_id);
+
+                    if (ownerUserIds.length > 0) {
+                        const { createNotification } = await import('@/lib/notifications');
+                        await createNotification({
+                            business_id: shift.business_id,
+                            user_ids: ownerUserIds,
+                            type: 'CHECKLIST_TASK_NOT_DONE',
+                            title: 'Task Marked Not Done',
+                            message: `${employeeName} marked task "${item.task_text}" as not done. Reason: "${item.reason || 'No reason provided'}"`,
+                            entity_id: `${id}:${itemId}`,
+                            entity_type: 'checklist_item',
+                            link_url: `/attendance?shift_id=${id}`
+                        });
+                    }
+                } catch (notifyErr) {
+                    console.error('[Notify] Failed to send not_done task notification:', notifyErr);
+                }
+            })().catch(err => console.error('[Notify] Background task error:', err));
+        }
+
         return successResponse(item, 'Task updated successfully');
     } catch (err) {
         console.error('Update shift task error:', err);
