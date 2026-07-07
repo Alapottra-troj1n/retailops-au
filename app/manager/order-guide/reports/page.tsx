@@ -197,8 +197,8 @@ export default function OrderReports() {
                                     </CardTitle>
                                 </CardHeader>
                                 <CardContent className="p-0 divide-y divide-slate-100">
-                                    {dateReports.map((report: any) => (
-                                        <div key={report.id} className="p-5 space-y-4">
+                                    {dateReports.map((report: any, index: number) => (
+                                        <div key={`${report.id || index}-${report.categoryName || ""}-${index}`} className="p-5 space-y-4">
                                             {/* Category Order Header */}
                                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                                 <div className="space-y-0.5">
@@ -239,8 +239,8 @@ export default function OrderReports() {
                                                         </tr>
                                                     </thead>
                                                     <tbody className="divide-y divide-slate-100">
-                                                        {report.items.map((item: any) => (
-                                                            <tr key={item.id} className="hover:bg-slate-50/30 transition-colors">
+                                                        {report.items.map((item: any, itemIdx: number) => (
+                                                            <tr key={`${item.id || itemIdx}-${itemIdx}`} className="hover:bg-slate-50/30 transition-colors">
                                                                 <td className="p-3 pl-4 font-bold text-slate-800">{item.name}</td>
                                                                 <td className="p-3 text-center font-extrabold text-slate-700">
                                                                     {item.completed && item.quantity > 0 ? item.quantity : "—"}

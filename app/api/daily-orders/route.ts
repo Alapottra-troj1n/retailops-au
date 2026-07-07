@@ -71,6 +71,23 @@ export async function GET(request: NextRequest) {
         if (shiftIdParam && shiftIdParam !== '') {
             query = query.eq('shift_id', shiftIdParam);
         } else if (authUser.role === 'employee') {
+            // Check if employee is clocked in
+            const { data: lastLog } = await supabase
+                .from('AttendanceLog')
+                .select('event_type')
+                .eq('employee_id', authUser.employee_id)
+                .order('timestamp', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            const isClockedIn = lastLog && (lastLog.event_type === 'CLOCK_IN' || lastLog.event_type === 'BREAK_END');
+            if (!isClockedIn) {
+                if (categoryId) {
+                    return errorResponse('Access Denied: You must clock in to access this category checklist.', 403);
+                }
+                return successResponse({ date: queryDate, tasks: [], grouped: [] });
+            }
+
             // For employees, restrict to their active shift tasks
             const { getBusinessTimezone } = await import('@/lib/auth');
             const { getDateInTimezone } = await import('@/lib/timezone-utils');
@@ -79,14 +96,15 @@ export async function GET(request: NextRequest) {
             const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
             const targetDate = (queryDate && queryDate !== 'all' && queryDate !== '') ? queryDate : todayStr;
 
-            const { data: shift } = await supabase
+            const { data: shifts } = await supabase
                 .from('Shift')
-                .select('shift_id')
+                .select('shift_id, start_time, end_time')
                 .eq('employee_id', authUser.employee_id)
                 .eq('shift_date', targetDate)
-                .eq('shift_status', 'published')
-                .limit(1)
-                .maybeSingle();
+                .eq('shift_status', 'published');
+
+            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+            const shift = resolveActiveOrClosestShift(shifts || [], timezone);
 
             if (shift) {
                 query = query.eq('shift_id', shift.shift_id);
@@ -95,7 +113,9 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        if (categoryId) query = query.eq('category_id', categoryId);
+        if (categoryId) {
+            query = query.eq('category_id', categoryId);
+        }
         if (status) query = query.eq('order_status', status);
 
         const { data: tasks, error } = await query;

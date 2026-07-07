@@ -3664,36 +3664,230 @@ export default function OwnerRosterPage() {
             >
                 <div className="flex flex-col overflow-hidden bg-[hsl(var(--background))]">
 
-                    {/* Day Selector Carousel */}
-                    <div className="sticky top-0 z-30 -mx-6 -mt-3 px-6 py-2 flex flex-col items-center justify-center gap-1.5 shrink-0">
-                        <button
-                            onClick={() => setIsCalendarExpanded(!isCalendarExpanded)}
-                            className="text-[hsl(var(--brand))] hover:opacity-85 transition-opacity"
-                        >
-                            <CalendarDays size={25} />
-                        </button>
-                        <div className="flex items-center justify-center gap-4">
-                            <Button
+                    {/* 1. Roster Selector Carousel (Date nav & Publish status) */}
+                    <div className="flex flex-col gap-3 pt-2 pb-3 px-6 shrink-0">
+                        <div className="flex flex-col items-center justify-center gap-3 w-full">
+                            {/* Date Navigation */}
+                            <div className="flex items-center gap-2 w-full justify-between">
+                                <Button variant="ghost" size="icon" className="h-11 w-11 rounded-xl text-slate-700 hover:bg-slate-50 active:scale-95 transition-transform shrink-0" onClick={() => setOffset(offset - 1)}>
+                                    <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                                        <path d="M16 4l-10 8 10 8z" />
+                                    </svg>
+                                </Button>
+
+                                <Popover open={isCalendarOpen} onOpenChange={setIsCalendarOpen}>
+                                    <PopoverTrigger asChild>
+                                        <button
+                                            className={cn(
+                                                "flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-base font-black tracking-tight transition-all border h-11 active:scale-95 shadow  mx-1 min-w-0",
+                                                offset === 0
+                                                    ? "bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] border-[hsl(var(--brand))]/20"
+                                                    : "bg-white text-[hsl(var(--foreground))] border-[hsl(var(--border))] hover:bg-[hsl(var(--brand))]/5"
+                                            )}
+                                        >
+                                            <CalendarDays size={16} className="shrink-0" />
+                                            <span className="truncate">
+                                                {rosterDates[0].toLocaleDateString("en-AU", { month: "short", day: "numeric" })}
+                                                {" – "}
+                                                {rosterDates[rosterDates.length - 1].toLocaleDateString("en-AU", { month: "short", day: "numeric" })}
+                                            </span>
+                                        </button>
+                                    </PopoverTrigger>
+                                    <PopoverContent className="w-[280px] p-0 z-100 bg-white shadow-2xl border-[hsl(var(--border))] rounded-xl overflow-hidden" align="start">
+                                        <div className="p-4 bg-white">
+                                            <div className="flex items-center justify-between mb-4 px-1">
+                                                <h4 className="font-bold text-[hsl(var(--foreground))] text-base">
+                                                    {format(calendarMonth, "MMM yyyy")}
+                                                </h4>
+                                                <div className="flex gap-1">
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        className="h-8 w-8 rounded-full"
+                                                        onClick={() => setCalendarMonth(subMonths(calendarMonth, 1))}
+                                                    >
+                                                        <ChevronLeft size={16} />
+                                                    </Button>
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        className="h-8 w-8 rounded-full"
+                                                        onClick={() => setCalendarMonth(addMonths(calendarMonth, 1))}
+                                                    >
+                                                        <ChevronRight size={16} />
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                            <div className="grid grid-cols-7 gap-1 mb-2">
+                                                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
+                                                    <div key={day} className="text-center text-[10px] font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))] py-2">
+                                                        {day[0]}
+                                                    </div>
+                                                ))}
+                                                {(() => {
+                                                    const start = startOfWeek(startOfMonth(calendarMonth));
+                                                    const end = endOfWeek(endOfMonth(calendarMonth));
+                                                    const days = eachDayOfInterval({ start, end });
+
+                                                    return days.map((day) => {
+                                                        const isSelected = rosterDates.some(d => isSameDay(d, day));
+                                                        const inMonth = isSameMonth(day, calendarMonth);
+                                                        const isToday = isSameDay(day, new Date());
+
+                                                        return (
+                                                            <button
+                                                                key={day.toISOString()}
+                                                                onClick={() => handleDateSelect(day)}
+                                                                className={cn(
+                                                                    "h-9 w-9 text-xs rounded-full flex items-center justify-center transition-all",
+                                                                    !inMonth && "text-[hsl(var(--muted-foreground))]/30 hover:bg-transparent",
+                                                                    inMonth && !isSelected && "hover:bg-[hsl(var(--brand))]/10 text-[hsl(var(--foreground))]",
+                                                                    isSelected && "bg-[hsl(var(--brand))] text-white font-bold shadow-lg shadow-[hsl(var(--brand))]/20",
+                                                                    isToday && !isSelected && "border-2 border-[hsl(var(--brand))]/40"
+                                                                )}
+                                                            >
+                                                                {format(day, "d")}
+                                                            </button>
+                                                        );
+                                                    });
+                                                })()}
+                                            </div>
+                                        </div>
+                                    </PopoverContent>
+                                </Popover>
+
+                                <Button variant="ghost" size="icon" className="h-11 w-11 rounded-xl text-slate-700 hover:bg-slate-50 active:scale-95 transition-transform shrink-0" onClick={() => setOffset(offset + 1)}>
+                                    <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                                        <path d="M8 4l10 8-10 8z" />
+                                    </svg>
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* 2. Day Selector Carousel */}
+                    <div className="sticky top-0 z-30 -mx-6 px-6 py-3 flex flex-col gap-3 backdrop-blur-sm shrink-0">
+                        <div className="flex items-center justify-between w-full">
+                             <Button
                                 variant="ghost"
                                 size="icon"
-                                className="h-8 w-8 rounded-full text-slate-500 hover:bg-slate-100"
+                                className="h-11 w-11 rounded-xl text-slate-600 hover:bg-slate-50 shrink-0 active:scale-95 transition-transform"
                                 onClick={() => setSelectedDayIndex(i => Math.max(0, i - 1))}
                                 disabled={selectedDayIndex === 0}
                             >
-                                <ChevronLeft size={16} />
+                                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                                    <path d="M16 4l-10 8 10 8z" />
+                                </svg>
                             </Button>
-                            <span className="text-sm font-black text-slate-800 tracking-tight">
-                                {format(rosterDates[selectedDayIndex], "EEE d MMM")}
-                            </span>
-                            <Button
+
+                            <button
+                                onClick={() => setIsCalendarExpanded(!isCalendarExpanded)}
+                                className="flex-1 flex flex-col items-center justify-center mx-2 hover:opacity-85 transition-opacity"
+                            >
+                                <CalendarDays size={22} className="text-[hsl(var(--brand))] mb-1" />
+                                <span className="text-base font-black text-slate-800 tracking-tight">
+                                    {format(rosterDates[selectedDayIndex], "EEEE d MMM")}
+                                </span>
+                            </button>
+
+                             <Button
                                 variant="ghost"
                                 size="icon"
-                                className="h-8 w-8 rounded-full text-slate-500 hover:bg-slate-100"
+                                className="h-11 w-11 rounded-xl text-slate-600 hover:bg-slate-50 shrink-0 active:scale-95 transition-transform"
                                 onClick={() => setSelectedDayIndex(i => Math.min(rosterDates.length - 1, i + 1))}
                                 disabled={selectedDayIndex === rosterDates.length - 1}
                             >
-                                <ChevronRight size={16} />
+                                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                                    <path d="M8 4l10 8-10 8z" />
+                                </svg>
                             </Button>
+                        </div>
+
+                        {/* Hours calculation and roster actions buttons bottom of this */}
+                        <div className="flex items-center justify-between px-2 pt-2 w-full gap-2">
+                            {/* Published & Draft Hours stats info container */}
+                            <div className="flex items-center text-[10px] text-[hsl(var(--muted-foreground))] font-black tracking-tight">
+                                <div className="flex gap-2">
+                                    <span className="text-emerald-600">Pub: {formatDurationHours(statusSummary.totalPublishedHours)}</span>
+                                    <span className="text-orange-600">Draft: {formatDurationHours(statusSummary.totalDraftHours)}</span>
+                                    <span className="text-[hsl(var(--brand))] font-bold">Total: {formatDurationHours(statusSummary.totalHours)}</span>
+                                </div>
+                            </div>
+                            {/* Roster actions / status */}
+                            <div className="flex items-center gap-2">
+                                {isFetching || isFetchingRosters ? (
+                                    <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))] animate-pulse">
+                                        <RefreshCcw size={12} className="animate-spin text-[hsl(var(--brand))]" />
+                                        <span>Syncing...</span>
+                                    </div>
+                                ) : (
+                                    statusSummary.total > 0 ? (
+                                        <div className="flex items-center gap-2">
+                                            {statusSummary.allPublished ? (
+                                                <div className="h-8 w-8 flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600 shadow-sm" title="Published">
+                                                    <CheckCircle2 size={14} />
+                                                </div>
+                                            ) : (
+                                                <div className="h-8 w-8 flex items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600 shadow-sm" title={`Draft (${statusSummary.drafts})`}>
+                                                    <FileText size={14} />
+                                                </div>
+                                            )}
+                                            {currentRoster && (
+                                                <div className="flex items-center gap-1">
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            const nextDate = new Date(currentRoster.end_date);
+                                                            nextDate.setDate(nextDate.getDate() + 1);
+                                                            setTargetDuplicateDate(formatDate(nextDate));
+                                                            setDuplicateOpen(true);
+                                                        }}
+                                                        className="h-8 w-8 p-0 rounded-lg shadow-sm"
+                                                        title="Duplicate Roster"
+                                                    >
+                                                        <Copy size={12} />
+                                                    </Button>
+                                                    {statusSummary.drafts > 0 && (
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
+                                                            className="h-8 w-8 p-0 text-emerald-600 border-emerald-200 hover:bg-emerald-50 rounded-lg shadow-sm"
+                                                            title="Publish Roster"
+                                                        >
+                                                            <Bell size={12} />
+                                                        </Button>
+                                                    )}
+                                                    {currentRoster.status === 'draft' && (
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            onClick={() => setDeleteRosterConfirmOpen(true)}
+                                                            className="h-8 w-8 p-0 text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300 rounded-lg shadow-sm"
+                                                            title="Delete Roster"
+                                                        >
+                                                            <Trash2 size={12} />
+                                                        </Button>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    ) : (
+                                        currentRoster && (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => setDeleteRosterConfirmOpen(true)}
+                                                className="h-8 w-8 p-0 text-red-600 border-red-200 hover:bg-red-50 rounded-lg shadow-sm"
+                                                title="Delete Roster"
+                                            >
+                                                <Trash2 size={12} />
+                                            </Button>
+                                        )
+                                    )
+                                )}
+                            </div>
                         </div>
                     </div>
 
@@ -3790,187 +3984,7 @@ export default function OwnerRosterPage() {
                         )}
                     </AnimatePresence>
 
-                    {/* 1. Page Controls (Date nav & Publish status) */}
-                    <div className="flex flex-col gap-3 pt-2 pb-3 px-6 shrink-0">
-                        <div className="flex flex-col items-center justify-center gap-3 w-full">
-                            {/* Date Navigation */}
-                            <div className="flex items-center gap-2">
-                                <Button variant="outline" size="icon" className="h-9 w-9 rounded-lg" onClick={() => setOffset(offset - 1)}>
-                                    <ChevronLeft size={18} />
-                                </Button>
 
-                                <Popover open={isCalendarOpen} onOpenChange={setIsCalendarOpen}>
-                                    <PopoverTrigger asChild>
-                                        <button
-                                            className={cn(
-                                                "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all border",
-                                                offset === 0
-                                                    ? "bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] border-[hsl(var(--brand))]/20"
-                                                    : "bg-white text-[hsl(var(--foreground))] border-[hsl(var(--border))] hover:bg-[hsl(var(--brand))]/5"
-                                            )}
-                                        >
-                                            <CalendarDays size={14} />
-                                            <span className="text-xs">
-                                                {rosterDates[0].toLocaleDateString("en-AU", { month: "short", day: "numeric" })}
-                                                {" – "}
-                                                {rosterDates[rosterDates.length - 1].toLocaleDateString("en-AU", { month: "short", day: "numeric" })}
-                                            </span>
-                                        </button>
-                                    </PopoverTrigger>
-                                    <PopoverContent className="w-[280px] p-0 z-100 bg-white shadow-2xl border-[hsl(var(--border))] rounded-xl overflow-hidden" align="start">
-                                        <div className="p-4 bg-white">
-                                            <div className="flex items-center justify-between mb-4 px-1">
-                                                <h4 className="font-bold text-[hsl(var(--foreground))] text-base">
-                                                    {format(calendarMonth, "MMM yyyy")}
-                                                </h4>
-                                                <div className="flex gap-1">
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="h-8 w-8 rounded-full"
-                                                        onClick={() => setCalendarMonth(subMonths(calendarMonth, 1))}
-                                                    >
-                                                        <ChevronLeft size={16} />
-                                                    </Button>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="h-8 w-8 rounded-full"
-                                                        onClick={() => setCalendarMonth(addMonths(calendarMonth, 1))}
-                                                    >
-                                                        <ChevronRight size={16} />
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                            <div className="grid grid-cols-7 gap-1 mb-2">
-                                                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
-                                                    <div key={day} className="text-center text-[10px] font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))] py-2">
-                                                        {day[0]}
-                                                    </div>
-                                                ))}
-                                                {(() => {
-                                                    const start = startOfWeek(startOfMonth(calendarMonth));
-                                                    const end = endOfWeek(endOfMonth(calendarMonth));
-                                                    const days = eachDayOfInterval({ start, end });
-
-                                                    return days.map((day) => {
-                                                        const isSelected = rosterDates.some(d => isSameDay(d, day));
-                                                        const inMonth = isSameMonth(day, calendarMonth);
-                                                        const isToday = isSameDay(day, new Date());
-
-                                                        return (
-                                                            <button
-                                                                key={day.toISOString()}
-                                                                onClick={() => handleDateSelect(day)}
-                                                                className={cn(
-                                                                    "h-9 w-9 text-xs rounded-full flex items-center justify-center transition-all",
-                                                                    !inMonth && "text-[hsl(var(--muted-foreground))]/30 hover:bg-transparent",
-                                                                    inMonth && !isSelected && "hover:bg-[hsl(var(--brand))]/10 text-[hsl(var(--foreground))]",
-                                                                    isSelected && "bg-[hsl(var(--brand))] text-white font-bold shadow-lg shadow-[hsl(var(--brand))]/20",
-                                                                    isToday && !isSelected && "border-2 border-[hsl(var(--brand))]/40"
-                                                                )}
-                                                            >
-                                                                {format(day, "d")}
-                                                            </button>
-                                                        );
-                                                    });
-                                                })()}
-                                            </div>
-                                        </div>
-                                    </PopoverContent>
-                                </Popover>
-
-                                <Button variant="outline" size="icon" className="h-9 w-9 rounded-lg" onClick={() => setOffset(offset + 1)}>
-                                    <ChevronRight size={18} />
-                                </Button>
-                            </div>
-                            {/* Published & Draft Hours stats info container */}
-                            <div className="flex items-center justify-center text-[10px] text-[hsl(var(--muted-foreground))] font-black tracking-tight">
-                                <div className="flex gap-2">
-                                    <span className="text-emerald-600">Pub: {formatDurationHours(statusSummary.totalPublishedHours)}</span>
-                                    <span className="text-orange-600">Draft: {formatDurationHours(statusSummary.totalDraftHours)}</span>
-                                    <span className="text-[hsl(var(--brand))] font-bold">Total: {formatDurationHours(statusSummary.totalHours)}</span>
-                                </div>
-                            </div>
-                            {/* Roster actions / status */}
-                            <div className="flex items-center gap-2">
-
-
-                                {isFetching || isFetchingRosters ? (
-                                    <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))] animate-pulse">
-                                        <RefreshCcw size={12} className="animate-spin text-[hsl(var(--brand))]" />
-                                        <span>Syncing...</span>
-                                    </div>
-                                ) : (
-                                    statusSummary.total > 0 ? (
-                                        <div className="flex items-center gap-2">
-                                            {statusSummary.allPublished ? (
-                                                <div className="h-7 w-7 flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600" title="Published">
-                                                    <CheckCircle2 size={12} />
-                                                </div>
-                                            ) : (
-                                                <div className="h-7 w-7 flex items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600" title={`Draft (${statusSummary.drafts})`}>
-                                                    <FileText size={12} />
-                                                </div>
-                                            )}
-                                            {currentRoster && (
-                                                <div className="flex items-center gap-1">
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() => {
-                                                            const nextDate = new Date(currentRoster.end_date);
-                                                            nextDate.setDate(nextDate.getDate() + 1);
-                                                            setTargetDuplicateDate(formatDate(nextDate));
-                                                            setDuplicateOpen(true);
-                                                        }}
-                                                        className="h-7 w-7 p-0"
-                                                        title="Duplicate Roster"
-                                                    >
-                                                        <Copy size={12} />
-                                                    </Button>
-                                                    {statusSummary.drafts > 0 && (
-                                                        <Button
-                                                            size="sm"
-                                                            variant="outline"
-                                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                                            className="h-7 w-7 p-0 text-emerald-600 border-emerald-200 hover:bg-emerald-50"
-                                                            title="Publish Roster"
-                                                        >
-                                                            <Bell size={12} />
-                                                        </Button>
-                                                    )}
-                                                    {currentRoster.status === 'draft' && (
-                                                        <Button
-                                                            size="sm"
-                                                            variant="outline"
-                                                            onClick={() => setDeleteRosterConfirmOpen(true)}
-                                                            className="h-7 w-7 p-0 text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
-                                                            title="Delete Roster"
-                                                        >
-                                                            <Trash2 size={12} />
-                                                        </Button>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </div>
-                                    ) : (
-                                        currentRoster && (
-                                            <Button
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => setDeleteRosterConfirmOpen(true)}
-                                                className="h-7 w-7 p-0 text-red-600 border-red-200 hover:bg-red-50"
-                                                title="Delete Roster"
-                                            >
-                                                <Trash2 size={12} />
-                                            </Button>
-                                        )
-                                    )
-                                )}
-                            </div>
-                        </div>
-                    </div>
                     {/* 2. Day selector & Search/filters */}
                     <div className="flex flex-col  shrink-0 ">
                         {/* Search, Filters & Employee Count Sticky Info */}

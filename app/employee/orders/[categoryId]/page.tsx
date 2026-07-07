@@ -419,7 +419,10 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     }
 
     const isCategoryAccessRestricted = React.useMemo(() => {
-        if (isError && error?.message?.includes("Access denied")) {
+        if (isError && error?.message?.toLowerCase().includes("access denied")) {
+            return true;
+        }
+        if (authUser?.role === "employee" && !isClockedIn) {
             return true;
         }
         if (categoryInfo) {
@@ -432,21 +435,23 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             }
         }
         return false;
-    }, [isError, error, categoryInfo, authUser?.role]);
+    }, [isError, error, categoryInfo, authUser?.role, isClockedIn]);
 
     if (!isLoading && isCategoryAccessRestricted) {
         return (
             <DashboardLayout
                 role={(authUser?.role as any) || "employee"}
                 pageTitle="Access Restricted"
-                pageDescription="Role verification failed."
+                pageDescription="Verification failed."
             >
                 <Card className="max-w-md mx-auto border-red-200 bg-red-50/20 dark:border-red-950 dark:bg-red-950/10">
                     <CardHeader className="text-center pb-4 flex flex-col items-center">
                         <Lock className="h-10 w-10 text-red-500 mb-2" />
                         <CardTitle className="text-red-800 dark:text-red-400">Access Restricted</CardTitle>
                         <CardDescription>
-                            Your role does not have permission to access this category checklist.
+                            {authUser?.role === "employee" && !isClockedIn
+                                ? "You must clock in for your shift to access this category checklist."
+                                : "Your role does not have permission to access this category checklist."}
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="text-center space-y-4">

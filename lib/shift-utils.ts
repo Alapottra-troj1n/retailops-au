@@ -7,6 +7,7 @@
  * - Afternoon: 12:00 - 16:59
  * - Evening: 17:00 - 20:59
  */
+import { createBusinessTimestamp } from './timezone-utils';
 export function getShiftTypeFromTime(timeStr: string): string {
     if (!timeStr) return 'morning';
 
@@ -67,4 +68,52 @@ export function formatDurationHours(decimalHours: number): string {
     if (mins === 0) return `${hrs}h`;
     if (hrs === 0) return `${mins}m`;
     return `${hrs}h${mins}m`;
+}
+
+/**
+ * Resolves the most appropriate shift for an employee from a list of shifts.
+ * Priority:
+ * 1. A shift that is currently active (now is between start_time and end_time).
+ * 2. The shift whose start time is closest to the current time.
+ */
+export function resolveActiveOrClosestShift(shifts: any[], timezone: string, now: Date = new Date()): any | null {
+    if (!shifts || shifts.length === 0) return null;
+    if (shifts.length === 1) return shifts[0];
+
+    const nowMs = now.getTime();
+    
+    const parse = (isoStr: string) => {
+        if (!isoStr) return new Date(0);
+        if (isoStr.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(isoStr)) {
+            return new Date(isoStr);
+        }
+        const [datePart, timePart] = isoStr.split('T');
+        const hhmm = (timePart || '00:00').substring(0, 5);
+        const utcIso = createBusinessTimestamp(datePart, hhmm, timezone);
+        return new Date(utcIso);
+    };
+    
+    // 1. Try to find a currently active shift
+    const activeShift = shifts.find(shift => {
+        const start = parse(shift.start_time).getTime();
+        const end = parse(shift.end_time).getTime();
+        return nowMs >= start && nowMs <= end;
+    });
+
+    if (activeShift) return activeShift;
+
+    // 2. Return the shift closest to the current time
+    let closestShift = shifts[0];
+    let minDiff = Infinity;
+
+    for (const shift of shifts) {
+        const start = parse(shift.start_time).getTime();
+        const diff = Math.abs(nowMs - start);
+        if (diff < minDiff) {
+            minDiff = diff;
+            closestShift = shift;
+        }
+    }
+
+    return closestShift;
 }

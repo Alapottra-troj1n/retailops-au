@@ -122,14 +122,15 @@ export async function POST(request: NextRequest) {
                 targetDate = getDateInTimezone(lastLog.timestamp, tz);
             }
             
-            const { data: shift } = await supabase
+            const { data: shifts } = await supabase
                 .from('Shift')
                 .select('*')
                 .eq('employee_id', employee.employee_id)
                 .eq('shift_date', targetDate)
-                .eq('shift_status', 'published')
-                .limit(1)
-                .maybeSingle();
+                .eq('shift_status', 'published');
+
+            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+            const shift = resolveActiveOrClosestShift(shifts || [], tz);
             
             if (shift) {
                 rosteredShift = shift;
@@ -163,7 +164,7 @@ export async function POST(request: NextRequest) {
                             employee.user_id,
                             employee.business_id,
                             'clock_out',
-                            { pendingCount: orderPendingCount, categories: pendingCategories }
+                            { pendingCount: orderPendingCount, categories: pendingCategories, shiftId: shift.shift_id }
                         ).catch(err => console.error('Failed to send order clock out notification:', err));
                     }
 
@@ -214,14 +215,15 @@ export async function POST(request: NextRequest) {
             await (async () => {
                 const tz = await getBusinessTimezone(employee.business_id);
                 const today = getDateInTimezone(new Date().toISOString(), tz);
-                const { data: shift } = await supabase
+                const { data: shifts } = await supabase
                     .from('Shift')
                     .select('*')
                     .eq('employee_id', employee.employee_id)
                     .eq('shift_date', today)
-                    .eq('shift_status', 'published')
-                    .limit(1)
-                    .maybeSingle();
+                    .eq('shift_status', 'published');
+
+                const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+                const shift = resolveActiveOrClosestShift(shifts || [], tz);
 
                 if (shift) {
                     // 1. Regular checklist reminder
@@ -244,7 +246,8 @@ export async function POST(request: NextRequest) {
                         await notifyOrderStatus(
                             employee.user_id!,
                             employee.business_id,
-                            'clock_in'
+                            'clock_in',
+                            { shiftId: shift.shift_id }
                         );
                     }
                 }
