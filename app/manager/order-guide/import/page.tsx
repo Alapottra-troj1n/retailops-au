@@ -49,8 +49,9 @@ export default function SpreadsheetImport() {
     const [importResult, setImportResult] = useState<ImportResult | null>(null);
     const [strategy, setStrategy] = useState<'merge' | 'create_new'>('merge');
 
-    const [previewSheets, setPreviewSheets] = useState<Array<{ name: string; rowCount: number }>>([]);
+    const [previewSheets, setPreviewSheets] = useState<Array<{ name: string; originalSheetName: string; rowCount: number }>>([]);
     const [categoryMapping, setCategoryMapping] = useState<Record<string, string>>({});
+    const [categoryCustomNames, setCategoryCustomNames] = useState<Record<string, string>>({});
     const [isMappingDialogOpen, setIsMappingDialogOpen] = useState(false);
     const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
 
@@ -86,13 +87,17 @@ export default function SpreadsheetImport() {
             if (res.preview) {
                 setPreviewSheets(res.sheets || []);
                 const initialMapping: Record<string, string> = {};
+                const initialCustomNames: Record<string, string> = {};
                 (res.sheets || []).forEach((sheet: any) => {
                     const matchedCat = orderCategories.find(
                         (c: any) => c.category_name.toLowerCase().trim() === sheet.name.toLowerCase().trim()
                     );
-                    initialMapping[sheet.name] = matchedCat ? matchedCat.category_id : "new";
+                    const key = sheet.originalSheetName || sheet.name;
+                    initialMapping[key] = matchedCat ? matchedCat.category_id : "new";
+                    initialCustomNames[key] = sheet.name; // pre-fill with detected name
                 });
                 setCategoryMapping(initialMapping);
+                setCategoryCustomNames(initialCustomNames);
                 setIsMappingDialogOpen(true);
             }
         } catch (err: any) {
@@ -122,13 +127,17 @@ export default function SpreadsheetImport() {
             if (res.preview) {
                 setPreviewSheets(res.sheets || []);
                 const initialMapping: Record<string, string> = {};
+                const initialCustomNames: Record<string, string> = {};
                 (res.sheets || []).forEach((sheet: any) => {
                     const matchedCat = orderCategories.find(
                         (c: any) => c.category_name.toLowerCase().trim() === sheet.name.toLowerCase().trim()
                     );
-                    initialMapping[sheet.name] = matchedCat ? matchedCat.category_id : "new";
+                    const key = sheet.originalSheetName || sheet.name;
+                    initialMapping[key] = matchedCat ? matchedCat.category_id : "new";
+                    initialCustomNames[key] = sheet.name;
                 });
                 setCategoryMapping(initialMapping);
+                setCategoryCustomNames(initialCustomNames);
                 setIsMappingDialogOpen(true);
             }
         } catch (err: any) {
@@ -151,6 +160,7 @@ export default function SpreadsheetImport() {
                 formData.append("existing_category_strategy", strategy);
                 formData.append("preview", "false");
                 formData.append("category_mapping", JSON.stringify(categoryMapping));
+                formData.append("category_custom_names", JSON.stringify(categoryCustomNames));
                 res = await apiUpload<any>("/order-guide-items/import", formData);
             } else {
                 res = await apiPost<any>("/order-guide-items/import", {
@@ -158,6 +168,7 @@ export default function SpreadsheetImport() {
                     existing_category_strategy: strategy,
                     preview: false,
                     category_mapping: categoryMapping,
+                    category_custom_names: categoryCustomNames,
                 });
             }
 
@@ -323,40 +334,58 @@ export default function SpreadsheetImport() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-3 py-4 max-h-[300px] overflow-y-auto pr-1">
-                        {previewSheets.map((sheet) => (
-                            <div key={sheet.name} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-muted/20 border border-[hsl(var(--border))] rounded-2xl">
-                                <div className="space-y-0.5">
-                                    <p className="text-sm font-black text-foreground truncate max-w-[200px]" title={sheet.name}>
-                                        Sheet: {sheet.name}
-                                    </p>
-                                    <p className="text-xs text-[hsl(var(--muted-foreground))] font-bold">
-                                        Contains {sheet.rowCount} products
-                                    </p>
+                    <div className="space-y-3 py-4 max-h-[360px] overflow-y-auto pr-1">
+                        {previewSheets.map((sheet) => {
+                            const key = sheet.originalSheetName || sheet.name;
+                            const isCreatingNew = (categoryMapping[key] || "new") === "new";
+                            return (
+                                <div key={key} className="flex flex-col gap-2 p-4 bg-muted/20 border border-[hsl(var(--border))] rounded-2xl">
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <div className="space-y-0.5">
+                                            <p className="text-sm font-black text-foreground truncate max-w-[200px]" title={sheet.name}>
+                                                Sheet: <span className="text-[hsl(var(--brand))]">{sheet.name}</span>
+                                            </p>
+                                            <p className="text-xs text-[hsl(var(--muted-foreground))] font-bold">
+                                                Contains {sheet.rowCount} products
+                                            </p>
+                                        </div>
+                                        <div className="w-full sm:w-[240px]">
+                                            <select
+                                                value={categoryMapping[key] || "new"}
+                                                onChange={(e) => {
+                                                    setCategoryMapping(prev => ({
+                                                        ...prev,
+                                                        [key]: e.target.value
+                                                    }));
+                                                }}
+                                                className="w-full h-10 px-3 rounded-xl border border-[hsl(var(--border))] bg-card text-xs focus:ring-2 focus:ring-[hsl(var(--brand))]/25 focus:border-[hsl(var(--brand))] outline-none font-bold text-foreground cursor-pointer"
+                                            >
+                                                <option value="new" className="bg-card text-foreground font-black">
+                                                    Create new category
+                                                </option>
+                                                {orderCategories.map((cat) => (
+                                                    <option key={cat.category_id} value={cat.category_id} className="bg-card text-foreground font-bold">
+                                                        Add to existing: {cat.category_name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    {isCreatingNew && (
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-[10px] font-black text-muted-foreground uppercase tracking-wider shrink-0">Category Name</span>
+                                            <input
+                                                type="text"
+                                                value={categoryCustomNames[key] ?? sheet.name}
+                                                onChange={(e) => setCategoryCustomNames(prev => ({ ...prev, [key]: e.target.value }))}
+                                                placeholder="Enter category name..."
+                                                className="flex-1 h-8 px-3 rounded-lg border border-[hsl(var(--border))] bg-background text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]"
+                                            />
+                                        </div>
+                                    )}
                                 </div>
-                                <div className="w-full sm:w-[240px]">
-                                    <select
-                                        value={categoryMapping[sheet.name] || "new"}
-                                        onChange={(e) => {
-                                            setCategoryMapping(prev => ({
-                                                ...prev,
-                                                [sheet.name]: e.target.value
-                                            }));
-                                        }}
-                                        className="w-full h-10 px-3 rounded-xl border border-[hsl(var(--border))] bg-card text-xs focus:ring-2 focus:ring-[hsl(var(--brand))]/25 focus:border-[hsl(var(--brand))] outline-none font-bold text-foreground cursor-pointer"
-                                    >
-                                        <option value="new" className="bg-card text-foreground font-black">
-                                            Create new: "{sheet.name}"
-                                        </option>
-                                        {orderCategories.map((cat) => (
-                                            <option key={cat.category_id} value={cat.category_id} className="bg-card text-foreground font-bold">
-                                                Add to existing: {cat.category_name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </div>
 
                     <DialogFooter className="gap-2 sm:gap-0 mt-2">

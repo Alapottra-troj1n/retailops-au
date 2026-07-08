@@ -57,6 +57,13 @@ export async function POST(request: NextRequest) {
                 .replace(/\.(xlsx|xls)$/i, '')
                 .replace(/[\s_-]+/g, ' ')
                 .trim();
+
+            const customNamesStr = formData.get('category_custom_names') as string | null;
+            let categoryCustomNames: Record<string, string> = {};
+            if (customNamesStr) {
+                try { categoryCustomNames = JSON.parse(customNamesStr); } catch {}
+            }
+            (request as any)._categoryCustomNames = categoryCustomNames;
         }
         // ── B: Google Sheets public URL ─────────────────────────
         else {
@@ -66,13 +73,14 @@ export async function POST(request: NextRequest) {
             }
 
             // Convert share URL to xlsx export URL
-            const exportUrl = toGoogleSheetsExportUrl(body.google_sheets_url);
-            if (!exportUrl) {
+            const exportResult = toGoogleSheetsExportUrl(body.google_sheets_url);
+            if (!exportResult) {
                 return errorResponse(
                     'Invalid Google Sheets URL. Make sure the sheet is shared publicly.',
                     400
                 );
             }
+            const { exportUrl, gid: googleGid } = exportResult;
 
             const res = await fetch(exportUrl);
             if (!res.ok) {
@@ -91,10 +99,20 @@ export async function POST(request: NextRequest) {
                 categoryMapping = body.category_mapping;
             }
             isPreview = body.preview === true;
+
+            // For Google Sheets, categoryNameOverride stays null — always use the actual tab name.
+            // If the tab is still generic (Sheet1 etc.), we'll fall back to workbook.Props.Title below.
+            categoryNameOverride = null;
+
+            // Support optional user-provided names from the frontend
+            const categoryCustomNamesFromBody = body.category_custom_names || {};
+            (request as any)._categoryCustomNames = categoryCustomNamesFromBody;
         }
 
         const supabase   = await createClient();
         const sheetNames = workbook.SheetNames;
+        console.log('[Import] workbook.Props:', workbook.Props);
+        console.log('[Import] workbook.SheetNames:', sheetNames);
 
         if (isPreview) {
             const previewSheets = [];
@@ -103,12 +121,22 @@ export async function POST(request: NextRequest) {
                 const headerRowIndex = findHeaderRowIndex(sheet);
                 const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { range: headerRowIndex, defval: '' });
                 
-                // Resolve category name
-                let catName = sheetName.trim();
-                const isGenericSheet = /^sheet\d*$/i.test(catName);
-                if (isGenericSheet && categoryNameOverride && sheetNames.length === 1) {
+            // Resolve category name:
+            // 1. User-provided custom name (from the mapping dialog) takes highest priority
+            // 2. If tab name is generic (Sheet1/Sheet2), fall back to the spreadsheet document title
+            // 3. For file uploads with a generic tab, use the filename
+            const categoryCustomNames: Record<string, string> = (request as any)._categoryCustomNames || {};
+            let catName = categoryCustomNames[sheetName]?.trim() || sheetName.trim();
+            const isGenericSheet = /^sheet\d*$/i.test(catName);
+            if (isGenericSheet) {
+                if (categoryNameOverride && sheetNames.length === 1) {
+                    // File upload: use the filename as the category name
                     catName = categoryNameOverride;
+                } else if (workbook.Props?.Title && workbook.Props.Title.trim()) {
+                    // Google Sheets: use the spreadsheet document title
+                    catName = workbook.Props.Title.trim();
                 }
+            }
                 
                 // Count valid rows
                 let validCount = 0;
@@ -123,6 +151,7 @@ export async function POST(request: NextRequest) {
                 if (validCount > 0) {
                     previewSheets.push({
                         name: catName,
+                        originalSheetName: sheetName,  // always send the real workbook tab name for backend lookup
                         rowCount: validCount
                     });
                 }
@@ -158,6 +187,20 @@ export async function POST(request: NextRequest) {
             .select('supplier_id, supplier_name')
             .eq('business_id', authUser.business_id);
 
+        // Fetch all existing items in OrderGuideItem for this business in bulk
+        const { data: allExistingItems } = await supabase
+            .from('OrderGuideItem')
+            .select('item_id, category_id, product_name')
+            .eq('business_id', authUser.business_id);
+
+        const existingItemsMap = new Map<string, string>();
+        if (allExistingItems) {
+            for (const item of allExistingItems) {
+                const key = `${item.category_id}:${(item.product_name || '').toLowerCase().trim()}`;
+                existingItemsMap.set(key, item.item_id);
+            }
+        }
+
         const results: Record<string, { successCount: number; errors: { row: number; error: string }[] }> = {};
         let totalCreated = 0;
         let totalSkipped = 0;
@@ -168,11 +211,19 @@ export async function POST(request: NextRequest) {
             const headerRowIndex = findHeaderRowIndex(sheet);
             const rows    = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { range: headerRowIndex, defval: '' });
             
-            // Resolve category name
-            let catName = sheetName.trim();
+            // Resolve category name (same priority order as preview):
+            // 1. User-provided custom name from the mapping dialog
+            // 2. If tab name is generic (Sheet1/Sheet2), use the spreadsheet document title
+            // 3. For file uploads with a generic tab name, use the filename
+            const mainCategoryCustomNames: Record<string, string> = (request as any)._categoryCustomNames || {};
+            let catName = mainCategoryCustomNames[sheetName]?.trim() || sheetName.trim();
             const isGenericSheet = /^sheet\d*$/i.test(catName);
-            if (isGenericSheet && categoryNameOverride && sheetNames.length === 1) {
-                catName = categoryNameOverride;
+            if (isGenericSheet) {
+                if (categoryNameOverride && sheetNames.length === 1) {
+                    catName = categoryNameOverride;
+                } else if (workbook.Props?.Title && workbook.Props.Title.trim()) {
+                    catName = workbook.Props.Title.trim();
+                }
             }
 
             const errors: { row: number; error: string }[] = [];
@@ -343,50 +394,52 @@ export async function POST(request: NextRequest) {
             }
 
             // Insert products
-            if (resolvedCategoryId) {
+            // Insert/Upsert products in bulk
+            if (resolvedCategoryId && validRowPayloads.length > 0) {
+                const upsertBatch = [];
                 for (const item of validRowPayloads) {
                     const trimmedName = item.product_name.trim();
-                    const { data: existingItem } = await supabase
-                        .from('OrderGuideItem')
-                        .select('item_id')
-                        .eq('business_id', authUser.business_id)
-                        .eq('category_id', resolvedCategoryId)
-                        .ilike('product_name', trimmedName)
-                        .maybeSingle();
+                    const key = `${resolvedCategoryId}:${trimmedName.toLowerCase()}`;
+                    const existingItemId = existingItemsMap.get(key);
 
-                    const finalPayload = {
+                    const finalPayload: any = {
                         ...item.payload,
                         category_id: resolvedCategoryId,
                     };
 
-                    if (existingItem) {
-                        // Product already exists, update its details with the new values!
-                        const { error: dbError } = await supabase
-                            .from('OrderGuideItem')
-                            .update(finalPayload)
-                            .eq('item_id', existingItem.item_id)
-                            .eq('business_id', authUser.business_id);
-
-                        if (dbError) {
-                            errors.push({ row: item.rowNum, error: dbError.message });
-                            skipped++;
-                        } else {
-                            created++;
-                        }
-                        continue;
+                    if (existingItemId) {
+                        finalPayload.item_id = existingItemId;
                     }
 
+                    upsertBatch.push({
+                        rowNum: item.rowNum,
+                        payload: finalPayload
+                    });
+                }
 
-
+                const batchSize = 100;
+                for (let i = 0; i < upsertBatch.length; i += batchSize) {
+                    const chunk = upsertBatch.slice(i, i + batchSize);
+                    const payloads = chunk.map(c => c.payload);
                     const { error: dbError } = await supabase
                         .from('OrderGuideItem')
-                        .insert(finalPayload);
+                        .upsert(payloads);
 
                     if (dbError) {
-                        errors.push({ row: item.rowNum, error: dbError.message });
-                        skipped++;
+                        // Fallback to one-by-one for this chunk
+                        for (const c of chunk) {
+                            const { error: singleError } = await supabase
+                                .from('OrderGuideItem')
+                                .upsert(c.payload);
+                            if (singleError) {
+                                errors.push({ row: c.rowNum, error: singleError.message });
+                                skipped++;
+                            } else {
+                                created++;
+                            }
+                        }
                     } else {
-                        created++;
+                        created += chunk.length;
                     }
                 }
             }
@@ -447,12 +500,22 @@ function parseNumeric(val: unknown): number | null {
     return isNaN(n) ? null : n;
 }
 
-function toGoogleSheetsExportUrl(url: string): string | null {
+function toGoogleSheetsExportUrl(url: string): { exportUrl: string; gid: string | null } | null {
     // Match: https://docs.google.com/spreadsheets/d/{id}/...
     const match = url.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
     if (!match) return null;
     const sheetId = match[1];
-    return `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=xlsx`;
+
+    // Extract gid (specific sheet tab) from the URL if present
+    const gidMatch = url.match(/[?&]gid=(\d+)/);
+    const gid = gidMatch ? gidMatch[1] : null;
+
+    let exportUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=xlsx`;
+    if (gid) {
+        exportUrl += `&gid=${gid}`;
+    }
+
+    return { exportUrl, gid };
 }
 
 function findHeaderRowIndex(sheet: XLSX.WorkSheet): number {

@@ -47,23 +47,11 @@ export async function GET(request: NextRequest) {
             .eq('business_id', authUser.business_id)
             .order('category_id', { ascending: true });
 
-        let queryDate = date;
-        if (!queryDate || queryDate === 'all' || queryDate === '') {
-            const { data: latestTask } = await supabase
-                .from('DailyOrderTask')
-                .select('order_date')
-                .eq('business_id', authUser.business_id)
-                .order('order_date', { ascending: false })
-                .limit(1)
-                .maybeSingle();
-
-            if (latestTask && latestTask.order_date) {
-                queryDate = latestTask.order_date;
-            }
-        }
-
-        if (queryDate && queryDate !== 'all' && queryDate !== '') {
-            query = query.eq('order_date', queryDate);
+        // Only filter by date when an explicit date is provided.
+        // When date is 'all', empty, or absent — return ALL tasks so newly-generated
+        // categories appear immediately on the Orders page without requiring shift assignment.
+        if (date && date !== 'all' && date !== '') {
+            query = query.eq('order_date', date);
         }
 
         // Support explicit shift_id filter if provided
@@ -85,7 +73,7 @@ export async function GET(request: NextRequest) {
                 if (categoryId) {
                     return errorResponse('Access Denied: You must clock in to access this category checklist.', 403);
                 }
-                return successResponse({ date: queryDate, tasks: [], grouped: [] });
+                return successResponse({ date: date, tasks: [], grouped: [] });
             }
 
             // For employees, restrict to their active shift tasks
@@ -94,7 +82,7 @@ export async function GET(request: NextRequest) {
 
             const timezone = await getBusinessTimezone(authUser.business_id);
             const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
-            const targetDate = (queryDate && queryDate !== 'all' && queryDate !== '') ? queryDate : todayStr;
+            const targetDate = (date && date !== 'all' && date !== '') ? date : todayStr;
 
             const { data: shifts } = await supabase
                 .from('Shift')
@@ -109,7 +97,7 @@ export async function GET(request: NextRequest) {
             if (shift) {
                 query = query.eq('shift_id', shift.shift_id);
             } else {
-                return successResponse({ date: queryDate, tasks: [], grouped: [] });
+                return successResponse({ date: date, tasks: [], grouped: [] });
             }
         }
 
@@ -208,7 +196,7 @@ export async function GET(request: NextRequest) {
             };
         });
 
-        return successResponse({ date: queryDate, tasks: filteredTasks, grouped: groupedWithFinalized, is_finalized: isFinalized });
+        return successResponse({ date: date, tasks: filteredTasks, grouped: groupedWithFinalized, is_finalized: isFinalized });
     } catch (err) {
         console.error('[daily-orders GET]', err);
         return errorResponse('Internal server error', 500);
