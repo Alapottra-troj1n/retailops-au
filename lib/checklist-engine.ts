@@ -179,7 +179,7 @@ export async function copyTemplateTasksToShift(
         // 5. Trigger ordering tasks generation and linkage
         if (orderingTemplates.length > 0) {
             const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
-            
+
             console.log(`[ChecklistEngine] Ordering template detected. Auto-generating/updating daily order tasks for date: ${cleanDate}`);
             try {
                 const { generateDailyOrderTasks } = await import('./order-guide-engine');
@@ -207,54 +207,6 @@ export async function copyTemplateTasksToShift(
                     undefined,
                     forceIds
                 );
-
-                console.log('[ChecklistEngine] Copying global daily order tasks to shift:', shiftId);
-                for (const t of orderingTemplates) {
-                    let globalTasksQuery = supabase
-                        .from('DailyOrderTask')
-                        .select('*')
-                        .eq('business_id', businessId)
-                        .eq('order_date', cleanDate)
-                        .is('shift_id', null);
-
-                    if (t.selected_categories && t.selected_categories.length > 0) {
-                        globalTasksQuery = globalTasksQuery.in('category_id', t.selected_categories);
-                    }
-
-                    const { data: globalTasks } = await globalTasksQuery;
-                    if (globalTasks && globalTasks.length > 0) {
-                        const { data: existingShiftTasks } = await supabase
-                            .from('DailyOrderTask')
-                            .select('item_id')
-                            .eq('business_id', businessId)
-                            .eq('order_date', cleanDate)
-                            .eq('shift_id', shiftId);
-
-                        const existingShiftItemIds = new Set((existingShiftTasks || []).map(st => st.item_id));
-                        const tasksToClone = globalTasks.filter(gt => !existingShiftItemIds.has(gt.item_id));
-
-                        if (tasksToClone.length > 0) {
-                            const clonedInserts = tasksToClone.map(gt => ({
-                                business_id:       gt.business_id,
-                                order_date:        gt.order_date,
-                                category_id:       gt.category_id,
-                                item_id:           gt.item_id,
-                                supplier_id:       null,
-                                suggested_qty:     null,
-                                current_stock_qty: null,
-                                final_qty:         null,
-                                stock_status:      'not_checked',
-                                order_status:      'pending',
-                                ordered_by:        null,
-                                ordered_at:        null,
-                                comment_reason:    null,
-                                order_reference:   null,
-                                shift_id:          shiftId,
-                            }));
-                            await supabase.from('DailyOrderTask').insert(clonedInserts);
-                        }
-                    }
-                }
             } catch (genError) {
                 console.error('[ChecklistEngine] Failed to auto-generate daily order tasks:', genError);
             }
@@ -304,13 +256,13 @@ export async function validateClockOutChecklist(shiftId: string, supabase: Supab
 
     if (error) throw error;
 
-    const incompleteRequiredTasks = items?.filter(item => 
-        item.status === 'pending' || 
+    const incompleteRequiredTasks = items?.filter(item =>
+        item.status === 'pending' ||
         (item.status === 'not_done' && (!item.reason || item.reason.trim() === ''))
     ) || [];
 
     const pendingCount = incompleteRequiredTasks.length;
-    
+
     return {
         blocked: pendingCount > 0,
         pendingCount,
@@ -353,9 +305,9 @@ export async function notifyChecklistStatus(
  * Resets all statuses to 'pending' and clears completion data.
  */
 export async function duplicateChecklist(
-    sourceShiftId: string, 
-    targetShiftId: string, 
-    businessId: string, 
+    sourceShiftId: string,
+    targetShiftId: string,
+    businessId: string,
     supabase: SupabaseClient
 ) {
     try {
@@ -705,9 +657,9 @@ export async function syncTemplateItemDelete(
 
         // Set source_item_id to null for historical shifts to satisfy FK constraints when template item is deleted
         await supabase
-                .from('ShiftChecklistItem')
-                .update({ source_item_id: null })
-                .eq('source_item_id', itemId);
+            .from('ShiftChecklistItem')
+            .update({ source_item_id: null })
+            .eq('source_item_id', itemId);
     } catch (err) {
         console.error('[ChecklistEngine] Error syncing template item delete:', err);
     }

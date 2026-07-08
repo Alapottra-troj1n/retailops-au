@@ -328,33 +328,39 @@ export async function PUT(
 
         if (orderingTemplates.length > 0) {
             const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
-
-            console.log(`[API Shift Checklist PUT] Auto-generating daily order tasks for date: ${cleanDate}`);
+            console.log(`[API Shift Checklist PUT] Checking existing DailyOrderTask items for ordering template categories`);
             try {
                 const allSelectedCategoryIds = Array.from(new Set(
                     orderingTemplates.flatMap((t: any) => t.selected_categories || []).filter(Boolean)
-                ));
-                let forceIds: string[] | undefined = allSelectedCategoryIds.length > 0 ? (allSelectedCategoryIds as string[]) : undefined;
-                if (!forceIds) {
-                    const { data: cats } = await supabase
-                        .from('OrderCategory')
-                        .select('category_id')
+                )) as string[];
+
+                // Determine which categories have NO tasks ever generated (any date)
+                const categoriesToGenerate: string[] = [];
+                for (const catId of allSelectedCategoryIds) {
+                    const { count } = await supabase
+                        .from('DailyOrderTask')
+                        .select('order_task_id', { count: 'exact', head: true })
                         .eq('business_id', shift.business_id)
-                        .eq('is_active', true)
-                        .eq('is_archived', false);
-                    if (cats) {
-                        forceIds = cats.map((c: any) => c.category_id);
+                        .eq('category_id', catId);
+
+                    if ((count ?? 0) === 0) {
+                        categoriesToGenerate.push(catId);
                     }
                 }
 
-                await generateDailyOrderTasks(
-                    shift.business_id,
-                    cleanDate,
-                    supabase,
-                    undefined,
-                    authUser.user_id,
-                    forceIds
-                );
+                // Only generate for categories that have never been generated before
+                if (categoriesToGenerate.length > 0) {
+                    await generateDailyOrderTasks(
+                        shift.business_id,
+                        cleanDate,
+                        supabase,
+                        id,
+                        authUser.user_id,
+                        categoriesToGenerate
+                    );
+                } else {
+                    console.log('[API Shift Checklist PUT] All categories already have existing DailyOrderTask items — skipping generation.');
+                }
             } catch (genError) {
                 console.error('[API Shift Checklist PUT] Failed to auto-generate daily order tasks:', genError);
                 // Rollback inserted checklist items if generation fails
@@ -366,25 +372,6 @@ export async function PUT(
                         .in('checklist_item_id', insertedIds);
                 }
                 return errorResponse('Failed to auto-generate daily order tasks for this date', 500);
-            }
-
-            console.log('[API Shift Checklist PUT] Ordering template detected. Linking daily order tasks for date:', cleanDate);
-            
-            for (const t of orderingTemplates) {
-                let linkQuery = supabase
-                    .from('DailyOrderTask')
-                    .update({ shift_id: id })
-                    .eq('order_date', cleanDate)
-                    .eq('business_id', shift.business_id);
-
-                if (t.selected_categories && t.selected_categories.length > 0) {
-                    linkQuery = linkQuery.in('category_id', t.selected_categories);
-                }
-
-                const { error: linkError } = await linkQuery;
-                if (linkError) {
-                    console.error('[API Shift Checklist PUT] Failed to link daily order tasks:', linkError.message);
-                }
             }
         }
 

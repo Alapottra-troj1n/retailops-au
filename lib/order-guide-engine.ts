@@ -163,26 +163,18 @@ export async function generateDailyOrderTasks(
             return { created: 0, skipped: 0, templateCreated: false, templateName: null, shiftsAssigned: 0 };
         }
 
-        // Check which tasks already exist for this business, date, and shift_id
-        let existQuery = supabase
+        // Check which tasks already exist for this business across ALL dates
+        // Once a task is generated for an item_id it should never be regenerated.
+        const { data: existingTasks, error: existError } = await supabase
             .from('DailyOrderTask')
             .select('item_id')
-            .eq('business_id', businessId)
-            .eq('order_date', date);
-
-        if (shiftId) {
-            existQuery = existQuery.eq('shift_id', shiftId);
-        } else {
-            existQuery = existQuery.is('shift_id', null);
-        }
-
-        const { data: existingTasks, error: existError } = await existQuery;
+            .eq('business_id', businessId);
 
         if (existError) throw existError;
 
         const existingItemIds = new Set((existingTasks || []).map(t => t.item_id));
 
-        // Filter out items that already have a task for this scope
+        // Filter out items that have ever been generated for this business
         const newTasks = tasksToInsert.filter(task => !existingItemIds.has(task.item_id));
 
         let created = 0;
@@ -196,89 +188,8 @@ export async function generateDailyOrderTasks(
             created = inserted?.length ?? 0;
         }
 
-        // Link tasks to shifts based on their attached ordering templates and selected categories
-        try {
-            const { data: shifts } = await supabase
-                .from('Shift')
-                .select('shift_id, shift_date')
-                .eq('business_id', businessId)
-                .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
-
-            if (shifts && shifts.length > 0) {
-                for (const shift of shifts) {
-                    const { data: shiftItems } = await supabase
-                        .from('ShiftChecklistItem')
-                        .select('source_template_id')
-                        .eq('shift_id', shift.shift_id)
-                        .not('source_template_id', 'is', null);
-
-                    const templateIds = [...new Set((shiftItems || []).map(i => i.source_template_id).filter(Boolean))];
-                    if (templateIds.length === 0) continue;
-
-                    const { data: templates } = await supabase
-                        .from('ChecklistTemplate')
-                        .select('template_id, category, selected_categories')
-                        .in('template_id', templateIds)
-                        .eq('category', 'ordering');
-
-                    if (templates && templates.length > 0) {
-                        for (const t of templates) {
-                            // Find all global tasks (shift_id is null) for the matching categories
-                            let globalTasksQuery = supabase
-                                .from('DailyOrderTask')
-                                .select('*')
-                                .eq('business_id', businessId)
-                                .eq('order_date', date)
-                                .is('shift_id', null);
-
-                            if (t.selected_categories && t.selected_categories.length > 0) {
-                                globalTasksQuery = globalTasksQuery.in('category_id', t.selected_categories);
-                            }
-
-                            const { data: globalTasks } = await globalTasksQuery;
-                            if (globalTasks && globalTasks.length > 0) {
-                                // Check which ones already exist for this shift
-                                const { data: existingShiftTasks } = await supabase
-                                    .from('DailyOrderTask')
-                                    .select('item_id')
-                                    .eq('business_id', businessId)
-                                    .eq('order_date', date)
-                                    .eq('shift_id', shift.shift_id);
-
-                                const existingShiftItemIds = new Set((existingShiftTasks || []).map(st => st.item_id));
-                                const tasksToClone = globalTasks.filter(gt => !existingShiftItemIds.has(gt.item_id));
-
-                                if (tasksToClone.length > 0) {
-                                    const clonedInserts = tasksToClone.map(gt => ({
-                                        business_id:       gt.business_id,
-                                        order_date:        gt.order_date,
-                                        category_id:       gt.category_id,
-                                        item_id:           gt.item_id,
-                                        supplier_id:       null,
-                                        suggested_qty:     null,
-                                        current_stock_qty: null,
-                                        final_qty:         null,
-                                        stock_status:      'not_checked',
-                                        order_status:      'pending',
-                                        ordered_by:        null,
-                                        ordered_at:        null,
-                                        comment_reason:    null,
-                                        order_reference:   null,
-                                        shift_id:          shift.shift_id,
-                                    }));
-                                    await supabase.from('DailyOrderTask').insert(clonedInserts);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (err) {
-            console.error('[OrderGuideEngine] Failed to auto-link tasks to shifts:', err);
-        }
-
         const skipped = tasksToInsert.length - newTasks.length;
-        console.log(`[OrderGuideEngine] Generated ${created} tasks for ${date} (${skipped} already existed)`);
+        console.log(`[OrderGuideEngine] Generated ${created} tasks (${skipped} already existed globally)`);
         return { created, skipped, templateCreated: false, templateName: null, shiftsAssigned: 0 };
     } catch (err) {
         console.error('[OrderGuideEngine] generateDailyOrderTasks error:', err);

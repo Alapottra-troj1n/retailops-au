@@ -163,12 +163,12 @@ export default function EmployeeOrdersDashboard() {
             const skipped = data?.skipped ?? 0;
             if (created === 0) {
                 if (skipped > 0) {
-                    toast.info("All ordering tasks for today have already been generated.");
+                    toast.info(`Checklist items for the selected ${skipped === 1 ? 'category has' : 'categories have'} already been generated. Reusing existing items.`);
                 } else {
-                    toast.info("No tasks generated: Your active categories do not contain any active products scheduled to order today.");
+                    toast.info("No tasks generated: The selected categories do not contain any active products.");
                 }
             } else {
-                toast.success(`Successfully generated ${created} ordering task(s) for today!`);
+                toast.success(`Successfully generated ${created} ordering task(s) for the selected ${selectedCategoryIds.length === 1 ? 'category' : 'categories'}!`);
             }
             queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
             queryClient.invalidateQueries({ queryKey: ["daily-orders-modal-active", targetGenDate] });
