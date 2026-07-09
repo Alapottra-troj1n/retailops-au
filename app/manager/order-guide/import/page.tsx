@@ -46,6 +46,44 @@ export default function SpreadsheetImport() {
     const [file, setFile] = useState<File | null>(null);
     const [sheetUrl, setSheetUrl] = useState("");
     const [isUploading, setIsUploading] = useState(false);
+
+    const downloadTemplate = () => {
+        const headers = [
+            "product_name",
+            "min_stock_qty",
+            "max_stock_qty",
+            "unit",
+            "default_order_qty",
+            "supplier_name",
+            "order_days",
+            "ordering_method",
+            "ordering_instruction",
+            "comment",
+            "is_active"
+        ];
+        const exampleRow = [
+            "Milk 2L",
+            "2",
+            "10",
+            "crate (9)",
+            "5",
+            "Dairy Supplier",
+            "Mon,Wed,Fri",
+            "portal",
+            "Order before 3 PM",
+            "Store in fridge",
+            "true"
+        ];
+        const csvContent = headers.join(",") + "\n" + exampleRow.join(",");
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.setAttribute("href", url);
+        link.setAttribute("download", "order_guide_import_template.csv");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    };
     const [importResult, setImportResult] = useState<ImportResult | null>(null);
     const [strategy, setStrategy] = useState<'merge' | 'create_new'>('merge');
 
@@ -217,11 +255,21 @@ export default function SpreadsheetImport() {
                         <div className="p-3 rounded-2xl bg-indigo-500 text-white shrink-0 shadow-lg shadow-indigo-500/10">
                             <Info className="h-6 w-6" />
                         </div>
-                        <div className="space-y-1">
-                            <CardTitle className="text-lg font-black tracking-tight">Spreadsheet Columns Guideline</CardTitle>
-                            <CardDescription className="text-xs font-semibold text-muted-foreground">
-                                For successful parsing, verify your spreadsheet contains these exact columns:
-                            </CardDescription>
+                        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 w-full">
+                            <div className="space-y-1">
+                                <CardTitle className="text-lg font-black tracking-tight">Spreadsheet Columns Guideline</CardTitle>
+                                <CardDescription className="text-xs font-semibold text-muted-foreground">
+                                    For successful parsing, verify your spreadsheet contains these exact columns:
+                                </CardDescription>
+                            </div>
+                            <Button
+                                onClick={downloadTemplate}
+                                variant="outline"
+                                size="sm"
+                                className="rounded-xl border-[hsl(var(--brand))] text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/5 text-xs font-bold shrink-0 self-end sm:self-auto"
+                            >
+                                <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> Download Template
+                            </Button>
                         </div>
                     </CardHeader>
                     <CardContent className="text-xs font-bold text-muted-foreground/80 space-y-2 pl-6 pr-6 pb-6 sm:pl-20">

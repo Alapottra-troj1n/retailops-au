@@ -61,19 +61,25 @@ export async function GET(request: NextRequest) {
             const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
             const targetDate = searchParams.get('date') || todayStr;
             const cleanDate = targetDate.includes('T') ? targetDate.split('T')[0] : targetDate;
+            const shiftIdOverride = searchParams.get('shift_id');
 
-            const { data: shifts } = await supabase
-                .from('Shift')
-                .select('shift_id, start_time, end_time')
-                .eq('employee_id', authUser.employee_id)
-                .eq('shift_date', cleanDate)
-                .eq('shift_status', 'published');
+            if (shiftIdOverride) {
+                // Directly check the specified shift without resolving by time
+                hasOrderingResponsibility = await detectShiftHasOrdering(shiftIdOverride, supabase);
+            } else {
+                const { data: shifts } = await supabase
+                    .from('Shift')
+                    .select('shift_id, start_time, end_time')
+                    .eq('employee_id', authUser.employee_id)
+                    .or(`shift_date.eq.${cleanDate},shift_date.eq.${cleanDate}T00:00:00`)
+                    .eq('shift_status', 'published');
 
-            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
-            const shift = resolveActiveOrClosestShift(shifts || [], timezone);
+                const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+                const shift = resolveActiveOrClosestShift(shifts || [], timezone);
 
-            if (shift) {
-                hasOrderingResponsibility = await detectShiftHasOrdering(shift.shift_id, supabase);
+                if (shift) {
+                    hasOrderingResponsibility = await detectShiftHasOrdering(shift.shift_id, supabase);
+                }
             }
         } catch (err) {
             console.error('[My Attendance GET] Error checking ordering responsibility:', err);

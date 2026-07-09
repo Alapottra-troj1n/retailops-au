@@ -228,20 +228,14 @@ function ProductFormModal({
                             <Label htmlFor="unit" className="text-xs font-semibold">
                                 Unit of Measurement
                             </Label>
-                            <select
+                            <Input
                                 id="unit"
                                 value={unit}
                                 onChange={(e) => setUnit(e.target.value)}
                                 disabled={isLoading}
+                                placeholder="e.g. crate (12), crate(9), box, each, kg"
                                 className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
-                            >
-                                <option value="box">Box / Carton</option>
-                                <option value="each">Each / Piece</option>
-                                <option value="kg">Kilogram (kg)</option>
-                                <option value="crate">Crate / Tray</option>
-                                <option value="bag">Bag / Sack</option>
-                                <option value="pack">Pack / Bundle</option>
-                            </select>
+                            />
                         </div>
 
                         {/* Default Order Qty */}

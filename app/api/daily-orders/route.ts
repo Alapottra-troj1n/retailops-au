@@ -25,9 +25,60 @@ export async function GET(request: NextRequest) {
         const date = searchParams.get('date');
         const categoryId = searchParams.get('category_id');
         const status = searchParams.get('status');
+        const shiftIdParam = searchParams.get('shift_id');
 
         const supabase = await createClient();
 
+        // 1. Resolve business timezone and target date
+        const { getBusinessTimezone } = await import('@/lib/auth');
+        const { getDateInTimezone } = await import('@/lib/timezone-utils');
+
+        const timezone = await getBusinessTimezone(authUser.business_id);
+        const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+        const targetDate = (date && date !== 'all' && date !== '') ? date : todayStr;
+
+        // 2. Fetch all published shifts for this date to determine which have ordering checklists
+        const { data: dateShifts } = await supabase
+            .from('Shift')
+            .select('shift_id')
+            .eq('business_id', authUser.business_id)
+            .or(`shift_date.eq.${targetDate},shift_date.eq.${targetDate}T00:00:00`)
+            .eq('shift_status', 'published');
+
+        const dateShiftIds = (dateShifts ?? []).map((s: any) => s.shift_id);
+
+        let shiftsWithOrders: any[] = [];
+        if (dateShiftIds.length > 0) {
+            const { data: shiftsWithEmployees } = await supabase
+                .from('Shift')
+                .select(`
+                    shift_id,
+                    Employee(first_name, last_name)
+                `)
+                .in('shift_id', dateShiftIds);
+
+            if (shiftsWithEmployees && shiftsWithEmployees.length > 0) {
+                const { data: orderChecklistItems } = await supabase
+                    .from('ShiftChecklistItem')
+                    .select('shift_id')
+                    .in('shift_id', dateShiftIds)
+                    .like('task_text', 'Order %');
+
+                const activeShiftIds = new Set(orderChecklistItems?.map((item: any) => item.shift_id) || []);
+                shiftsWithOrders = shiftsWithEmployees
+                    .filter((s: any) => activeShiftIds.has(s.shift_id))
+                    .map((s: any) => {
+                        const emp = s.Employee as any;
+                        const name = emp ? `${emp.first_name} ${emp.last_name}` : 'Unassigned Shift';
+                        return {
+                            shift_id: s.shift_id,
+                            employee_name: name
+                        };
+                    });
+            }
+        }
+
+        // 3. Construct base query for DailyOrderTask
         let query = supabase
             .from('DailyOrderTask')
             .select(`
@@ -47,19 +98,62 @@ export async function GET(request: NextRequest) {
             .eq('business_id', authUser.business_id)
             .order('category_id', { ascending: true });
 
-        // Only filter by date when an explicit date is provided.
-        // When date is 'all', empty, or absent — return ALL tasks so newly-generated
-        // categories appear immediately on the Orders page without requiring shift assignment.
         if (date && date !== 'all' && date !== '') {
             query = query.eq('order_date', date);
         }
 
-        // Support explicit shift_id filter if provided
-        const shiftIdParam = searchParams.get('shift_id');
-        if (shiftIdParam && shiftIdParam !== '') {
-            query = query.eq('shift_id', shiftIdParam);
-        } else if (authUser.role === 'employee') {
-            // Check if employee is clocked in
+        // 4. Resolve shift_id filtering & Clock out check for employees
+        const assignedCategoryNames = new Set<string>();
+        if (authUser.role === 'employee') {
+            let employeeShift: any = null;
+
+            if (shiftIdParam) {
+                const { data: specificShift } = await supabase
+                    .from('Shift')
+                    .select('shift_id, start_time, end_time')
+                    .eq('shift_id', shiftIdParam)
+                    .eq('employee_id', authUser.employee_id)
+                    .eq('shift_status', 'published')
+                    .maybeSingle();
+                
+                employeeShift = specificShift;
+            }
+
+            if (!employeeShift) {
+                const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+                // Map list of shifts on this date for this employee
+                const { data: employeeShifts } = await supabase
+                    .from('Shift')
+                    .select('shift_id, start_time, end_time')
+                    .eq('employee_id', authUser.employee_id)
+                    .or(`shift_date.eq.${targetDate},shift_date.eq.${targetDate}T00:00:00`)
+                    .eq('shift_status', 'published');
+
+                employeeShift = resolveActiveOrClosestShift(employeeShifts || [], timezone);
+            }
+
+            // Fetch the checklist items for this shift to extract assigned ordering categories
+            const { data: shiftChecklist } = await supabase
+                .from('ShiftChecklistItem')
+                .select('task_text')
+                .eq('shift_id', employeeShift.shift_id)
+                .like('task_text', 'Order %');
+
+            if (!shiftChecklist || shiftChecklist.length === 0) {
+                if (categoryId) {
+                    return errorResponse('Access Denied: You are not assigned to ordering tasks on this date.', 403);
+                }
+                return successResponse({ date: date, tasks: [], grouped: [], shifts: shiftsWithOrders });
+            }
+
+            shiftChecklist.forEach((item: any) => {
+                const text = item.task_text.trim();
+                if (text.toLowerCase().startsWith('order ')) {
+                    assignedCategoryNames.add(text.substring(6).trim().toLowerCase());
+                }
+            });
+
+            // Check if employee is clocked out
             const { data: lastLog } = await supabase
                 .from('AttendanceLog')
                 .select('event_type')
@@ -68,45 +162,24 @@ export async function GET(request: NextRequest) {
                 .limit(1)
                 .maybeSingle();
 
-            const isClockedIn = lastLog && (lastLog.event_type === 'CLOCK_IN' || lastLog.event_type === 'BREAK_END');
-            if (!isClockedIn) {
+            const isClockedOut = lastLog && lastLog.event_type === 'CLOCK_OUT';
+            if (isClockedOut) {
                 if (categoryId) {
-                    return errorResponse('Access Denied: You must clock in to access this category checklist.', 403);
+                    return errorResponse('Access Denied: You have clocked out and cannot access ordering tasks.', 403);
                 }
-                return successResponse({ date: date, tasks: [], grouped: [] });
-            }
-
-            // For employees, restrict to their active shift tasks
-            const { getBusinessTimezone } = await import('@/lib/auth');
-            const { getDateInTimezone } = await import('@/lib/timezone-utils');
-
-            const timezone = await getBusinessTimezone(authUser.business_id);
-            const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
-            const targetDate = (date && date !== 'all' && date !== '') ? date : todayStr;
-
-            const { data: shifts } = await supabase
-                .from('Shift')
-                .select('shift_id, start_time, end_time')
-                .eq('employee_id', authUser.employee_id)
-                .eq('shift_date', targetDate)
-                .eq('shift_status', 'published');
-
-            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
-            const shift = resolveActiveOrClosestShift(shifts || [], timezone);
-
-            if (shift) {
-                query = query.eq('shift_id', shift.shift_id);
-            } else {
-                return successResponse({ date: date, tasks: [], grouped: [] });
+                return successResponse({ date: date, tasks: [], grouped: [], shifts: shiftsWithOrders });
             }
         }
+
+        // We always query shared DailyOrderTask records (shift_id IS NULL)
+        query = query.is('shift_id', null);
 
         if (categoryId) {
             query = query.eq('category_id', categoryId);
         }
         if (status) query = query.eq('order_status', status);
 
-        const { data: tasks, error } = await query;
+        let { data: tasks, error } = await query;
         if (error) return errorResponse(error.message, 400);
 
         // Resolve supplier info dynamically from item or category default,
@@ -123,7 +196,13 @@ export async function GET(request: NextRequest) {
 
         const filteredTasks = resolvedTasks.filter((t: any) => {
             const catName = (t.category as any)?.category_name ?? '';
-            if (catName.toLowerCase().includes('liquor')) {
+            const catNameLower = catName.toLowerCase().trim();
+
+            if (authUser.role === 'employee' && !assignedCategoryNames.has(catNameLower)) {
+                return false;
+            }
+
+            if (catNameLower.includes('liquor')) {
                 if (authUser.role !== 'owner' && !authUser.can_order_liquor) {
                     return false;
                 }
@@ -142,29 +221,13 @@ export async function GET(request: NextRequest) {
         // Group by category for the UI
         const grouped = groupByCategory(filteredTasks);
 
-        // Fetch shift checklist items on the target date to check which categories are finalized (status = 'done')
-        const { getBusinessTimezone } = await import('@/lib/auth');
-        const { getDateInTimezone } = await import('@/lib/timezone-utils');
-        const timezone = await getBusinessTimezone(authUser.business_id);
-        const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
-        const targetDate = (date && date !== 'all' && date !== '') ? date : todayStr;
-
-        const { data: dateShifts } = await supabase
-            .from('Shift')
-            .select('shift_id')
-            .eq('business_id', authUser.business_id)
-            .or(`shift_date.eq.${targetDate},shift_date.eq.${targetDate}T00:00:00`);
-
-        const dateShiftIds = (dateShifts ?? []).map((s: any) => s.shift_id);
-
         let doneCategoryNames: string[] = [];
         if (dateShiftIds.length > 0) {
             const { data: checklistItems } = await supabase
                 .from('ShiftChecklistItem')
                 .select('task_text, status')
                 .in('shift_id', dateShiftIds)
-                .eq('status', 'done')
-                .eq('is_active', true);
+                .eq('status', 'done');
 
             if (checklistItems) {
                 doneCategoryNames = checklistItems
@@ -196,7 +259,14 @@ export async function GET(request: NextRequest) {
             };
         });
 
-        return successResponse({ date: date, tasks: filteredTasks, grouped: groupedWithFinalized, is_finalized: isFinalized });
+        return successResponse({
+            date: date,
+            tasks: filteredTasks,
+            grouped: groupedWithFinalized,
+            is_finalized: isFinalized,
+            shifts: shiftsWithOrders,
+            default_shift_id: null
+        });
     } catch (err) {
         console.error('[daily-orders GET]', err);
         return errorResponse('Internal server error', 500);

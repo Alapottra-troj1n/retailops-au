@@ -116,9 +116,12 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     }, [categoryId, queryDate, shiftIdParam]);
 
     // Fetch employee clock status
+    const attendanceQueryParams = new URLSearchParams();
+    attendanceQueryParams.append("date", queryDate || todayStr);
+    if (shiftIdParam) attendanceQueryParams.append("shift_id", shiftIdParam);
     const { data: attendanceData } = useQuery<any>({
-        queryKey: ["my-attendance", queryDate],
-        queryFn: () => apiGet(`/attendance/me?date=${queryDate || todayStr}`),
+        queryKey: ["my-attendance", queryDate, shiftIdParam],
+        queryFn: () => apiGet(`/attendance/me?${attendanceQueryParams.toString()}`),
         enabled: authUser?.role === "employee",
     });
 
@@ -190,7 +193,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 totalQuantity,
                 progress,
                 items: itemsPayload,
-                shiftId: categoryTasks[0]?.shift_id,
+                shiftId: shiftIdParam || undefined,
             });
         },
         onSuccess: () => {
@@ -358,6 +361,26 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const isLiquor = catName.toLowerCase().includes("liquor");
     const hasLiquorPermission = authUser?.role === "owner" || authUser?.can_order_liquor;
 
+    // NOTE: This useMemo MUST remain above all early returns to satisfy React's Rules of Hooks.
+    const isCategoryAccessRestricted = React.useMemo(() => {
+        if (isError && error?.message?.toLowerCase().includes("access denied")) {
+            return true;
+        }
+        if (authUser?.role === "employee" && attendanceData?.current_status === "CLOCK_OUT") {
+            return true;
+        }
+        if (categoryInfo) {
+            const respRole = categoryInfo.responsible_role ?? 'employee';
+            if (respRole === 'owner') {
+                return authUser?.role !== 'owner';
+            }
+            if (respRole === 'manager') {
+                return authUser?.role !== 'owner' && authUser?.role !== 'manager';
+            }
+        }
+        return false;
+    }, [isError, error, categoryInfo, authUser?.role, isClockedIn, attendanceData?.current_status]);
+
     if (!isLoading && authUser?.role === "employee" && !hasOrderingResponsibility) {
         return (
             <DashboardLayout
@@ -418,25 +441,6 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         );
     }
 
-    const isCategoryAccessRestricted = React.useMemo(() => {
-        if (isError && error?.message?.toLowerCase().includes("access denied")) {
-            return true;
-        }
-        if (authUser?.role === "employee" && !isClockedIn) {
-            return true;
-        }
-        if (categoryInfo) {
-            const respRole = categoryInfo.responsible_role ?? 'employee';
-            if (respRole === 'owner') {
-                return authUser?.role !== 'owner';
-            }
-            if (respRole === 'manager') {
-                return authUser?.role !== 'owner' && authUser?.role !== 'manager';
-            }
-        }
-        return false;
-    }, [isError, error, categoryInfo, authUser?.role, isClockedIn]);
-
     if (!isLoading && isCategoryAccessRestricted) {
         return (
             <DashboardLayout
@@ -449,7 +453,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         <Lock className="h-10 w-10 text-red-500 mb-2" />
                         <CardTitle className="text-red-800 dark:text-red-400">Access Restricted</CardTitle>
                         <CardDescription>
-                            {authUser?.role === "employee" && !isClockedIn
+                            {authUser?.role === "employee" && attendanceData?.current_status === "CLOCK_OUT"
+                                ? "You have clocked out and can no longer access this category checklist."
+                                : authUser?.role === "employee" && !isClockedIn
                                 ? "You must clock in for your shift to access this category checklist."
                                 : "Your role does not have permission to access this category checklist."}
                         </CardDescription>

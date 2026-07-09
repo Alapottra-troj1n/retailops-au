@@ -49,7 +49,8 @@ export async function PATCH(
                         task_text: item.task_text,
                         source_template_id: item.source_template_id,
                         business_id: item.Shift.business_id,
-                        shift_id: item.shift_id
+                        shift_id: item.shift_id,
+                        current_status: item.status
                     },
                     supabase
                 );
@@ -87,7 +88,8 @@ export async function PATCH(
                     task_text: item.task_text,
                     source_template_id: item.source_template_id,
                     business_id: item.Shift.business_id,
-                    shift_id: item.shift_id
+                    shift_id: item.shift_id,
+                    current_status: item.status
                 },
                 supabase
             );
