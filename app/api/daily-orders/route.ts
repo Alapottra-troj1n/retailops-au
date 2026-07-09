@@ -78,6 +78,21 @@ export async function GET(request: NextRequest) {
             }
         }
 
+        // Auto-generate daily order tasks on GET if they don't exist yet for this date
+        // and we have published shifts with ordering checklists assigned
+        if (shiftsWithOrders.length > 0) {
+            const { count, error: countError } = await supabase
+                .from('DailyOrderTask')
+                .select('*', { count: 'exact', head: true })
+                .eq('business_id', authUser.business_id)
+                .eq('order_date', targetDate);
+
+            if (!countError && (count === null || count === 0)) {
+                console.log(`[daily-orders GET] Auto-generating daily tasks for date ${targetDate}`);
+                await generateDailyOrderTasks(authUser.business_id, targetDate, supabase);
+            }
+        }
+
         // 3. Construct base query for DailyOrderTask
         let query = supabase
             .from('DailyOrderTask')
