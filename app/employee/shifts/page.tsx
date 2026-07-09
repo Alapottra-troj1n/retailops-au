@@ -227,9 +227,9 @@ export default function EmployeeShiftsPage() {
         : selectedShiftDetails?.shift_date;
 
     const { data: dailyOrdersData } = useQuery({
-        queryKey: ["daily-orders-shift-date", shiftDateCleanForDailyOrders],
-        queryFn: () => apiGet<any>(`/daily-orders?date=${shiftDateCleanForDailyOrders}`),
-        enabled: !!shiftDateCleanForDailyOrders,
+        queryKey: ["daily-orders-shift-date", shiftDateCleanForDailyOrders, selectedShiftDetails?.shift_id],
+        queryFn: () => apiGet<any>(`/daily-orders?date=${shiftDateCleanForDailyOrders}&shift_id=${selectedShiftDetails?.shift_id}`),
+        enabled: !!shiftDateCleanForDailyOrders && !!selectedShiftDetails?.shift_id,
     });
 
     const toggleTaskMutation = useMutation({

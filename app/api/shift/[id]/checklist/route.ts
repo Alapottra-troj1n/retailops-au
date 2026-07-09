@@ -326,54 +326,7 @@ export async function PUT(
 
         if (insertError) return errorResponse(insertError.message, 400);
 
-        if (orderingTemplates.length > 0) {
-            const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
-            console.log(`[API Shift Checklist PUT] Checking existing DailyOrderTask items for ordering template categories`);
-            try {
-                const allSelectedCategoryIds = Array.from(new Set(
-                    orderingTemplates.flatMap((t: any) => t.selected_categories || []).filter(Boolean)
-                )) as string[];
 
-                // Determine which categories have NO tasks ever generated (any date)
-                const categoriesToGenerate: string[] = [];
-                for (const catId of allSelectedCategoryIds) {
-                    const { count } = await supabase
-                        .from('DailyOrderTask')
-                        .select('order_task_id', { count: 'exact', head: true })
-                        .eq('business_id', shift.business_id)
-                        .eq('category_id', catId);
-
-                    if ((count ?? 0) === 0) {
-                        categoriesToGenerate.push(catId);
-                    }
-                }
-
-                // Only generate for categories that have never been generated before
-                if (categoriesToGenerate.length > 0) {
-                    await generateDailyOrderTasks(
-                        shift.business_id,
-                        cleanDate,
-                        supabase,
-                        id,
-                        authUser.user_id,
-                        categoriesToGenerate
-                    );
-                } else {
-                    console.log('[API Shift Checklist PUT] All categories already have existing DailyOrderTask items — skipping generation.');
-                }
-            } catch (genError) {
-                console.error('[API Shift Checklist PUT] Failed to auto-generate daily order tasks:', genError);
-                // Rollback inserted checklist items if generation fails
-                const insertedIds = (insertedItems || []).map((item: any) => item.checklist_item_id);
-                if (insertedIds.length > 0) {
-                    await supabase
-                        .from('ShiftChecklistItem')
-                        .delete()
-                        .in('checklist_item_id', insertedIds);
-                }
-                return errorResponse('Failed to auto-generate daily order tasks for this date', 500);
-            }
-        }
 
         return successResponse(insertedItems, `Successfully attached ${insertedItems.length} task(s)`);
     } catch (err) {

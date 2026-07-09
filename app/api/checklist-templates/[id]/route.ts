@@ -93,6 +93,28 @@ export async function PUT(
         if (error) return errorResponse(error.message, 400);
         if (!template) return errorResponse('Template not found', 404);
 
+        if (body.category === 'ordering' && Array.isArray(body.selected_categories) && body.selected_categories.length > 0) {
+            try {
+                const { getBusinessTimezone } = await import('@/lib/auth');
+                const { getDateInTimezone } = await import('@/lib/timezone-utils');
+                const { generateDailyOrderTasks } = await import('@/lib/order-guide-engine');
+                
+                const timezone = await getBusinessTimezone(authUser.business_id);
+                const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+
+                await generateDailyOrderTasks(
+                    authUser.business_id,
+                    todayStr,
+                    supabase,
+                    undefined,
+                    authUser.user_id,
+                    body.selected_categories
+                );
+            } catch (genErr) {
+                console.error('[ChecklistTemplate PUT] Failed to generate daily order tasks:', genErr);
+            }
+        }
+
         // If category changed, recalculate sort_order for both categories
         if (currentTemplate.category !== body.category) {
             // Get all templates in both the old and new categories

@@ -154,7 +154,7 @@ export async function generateDailyOrderTasks(
                     ordered_at:        null,
                     comment_reason:    null,
                     order_reference:   null,
-                    shift_id:          shiftId ?? null,
+                    shift_id:          null,
                 });
             }
         }
@@ -163,18 +163,19 @@ export async function generateDailyOrderTasks(
             return { created: 0, skipped: 0, templateCreated: false, templateName: null, shiftsAssigned: 0 };
         }
 
-        // Check which tasks already exist for this business across ALL dates
-        // Once a task is generated for an item_id it should never be regenerated.
+        // Check which tasks already exist for this business on THIS specific date (shared checklist tasks have shift_id = null)
         const { data: existingTasks, error: existError } = await supabase
             .from('DailyOrderTask')
             .select('item_id')
-            .eq('business_id', businessId);
+            .eq('business_id', businessId)
+            .eq('order_date', date)
+            .is('shift_id', null);
 
         if (existError) throw existError;
 
         const existingItemIds = new Set((existingTasks || []).map(t => t.item_id));
 
-        // Filter out items that have ever been generated for this business
+        // Filter out items already generated for this date
         const newTasks = tasksToInsert.filter(task => !existingItemIds.has(task.item_id));
 
         let created = 0;
@@ -189,7 +190,7 @@ export async function generateDailyOrderTasks(
         }
 
         const skipped = tasksToInsert.length - newTasks.length;
-        console.log(`[OrderGuideEngine] Generated ${created} tasks (${skipped} already existed globally)`);
+        console.log(`[OrderGuideEngine] Generated ${created} tasks for ${date} (${skipped} already existed for this date)`);
         return { created, skipped, templateCreated: false, templateName: null, shiftsAssigned: 0 };
     } catch (err) {
         console.error('[OrderGuideEngine] generateDailyOrderTasks error:', err);

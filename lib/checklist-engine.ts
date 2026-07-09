@@ -118,8 +118,13 @@ export async function copyTemplateTasksToShift(
 
             if (categoriesError) throw categoriesError;
 
-            orderingTemplates.sort((a: any, b: any) => templateIds.indexOf(a.template_id) - templateIds.indexOf(b.template_id));
+            const { data: existingShiftItems } = await supabase
+                .from('ShiftChecklistItem')
+                .select('task_text')
+                .eq('shift_id', shiftId);
 
+            const existingTasksSet = new Set((existingShiftItems || []).map((item: any) => item.task_text));
+            const addedCategoryIds = new Set<string>();
             const employee = (shift as any)?.Employee;
             const empRole = employee?.role ?? 'employee';
 
@@ -141,6 +146,14 @@ export async function copyTemplateTasksToShift(
                             console.warn(`[ChecklistEngine] Skip category "${cat.category_name}": restricted to "manager", employee is "${empRole}".`);
                             continue;
                         }
+
+                        const taskText = `Order ${cat.category_name}`;
+                        if (existingTasksSet.has(taskText) || addedCategoryIds.has(cat.category_id)) {
+                            console.log(`[ChecklistEngine] Skip duplicate category task "${taskText}" for shift ${shiftId}`);
+                            continue;
+                        }
+
+                        addedCategoryIds.add(cat.category_id);
 
                         newItems.push({
                             shift_id: shiftId,
@@ -177,40 +190,6 @@ export async function copyTemplateTasksToShift(
         console.log(`[ChecklistEngine] Successfully copied ${newItems.length} tasks to shift ${shiftId}`);
 
         // 5. Trigger ordering tasks generation and linkage
-        if (orderingTemplates.length > 0) {
-            const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
-
-            console.log(`[ChecklistEngine] Ordering template detected. Auto-generating/updating daily order tasks for date: ${cleanDate}`);
-            try {
-                const { generateDailyOrderTasks } = await import('./order-guide-engine');
-                const allSelectedCategoryIds = Array.from(new Set(
-                    orderingTemplates.flatMap((t: any) => t.selected_categories || []).filter(Boolean)
-                ));
-                let forceIds: string[] | undefined = allSelectedCategoryIds.length > 0 ? (allSelectedCategoryIds as string[]) : undefined;
-                if (!forceIds) {
-                    const { data: cats } = await supabase
-                        .from('OrderCategory')
-                        .select('category_id')
-                        .eq('business_id', businessId)
-                        .eq('is_active', true)
-                        .eq('is_archived', false);
-                    if (cats) {
-                        forceIds = cats.map((c: any) => c.category_id);
-                    }
-                }
-
-                await generateDailyOrderTasks(
-                    businessId,
-                    cleanDate,
-                    supabase,
-                    shiftId,
-                    undefined,
-                    forceIds
-                );
-            } catch (genError) {
-                console.error('[ChecklistEngine] Failed to auto-generate daily order tasks:', genError);
-            }
-        }
     } catch (err) {
         console.error('[ChecklistEngine] Failed to copy template tasks:', err);
         throw err;
@@ -684,7 +663,7 @@ export async function syncTemplateItemsBulk(
  * Returns { allowed: true } or { allowed: false, message: string }.
  */
 export async function verifyOrderingTaskCompleteness(
-    checklistitem: { task_text: string; source_template_id: string | null; business_id: string; shift_id: string },
+    checklistitem: { task_text: string; source_template_id: string | null; business_id: string; shift_id: string; current_status?: string },
     supabase: SupabaseClient
 ): Promise<{ allowed: boolean; message?: string }> {
     // 1. Check if the task is ordering-related
@@ -704,7 +683,15 @@ export async function verifyOrderingTaskCompleteness(
 
     if (!isOrdering) return { allowed: true };
 
-    // 2. Fetch the shift date
+    // 2. If the task is already confirmed as 'done' (e.g. auto-marked by order-reports confirm),
+    //    allow re-marking as done without re-checking pending items.
+    //    The DailyOrderTask rows are intentionally reset to 'pending' after confirmation
+    //    so they can be reused for the next ordering cycle — this must not block re-marking.
+    if (checklistitem.current_status === 'done') {
+        return { allowed: true };
+    }
+
+    // 3. Fetch the shift date
     const { data: shift } = await supabase
         .from('Shift')
         .select('shift_date')
@@ -713,7 +700,7 @@ export async function verifyOrderingTaskCompleteness(
 
     if (!shift) return { allowed: true };
 
-    // 3. Query DailyOrderTask to make sure there are no pending tasks for that day/business and specific shift
+    // 4. Query DailyOrderTask to make sure there are no pending tasks for that day/business and specific shift
     const { data: tasks, error } = await supabase
         .from('DailyOrderTask')
         .select('order_status, comment_reason')

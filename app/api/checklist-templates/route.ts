@@ -123,6 +123,28 @@ export async function POST(request: NextRequest) {
 
         if (error) return errorResponse(error.message, 400);
 
+        if (category === 'ordering' && Array.isArray(selected_categories) && selected_categories.length > 0) {
+            try {
+                const { getBusinessTimezone } = await import('@/lib/auth');
+                const { getDateInTimezone } = await import('@/lib/timezone-utils');
+                const { generateDailyOrderTasks } = await import('@/lib/order-guide-engine');
+                
+                const timezone = await getBusinessTimezone(authUser.business_id);
+                const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+
+                await generateDailyOrderTasks(
+                    authUser.business_id,
+                    todayStr,
+                    supabase,
+                    undefined,
+                    authUser.user_id,
+                    selected_categories
+                );
+            } catch (genErr) {
+                console.error('[ChecklistTemplate POST] Failed to generate daily order tasks:', genErr);
+            }
+        }
+
         return successResponse(template, 'Template created successfully', 201);
     } catch (err) {
         console.error('Create template error:', err);

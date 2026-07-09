@@ -97,13 +97,19 @@ export default function EmployeeOrdersDashboard() {
 
     useRealtimeInvalidator(realtimeConfigs);
 
-    const updateFilters = (newDate: string, newCategory: string, newStatus: string) => {
+    const shiftIdParam = searchParams.get("shift_id") || searchParams.get("shiftId") || "";
+
+    const updateFilters = (newDate: string, newCategory: string, newStatus: string, newShiftId?: string) => {
         const params = new URLSearchParams();
         if (newDate) {
             params.set("date", newDate);
         }
         if (newCategory && newCategory !== "all") {
             params.set("category_id", newCategory);
+        }
+        const sid = newShiftId !== undefined ? newShiftId : shiftIdParam;
+        if (sid) {
+            params.set("shift_id", sid);
         }
         router.replace(`${window.location.pathname}?${params.toString()}`);
     };
@@ -120,16 +126,20 @@ export default function EmployeeOrdersDashboard() {
     if (dateFilter) queryParams.append("date", dateFilter);
     if (categoryFilter && categoryFilter !== "all") queryParams.append("category_id", categoryFilter);
     if (statusFilter && statusFilter !== "all") queryParams.append("status", statusFilter);
+    if (shiftIdParam) queryParams.append("shift_id", shiftIdParam);
 
     const { data: reportData, isLoading, refetch } = useQuery<any>({
-        queryKey: ["daily-orders-list", dateFilter, categoryFilter, statusFilter],
+        queryKey: ["daily-orders-list", dateFilter, categoryFilter, statusFilter, shiftIdParam],
         queryFn: () => apiGet(`/daily-orders?${queryParams.toString()}`),
     });
 
     // Fetch employee clock status
+    const attendanceQueryParams = new URLSearchParams();
+    attendanceQueryParams.append("date", dateFilter || todayStr);
+    if (shiftIdParam) attendanceQueryParams.append("shift_id", shiftIdParam);
     const { data: attendanceData } = useQuery<any>({
-        queryKey: ["my-attendance", dateFilter],
-        queryFn: () => apiGet(`/attendance/me?date=${dateFilter || todayStr}`),
+        queryKey: ["my-attendance", dateFilter, shiftIdParam],
+        queryFn: () => apiGet(`/attendance/me?${attendanceQueryParams.toString()}`),
         enabled: authUser?.role === "employee",
     });
 
@@ -199,6 +209,19 @@ export default function EmployeeOrdersDashboard() {
 
     const categoriesGrouped = reportData?.grouped || [];
     const tasks = reportData?.tasks || [];
+
+    React.useEffect(() => {
+        if (!isLoading && authUser?.role === "employee" && categoriesGrouped.length === 1) {
+            const cat = categoriesGrouped[0];
+            const shiftId = searchParams.get("shift_id") || searchParams.get("shiftId");
+            const dateParam = dateFilter ? `?date=${dateFilter}` : "?date=all";
+            const shiftParam = shiftId ? `&shift_id=${shiftId}` : "";
+            const targetPath = `/employee/orders/${cat.category_id}${dateParam}${shiftParam}`;
+            console.log(`[Orders Dashboard] Auto-redirecting employee to single category: ${targetPath}`);
+            router.replace(targetPath);
+        }
+    }, [isLoading, categoriesGrouped, dateFilter, searchParams, authUser?.role, router]);
+
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
@@ -251,6 +274,8 @@ export default function EmployeeOrdersDashboard() {
                                 </option>
                             ))}
                         </select>
+
+
 
                         {authUser && authUser.role !== "employee" && (
                             <>
