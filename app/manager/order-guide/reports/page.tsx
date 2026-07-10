@@ -22,6 +22,7 @@ import {
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import Link from "next/link";
+import { formatInTimezone } from "@/lib/timezone-utils";
 
 export default function OrderReports() {
     const { user } = useAuth();
@@ -193,7 +194,7 @@ export default function OrderReports() {
                                 <CardHeader className="bg-slate-50/50 border-b border-slate-100 p-4">
                                     <CardTitle className="text-sm font-black text-slate-800 flex items-center gap-2">
                                         <Calendar className="h-4.5 w-4.5 text-brand" />
-                                        {new Date(date).toLocaleDateString("en-AU", { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+                                        {formatInTimezone(date + 'T00:00:00Z', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }, user?.business?.timezone || 'Australia/Sydney')}
                                     </CardTitle>
                                 </CardHeader>
                                 <CardContent className="p-0 divide-y divide-slate-100">
@@ -206,7 +207,7 @@ export default function OrderReports() {
                                                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground font-semibold">
                                                         <span className="flex items-center gap-1">
                                                             <Clock className="h-3.5 w-3.5" />
-                                                            Confirmed at {new Date(report.confirmedAt).toLocaleTimeString("en-AU", { hour: '2-digit', minute: '2-digit', hour12: false })}
+                                                            Confirmed at {formatInTimezone(report.confirmedAt, { hour: '2-digit', minute: '2-digit', hour12: false }, user?.business?.timezone || 'Australia/Sydney')}
                                                         </span>
                                                         {report.confirmedByUserName && (
                                                             <span className="flex items-center gap-1">

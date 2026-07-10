@@ -24,9 +24,6 @@ import {
     Loader2,
     Trash2,
     CalendarCheck,
-    CalendarX,
-    Zap,
-    AlertTriangle,
     X,
     Info,
 } from "lucide-react";
@@ -42,7 +39,7 @@ export default function OrderGuideDashboard() {
     const basePath = "/owner/order-guide";
 
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-    const [forceCategory, setForceCategory] = useState<{ id: string; name: string } | null>(null);
+
     const [generationResult, setGenerationResult] = useState<{
         created: number;
         skipped: number;
@@ -76,19 +73,7 @@ export default function OrderGuideDashboard() {
         enabled: user?.role === "owner",
     });
 
-    // Fetch today's category schedule (Gap 2)
-    const { data: scheduleData = [], isLoading: scheduleLoading } = useQuery<any[]>({
-        queryKey: ["order-category-schedule", todayStr],
-        queryFn: () => apiGet(`/order-categories/schedule?date=${todayStr}`),
-        enabled: user?.role === "owner",
-    });
 
-
-
-    const scheduledCategories = scheduleData.filter((c) => c.scheduled_today);
-    const skippedCategories = scheduleData.filter((c) => !c.scheduled_today);
-    const pendingForceCategories = skippedCategories.filter((c) => !c.force_ordered);
-    const forceOrderedCategories = skippedCategories.filter((c) => c.force_ordered);
 
     const dailyOrders: any[] = ordersData?.tasks || [];
     const pendingOrders: any[] = pendingOrdersData?.tasks || [];
@@ -127,25 +112,7 @@ export default function OrderGuideDashboard() {
         },
     });
 
-    // Force override mutation (Gap 3)
-    const forceGenerateMutation = useMutation({
-        mutationFn: (categoryId: string) =>
-            apiPost("/daily-orders", { date: todayStr, force_category_ids: [categoryId] }),
-        onSuccess: (data: any) => {
-            const created = data?.created ?? 0;
-            toast.success(
-                created > 0
-                    ? `Force-generated ${created} task(s) for "${forceCategory?.name}".`
-                    : `Tasks for "${forceCategory?.name}" already existed.`
-            );
-            setForceCategory(null);
-            queryClient.invalidateQueries({ queryKey: ["daily-orders"] });
-            queryClient.invalidateQueries({ queryKey: ["order-category-schedule"] });
-        },
-        onError: (err: any) => {
-            toast.error(err.message || "Failed to force-generate tasks");
-        },
-    });
+
 
     // Mutation to delete today's generated checklist tasks
     const deleteTodayTasksMutation = useMutation({
@@ -348,121 +315,7 @@ export default function OrderGuideDashboard() {
 
 
 
-                {/* ── Gap 2 & 3: Today's Category Schedule Preview ───────────────── */}
-                {!scheduleLoading && scheduleData.length > 0 && (
-                    <Card className="border border-[hsl(var(--border))]">
-                        <CardHeader>
-                            <CardTitle className="flex items-center gap-2 text-base">
-                                <CalendarCheck className="h-5 w-5 text-brand" /> Category Schedule
-                            </CardTitle>
-                            <CardDescription>
-                                {totalItems === 0
-                                    ? `Preview of what will be generated — ${scheduledCategories.length} category(ies) scheduled today.`
-                                    : `Force-order a skipped category if you need emergency stock today.`
-                                }
-                            </CardDescription>
-                        </CardHeader>
-                        <CardContent className="p-6 pt-0 space-y-3">
-                            {/* Scheduled — only show as preview when no tasks have been generated */}
-                            {totalItems === 0 && scheduledCategories.length > 0 && (
-                                <div className="space-y-2">
-                                    <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                                        Will Be Included When Generated ({scheduledCategories.length})
-                                    </p>
-                                    <div className="space-y-1.5">
-                                        {scheduledCategories.map((cat) => (
-                                            <div
-                                                key={cat.category_id}
-                                                className="flex items-center justify-between px-3 py-2 rounded-lg border border-green-200 dark:border-green-900/30 bg-green-50/30 dark:bg-green-950/10"
-                                            >
-                                                <div className="flex items-center gap-2.5">
-                                                    <CalendarCheck className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" />
-                                                    <span className="font-semibold text-sm text-foreground">{cat.category_name}</span>
-                                                    {cat.supplier?.supplier_name && (
-                                                        <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                                                            via {cat.supplier.supplier_name}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <div className="flex items-center gap-2">
-                                                    {cat.order_days?.length === 0 && (
-                                                        <Badge variant="outline" className="text-[10px] border-green-300 text-green-700 dark:text-green-400">Daily</Badge>
-                                                    )}
-                                                    <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                                                        {cat.item_count} items
-                                                    </Badge>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
 
-                            {/* Skipped / Not Scheduled */}
-                            {skippedCategories.length > 0 && (
-                                <div className="space-y-2 pt-2">
-                                    <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                                        Not Scheduled Today ({pendingForceCategories.length} remaining
-                                        {forceOrderedCategories.length > 0 && `, ${forceOrderedCategories.length} force-ordered`})
-                                    </p>
-                                    <div className="space-y-1.5">
-                                        {skippedCategories.map((cat) => (
-                                            <div
-                                                key={cat.category_id}
-                                                className="flex items-center justify-between px-3 py-2 rounded-lg border"
-                                                style={cat.force_ordered
-                                                    ? { borderColor: '#f59e0b', backgroundColor: 'rgba(251,191,36,0.12)' }
-                                                    : { borderColor: '#cbd5e1', backgroundColor: 'rgba(241,245,249,0.7)' }
-                                                }
-                                            >
-                                                <div className="flex items-center gap-2.5">
-                                                    {cat.force_ordered ? (
-                                                        <Zap className="h-4 w-4 shrink-0" style={{ color: '#d97706' }} />
-                                                    ) : (
-                                                        <CalendarX className="h-4 w-4 shrink-0" style={{ color: '#64748b' }} />
-                                                    )}
-                                                    <span
-                                                        className="font-semibold text-sm"
-                                                        style={{ color: cat.force_ordered ? '#92400e' : '#1e293b' }}
-                                                    >
-                                                        {cat.category_name}
-                                                    </span>
-                                                    {cat.order_days?.length > 0 && !cat.force_ordered && (
-                                                        <span
-                                                            className="hidden sm:inline text-[11px] font-medium"
-                                                            style={{ color: '#64748b' }}
-                                                        >
-                                                            (orders on: {cat.order_days.join(", ")})
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                {cat.force_ordered ? (
-                                                    <Badge
-                                                        variant="outline"
-                                                        className="text-[10px] font-bold gap-1"
-                                                        style={{ borderColor: '#f59e0b', color: '#78350f', backgroundColor: '#fef3c7' }}
-                                                    >
-                                                        <CheckCircle2 className="h-3 w-3" /> Force Ordered Today
-                                                    </Badge>
-                                                ) : (
-                                                    <button
-                                                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-bold cursor-pointer"
-                                                        style={{ backgroundColor: '#f59e0b', color: '#fff', border: 'none' }}
-                                                        onMouseEnter={e => (e.currentTarget.style.backgroundColor = '#d97706')}
-                                                        onMouseLeave={e => (e.currentTarget.style.backgroundColor = '#f59e0b')}
-                                                        onClick={() => setForceCategory({ id: cat.category_id, name: cat.category_name })}
-                                                    >
-                                                        <Zap className="h-3 w-3" /> Force Order
-                                                    </button>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </CardContent>
-                    </Card>
-                )}
 
                 {/* Management Sections Grid */}
                 <div className="space-y-4">
@@ -535,48 +388,7 @@ export default function OrderGuideDashboard() {
                 </DialogContent>
             </Dialog>
 
-            {/* ── Gap 3: Force Override Warning Dialog ──────────────────────── */}
-            <Dialog open={!!forceCategory} onOpenChange={(open) => !open && setForceCategory(null)}>
-                <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
-                    <DialogHeader className="mb-2">
-                        <div className="flex items-center gap-3 mb-3">
-                            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800">
-                                <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-                            </div>
-                            <DialogTitle className="text-xl font-bold text-[hsl(var(--foreground))]">
-                                Force Order Override
-                            </DialogTitle>
-                        </div>
-                        <DialogDescription asChild>
-                            <div className="space-y-3 text-sm">
-                                <p style={{ color: '#334155' }}>
-                                    You are about to force-generate ordering tasks for{" "}
-                                    <strong style={{ color: '#0f172a', fontWeight: 700 }}>"{forceCategory?.name}"</strong>{" "}even though it is{" "}
-                                    <strong style={{ color: '#b45309', fontWeight: 700 }}>not scheduled to order today</strong>.
-                                </p>
-                                <div
-                                    className="p-3 rounded-lg text-xs font-semibold leading-relaxed"
-                                    style={{ border: '2px solid #f59e0b', backgroundColor: '#fef3c7', color: '#78350f' }}
-                                >
-                                    ⚠️ This is typically used in emergency re-stock situations. Make sure you have confirmed with your supplier that they can fulfil an unscheduled order.
-                                </div>
-                            </div>
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 mt-5">
-                        <Button variant="outline" onClick={() => setForceCategory(null)} className="rounded-xl font-semibold">
-                            Cancel
-                        </Button>
-                        <Button
-                            className="rounded-xl font-semibold bg-amber-600 hover:bg-amber-700 text-white"
-                            onClick={() => forceCategory && forceGenerateMutation.mutate(forceCategory.id)}
-                            loading={forceGenerateMutation.isPending}
-                        >
-                            <Zap className="mr-1.5 h-4 w-4" /> Yes, Force Order
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+
         </DashboardLayout>
     );
 }

@@ -112,19 +112,28 @@ export async function POST(request: NextRequest) {
                 categoryName,
                 totalQuantity,
                 progress,
-                items // [{ id, name, quantity, completed }]
+                items, // [{ id, name, quantity, completed }]
+                shiftId: shiftId || null
             },
             reason: categoryName
         });
 
         // 2. Delete temporary category daily tasks in DailyOrderTask table (Clean up drafts)
         const supabase = createAdminClient();
-        const { error: deleteError } = await supabase
+        let deleteQuery = supabase
             .from('DailyOrderTask')
             .delete()
             .eq('business_id', authUser.business_id)
             .eq('category_id', categoryId)
             .eq('order_date', date);
+
+        if (shiftId) {
+            deleteQuery = deleteQuery.eq('shift_id', shiftId);
+        } else {
+            deleteQuery = deleteQuery.is('shift_id', null);
+        }
+
+        const { error: deleteError } = await deleteQuery;
 
         if (deleteError) {
             console.error('[order-reports POST] Failed to delete tasks:', deleteError);

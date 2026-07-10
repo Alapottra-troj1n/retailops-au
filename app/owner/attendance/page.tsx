@@ -1394,11 +1394,14 @@ function OwnerAttendanceContent() {
                                                                                             </span>
                                                                                         )}
                                                                                     </div>
-                                                                                    {item.instructions && (
-                                                                                        <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                                                                                            {item.instructions}
-                                                                                        </p>
-                                                                                    )}
+                                                                                    {item.instructions && (() => {
+                                                                                        const display = item.instructions.replace(/\s*\[category_id:[^\]]+\]\s*/gi, '').trim();
+                                                                                        return display ? (
+                                                                                            <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                                                                                                {display}
+                                                                                            </p>
+                                                                                        ) : null;
+                                                                                    })()}
                                                                                 </div>
 
                                                                                 {/* Status Badge */}

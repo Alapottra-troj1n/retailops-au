@@ -41,27 +41,9 @@ export async function GET(request: NextRequest) {
 
         if (error) return errorResponse(error.message, 400);
 
-        // Fetch categories to calculate dynamic counts for ordering templates
-        let categoriesCount = 0;
-        const hasOrdering = templates?.some((t: any) => t.category === 'ordering');
-        if (hasOrdering) {
-            const { data: categories } = await supabase
-                .from('OrderCategory')
-                .select('category_id')
-                .eq('business_id', authUser.business_id)
-                .eq('is_active', true)
-                .eq('is_archived', false);
-            categoriesCount = categories?.length || 0;
-        }
-
         // Format item_count properly
         const formattedTemplates = templates.map((t: any) => {
             let count = (t.item_count as any)?.[0]?.count || 0;
-            if (t.category === 'ordering') {
-                count = count + (t.selected_categories && t.selected_categories.length > 0
-                    ? t.selected_categories.length
-                    : categoriesCount);
-            }
             return {
                 ...t,
                 item_count: count

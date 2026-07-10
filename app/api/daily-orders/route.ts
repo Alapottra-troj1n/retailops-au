@@ -108,13 +108,53 @@ export async function GET(request: NextRequest) {
             if (employeeShift) {
                 const { data: shiftChecklist } = await supabase
                     .from('ShiftChecklistItem')
-                    .select('task_text')
-                    .eq('shift_id', employeeShift.shift_id)
-                    .like('task_text', 'Order %');
+                    .select('task_text, source_item_id')
+                    .eq('shift_id', employeeShift.shift_id);
 
                 if (shiftChecklist) {
+                    const sourceItemIds = [...new Set(shiftChecklist.map((item: any) => item.source_item_id).filter(Boolean))];
+                    
+                    const { data: templateItems } = sourceItemIds.length > 0
+                        ? await supabase
+                            .from('ChecklistTemplateItem')
+                            .select('item_id, instructions')
+                            .in('item_id', sourceItemIds)
+                        : { data: [] };
+
+                    const itemCategoryMap = new Map<string, string>();
+                    templateItems?.forEach((item: any) => {
+                        const match = item.instructions?.match(/\[category_id:([a-f0-9\-]+)\]/i);
+                        if (match) {
+                            itemCategoryMap.set(item.item_id, match[1]);
+                        }
+                    });
+
+                    const { data: allCategories } = await supabase
+                        .from('OrderCategory')
+                        .select('category_id, category_name')
+                        .eq('business_id', authUser.business_id)
+                        .eq('is_active', true)
+                        .eq('is_archived', false);
+
+                    const categoriesMap = new Map<string, string>();
+                    allCategories?.forEach((c: any) => {
+                        categoriesMap.set(c.category_id, c.category_name.toLowerCase().trim());
+                    });
+
                     shiftChecklist.forEach((item: any) => {
                         const text = item.task_text.trim();
+                        
+                        if (item.source_item_id) {
+                            const catId = itemCategoryMap.get(item.source_item_id);
+                            if (catId) {
+                                const catName = categoriesMap.get(catId);
+                                if (catName) {
+                                    assignedCategoryNames.add(catName);
+                                    return;
+                                }
+                            }
+                        }
+
                         if (text.toLowerCase().startsWith('order ')) {
                             assignedCategoryNames.add(text.substring(6).trim().toLowerCase());
                         }
@@ -129,11 +169,17 @@ export async function GET(request: NextRequest) {
                 return successResponse({ date: targetDate, tasks: [], grouped: [], shifts: shiftsWithOrders, is_finalized: false });
             }
 
-            // Check if employee is clocked out
+            // Check if employee is clocked out on the target date
+            const { createBusinessTimestamp } = await import('@/lib/timezone-utils');
+            const targetStart = createBusinessTimestamp(targetDate, '00:00', timezone);
+            const targetEnd = createBusinessTimestamp(targetDate, '23:59', timezone).replace(':00.000Z', ':59.999Z');
+
             const { data: lastLog } = await supabase
                 .from('AttendanceLog')
                 .select('event_type')
                 .eq('employee_id', authUser.employee_id)
+                .gte('timestamp', targetStart)
+                .lte('timestamp', targetEnd)
                 .order('timestamp', { ascending: false })
                 .limit(1)
                 .maybeSingle();
@@ -230,9 +276,12 @@ export async function GET(request: NextRequest) {
 
         const reportsMap: Record<string, any> = {};
         if (auditReports) {
-            for (const log of auditReports) {
+            const sortedReports = [...auditReports].sort((a, b) => 
+                new Date(a.changed_at).getTime() - new Date(b.changed_at).getTime()
+            );
+            for (const log of sortedReports) {
                 const payload = log.after_value || {};
-                if (payload.date === targetDate) {
+                if (payload.date === targetDate && (!shiftIdParam || payload.shiftId === shiftIdParam)) {
                     reportsMap[log.record_id] = {
                         logId: log.audit_id,
                         confirmedAt: log.changed_at,
@@ -343,7 +392,12 @@ export async function GET(request: NextRequest) {
             } else {
                 // Return dynamic list from items + drafts
                 catTasks = catGuideItems.map((item: any) => {
-                    const savedDraft = catDrafts.find((d: any) => d.item_id === item.item_id);
+                    const savedDraft = catDrafts.find((d: any) => 
+                        d.item_id === item.item_id && 
+                        (shiftIdParam ? d.shift_id === shiftIdParam : d.shift_id === null)
+                    ) || catDrafts.find((d: any) => 
+                        d.item_id === item.item_id && d.shift_id === null
+                    );
 
                     return {
                         order_task_id: savedDraft?.order_task_id || item.item_id, // virtual ID is item_id
@@ -400,8 +454,12 @@ export async function GET(request: NextRequest) {
             let draft_saved_by_role = null;
             let draft_saved_at = null;
 
-            if (!isCategoryFinalized && catDrafts.length > 0) {
-                const sortedDrafts = [...catDrafts].sort((a, b) => {
+            const shiftSpecificDrafts = catDrafts.filter((d: any) => 
+                shiftIdParam ? d.shift_id === shiftIdParam : d.shift_id === null
+            );
+
+            if (!isCategoryFinalized && shiftSpecificDrafts.length > 0) {
+                const sortedDrafts = [...shiftSpecificDrafts].sort((a, b) => {
                     const dateA = a.ordered_at ? new Date(a.ordered_at).getTime() : 0;
                     const dateB = b.ordered_at ? new Date(b.ordered_at).getTime() : 0;
                     return dateB - dateA;

@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));
-        const { date, category_id, items } = body;
+        const { date, category_id, items, shift_id } = body;
 
         if (!date || !category_id || !Array.isArray(items)) {
             return errorResponse('Missing required fields: date, category_id, items', 400);
@@ -53,41 +53,83 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Prepare records to upsert
+        // 1. Fetch existing drafts for this business, date, category and shift
+        let fetchQuery = supabase
+            .from('DailyOrderTask')
+            .select('order_task_id, item_id')
+            .eq('business_id', authUser.business_id)
+            .eq('order_date', date)
+            .eq('category_id', category_id);
+
+        if (shift_id) {
+            fetchQuery = fetchQuery.eq('shift_id', shift_id);
+        } else {
+            fetchQuery = fetchQuery.is('shift_id', null);
+        }
+
+        const { data: existingDrafts, error: fetchError } = await fetchQuery;
+        if (fetchError) {
+            console.error('[daily-orders/draft POST] Fetch error:', fetchError);
+            return errorResponse(fetchError.message, 400);
+        }
+
+        const existingMap = new Map();
+        existingDrafts?.forEach((d: any) => {
+            existingMap.set(d.item_id, d.order_task_id);
+        });
+
+        const toInsert: any[] = [];
+        const toUpdate: any[] = [];
         const timestamp = new Date().toISOString();
-        const recordsToUpsert = items.map((item: any) => ({
-            business_id: authUser.business_id,
-            order_date: date,
-            category_id,
-            item_id: item.item_id,
-            supplier_id: item.supplier_id || null,
-            suggested_qty: item.suggested_qty !== undefined ? item.suggested_qty : null,
-            current_stock_qty: item.current_stock_qty !== undefined ? item.current_stock_qty : null,
-            final_qty: item.final_qty !== undefined ? item.final_qty : null,
-            stock_status: item.stock_status || 'not_checked',
-            order_status: item.order_status || 'pending',
-            comment_reason: item.comment_reason || null,
-            order_reference: item.order_reference || null,
-            ordered_by: authUser.user_id,
-            ordered_at: timestamp,
-            shift_id: null, // Shared across business shifts for that date
-        }));
 
-        if (recordsToUpsert.length > 0) {
-            // Perform bulk upsert (based on business_id + order_date + item_id unique constraint)
-            const { error: upsertError } = await supabase
+        items.forEach((item: any) => {
+            const taskId = existingMap.get(item.item_id);
+            const record = {
+                business_id: authUser.business_id,
+                order_date: date,
+                category_id,
+                item_id: item.item_id,
+                supplier_id: item.supplier_id || null,
+                suggested_qty: item.suggested_qty !== undefined ? item.suggested_qty : null,
+                current_stock_qty: item.current_stock_qty !== undefined ? item.current_stock_qty : null,
+                final_qty: item.final_qty !== undefined ? item.final_qty : null,
+                stock_status: item.stock_status || 'not_checked',
+                order_status: item.order_status || 'pending',
+                comment_reason: item.comment_reason || null,
+                order_reference: item.order_reference || null,
+                ordered_by: authUser.user_id,
+                ordered_at: timestamp,
+                shift_id: shift_id || null,
+            };
+
+            if (taskId) {
+                toUpdate.push({ order_task_id: taskId, ...record });
+            } else {
+                toInsert.push(record);
+            }
+        });
+
+        if (toInsert.length > 0) {
+            const { error: insertError } = await supabase
                 .from('DailyOrderTask')
-                .upsert(recordsToUpsert, {
-                    onConflict: 'business_id,order_date,item_id'
-                });
-
-            if (upsertError) {
-                console.error('[daily-orders/draft POST] Upsert error:', upsertError);
-                return errorResponse(upsertError.message, 400);
+                .insert(toInsert);
+            if (insertError) {
+                console.error('[daily-orders/draft POST] Insert error:', insertError);
+                return errorResponse(insertError.message, 400);
             }
         }
 
-        // Clean up any other DailyOrderTask records for this category/date that are NOT in the active draft anymore
+        if (toUpdate.length > 0) {
+            const { error: updateError } = await supabase
+                .from('DailyOrderTask')
+                .upsert(toUpdate, { onConflict: 'order_task_id' });
+            if (updateError) {
+                console.error('[daily-orders/draft POST] Update error:', updateError);
+                return errorResponse(updateError.message, 400);
+            }
+        }
+
+        // Clean up any other DailyOrderTask records for this category/date/shift that are NOT in the active draft anymore
         const itemIdsInDraft = items.map((item: any) => item.item_id);
         
         let deleteQuery = supabase
@@ -96,6 +138,12 @@ export async function POST(request: NextRequest) {
             .eq('business_id', authUser.business_id)
             .eq('order_date', date)
             .eq('category_id', category_id);
+
+        if (shift_id) {
+            deleteQuery = deleteQuery.eq('shift_id', shift_id);
+        } else {
+            deleteQuery = deleteQuery.is('shift_id', null);
+        }
 
         if (itemIdsInDraft.length > 0) {
             deleteQuery = deleteQuery.not('item_id', 'in', `(${itemIdsInDraft.map(id => `'${id}'`).join(',')})`);

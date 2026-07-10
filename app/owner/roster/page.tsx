@@ -672,9 +672,12 @@ export default function OwnerRosterPage() {
                                                                                         }
                                                                                     }}
                                                                                 />
-                                                                                {item.instructions && (
-                                                                                    <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{item.instructions}</p>
-                                                                                )}
+                                                                                {item.instructions && (() => {
+                                                                                    const display = item.instructions.replace(/\s*\[category_id:[^\]]+\]\s*/gi, '').trim();
+                                                                                    return display ? (
+                                                                                        <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{display}</p>
+                                                                                    ) : null;
+                                                                                })()}
                                                                             </div>
 
                                                                             <div className="flex items-center gap-3 shrink-0">
@@ -1593,11 +1596,21 @@ export default function OwnerRosterPage() {
             return indexA - indexB;
         });
 
-        return sorted.filter((e: any) => {
+        const filtered = sorted.filter((e: any) => {
             const matchesSearch = `${e.first_name} ${e.last_name}`.toLowerCase().includes(searchQuery.toLowerCase());
             const matchesRole = roleFilter === "all" || (roleFilter === "rostered" ? shifts.some((s: any) => s.employee_id === e.employee_id) : e.role?.toLowerCase() === roleFilter);
             return matchesSearch && matchesRole;
         });
+
+        if (roleFilter === "rostered") {
+            return [...filtered].sort((a: any, b: any) => {
+                const nameA = `${a.first_name || ""} ${a.last_name || ""}`.trim().toLowerCase();
+                const nameB = `${b.first_name || ""} ${b.last_name || ""}`.trim().toLowerCase();
+                return nameA.localeCompare(nameB);
+            });
+        }
+
+        return filtered;
     }, [employees, searchQuery, roleFilter, orderedEmployeeIds, shifts]);
 
     const paginatedEmployees = useMemo(() => {
@@ -2867,9 +2880,12 @@ export default function OwnerRosterPage() {
                                                                                     }
                                                                                 }}
                                                                             />
-                                                                            {item.instructions && (
-                                                                                <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{item.instructions}</p>
-                                                                            )}
+                                                                            {item.instructions && (() => {
+                                                                                const display = item.instructions.replace(/\s*\[category_id:[^\]]+\]\s*/gi, '').trim();
+                                                                                return display ? (
+                                                                                    <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{display}</p>
+                                                                                ) : null;
+                                                                            })()}
                                                                         </div>
 
                                                                         <div className="flex items-center gap-3 shrink-0">
@@ -4023,9 +4039,7 @@ export default function OwnerRosterPage() {
                                         </DropdownMenuTrigger>
                                         <DropdownMenuContent align="center" className="w-48 rounded-2xl shadow-xl p-1.5  animate-in fade-in zoom-in-95 duration-200">
                                             <DropdownMenuItem onClick={() => { setRoleFilter("all"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "all" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>All Roles</DropdownMenuItem>
-                                            <DropdownMenuSeparator className="my-1" />
                                             <DropdownMenuItem onClick={() => { setRoleFilter("rostered"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "rostered" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>Rostered Only</DropdownMenuItem>
-                                            <DropdownMenuSeparator className="my-1" />
                                             {roles.map(r => (
                                                 <DropdownMenuItem
                                                     key={r}
@@ -4043,7 +4057,7 @@ export default function OwnerRosterPage() {
                                 </div>
                             ) : (
                                 <div className="flex items-center w-full gap-2 relative flex-1">
-                                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" />
+                                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] z-10" />
                                     <Input
                                         placeholder="Search employee..."
                                         className="pl-9 h-10 w-full bg-white border-[hsl(var(--border))] rounded-xl  focus:ring-[hsl(var(--brand))]/5 pr-10 "
@@ -4258,7 +4272,7 @@ export default function OwnerRosterPage() {
                 <div className="hidden sm:flex flex-wrap lg:flex-nowrap items-center gap-3 flex-1 w-full lg:max-w-xl sm:mx-4 order-1 sm:order-2">
                     {/* Desktop Search */}
                     <div className="relative group transition-all duration-300 flex-1 min-w-[150px]">
-                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] group-focus-within:text-[hsl(var(--brand))] transition-colors" />
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] group-focus-within:text-[hsl(var(--brand))] transition-colors z-10" />
                         <Input
                             placeholder="Search employee..."
                             className="pl-9 h-10 w-full bg-white border-[hsl(var(--border))] rounded-xl focus:ring-2 focus:ring-[hsl(var(--brand))]/10 pr-10"
@@ -4288,9 +4302,7 @@ export default function OwnerRosterPage() {
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-40 rounded-2xl shadow-xl p-1.5 border-[hsl(var(--border))] animate-in fade-in zoom-in-95 duration-200">
                                 <DropdownMenuItem onClick={() => { setRoleFilter("all"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "all" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>All Roles</DropdownMenuItem>
-                                <DropdownMenuSeparator className="my-1" />
                                 <DropdownMenuItem onClick={() => { setRoleFilter("rostered"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "rostered" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>Rostered Only</DropdownMenuItem>
-                                <DropdownMenuSeparator className="my-1" />
                                 {roles.map(r => (
                                     <DropdownMenuItem
                                         key={r}
@@ -4717,7 +4729,7 @@ export default function OwnerRosterPage() {
                                                 </div>
                                             ) : (
                                                 <div className="flex items-center w-full gap-2 relative flex-1">
-                                                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" />
+                                                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] z-10" />
                                                     <Input
                                                         placeholder="Search employee..."
                                                         className="pl-9 h-10 w-full bg-white border-[hsl(var(--border))] rounded-xl focus:ring-2 focus:ring-[hsl(var(--brand))]/10 pr-10 shadow-sm"

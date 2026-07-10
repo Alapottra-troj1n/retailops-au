@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { OrderGuideItem, DailyOrderTask, OrderStatus, StockStatus } from "@/types/database";
 import { calculateSuggestedQty } from "@/lib/order-guide-utils";
 import { toast } from "sonner";
+import { AlertTriangle } from "lucide-react";
 
 interface ProductOrderCardProps {
     item: OrderGuideItem;
@@ -49,6 +50,15 @@ export function ProductOrderCard({
 
     const min = Number(item.min_stock_qty);
     const max = Number(item.max_stock_qty);
+
+    const stockNum = currentStock === "" ? 0 : Number(currentStock);
+    const orderNum = finalQty === "" ? (suggested !== null ? suggested : 0) : Number(finalQty);
+    const hasOverstock = (stockNum + orderNum) > max;
+    const isStockOver = currentStock !== "" && Number(currentStock) > max;
+
+    const warningMessage = isStockOver
+        ? "Warning: Stock Count exceeds the Max Stock limit."
+        : "Warning: Total stock (Stock + Order) exceeds the Max Stock limit.";
 
     useEffect(() => {
         const curStock = task.current_stock_qty !== null && task.current_stock_qty !== undefined
@@ -196,9 +206,26 @@ export function ProductOrderCard({
                             <span className="text-amber-500 font-extrabold text-[10px] shrink-0" title="Best Seller">★</span>
                         )}
                     </div>
-                    <div className="text-[9px] font-bold text-slate-400 mt-0.5 uppercase tracking-wide">
-                        {item.product_code ? `${item.product_code} • ` : ""}Min:{min} Max:{max} • {item.unit}
+                    <div className="text-[10px] font-semibold text-slate-500 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        {item.product_code && (
+                            <span className="bg-slate-100 dark:bg-slate-800 text-slate-600 px-1 py-0.2 rounded font-mono text-[9px] font-bold leading-tight mr-0.5">
+                                {item.product_code}
+                            </span>
+                        )}
+                        <span>Min Stock: <strong className="text-slate-700 font-bold">{min}</strong></span>
+                        <span>&middot;</span>
+                        <span className={hasOverstock ? "text-rose-600 font-black animate-pulse" : ""}>
+                            Max Stock: <strong className={hasOverstock ? "text-rose-600 font-black" : "text-slate-700 font-bold"}>{max}</strong>
+                        </span>
+                        <span>&middot;</span>
+                        <span>{item.unit}</span>
                     </div>
+                    {hasOverstock && (
+                        <div className="text-[9.5px] text-rose-600 font-extrabold mt-1.5 flex items-center gap-1 animate-in fade-in duration-300">
+                            <AlertTriangle className="h-3 w-3 text-rose-500 shrink-0" />
+                            <span>{warningMessage}</span>
+                        </div>
+                    )}
                 </div>
             </div>
 
@@ -213,7 +240,11 @@ export function ProductOrderCard({
                         value={currentStock}
                         onChange={(e) => setCurrentStock(e.target.value)}
                         onBlur={handleStockBlur}
-                        className="w-11 h-7 text-center text-xs font-bold rounded-lg bg-slate-50 border border-slate-250 focus:bg-white focus:border-[hsl(var(--brand))] outline-none transition-colors"
+                        className={`w-11 h-7 text-center text-xs font-bold rounded-lg outline-none transition-colors ${
+                            isStockOver
+                                ? "bg-rose-50 border border-rose-300 focus:bg-white focus:border-rose-500 text-rose-700 focus:ring-2 focus:ring-rose-500/20"
+                                : "bg-slate-50 border border-slate-250 focus:bg-white focus:border-[hsl(var(--brand))]"
+                        }`}
                         disabled={isUpdating || isLocked}
                     />
                 </div>
@@ -235,7 +266,11 @@ export function ProductOrderCard({
                         value={finalQty}
                         onChange={(e) => handleFinalQtyChange(e.target.value)}
                         onBlur={handleFinalBlur}
-                        className="w-11 h-7 text-center text-xs font-bold rounded-lg bg-slate-50 border border-slate-250 focus:bg-white focus:border-[hsl(var(--brand))] outline-none transition-colors"
+                        className={`w-11 h-7 text-center text-xs font-bold rounded-lg outline-none transition-colors ${
+                            hasOverstock
+                                ? "bg-rose-50 border border-rose-300 focus:bg-white focus:border-rose-500 text-rose-700 focus:ring-2 focus:ring-rose-500/20 font-bold"
+                                : "bg-slate-50 border border-slate-250 focus:bg-white focus:border-[hsl(var(--brand))]"
+                        }`}
                         disabled={isUpdating || isLocked}
                     />
                 </div>

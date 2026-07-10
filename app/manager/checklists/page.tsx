@@ -117,6 +117,10 @@ export default function ChecklistsPage() {
             {
                 table: 'ShiftTypeTemplateDefault',
                 queryKeys: [['shift-type-templates']]
+            },
+            {
+                table: 'OrderCategory',
+                queryKeys: [['order-categories-active']]
             }
         ];
 
@@ -221,6 +225,7 @@ export default function ChecklistsPage() {
                         }
                     }
                     await queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplate.template_id] });
+                    await queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
                     missingCatIds.forEach(id => creatingItemsRef.current.delete(id));
                 };
                 migrateAndCreate();
@@ -568,8 +573,15 @@ export default function ChecklistsPage() {
         }
     };
 
+    const additionalItems = useMemo(() => {
+        if (!selectedTemplate) return [];
+        return (selectedTemplate.items || []).filter((item: any) =>
+            !item.instructions?.includes('[category_id:')
+        );
+    }, [selectedTemplate]);
+
     return (
-        <DashboardLayout role="owner" pageTitle="Checklists" pageDescription="Manage shift task templates">
+        <DashboardLayout role="manager" pageTitle="Checklists" pageDescription="Manage shift task templates">
             <div className="flex flex-col md:flex-row h-[calc(100vh-120px)] md:h-[calc(100vh-180px)] gap-6 overflow-hidden">
 
                 {/* Left Panel: Template List */}
@@ -822,7 +834,7 @@ export default function ChecklistsPage() {
                                                      </h3>
                                                      <span className="hidden sm:inline text-slate-300">|</span>
                                                      <h3 className="font-black text-[11px] sm:text-xs uppercase tracking-wider text-slate-500">
-                                                         Additional Tasks ({selectedTemplate.items?.length || 0})
+                                                         Additional Tasks ({additionalItems.length})
                                                      </h3>
                                                  </div>
                                                  <div className="flex items-center gap-2">

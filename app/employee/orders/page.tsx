@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
+import { getDateInTimezone } from "@/lib/timezone-utils";
 
 export default function EmployeeOrdersDashboard() {
     const router = useRouter();
@@ -21,12 +22,16 @@ export default function EmployeeOrdersDashboard() {
     const { user: authUser, isLoading: isAuthLoading } = useAuth();
     const isManagerOrOwner = authUser && authUser.role === "owner";
 
-    // Local date string in YYYY-MM-DD format (prevents UTC timezone boundary drift)
-    const today = new Date();
-    const yyyy = today.getFullYear();
-    const mm = String(today.getMonth() + 1).padStart(2, '0');
-    const dd = String(today.getDate()).padStart(2, '0');
-    const todayStr = `${yyyy}-${mm}-${dd}`;
+    const [isMounted, setIsMounted] = useState(false);
+    useEffect(() => {
+        setIsMounted(true);
+    }, []);
+
+    const todayStr = useMemo(() => {
+        if (!isMounted) return "";
+        const timezone = authUser?.business?.timezone || "Australia/Sydney";
+        return getDateInTimezone(new Date().toISOString(), timezone);
+    }, [isMounted, authUser?.business?.timezone]);
 
     const [categoryToDelete, setCategoryToDelete] = useState<{ id: string; name: string } | null>(null);
     const [isSelectCategoryOpen, setIsSelectCategoryOpen] = useState(false);
@@ -164,6 +169,20 @@ export default function EmployeeOrdersDashboard() {
         }
     }, [isLoading, isAuthLoading, isAttendanceLoading, categoriesGrouped, dateFilter, searchParams, authUser?.role, router]);
 
+    if (isLoading || isAuthLoading || isAttendanceLoading) {
+        return (
+            <DashboardLayout
+                role={(authUser?.role as any) || "employee"}
+                pageTitle="Loading Orders..."
+                pageDescription="Please wait while we load today's orders checklist."
+            >
+                <div className="flex justify-center items-center h-[50vh]">
+                    <Loader2 className="h-10 w-10 animate-spin text-[hsl(var(--brand))]" />
+                </div>
+            </DashboardLayout>
+        );
+    }
+
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
@@ -182,8 +201,8 @@ export default function EmployeeOrdersDashboard() {
                             const target = authUser?.role === "owner"
                                 ? "/owner/order-guide"
                                 : authUser?.role === "manager"
-                                ? "/manager/dashboard"
-                                : "/employee/dashboard";
+                                    ? "/manager/dashboard"
+                                    : "/employee/dashboard";
                             router.push(target);
                         }
                     }}
@@ -240,11 +259,7 @@ export default function EmployeeOrdersDashboard() {
 
 
 
-                {isLoading || isAuthLoading || isAttendanceLoading ? (
-                    <div className="flex justify-center py-12">
-                        <Loader2 className="h-8 w-8 animate-spin text-brand" />
-                    </div>
-                ) : (authUser?.role === "employee" || authUser?.role === "manager") && !hasOrderingResponsibility ? (
+                {(authUser?.role === "employee" || authUser?.role === "manager") && !hasOrderingResponsibility ? (
                     <Card className="border-dashed border-2 text-center py-12 bg-muted/5">
                         <CardContent className="space-y-3">
                             <Lock className="h-10 w-10 text-muted-foreground mx-auto" />
@@ -259,7 +274,7 @@ export default function EmployeeOrdersDashboard() {
                     <Card className="border-dashed border-2 text-center py-12 bg-muted/5">
                         <CardContent className="space-y-3">
                             <ClipboardList className="h-10 w-10 text-muted-foreground mx-auto" />
-                             <h4 className="font-bold text-foreground">
+                            <h4 className="font-bold text-foreground">
                                 {(authUser?.role === "employee" || authUser?.role === "manager")
                                     ? "No ordering checklists assigned"
                                     : "No ordering checklists found"}
