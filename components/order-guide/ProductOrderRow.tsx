@@ -95,7 +95,7 @@ export function ProductOrderRow({
 
     const handleSave = async (newStatus: OrderStatus) => {
         const stockNum = currentStock === "" ? null : Number(currentStock);
-        const finalNum = isFinalQtyManuallyEdited && finalQty !== "" ? Number(finalQty) : null;
+        const finalNum = finalQty !== "" ? Number(finalQty) : null;
 
         setStatus(newStatus);
 

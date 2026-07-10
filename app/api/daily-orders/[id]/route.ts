@@ -2,15 +2,12 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { calculateSuggestedQty } from '@/lib/order-guide-utils';
 
 /**
  * PATCH /api/daily-orders/[id]
  * Update a single DailyOrderTask — current stock, final qty, order status.
- * This is the main endpoint the ordering UI calls when a manager
- * enters stock quantities and marks items as Ordered / Not Required / Issue.
- *
- * Access: Owner, Manager
+ * Handles both existing and virtual IDs (via upsert).
+ * Access: Owner, Manager, Clocked-in Employee (editing today's date)
  */
 export async function PATCH(
     request: NextRequest,
@@ -24,11 +21,24 @@ export async function PATCH(
         const body = await request.json();
         const supabase = await createClient();
 
-        // Check if employee is clocked in and assigned to ordering tasks
-        if (authUser.role === 'employee') {
+        // 1. Resolve date and timezone constraints
+        const { getBusinessTimezone } = await import('@/lib/auth');
+        const { getDateInTimezone } = await import('@/lib/timezone-utils');
+
+        const timezone = await getBusinessTimezone(authUser.business_id);
+        const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+
+        const orderDate = body.order_date || todayStr;
+        const categoryId = body.category_id;
+        const itemId = body.item_id || id;
+
+        // 2. Employee checks (must be clocked in and editing today's date)
+        if (authUser.role === 'employee' || authUser.role === 'manager') {
             if (!authUser.employee_id) {
                 return errorResponse('Valid employee profile required.', 401);
             }
+
+            // Clock-in check
             const { data: lastLog } = await supabase
                 .from('AttendanceLog')
                 .select('event_type')
@@ -42,36 +52,14 @@ export async function PATCH(
                 return errorResponse('Access Denied: You must clock in for your shift before you can update stock counts or complete tasks.', 403);
             }
 
-            // Check roster assignment and ordering responsibilities
-            const { getBusinessTimezone } = await import('@/lib/auth');
-            const { getDateInTimezone } = await import('@/lib/timezone-utils');
-            const { detectShiftHasOrdering } = await import('@/lib/order-guide-engine');
-
-            const timezone = await getBusinessTimezone(authUser.business_id);
-            const today = getDateInTimezone(new Date().toISOString(), timezone);
-
-            const { data: shifts } = await supabase
-                .from('Shift')
-                .select('shift_id, start_time, end_time')
-                .eq('employee_id', authUser.employee_id)
-                .eq('shift_date', today)
-                .eq('shift_status', 'published');
-
-            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
-            const shift = resolveActiveOrClosestShift(shifts || [], timezone);
-
-            if (!shift) {
-                return errorResponse('Access Denied: You do not have a published rostered shift today.', 403);
-            }
-
-            const hasOrdering = await detectShiftHasOrdering(shift.shift_id, supabase);
-            if (!hasOrdering) {
-                return errorResponse('Access Denied: You are not assigned to ordering tasks for today.', 403);
+            // Date mismatch check
+            if (orderDate !== todayStr) {
+                return errorResponse('Access Denied: You can only edit ordering checklists for today\'s date.', 403);
             }
         }
 
-        // Load existing task + item for suggested qty recalculation
-        const { data: task, error: fetchError } = await supabase
+        // 3. Try to fetch the existing task by order_task_id OR by (item_id + order_date)
+        let { data: task } = await supabase
             .from('DailyOrderTask')
             .select(`
                 *,
@@ -79,30 +67,62 @@ export async function PATCH(
             `)
             .eq('order_task_id', id)
             .eq('business_id', authUser.business_id)
-            .single();
+            .maybeSingle();
 
-        if (fetchError) return errorResponse(fetchError.message, 400);
-        if (!task)      return errorResponse('Order task not found', 404);
+        if (!task) {
+            // Try fetching by item_id and order_date
+            const { data: taskByItem } = await supabase
+                .from('DailyOrderTask')
+                .select(`
+                    *,
+                    item:OrderGuideItem(min_stock_qty, max_stock_qty, default_order_qty)
+                `)
+                .eq('item_id', itemId)
+                .eq('order_date', orderDate)
+                .eq('business_id', authUser.business_id)
+                .maybeSingle();
+            
+            task = taskByItem;
+        }
 
-        // Validate: Issue requires a reason
-        if (body.order_status === 'issue' && !body.comment_reason?.trim()) {
+        // Fetch original item details if no task row exists yet
+        let itemInfo = task?.item;
+        if (!itemInfo) {
+            const { data: item } = await supabase
+                .from('OrderGuideItem')
+                .select('min_stock_qty, max_stock_qty, default_order_qty')
+                .eq('item_id', itemId)
+                .eq('business_id', authUser.business_id)
+                .maybeSingle();
+            
+            itemInfo = item;
+        }
+
+        if (!itemInfo) {
+            return errorResponse('Product item not found in order guide', 404);
+        }
+
+        // 4. Validate: Issue requires a reason
+        const orderStatus = body.order_status || (task ? task.order_status : 'pending');
+        if (orderStatus === 'issue' && !body.comment_reason?.trim() && !(task && task.comment_reason?.trim())) {
             return errorResponse('A reason is required when marking an order as Issue', 400);
         }
 
-        // Auto-calculate suggested qty when current_stock_qty is provided
-        let suggested_qty = task.suggested_qty;
-        let stock_status  = task.stock_status;
-        let current_stock_qty = task.current_stock_qty;
+        // 5. Calculate suggested quantities
+        let suggested_qty = task ? task.suggested_qty : null;
+        let stock_status  = task ? task.stock_status : 'not_checked';
+        let current_stock_qty = task ? task.current_stock_qty : null;
 
         if (body.current_stock_qty !== undefined) {
             if (body.current_stock_qty === null || body.current_stock_qty === '') {
                 current_stock_qty = null;
                 suggested_qty = null;
                 stock_status = 'not_checked';
-            } else if (task.item) {
+            } else {
                 current_stock_qty = Number(body.current_stock_qty);
+                const { calculateSuggestedQty } = await import('@/lib/order-guide-utils');
                 const calc = calculateSuggestedQty(
-                    task.item as any,
+                    itemInfo as any,
                     current_stock_qty
                 );
                 suggested_qty = calc.suggestedQty;
@@ -110,37 +130,55 @@ export async function PATCH(
             }
         }
 
-        let final_qty = task.final_qty;
+        let final_qty = task ? task.final_qty : null;
         if (body.final_qty !== undefined) {
             final_qty = (body.final_qty === null || body.final_qty === '') ? null : Number(body.final_qty);
         }
 
         const isBeingActioned = body.order_status && body.order_status !== 'pending';
 
+        const updateData = {
+            business_id: authUser.business_id,
+            order_date: orderDate,
+            category_id: categoryId || task?.category_id,
+            item_id: itemId,
+            supplier_id: body.supplier_id || task?.supplier_id || null,
+            current_stock_qty,
+            final_qty,
+            suggested_qty,
+            stock_status,
+            order_status: orderStatus,
+            comment_reason: body.comment_reason !== undefined ? body.comment_reason : (task ? task.comment_reason : null),
+            order_reference: body.order_reference !== undefined ? body.order_reference : (task ? task.order_reference : null),
+            ordered_by: isBeingActioned ? authUser.user_id : (task ? task.ordered_by : null),
+            ordered_at: isBeingActioned ? new Date().toISOString() : (task ? task.ordered_at : null),
+            shift_id: null
+        };
+
+        // 6. Perform UPSERT based on unique conflict business_id + order_date + item_id
         const { data: updated, error: updateError } = await supabase
             .from('DailyOrderTask')
-            .update({
-                current_stock_qty,
-                final_qty,
-                suggested_qty,
-                stock_status,
-                order_status:      body.order_status       ?? task.order_status,
-                comment_reason:    body.comment_reason     ?? task.comment_reason,
-                order_reference:   body.order_reference    ?? task.order_reference,
-                ordered_by:        isBeingActioned ? authUser.user_id : task.ordered_by,
-                ordered_at:        isBeingActioned ? new Date().toISOString() : task.ordered_at,
-            })
-            .eq('order_task_id', id)
-            .eq('business_id', authUser.business_id)
+            .upsert(
+                task ? { ...updateData, order_task_id: task.order_task_id } : updateData,
+                { onConflict: 'business_id,order_date,item_id' }
+            )
             .select()
             .single();
 
         if (updateError) return errorResponse(updateError.message, 400);
 
-        // Auto-complete the corresponding shift checklist item if all tasks are complete
-        if (updated.shift_id) {
+        // 7. Auto-complete corresponding shift checklist items if all complete
+        const { data: shifts } = await supabase
+            .from('Shift')
+            .select('shift_id')
+            .eq('business_id', authUser.business_id)
+            .or(`shift_date.eq.${orderDate},shift_date.eq.${orderDate}T00:00:00`);
+
+        if (shifts && shifts.length > 0) {
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
-            await autoUpdateChecklistStatus(updated.shift_id, updated.category_id, supabase);
+            for (const s of shifts) {
+                await autoUpdateChecklistStatus(s.shift_id, updated.category_id, supabase);
+            }
         }
 
         return successResponse(updated, 'Order task updated');
@@ -166,7 +204,7 @@ export async function DELETE(
         const { id } = await params;
         const supabase = await createClient();
 
-        // 1. Fetch category ID, category name, and order date before deleting the task
+        // 1. Fetch details before deleting
         const { data: task, error: fetchError } = await supabase
             .from('DailyOrderTask')
             .select(`
@@ -181,7 +219,7 @@ export async function DELETE(
         if (fetchError) return errorResponse(fetchError.message, 400);
         if (!task) return errorResponse('Order task not found', 404);
 
-        // 2. Delete the daily order task
+        // 2. Delete the record
         const { error: deleteError } = await supabase
             .from('DailyOrderTask')
             .delete()
@@ -190,7 +228,7 @@ export async function DELETE(
 
         if (deleteError) return errorResponse(deleteError.message, 400);
 
-        // 3. Check if this was the last task remaining in this category for this date
+        // 3. Update status on dependent shift checklists
         const { count, error: countError } = await supabase
             .from('DailyOrderTask')
             .select('*', { count: 'exact', head: true })
@@ -201,7 +239,6 @@ export async function DELETE(
         if (!countError && (count === 0 || count === null)) {
             const categoryName = (task.category as any)?.category_name;
             if (categoryName) {
-                // Find shifts on this date
                 const { data: shifts } = await supabase
                     .from('Shift')
                     .select('shift_id')
@@ -215,6 +252,20 @@ export async function DELETE(
                         .delete()
                         .in('shift_id', shiftIds)
                         .eq('task_text', `Order ${categoryName}`);
+                }
+            }
+        } else {
+            // Auto update checklist status because tasks count is > 0 but some items might have changed
+            const { data: shifts } = await supabase
+                .from('Shift')
+                .select('shift_id')
+                .eq('business_id', authUser.business_id)
+                .or(`shift_date.eq.${task.order_date},shift_date.eq.${task.order_date}T00:00:00`);
+
+            if (shifts && shifts.length > 0) {
+                const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
+                for (const s of shifts) {
+                    await autoUpdateChecklistStatus(s.shift_id, task.category_id, supabase);
                 }
             }
         }

@@ -58,7 +58,6 @@ const managerNav: NavItem[] = [
     { label: "Team", href: "/manager/team", icon: <Users size={20} /> },
     { label: "Roster", href: "/manager/roster", icon: <CalendarDays size={20} /> },
     { label: "Checklists", href: "/manager/checklists", icon: <ClipboardList size={20} /> },
-    { label: "Order Guide", href: "/manager/order-guide", icon: <Package size={20} /> },
     { label: "My Shifts", href: "/manager/shifts", icon: <CalendarDays size={20} /> },
     { label: "Attendance", href: "/manager/attendance", icon: <Clock size={20} /> },
     { label: "Timesheets", href: "/manager/timesheets", icon: <FileText size={20} /> },
@@ -69,7 +68,6 @@ const managerNav: NavItem[] = [
 
 const employeeNav: NavItem[] = [
     { label: "Dashboard", href: "/employee/dashboard", icon: <LayoutDashboard size={20} /> },
-    { label: "Today's Orders", href: "/employee/orders", icon: <Package size={20} /> },
     { label: "Attendance", href: "/employee/attendance", icon: <Clock size={20} /> },
     { label: "My Shifts", href: "/employee/shifts", icon: <CalendarDays size={20} /> },
     { label: "Availability", href: "/employee/availability", icon: <CalendarDays size={20} /> },

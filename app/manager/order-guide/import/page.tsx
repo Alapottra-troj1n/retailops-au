@@ -21,6 +21,7 @@ import {
     MoveLeft,
 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
@@ -41,38 +42,53 @@ interface ImportResult {
 
 export default function SpreadsheetImport() {
     const { user } = useAuth();
+    const router = useRouter();
     const queryClient = useQueryClient();
-    const basePath = user?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
+    const basePath = "/owner/order-guide";
+
+    // All state hooks must come before any early returns
     const [file, setFile] = useState<File | null>(null);
     const [sheetUrl, setSheetUrl] = useState("");
     const [isUploading, setIsUploading] = useState(false);
+    const [importResult, setImportResult] = useState<ImportResult | null>(null);
+    const [strategy, setStrategy] = useState<'merge' | 'create_new'>('merge');
+    const [previewSheets, setPreviewSheets] = useState<Array<{ name: string; originalSheetName: string; rowCount: number }>>([]);
+    const [categoryMapping, setCategoryMapping] = useState<Record<string, string>>({});
+    const [categoryCustomNames, setCategoryCustomNames] = useState<Record<string, string>>({});
+    const [isMappingDialogOpen, setIsMappingDialogOpen] = useState(false);
+    const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
+
+    const { data: orderCategories = [] } = useQuery<any[]>({
+        queryKey: ["order-categories-active"],
+        queryFn: () => apiGet("/order-categories?is_active=true"),
+        enabled: user?.role === "owner",
+    });
+
+    // Redirect non-owners AFTER all hooks
+    React.useEffect(() => {
+        if (user && user.role !== "owner") {
+            router.replace("/manager/orders");
+        }
+    }, [user, router]);
+
+    // Guard: spinner shown while redirecting
+    if (!user || user.role !== "owner") {
+        return (
+            <div className="flex items-center justify-center min-h-screen bg-slate-50">
+                <Loader2 className="h-8 w-8 animate-spin text-brand" />
+            </div>
+        );
+    }
 
     const downloadTemplate = () => {
         const headers = [
-            "product_name",
-            "min_stock_qty",
-            "max_stock_qty",
-            "unit",
-            "default_order_qty",
-            "supplier_name",
-            "order_days",
-            "ordering_method",
-            "ordering_instruction",
-            "comment",
-            "is_active"
+            "product_name", "min_stock_qty", "max_stock_qty", "unit",
+            "default_order_qty", "supplier_name", "order_days",
+            "ordering_method", "ordering_instruction", "comment", "is_active"
         ];
         const exampleRow = [
-            "Milk 2L",
-            "2",
-            "10",
-            "crate (9)",
-            "5",
-            "Dairy Supplier",
-            "Mon,Wed,Fri",
-            "portal",
-            "Order before 3 PM",
-            "Store in fridge",
-            "true"
+            "Milk 2L", "2", "10", "crate (9)", "5", "Dairy Supplier",
+            "Mon,Wed,Fri", "portal", "Order before 3 PM", "Store in fridge", "true"
         ];
         const csvContent = headers.join(",") + "\n" + exampleRow.join(",");
         const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -84,19 +100,6 @@ export default function SpreadsheetImport() {
         link.click();
         document.body.removeChild(link);
     };
-    const [importResult, setImportResult] = useState<ImportResult | null>(null);
-    const [strategy, setStrategy] = useState<'merge' | 'create_new'>('merge');
-
-    const [previewSheets, setPreviewSheets] = useState<Array<{ name: string; originalSheetName: string; rowCount: number }>>([]);
-    const [categoryMapping, setCategoryMapping] = useState<Record<string, string>>({});
-    const [categoryCustomNames, setCategoryCustomNames] = useState<Record<string, string>>({});
-    const [isMappingDialogOpen, setIsMappingDialogOpen] = useState(false);
-    const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
-
-    const { data: orderCategories = [] } = useQuery<any[]>({
-        queryKey: ["order-categories-active"],
-        queryFn: () => apiGet("/order-categories?is_active=true"),
-    });
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files.length > 0) {

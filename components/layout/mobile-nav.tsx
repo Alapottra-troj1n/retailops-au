@@ -72,7 +72,6 @@ const moreNav = {
     ],
     manager: [
         { label: "Checklists", href: "/manager/checklists", icon: <ClipboardList size={20} /> },
-        { label: "Order Guide", href: "/manager/order-guide", icon: <Package size={20} /> },
         { label: "Attendance", href: "/manager/attendance", icon: <Clock size={20} /> },
         { label: "Timesheets", href: "/manager/timesheets", icon: <FileText size={20} /> },
         { label: "Leave", href: "/manager/leave", icon: <Palmtree size={20} /> },
@@ -81,7 +80,6 @@ const moreNav = {
     ],
     supervisor: [],
     employee: [
-        { label: "Today's Orders", href: "/employee/orders", icon: <Package size={20} /> },
         { label: "Attendance", href: "/employee/attendance", icon: <Clock size={20} /> },
     ],
 };
