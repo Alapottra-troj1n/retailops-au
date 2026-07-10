@@ -18,7 +18,7 @@ interface CategoryCardProps {
     orderedCount?: number;
     notRequiredCount?: number;
     href: string;
-    onDelete?: (e: React.MouseEvent) => void;
+    isFinalized?: boolean;
 }
 
 export function CategoryCard({
@@ -32,7 +32,7 @@ export function CategoryCard({
     orderedCount = 0,
     notRequiredCount = 0,
     href,
-    onDelete,
+    isFinalized = false,
 }: CategoryCardProps) {
     const percent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
     const orderedPercent = totalItems > 0 ? (orderedCount / totalItems) * 100 : 0;
@@ -70,30 +70,6 @@ export function CategoryCard({
                             <p className="text-xs text-[hsl(var(--muted-foreground))]">
                                 Supplier: <span className="font-medium text-foreground">{defaultSupplierName}</span>
                             </p>
-                        </div>
-
-                        {/* Status Icon & Delete Button */}
-                        <div className="flex items-center gap-2">
-                            {onDelete && (
-                                <button
-                                    onClick={(e) => {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        onDelete(e);
-                                    }}
-                                    className="p-1.5 text-muted-foreground hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg transition-colors"
-                                    title="Delete Checklist Category"
-                                >
-                                    <Trash2 className="h-4 w-4" />
-                                </button>
-                            )}
-                            {isCompleted && !hasIssues ? (
-                                <CheckCircle2 className="h-6 w-6 text-green-500 fill-green-50 dark:fill-green-950/20" />
-                            ) : hasIssues ? (
-                                <AlertCircle className="h-6 w-6 text-amber-500 fill-amber-50 dark:fill-amber-950/20" />
-                            ) : (
-                                <HelpCircle className="h-6 w-6 text-blue-500 fill-blue-50 dark:fill-blue-950/20" />
-                            )}
                         </div>
                     </div>
 

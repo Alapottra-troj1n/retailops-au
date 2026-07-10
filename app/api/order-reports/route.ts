@@ -117,28 +117,18 @@ export async function POST(request: NextRequest) {
             reason: categoryName
         });
 
-        // 2. Reset category daily tasks in DailyOrderTask table
+        // 2. Delete temporary category daily tasks in DailyOrderTask table (Clean up drafts)
         const supabase = createAdminClient();
-        const { error: resetError } = await supabase
+        const { error: deleteError } = await supabase
             .from('DailyOrderTask')
-            .update({
-                current_stock_qty: null,
-                final_qty: null,
-                suggested_qty: null,
-                stock_status: 'not_checked',
-                order_status: 'pending',
-                ordered_by: null,
-                ordered_at: null,
-                comment_reason: null,
-                order_reference: null
-            })
+            .delete()
             .eq('business_id', authUser.business_id)
             .eq('category_id', categoryId)
             .eq('order_date', date);
 
-        if (resetError) {
-            console.error('[order-reports POST] Failed to reset tasks:', resetError);
-            return errorResponse(`Failed to reset checklist: ${resetError.message}`, 400);
+        if (deleteError) {
+            console.error('[order-reports POST] Failed to delete tasks:', deleteError);
+            return errorResponse(`Failed to clean up checklist: ${deleteError.message}`, 400);
         }
 
         // 3. Mark the corresponding shift checklist item as 'done'

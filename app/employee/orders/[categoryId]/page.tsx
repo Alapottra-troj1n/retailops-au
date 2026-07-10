@@ -22,8 +22,8 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 export default function EmployeeCategoryOrdering({ params }: { params: Promise<{ categoryId: string }> }) {
     const queryClient = useQueryClient();
     const router = useRouter();
-    const { user: authUser } = useAuth();
-    const isManagerOrOwner = !!(authUser && (authUser.role === "manager" || authUser.role === "owner"));
+    const { user: authUser, isLoading: isAuthLoading } = useAuth();
+    const isManagerOrOwner = !!(authUser && authUser.role === "owner");
     const searchParams = useSearchParams();
 
     // Unwrapping Next.js params using React.use
@@ -43,10 +43,14 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const queryDate = dateParam || "";
 
     const backHref = React.useMemo(() => {
+        if (shiftIdParam) {
+            if (authUser?.role === "manager") return `/manager/shifts`;
+            if (authUser?.role === "employee") return `/employee/shifts`;
+        }
         if (authUser?.role === "owner") return `/owner/orders`;
-        if (authUser?.role === "manager") return `/manager/orders`;
-        return `/employee/orders`;
-    }, [authUser?.role]);
+        if (authUser?.role === "manager") return `/manager/dashboard`;
+        return `/employee/dashboard`;
+    }, [authUser?.role, shiftIdParam]);
 
     // Instruction modal state
     const [selectedInstruction, setSelectedInstruction] = useState<{
@@ -86,50 +90,25 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         gcTime: 0,
     });
 
+    const [localTasks, setLocalTasks] = useState<any[]>([]);
+
     // Derive isFinalized directly from the backend API response
     const isFinalized = categoryData?.is_finalized === true;
-
-    const isFinalizedRef = React.useRef(isFinalized);
-    React.useEffect(() => {
-        isFinalizedRef.current = isFinalized;
-    }, [isFinalized]);
-
-    React.useEffect(() => {
-        return () => {
-            // If the user leaves the route and they haven't confirmed/finalized the order,
-            // reset all inputs (count, suggestion, final qty) for this category back to null in the database.
-            if (!isFinalizedRef.current) {
-                console.log("[Unmount] Resetting checklist inputs because user left route without submitting.");
-                fetch("/api/daily-orders", {
-                    method: "PUT",
-                    headers: {
-                        "Content-Type": "application/json",
-                    },
-                    body: JSON.stringify({
-                        date: queryDate,
-                        category_id: categoryId,
-                        shift_id: shiftIdParam || undefined
-                    })
-                }).catch(err => console.error("Failed to reset inputs on leave:", err));
-            }
-        };
-    }, [categoryId, queryDate, shiftIdParam]);
 
     // Fetch employee clock status
     const attendanceQueryParams = new URLSearchParams();
     attendanceQueryParams.append("date", queryDate || todayStr);
-    if (shiftIdParam) attendanceQueryParams.append("shift_id", shiftIdParam);
-    const { data: attendanceData } = useQuery<any>({
+    const { data: attendanceData, isLoading: isAttendanceLoading } = useQuery<any>({
         queryKey: ["my-attendance", queryDate, shiftIdParam],
         queryFn: () => apiGet(`/attendance/me?${attendanceQueryParams.toString()}`),
-        enabled: authUser?.role === "employee",
+        enabled: authUser?.role === "employee" || authUser?.role === "manager",
     });
 
-    const isClockedIn = authUser?.role !== "employee" ||
+    const isClockedIn = (authUser?.role !== "employee" && authUser?.role !== "manager") ||
         attendanceData?.current_status === "CLOCK_IN" ||
         attendanceData?.current_status === "BREAK_END";
 
-    const hasOrderingResponsibility = authUser?.role !== "employee" ||
+    const hasOrderingResponsibility = (authUser?.role !== "employee" && authUser?.role !== "manager") ||
         attendanceData?.has_ordering_responsibility === true;
 
     // Invalidate and reload when tasks load (populates selected items based on saved statuses)
@@ -147,21 +126,66 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             });
             setSelectedTaskIds(initialSelected);
             setOrderReference(initialPO);
+            setLocalTasks(JSON.parse(JSON.stringify(categoryData.tasks)));
         }
     }, [categoryData?.tasks]);
 
-    // Mutation to update a single order task (stock check blur / manual edit)
-    const updateTaskMutation = useMutation({
-        mutationFn: ({ taskId, updates }: { taskId: string; updates: Partial<DailyOrderTask> }) =>
-            apiPatch(`/daily-orders/${taskId}`, updates),
+    // Unsaved changes check
+    const hasUnsavedChanges = useMemo(() => {
+        if (!categoryData?.tasks || localTasks.length === 0) return false;
+        
+        return localTasks.some((t: any) => {
+            const orig = categoryData.tasks.find((ot: any) => ot.item_id === t.item_id);
+            if (!orig) return false;
+
+            const currentStockNum = t.current_stock_qty === "" ? null : t.current_stock_qty;
+            const origStockNum = orig.current_stock_qty === "" ? null : orig.current_stock_qty;
+
+            const currentFinalNum = t.final_qty === "" ? null : t.final_qty;
+            const origFinalNum = orig.final_qty === "" ? null : orig.final_qty;
+
+            return currentStockNum !== origStockNum ||
+                   currentFinalNum !== origFinalNum ||
+                   t.order_status !== orig.order_status ||
+                   t.comment_reason !== orig.comment_reason;
+        });
+    }, [categoryData?.tasks, localTasks]);
+
+    // Mutation to save draft progress in bulk
+    const saveDraftMutation = useMutation({
+        mutationFn: () => {
+            const itemsToSave = localTasks
+                .filter((t: any) => {
+                    return t.current_stock_qty !== null ||
+                           t.final_qty !== null ||
+                           t.order_status !== 'pending';
+                })
+                .map((t: any) => ({
+                    item_id: t.item_id,
+                    supplier_id: t.supplier_id || null,
+                    suggested_qty: t.suggested_qty,
+                    current_stock_qty: t.current_stock_qty,
+                    final_qty: t.final_qty,
+                    stock_status: t.stock_status,
+                    order_status: t.order_status,
+                    comment_reason: t.comment_reason,
+                    order_reference: t.order_reference
+                }));
+
+            return apiPost(`/daily-orders/draft`, {
+                date: queryDate || todayStr,
+                category_id: categoryId,
+                items: itemsToSave
+            });
+        },
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, queryDate] });
-            queryClient.invalidateQueries({ queryKey: ["daily-orders-today", todayStr] });
+            toast.success("Draft progress saved successfully!");
+            queryClient.invalidateQueries({ queryKey: ["daily-orders-category", categoryId, queryDate, shiftIdParam] });
             queryClient.invalidateQueries({ queryKey: ["daily-orders-list"] });
         },
         onError: (err: any) => {
-            toast.error(err.message || "Failed to save stock check");
-        },
+            toast.error(err.message || "Failed to save draft");
+        }
     });
 
     // Mutation to bulk finalize/confirm tasks and save order report
@@ -205,7 +229,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             setSelectedTaskIds(new Set());
             setResetCounter((prev) => prev + 1);
 
-            if (authUser?.role === "employee") {
+            if (authUser?.role === "employee" || authUser?.role === "manager") {
                 setIsCelebrationOpen(true);
                 import("canvas-confetti").then((confetti) => {
                     confetti.default({
@@ -216,9 +240,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 });
             } else {
                 toast.success("Order confirmed and saved successfully!");
-                const reportsPath = authUser?.role === "owner" 
-                    ? "/owner/order-guide/reports" 
-                    : "/manager/order-guide/reports";
+                const reportsPath = "/owner/order-guide/reports";
                 router.push(reportsPath);
             }
         },
@@ -228,7 +250,19 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     });
 
     const handleUpdateTask = async (taskId: string, updates: Partial<DailyOrderTask>) => {
-        await updateTaskMutation.mutateAsync({ taskId, updates });
+        setLocalTasks(prev => prev.map(t => {
+            if (t.order_task_id === taskId) {
+                // Pass order_date and category_id in case we need to map to virtual items
+                return { 
+                    ...t, 
+                    ...updates,
+                    order_date: t.order_date || queryDate || todayStr,
+                    category_id: t.category_id || categoryId,
+                    item_id: t.item_id || t.item?.item_id
+                };
+            }
+            return t;
+        }));
     };
 
     const handleSelectChange = (taskId: string, selected: boolean) => {
@@ -247,7 +281,11 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         finalizeMutation.mutate();
     };
 
-    const categoryTasks: any[] = categoryData?.tasks || [];
+    const categoryTasks: any[] = localTasks;
+    const matchedCategory = categoryData?.grouped?.find((c: any) => c.category_id === categoryId);
+    const draftSavedBy = matchedCategory?.draft_saved_by_name;
+    const draftSavedByRole = matchedCategory?.draft_saved_by_role;
+    const draftSavedAt = matchedCategory?.draft_saved_at;
     const categoryInfo = categoryTasks[0]?.category;
     const catName = categoryInfo?.category_name || "Ordering Category";
     const defaultSupplier = categoryInfo?.supplier;
@@ -366,7 +404,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         if (isError && error?.message?.toLowerCase().includes("access denied")) {
             return true;
         }
-        if (authUser?.role === "employee" && attendanceData?.current_status === "CLOCK_OUT") {
+        if ((authUser?.role === "employee" || authUser?.role === "manager") && attendanceData?.current_status === "CLOCK_OUT") {
             return true;
         }
         if (categoryInfo) {
@@ -381,7 +419,21 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         return false;
     }, [isError, error, categoryInfo, authUser?.role, isClockedIn, attendanceData?.current_status]);
 
-    if (!isLoading && authUser?.role === "employee" && !hasOrderingResponsibility) {
+    if (isLoading || isAuthLoading || isAttendanceLoading) {
+        return (
+            <DashboardLayout
+                role={(authUser?.role as any) || "employee"}
+                pageTitle="Loading Checklist..."
+                pageDescription="Please wait while we load your checklist tasks."
+            >
+                <div className="flex justify-center items-center h-[50vh]">
+                    <Loader2 className="h-10 w-10 animate-spin text-brand" />
+                </div>
+            </DashboardLayout>
+        );
+    }
+
+    if ((authUser?.role === "employee" || authUser?.role === "manager") && !hasOrderingResponsibility) {
         return (
             <DashboardLayout
                 role="employee"
@@ -411,7 +463,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         );
     }
 
-    if (!isLoading && isLiquor && !hasLiquorPermission) {
+    if (isLiquor && !hasLiquorPermission) {
         return (
             <DashboardLayout
                 role={(authUser?.role as any) || "employee"}
@@ -441,7 +493,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         );
     }
 
-    if (!isLoading && isCategoryAccessRestricted) {
+    if (isCategoryAccessRestricted) {
         return (
             <DashboardLayout
                 role={(authUser?.role as any) || "employee"}
@@ -453,9 +505,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         <Lock className="h-10 w-10 text-red-500 mb-2" />
                         <CardTitle className="text-red-800 dark:text-red-400">Access Restricted</CardTitle>
                         <CardDescription>
-                            {authUser?.role === "employee" && attendanceData?.current_status === "CLOCK_OUT"
+                            {(authUser?.role === "employee" || authUser?.role === "manager") && attendanceData?.current_status === "CLOCK_OUT"
                                 ? "You have clocked out and can no longer access this category checklist."
-                                : authUser?.role === "employee" && !isClockedIn
+                                : (authUser?.role === "employee" || authUser?.role === "manager") && !isClockedIn
                                 ? "You must clock in for your shift to access this category checklist."
                                 : "Your role does not have permission to access this category checklist."}
                         </CardDescription>
@@ -837,11 +889,29 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     )}
                 </div>
 
-                {authUser?.role === "employee" && hasOrderingResponsibility && !isClockedIn && (
+                {(authUser?.role === "employee" || authUser?.role === "manager") && hasOrderingResponsibility && !isClockedIn && (
                     <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))]/10 p-4 text-[hsl(var(--danger))]">
                         <AlertTriangle className="shrink-0" size={18} />
                         <p className="text-xs font-semibold">
                             Checklist Locked: You must clock in to edit stock counts or select items.
+                        </p>
+                    </div>
+                )}
+
+                {(authUser?.role === "employee" || authUser?.role === "manager") && queryDate !== todayStr && (
+                    <div className="flex items-center gap-3 rounded-xl border border-amber-250 bg-amber-50/20 p-4 text-amber-800">
+                        <Lock className="shrink-0 text-amber-600" size={18} />
+                        <p className="text-xs font-semibold">
+                            Checklist Locked: You are viewing a checklist for a different date ({queryDate || todayStr}). It is view-only.
+                        </p>
+                    </div>
+                )}
+
+                {draftSavedBy && (
+                    <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--brand))]/25 bg-[hsl(var(--brand-light))]/10 p-4 text-[hsl(var(--brand))]">
+                        <ClipboardCheck className="shrink-0 text-[hsl(var(--brand))]" size={18} />
+                        <p className="text-xs font-semibold">
+                            💾 Draft saved by <strong className="font-extrabold capitalize">{draftSavedBy}</strong> ({draftSavedByRole}) at {new Date(draftSavedAt).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: true })}.
                         </p>
                     </div>
                 )}
@@ -946,8 +1016,22 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     )}
 
                                     <Button
+                                        onClick={() => saveDraftMutation.mutate()}
+                                        disabled={!isClockedIn || ((authUser?.role === 'employee' || authUser?.role === 'manager') && queryDate !== todayStr) || saveDraftMutation.isPending || !hasUnsavedChanges}
+                                        className="h-9 px-3 rounded-xl font-bold gap-1 bg-slate-800 hover:bg-slate-700 text-white border-none shadow-sm text-xs disabled:opacity-50 flex items-center justify-center active:scale-95 transition-all duration-100"
+                                        title="Save Draft Progress"
+                                    >
+                                        {saveDraftMutation.isPending ? (
+                                            <Loader2 className="h-4 w-4 animate-spin" />
+                                        ) : (
+                                            <FileText className="h-4.5 w-4.5" />
+                                        )}
+                                        <span className="hidden sm:inline">Save Draft</span>
+                                    </Button>
+
+                                    <Button
                                         onClick={() => setIsReviewingFinalize(true)}
-                                        disabled={!isClockedIn || !hasValidSelectedItems}
+                                        disabled={!isClockedIn || ((authUser?.role === 'employee' || authUser?.role === 'manager') && queryDate !== todayStr) || !hasValidSelectedItems}
                                         className="h-9 px-3 rounded-xl font-bold gap-1 bg-emerald-600 hover:bg-emerald-700 text-white border-none shadow-sm text-xs disabled:opacity-50 flex items-center justify-center active:scale-95 transition-all duration-100"
                                         title={`Review & Confirm Order (${selectedTaskIds.size})`}
                                     >
@@ -1056,8 +1140,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                                 item={task.item}
                                                 task={task}
                                                 onUpdateTask={(updates) => handleUpdateTask(task.order_task_id, updates)}
-                                                isUpdating={updateTaskMutation.isPending && updateTaskMutation.variables?.taskId === task.order_task_id}
-                                                disabled={!isClockedIn}
+                                                isUpdating={false}
+                                                disabled={!isClockedIn || ((authUser?.role === "employee" || authUser?.role === "manager") && queryDate !== todayStr)}
                                                 isSelected={selectedTaskIds.has(task.order_task_id)}
                                                 onSelectChange={(selected) => handleSelectChange(task.order_task_id, selected)}
                                                 isFinalized={isFinalized}
@@ -1077,8 +1161,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                         item={task.item}
                                         task={task}
                                         onUpdateTask={(updates) => handleUpdateTask(task.order_task_id, updates)}
-                                        isUpdating={updateTaskMutation.isPending && updateTaskMutation.variables?.taskId === task.order_task_id}
-                                        disabled={!isClockedIn}
+                                        isUpdating={false}
+                                        disabled={!isClockedIn || ((authUser?.role === "employee" || authUser?.role === "manager") && queryDate !== todayStr)}
                                         isSelected={selectedTaskIds.has(task.order_task_id)}
                                         onSelectChange={(selected) => handleSelectChange(task.order_task_id, selected)}
                                         isFinalized={isFinalized}

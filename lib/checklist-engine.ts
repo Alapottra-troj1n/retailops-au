@@ -683,15 +683,12 @@ export async function verifyOrderingTaskCompleteness(
 
     if (!isOrdering) return { allowed: true };
 
-    // 2. If the task is already confirmed as 'done' (e.g. auto-marked by order-reports confirm),
-    //    allow re-marking as done without re-checking pending items.
-    //    The DailyOrderTask rows are intentionally reset to 'pending' after confirmation
-    //    so they can be reused for the next ordering cycle — this must not block re-marking.
+    // 2. If the task is already confirmed as 'done', allow it.
     if (checklistitem.current_status === 'done') {
         return { allowed: true };
     }
 
-    // 3. Fetch the shift date
+    // 3. Fetch the shift details to get the date
     const { data: shift } = await supabase
         .from('Shift')
         .select('shift_date')
@@ -700,33 +697,40 @@ export async function verifyOrderingTaskCompleteness(
 
     if (!shift) return { allowed: true };
 
-    // 4. Query DailyOrderTask to make sure there are no pending tasks for that day/business and specific shift
-    const { data: tasks, error } = await supabase
-        .from('DailyOrderTask')
-        .select('order_status, comment_reason')
+    // Extract the category name from task_text (e.g. "Order Fruit & Veg" -> "Fruit & Veg")
+    let categoryName = '';
+    if (checklistitem.task_text.startsWith('Order ')) {
+        categoryName = checklistitem.task_text.substring(6).trim();
+    }
+
+    if (!categoryName) return { allowed: true };
+
+    // 4. Resolve the category ID
+    const { data: category } = await supabase
+        .from('OrderCategory')
+        .select('category_id')
         .eq('business_id', checklistitem.business_id)
-        .eq('order_date', shift.shift_date)
-        .eq('shift_id', checklistitem.shift_id);
+        .eq('category_name', categoryName)
+        .eq('is_active', true)
+        .eq('is_archived', false)
+        .maybeSingle();
 
-    if (error) {
-        console.error('[verifyOrderingTaskCompleteness] Error querying order tasks:', error);
-        return { allowed: true }; // Allow fallback if DB error
-    }
+    if (!category) return { allowed: true };
 
-    if (!tasks || tasks.length === 0) {
-        return { allowed: true };
-    }
+    // 5. Query if there is a finalized report for this category and shift date
+    const { data: auditReports } = await supabase
+        .from('AuditLog')
+        .select('after_value')
+        .eq('business_id', checklistitem.business_id)
+        .eq('table_name', 'OrderReport')
+        .eq('record_id', category.category_id);
 
-    const pending = tasks.filter(t => {
-        if (t.order_status === 'pending') return true;
-        if (t.order_status === 'issue' && (!t.comment_reason || t.comment_reason.trim() === '')) return true;
-        return false;
-    });
+    const hasReport = (auditReports || []).some((r: any) => r.after_value?.date === shift.shift_date);
 
-    if (pending.length > 0) {
+    if (!hasReport) {
         return {
             allowed: false,
-            message: `Cannot mark ordering checklist task as done. You still have ${pending.length} pending item(s) in Today's Orders.`
+            message: `Cannot mark ordering checklist task as done. You still have pending items in Today's Orders for "${categoryName}". Please confirm the order on the ordering page.`
         };
     }
 
@@ -753,22 +757,25 @@ export async function autoUpdateChecklistStatus(
 
         if (!category) return;
 
-        // 2. Fetch all DailyOrderTask records for this shift and category
-        const { data: tasks } = await supabase
-            .from('DailyOrderTask')
-            .select('order_status, comment_reason')
+        // 2. Fetch the shift details to get the date
+        const { data: shift } = await supabase
+            .from('Shift')
+            .select('shift_date, business_id')
             .eq('shift_id', shiftId)
-            .eq('category_id', categoryId);
+            .single();
 
-        if (!tasks || tasks.length === 0) return;
+        if (!shift) return;
 
-        // 3. Check if all tasks are in a terminal state
-        const allCompleted = tasks.every(t => {
-            if (t.order_status === 'ordered') return true;
-            if (t.order_status === 'not_required') return true;
-            if (t.order_status === 'issue' && t.comment_reason && t.comment_reason.trim() !== '') return true;
-            return false;
-        });
+        // 3. Query if there is a finalized report for this category and shift date
+        const { data: auditReports } = await supabase
+            .from('AuditLog')
+            .select('after_value')
+            .eq('business_id', shift.business_id)
+            .eq('table_name', 'OrderReport')
+            .eq('record_id', categoryId);
+
+        const hasReport = (auditReports || []).some((r: any) => r.after_value?.date === shift.shift_date);
+        const allCompleted = hasReport;
 
         // 4. Find the matching ShiftChecklistItem
         const targetTaskText = `Order ${category.category_name}`;

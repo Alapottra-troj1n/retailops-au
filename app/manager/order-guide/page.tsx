@@ -9,6 +9,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
     ClipboardList,
     Layers,
@@ -35,9 +36,10 @@ import { Badge } from "@/components/ui/badge";
 
 export default function OrderGuideDashboard() {
     const { user } = useAuth();
-    const basePath = user?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
+    const router = useRouter();
     const queryClient = useQueryClient();
     const todayStr = new Date().toISOString().split("T")[0];
+    const basePath = "/owner/order-guide";
 
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
     const [forceCategory, setForceCategory] = useState<{ id: string; name: string } | null>(null);
@@ -53,28 +55,35 @@ export default function OrderGuideDashboard() {
     const { data: categories = [], isLoading: catsLoading } = useQuery({
         queryKey: ["order-categories"],
         queryFn: () => apiGet<any[]>("/order-categories"),
+        enabled: user?.role === "owner",
     });
 
     const { data: suppliers = [], isLoading: supsLoading } = useQuery({
         queryKey: ["order-suppliers"],
         queryFn: () => apiGet<any[]>("/order-suppliers"),
+        enabled: user?.role === "owner",
     });
 
     const { data: ordersData, isLoading: ordersLoading } = useQuery({
         queryKey: ["daily-orders", todayStr],
         queryFn: () => apiGet<any>(`/daily-orders?date=${todayStr}`),
+        enabled: user?.role === "owner",
     });
 
     const { data: pendingOrdersData, isLoading: pendingLoading } = useQuery({
         queryKey: ["daily-orders", "pending-all"],
         queryFn: () => apiGet<any>("/daily-orders?status=pending"),
+        enabled: user?.role === "owner",
     });
 
     // Fetch today's category schedule (Gap 2)
     const { data: scheduleData = [], isLoading: scheduleLoading } = useQuery<any[]>({
         queryKey: ["order-category-schedule", todayStr],
         queryFn: () => apiGet(`/order-categories/schedule?date=${todayStr}`),
+        enabled: user?.role === "owner",
     });
+
+
 
     const scheduledCategories = scheduleData.filter((c) => c.scheduled_today);
     const skippedCategories = scheduleData.filter((c) => !c.scheduled_today);
@@ -151,6 +160,22 @@ export default function OrderGuideDashboard() {
             toast.error(err.message || "Failed to delete ordering tasks");
         },
     });
+
+    // Redirect non-owner managers away — AFTER all hooks
+    React.useEffect(() => {
+        if (user && user.role !== "owner") {
+            router.replace("/manager/orders");
+        }
+    }, [user, router]);
+
+    // Guard: show spinner while redirecting or user not yet loaded
+    if (!user || user.role !== "owner") {
+        return (
+            <div className="flex items-center justify-center min-h-screen bg-slate-50">
+                <Loader2 className="h-8 w-8 animate-spin text-brand" />
+            </div>
+        );
+    }
 
     const isLoading = catsLoading || supsLoading || ordersLoading || pendingLoading;
 
