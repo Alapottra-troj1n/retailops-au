@@ -10,6 +10,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
     LayoutDashboard,
     CalendarDays,
+    CalendarCheck,
     Clock,
     FileText,
     Users,
@@ -40,7 +41,7 @@ const primaryNav = {
         { label: "Home", href: "/manager/dashboard", icon: <LayoutDashboard size={20} /> },
         { label: "Team", href: "/manager/team", icon: <Users size={20} /> },
         { label: "Roster", href: "/manager/roster", icon: <CalendarDays size={20} /> },
-        { label: "Shifts", href: "/manager/shifts", icon: <CalendarDays size={20} /> },
+        { label: "Shifts", href: "/manager/shifts", icon: <CalendarCheck size={20} /> },
     ],
     supervisor: [
         { label: "Home", href: "/supervisor/dashboard", icon: <LayoutDashboard size={20} /> },
@@ -49,7 +50,7 @@ const primaryNav = {
     ],
     employee: [
         { label: "Home", href: "/employee/dashboard", icon: <LayoutDashboard size={20} /> },
-        { label: "Shifts", href: "/employee/shifts", icon: <CalendarDays size={20} /> },
+        { label: "Shifts", href: "/employee/shifts", icon: <CalendarCheck size={20} /> },
         { label: "Availability", href: "/employee/availability", icon: <CalendarDays size={20} /> },
         { label: "Timesheets", href: "/employee/timesheets", icon: <FileText size={20} /> },
         { label: "Leave", href: "/employee/leave", icon: <Palmtree size={20} /> },

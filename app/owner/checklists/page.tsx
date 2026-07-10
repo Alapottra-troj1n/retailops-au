@@ -44,7 +44,7 @@ import {
     ArrowLeft
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { toast } from "sonner";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 
@@ -86,6 +86,11 @@ export default function ChecklistsPage() {
     const [newSelectedCategories, setNewSelectedCategories] = useState<string[]>([]);
     const [editSelectedCategories, setEditSelectedCategories] = useState<string[]>([]);
     const [dialogSelectedCategories, setDialogSelectedCategories] = useState<string[]>([]);
+    const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+    const [editCategoryName, setEditCategoryName] = useState("");
+    const [editCategoryInstructions, setEditCategoryInstructions] = useState("");
+    const creatingItemsRef = useRef<Set<string>>(new Set());
+
     const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>(() => {
         const collapsed: Record<string, boolean> = {};
         CATEGORIES.forEach(cat => {
@@ -104,6 +109,10 @@ export default function ChecklistsPage() {
             {
                 table: 'ShiftTypeTemplateDefault',
                 queryKeys: [['shift-type-templates']]
+            },
+            {
+                table: 'OrderCategory',
+                queryKeys: [['order-categories-active']]
             }
         ];
 
@@ -122,6 +131,8 @@ export default function ChecklistsPage() {
     }, [selectedTemplateId]);
 
     useRealtimeInvalidator(realtimeConfigs);
+
+
 
     const { data: mappings = [], isLoading: isLoadingMappings } = useQuery({
         queryKey: ["shift-type-templates"],
@@ -249,6 +260,68 @@ export default function ChecklistsPage() {
         },
         onError: (err: any) => toast.error(err.message),
     });
+
+    useEffect(() => {
+        if (selectedTemplate && selectedTemplate.category === 'ordering' && orderCategories.length > 0) {
+            const rawCats = selectedTemplate.selected_categories || [];
+            const items = selectedTemplate.items || [];
+            const missingCatIds = rawCats.filter((catId: string) => {
+                return !items.some((item: any) =>
+                    item.instructions?.includes(`[category_id:${catId}]`)
+                ) && !creatingItemsRef.current.has(catId);
+            });
+
+            if (missingCatIds.length > 0) {
+                missingCatIds.forEach(id => creatingItemsRef.current.add(id));
+
+                const migrateAndCreate = async () => {
+                    for (const catId of missingCatIds) {
+                        const cat = orderCategories.find((c: any) => c.category_id === catId);
+                        if (cat) {
+                            const preExistingItem = items.find((item: any) => {
+                                const text = item.task_text.toLowerCase();
+                                const catName = cat.category_name.toLowerCase();
+                                return text.includes(catName) && text.includes('order');
+                            });
+
+                            if (preExistingItem) {
+                                const newInstructions = preExistingItem.instructions 
+                                    ? `${preExistingItem.instructions} [category_id:${cat.category_id}]`
+                                    : `Complete product order checklist tasks for ${cat.category_name}. [category_id:${cat.category_id}]`;
+                                try {
+                                    await apiPut(`/checklist-templates/${selectedTemplate.template_id}/items/${preExistingItem.item_id}`, {
+                                        task_text: preExistingItem.task_text,
+                                        instructions: newInstructions,
+                                        is_required: preExistingItem.is_required,
+                                        is_active: preExistingItem.is_active
+                                    });
+                                } catch (e) {
+                                    console.error("Failed to migrate existing category item", e);
+                                    creatingItemsRef.current.delete(catId);
+                                }
+                            } else {
+                                try {
+                                    await apiPost(`/checklist-templates/${selectedTemplate.template_id}/items`, {
+                                        task_text: `Order ${cat.category_name}`,
+                                        instructions: `Complete product order checklist tasks for ${cat.category_name}. [category_id:${cat.category_id}]`,
+                                        is_required: true,
+                                        is_active: true
+                                    });
+                                } catch (e) {
+                                    console.error("Failed to auto-create category item", e);
+                                    creatingItemsRef.current.delete(catId);
+                                }
+                            }
+                        }
+                    }
+                    await queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplate.template_id] });
+                    await queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
+                    missingCatIds.forEach(id => creatingItemsRef.current.delete(id));
+                };
+                migrateAndCreate();
+            }
+        }
+    }, [selectedTemplate, orderCategories, queryClient]);
 
     const filteredTemplates = useMemo(() => {
         return templates.filter(t =>
@@ -469,6 +542,13 @@ export default function ChecklistsPage() {
             );
         }
     };
+
+    const additionalItems = useMemo(() => {
+        if (!selectedTemplate) return [];
+        return (selectedTemplate.items || []).filter((item: any) =>
+            !item.instructions?.includes('[category_id:')
+        );
+    }, [selectedTemplate]);
 
     return (
         <DashboardLayout role="owner" pageTitle="Checklists" pageDescription="Manage shift task templates">
@@ -724,7 +804,7 @@ export default function ChecklistsPage() {
                                                      </h3>
                                                      <span className="hidden sm:inline text-slate-300">|</span>
                                                      <h3 className="font-black text-[11px] sm:text-xs uppercase tracking-wider text-slate-500">
-                                                         Additional Tasks ({selectedTemplate.items?.length || 0})
+                                                         Additional Tasks ({additionalItems.length})
                                                      </h3>
                                                  </div>
                                                  <div className="flex items-center gap-2">
@@ -755,58 +835,147 @@ export default function ChecklistsPage() {
                                              <div className="space-y-3">
                                                  <h4 className="text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))]/75 pb-1 border-b border-dashed border-[hsl(var(--border))]">Product Categories List</h4>
                                                  <div className="space-y-3">
-                                                     {orderCategories.filter((c: any) => 
-                                                         selectedTemplate.selected_categories?.includes(c.category_id)
-                                                     ).length > 0 ? (
-                                                         orderCategories.filter((c: any) => 
-                                                             selectedTemplate.selected_categories?.includes(c.category_id)
-                                                         ).map((cat: any) => (
-                                                             <div key={cat.category_id} className="group flex items-center gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all animate-in fade-in duration-300">
-                                                                 <div className="flex-1">
-                                                                     <p className="font-bold text-sm text-foreground">Order {cat.category_name}</p>
-                                                                     <p className="text-[11px] text-[hsl(var(--muted-foreground))] font-medium mt-0.5">
-                                                                         Complete product order checklist tasks for {cat.category_name}.
+                                                     {(() => {
+                                                         const categoryItems = (selectedTemplate.items || []).filter((item: any) =>
+                                                             item.instructions?.includes('[category_id:')
+                                                         );
+
+                                                         if (categoryItems.length === 0) {
+                                                             return (
+                                                                 <div className="flex flex-col items-center justify-center py-8 bg-[hsl(var(--muted))]/10 border border-dashed border-[hsl(var(--border))] rounded-2xl text-center">
+                                                                     <p className="text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+                                                                         No product categories assigned to this template. All active categories will be ordered by default.
                                                                      </p>
                                                                  </div>
-                                                                 <div className="flex items-center gap-6 shrink-0">
-                                                                     <Button
-                                                                         variant="ghost"
-                                                                         size="icon"
-                                                                         className="h-8 w-8 rounded-full text-[hsl(var(--danger))] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                                                                         onClick={() => {
-                                                                             const updatedSelected = (selectedTemplate.selected_categories || []).filter(
-                                                                                 (id: string) => id !== cat.category_id
-                                                                             );
-                                                                             updateTemplateMutation.mutate({
-                                                                                 id: selectedTemplate.template_id,
-                                                                                 data: {
-                                                                                     name: selectedTemplate.name,
-                                                                                     category: selectedTemplate.category,
-                                                                                     description: selectedTemplate.description,
-                                                                                     is_active: selectedTemplate.is_active,
-                                                                                     selected_categories: updatedSelected.length > 0 ? updatedSelected : null
-                                                                                 }
-                                                                             });
-                                                                         }}
-                                                                     >
-                                                                         <Trash2 size={16} />
-                                                                     </Button>
+                                                             );
+                                                         }
+
+                                                         return categoryItems.map((item: any) => {
+                                                             const match = item.instructions?.match(/\[category_id:([a-f0-9\-]+)\]/i);
+                                                             const catId = match ? match[1] : null;
+                                                             const cat = orderCategories.find((c: any) => c.category_id === catId);
+
+                                                             const displayInstructions = item.instructions
+                                                                 ? item.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()
+                                                                 : "";
+
+                                                             return (
+                                                                 <div key={item.item_id} className="group flex flex-col sm:flex-row sm:items-center gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all animate-in fade-in duration-300">
+                                                                     {editingCategoryId === item.item_id ? (
+                                                                         <div className="flex-1 space-y-2" onClick={(e) => e.stopPropagation()}>
+                                                                             <div className="space-y-1">
+                                                                                 <label className="text-[10px] font-bold text-slate-400 uppercase">Task Name</label>
+                                                                                 <Input
+                                                                                     value={editCategoryName}
+                                                                                     onChange={(e) => setEditCategoryName(e.target.value)}
+                                                                                     className="h-8 text-xs bg-white rounded-lg border-slate-200"
+                                                                                     placeholder="Task Name"
+                                                                                 />
+                                                                             </div>
+                                                                             <div className="space-y-1">
+                                                                                 <label className="text-[10px] font-bold text-slate-400 uppercase">Instructions / Subtitle</label>
+                                                                                 <Input
+                                                                                     value={editCategoryInstructions}
+                                                                                     onChange={(e) => setEditCategoryInstructions(e.target.value)}
+                                                                                     className="h-8 text-xs bg-white rounded-lg border-slate-200"
+                                                                                     placeholder="Instructions"
+                                                                                 />
+                                                                             </div>
+                                                                             <div className="flex items-center gap-2 pt-1">
+                                                                                 <Button
+                                                                                     size="sm"
+                                                                                     className="h-7 text-[10px] font-bold rounded-lg"
+                                                                                     onClick={() => {
+                                                                                         updateItemMutation.mutate({
+                                                                                             id: selectedTemplate.template_id,
+                                                                                             itemId: item.item_id,
+                                                                                             data: {
+                                                                                                 task_text: editCategoryName,
+                                                                                                 instructions: `${editCategoryInstructions} [category_id:${catId}]`
+                                                                                             }
+                                                                                         });
+                                                                                         setEditingCategoryId(null);
+                                                                                     }}
+                                                                                 >
+                                                                                     Save
+                                                                                 </Button>
+                                                                                 <Button
+                                                                                     size="sm"
+                                                                                     variant="outline"
+                                                                                     className="h-7 text-[10px] font-bold rounded-lg"
+                                                                                     onClick={() => setEditingCategoryId(null)}
+                                                                                 >
+                                                                                     Cancel
+                                                                                 </Button>
+                                                                             </div>
+                                                                         </div>
+                                                                     ) : (
+                                                                         <>
+                                                                             <div className="flex-1">
+                                                                                 <p className="font-bold text-sm text-foreground">{item.task_text}</p>
+                                                                                 {displayInstructions && (
+                                                                                     <p className="text-[11px] text-[hsl(var(--muted-foreground))] font-medium mt-0.5">
+                                                                                         {displayInstructions}
+                                                                                     </p>
+                                                                                 )}
+                                                                             </div>
+                                                                             <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                                                                                 <Button
+                                                                                     variant="ghost"
+                                                                                     size="icon"
+                                                                                     className="h-8 w-8 rounded-xl hover:bg-slate-100 text-slate-500"
+                                                                                     onClick={() => {
+                                                                                         setEditingCategoryId(item.item_id);
+                                                                                         setEditCategoryName(item.task_text);
+                                                                                         setEditCategoryInstructions(displayInstructions);
+                                                                                     }}
+                                                                                 >
+                                                                                     <Edit3 size={16} />
+                                                                                 </Button>
+                                                                                 <Button
+                                                                                     variant="ghost"
+                                                                                     size="icon"
+                                                                                     className="h-8 w-8 rounded-xl hover:bg-slate-100 text-red-500"
+                                                                                     onClick={() => {
+                                                                                         const updatedSelected = (selectedTemplate.selected_categories || []).filter(
+                                                                                             (id: string) => id !== catId
+                                                                                         );
+                                                                                         updateTemplateMutation.mutate({
+                                                                                             id: selectedTemplate.template_id,
+                                                                                             data: {
+                                                                                                 name: selectedTemplate.name,
+                                                                                                 category: selectedTemplate.category,
+                                                                                                 description: selectedTemplate.description,
+                                                                                                 is_active: selectedTemplate.is_active,
+                                                                                                 selected_categories: updatedSelected.length > 0 ? updatedSelected : null
+                                                                                             }
+                                                                                         }, {
+                                                                                             onSuccess: async () => {
+                                                                                                 try {
+                                                                                                     await apiDelete(`/checklist-templates/${selectedTemplate.template_id}/items/${item.item_id}`);
+                                                                                                 } catch (e) {
+                                                                                                     console.error("Failed to delete category item", e);
+                                                                                                 }
+                                                                                                 queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplate.template_id] });
+                                                                                             }
+                                                                                         });
+                                                                                     }}
+                                                                                 >
+                                                                                     <Trash2 size={16} />
+                                                                                 </Button>
+                                                                             </div>
+                                                                         </>
+                                                                     )}
                                                                  </div>
-                                                             </div>
-                                                         ))
-                                                     ) : (
-                                                         <div className="flex flex-col items-center justify-center py-8 bg-[hsl(var(--muted))]/10 border border-dashed border-[hsl(var(--border))] rounded-2xl text-center">
-                                                             <p className="text-xs font-semibold text-[hsl(var(--muted-foreground))]">
-                                                                 No product categories assigned to this template. All active categories will be ordered by default.
-                                                             </p>
-                                                         </div>
-                                                     )}
+                                                             );
+                                                         });
+                                                     })()}
                                                  </div>
                                              </div>
                                          )}
 
                                          {/* Section 2: Standard Checklist Tasks (All templates) */}
-                                         {(selectedTemplate.category !== 'ordering' || (selectedTemplate.items && selectedTemplate.items.length > 0)) && (
+                                         {(selectedTemplate.category !== 'ordering' || additionalItems.length > 0) && (
                                              <div className="space-y-4">
                                                  {selectedTemplate.category === 'ordering' && (
                                                      <h4 className="text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))]/75 pb-1 border-b border-dashed border-[hsl(var(--border))]">Additional Tasks List</h4>
@@ -820,8 +989,8 @@ export default function ChecklistsPage() {
                                                                  ref={provided.innerRef}
                                                                  className="space-y-3"
                                                              >
-                                                                 {selectedTemplate.items && selectedTemplate.items.length > 0 ? (
-                                                                     selectedTemplate.items.map((item, idx) => (
+                                                                 {additionalItems.length > 0 ? (
+                                                                     additionalItems.map((item, idx) => (
                                                                          <Draggable key={item.item_id} draggableId={item.item_id} index={idx}>
                                                                              {(provided, snapshot) => (
                                                                                  <div
@@ -1304,8 +1473,13 @@ export default function ChecklistsPage() {
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setIsManageCategoriesDialogOpen(false)} className="rounded-xl">Cancel</Button>
                         <Button
-                            onClick={() => {
+                            onClick={async () => {
                                 if (!selectedTemplateId || !selectedTemplate) return;
+                                const prevSelected = selectedTemplate.selected_categories || [];
+                                const nextSelected = dialogSelectedCategories;
+                                const addedCats = nextSelected.filter(id => !prevSelected.includes(id));
+                                const removedCats = prevSelected.filter(id => !nextSelected.includes(id));
+
                                 updateTemplateMutation.mutate({
                                     id: selectedTemplateId,
                                     data: {
@@ -1313,10 +1487,25 @@ export default function ChecklistsPage() {
                                         category: selectedTemplate.category,
                                         description: selectedTemplate.description,
                                         is_active: selectedTemplate.is_active,
-                                        selected_categories: dialogSelectedCategories.length > 0 ? dialogSelectedCategories : null
+                                        selected_categories: nextSelected.length > 0 ? nextSelected : null
                                     }
                                 }, {
-                                    onSuccess: () => {
+                                    onSuccess: async () => {
+                                        // Delete items for removed categories
+                                        const items = selectedTemplate.items || [];
+                                        for (const catId of removedCats) {
+                                            const matchedItem = items.find((item: any) => 
+                                                item.instructions?.includes(`[category_id:${catId}]`)
+                                            );
+                                            if (matchedItem) {
+                                                try {
+                                                    await apiDelete(`/checklist-templates/${selectedTemplateId}/items/${matchedItem.item_id}`);
+                                                } catch (e) {
+                                                    console.error("Failed to delete category item during manage", e);
+                                                }
+                                            }
+                                        }
+                                        queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
                                         setIsManageCategoriesDialogOpen(false);
                                     }
                                 });

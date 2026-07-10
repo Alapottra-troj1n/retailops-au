@@ -766,7 +766,9 @@ export default function ManagerShiftsPage() {
                                                                     )}
                                                                 </div>
                                                                 {task.instructions && (
-                                                                    <p className="text-[9px] text-slate-400 mt-0.5">{task.instructions}</p>
+                                                                    <p className="text-[9px] text-slate-400 mt-0.5">
+                                                                        {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
+                                                                    </p>
                                                                 )}
                                                                 {task.task_text?.toLowerCase().includes('order') && (
                                                                     <button
@@ -785,21 +787,28 @@ export default function ManagerShiftsPage() {
                                                                                 targetPath = "/manager/orders";
                                                                             }
 
-                                                                            // Extract category name from task_text
-                                                                            const cleanTaskName = task.task_text.toLowerCase().trim();
-                                                                            const catNameFromTask = cleanTaskName.startsWith("order ")
-                                                                                ? cleanTaskName.substring(6).trim()
-                                                                                : cleanTaskName;
+                                                                            const catIdMatch = task.instructions?.match(/\[category_id:([a-f0-9\-]+)\]/i);
+                                                                            const categoryId = catIdMatch ? catIdMatch[1] : null;
 
-                                                                            // Find match in daily orders
-                                                                            const matchedTask = dailyOrdersData?.tasks?.find(
-                                                                                (t: any) => t.category?.category_name?.toLowerCase().trim() === catNameFromTask
-                                                                            );
-
-                                                                            if (matchedTask?.category_id) {
-                                                                                router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${matchedTask.category_id}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                            if (categoryId) {
+                                                                                router.push(shiftDateClean ? `${targetPath}/${categoryId}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${categoryId}?shift_id=${selectedShiftDetails.shift_id}`);
                                                                             } else {
-                                                                                router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                                // Extract category name from task_text
+                                                                                const cleanTaskName = task.task_text.toLowerCase().trim();
+                                                                                const catNameFromTask = cleanTaskName.startsWith("order ")
+                                                                                    ? cleanTaskName.substring(6).trim()
+                                                                                    : cleanTaskName;
+
+                                                                                // Find match in daily orders
+                                                                                const matchedTask = dailyOrdersData?.tasks?.find(
+                                                                                    (t: any) => t.category?.category_name?.toLowerCase().trim() === catNameFromTask
+                                                                                );
+
+                                                                                if (matchedTask?.category_id) {
+                                                                                    router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${matchedTask.category_id}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                                } else {
+                                                                                    router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                                }
                                                                             }
                                                                         }}
                                                                         className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"

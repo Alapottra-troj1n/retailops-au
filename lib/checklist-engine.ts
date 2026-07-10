@@ -118,6 +118,13 @@ export async function copyTemplateTasksToShift(
 
             if (categoriesError) throw categoriesError;
 
+            const orderingTemplateIds = orderingTemplates.map(t => t.template_id);
+            const { data: templateItems } = await supabase
+                .from('ChecklistTemplateItem')
+                .select('*')
+                .in('template_id', orderingTemplateIds)
+                .eq('is_active', true);
+
             const { data: existingShiftItems } = await supabase
                 .from('ShiftChecklistItem')
                 .select('task_text')
@@ -147,7 +154,13 @@ export async function copyTemplateTasksToShift(
                             continue;
                         }
 
-                        const taskText = `Order ${cat.category_name}`;
+                        // Check if a template item exists for this category
+                        const customItem = templateItems?.find((item: any) => 
+                            item.template_id === t.template_id && 
+                            item.instructions?.includes(`[category_id:${cat.category_id}]`)
+                        );
+
+                        const taskText = customItem ? customItem.task_text : `Order ${cat.category_name}`;
                         if (existingTasksSet.has(taskText) || addedCategoryIds.has(cat.category_id)) {
                             console.log(`[ChecklistEngine] Skip duplicate category task "${taskText}" for shift ${shiftId}`);
                             continue;
@@ -155,19 +168,23 @@ export async function copyTemplateTasksToShift(
 
                         addedCategoryIds.add(cat.category_id);
 
+                        const itemInstructions = customItem 
+                            ? customItem.instructions 
+                            : `Complete product order checklist tasks for ${cat.category_name}. [category_id:${cat.category_id}]`;
+
                         newItems.push({
                             shift_id: shiftId,
                             business_id: businessId,
-                            task_text: `Order ${cat.category_name}`,
-                            instructions: `Complete product order checklist tasks for ${cat.category_name}.`,
-                            is_required: true,
+                            task_text: taskText,
+                            instructions: itemInstructions,
+                            is_required: customItem ? customItem.is_required : true,
                             sort_order: currentSortOrder++,
                             status: 'pending',
                             reason: null,
                             completed_by: null,
                             completed_at: null,
                             source_template_id: t.template_id,
-                            source_item_id: null
+                            source_item_id: customItem ? customItem.item_id : null
                         });
                     }
                 }

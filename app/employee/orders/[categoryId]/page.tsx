@@ -1,13 +1,13 @@
 "use client";
 
-import React, { useState, use, useMemo } from "react";
+import React, { useState, useEffect, use, useMemo } from "react";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { toast } from "sonner";
-import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X } from "lucide-react";
+import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { ProductOrderRow } from "@/components/order-guide/ProductOrderRow";
@@ -18,6 +18,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { getDateInTimezone, formatInTimezone } from "@/lib/timezone-utils";
 
 export default function EmployeeCategoryOrdering({ params }: { params: Promise<{ categoryId: string }> }) {
     const queryClient = useQueryClient();
@@ -30,12 +31,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const resolvedParams = use(params);
     const categoryId = resolvedParams.categoryId;
 
-    // Local date string in YYYY-MM-DD format
-    const today = new Date();
-    const yyyy = today.getFullYear();
-    const mm = String(today.getMonth() + 1).padStart(2, '0');
-    const dd = String(today.getDate()).padStart(2, '0');
-    const todayStr = `${yyyy}-${mm}-${dd}`;
+    // Local date string in YYYY-MM-DD format (will be populated on mount to avoid SSR timezone hydration mismatches)
 
     const dateParam = searchParams.get("date");
     const shiftIdParam = searchParams.get("shift_id") || "";
@@ -68,6 +64,18 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const [isCelebrationOpen, setIsCelebrationOpen] = useState(false);
     const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
     const [isSearchExpanded, setIsSearchExpanded] = useState(false);
+    const [isForceEditing, setIsForceEditing] = useState(false);
+    const [isMounted, setIsMounted] = useState(false);
+    useEffect(() => {
+        setIsMounted(true);
+    }, []);
+
+    const todayStr = useMemo(() => {
+        if (!isMounted) return "";
+        const timezone = authUser?.business?.timezone || "Australia/Sydney";
+        return getDateInTimezone(new Date().toISOString(), timezone);
+    }, [isMounted, authUser?.business?.timezone]);
+
     const [resetCounter, setResetCounter] = useState(0);
 
     const realtimeConfigs = useMemo(() => [
@@ -93,7 +101,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const [localTasks, setLocalTasks] = useState<any[]>([]);
 
     // Derive isFinalized directly from the backend API response
-    const isFinalized = categoryData?.is_finalized === true;
+    const isFinalized = categoryData?.is_finalized === true && !isForceEditing;
 
     // Fetch employee clock status
     const attendanceQueryParams = new URLSearchParams();
@@ -175,7 +183,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             return apiPost(`/daily-orders/draft`, {
                 date: queryDate || todayStr,
                 category_id: categoryId,
-                items: itemsToSave
+                items: itemsToSave,
+                shift_id: shiftIdParam || undefined
             });
         },
         onSuccess: () => {
@@ -228,6 +237,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             setIsOverstockConfirmOpen(false);
             setSelectedTaskIds(new Set());
             setResetCounter((prev) => prev + 1);
+            setIsForceEditing(false);
 
             if (authUser?.role === "employee" || authUser?.role === "manager") {
                 setIsCelebrationOpen(true);
@@ -610,6 +620,21 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     </Button>
                                 </div>
                             )}
+
+                            {isClockedIn && hasOrderingResponsibility && (
+                                <div className="pt-4 border-t border-slate-100 flex justify-center mt-4">
+                                    <Button
+                                        onClick={() => {
+                                            setIsCelebrationOpen(false);
+                                            setIsForceEditing(true);
+                                        }}
+                                        className="rounded-xl font-bold flex items-center gap-2 px-6 h-10 shadow-md shadow-[hsl(var(--brand))]/10 transition-all hover:scale-[1.02]"
+                                    >
+                                        <Edit3 size={16} />
+                                        Edit Order
+                                    </Button>
+                                </div>
+                            )}
                         </CardContent>
                     </Card>
 
@@ -746,33 +771,6 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         </Card>
                     )}
 
-                    {/* Stats */}
-                    <div className="flex justify-center">
-                        <Card className="border border-green-100 bg-green-50/5 shadow-sm rounded-2xl w-full max-w-md">
-                            <CardContent className="p-4 text-center">
-                                <div className="text-2xl font-black text-green-700">{selectedTasks.length}</div>
-                                <div className="text-[10px] font-bold text-green-600 uppercase tracking-wide">Items to Order</div>
-                            </CardContent>
-                        </Card>
-                    </div>
-
-                    {/* Order-level Reference Number */}
-                    <Card className="border border-slate-150 shadow-sm rounded-2xl p-5 bg-white">
-                        <div className="space-y-1.5 max-w-md">
-                            <label htmlFor="order-reference-input" className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-                                Order Reference / PO Number (Optional)
-                            </label>
-                            <input
-                                id="order-reference-input"
-                                type="text"
-                                value={orderReference}
-                                onChange={(e) => setOrderReference(e.target.value)}
-                                placeholder="e.g. PO-998822"
-                                className="w-full text-xs h-9 border border-slate-200 rounded-lg px-3 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 bg-background font-medium"
-                            />
-                        </div>
-                    </Card>
-
                     {/* Selected items review table */}
                     {selectedTasks.length > 0 ? (
                         <Card className="border border-slate-150 shadow-md rounded-2xl overflow-hidden">
@@ -837,6 +835,30 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         </Card>
                     )}
 
+                    {/* Total items and Reference number at the bottom of the list */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-1">
+                        {/* Total Items to Order */}
+                        <div className="text-sm font-bold text-slate-700 flex items-center">
+                            <span>Total items to order:</span>
+                            <span className="text-lg font-black text-emerald-600 ml-1.5">{selectedTasks.length}</span>
+                        </div>
+
+                        {/* Order Reference Input */}
+                        <div className="w-full sm:max-w-xs space-y-1">
+                            <label htmlFor="order-reference-input" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                                Order Reference / PO Number (Optional)
+                            </label>
+                            <input
+                                id="order-reference-input"
+                                type="text"
+                                value={orderReference}
+                                onChange={(e) => setOrderReference(e.target.value)}
+                                placeholder="e.g. PO-998822"
+                                className="w-full text-xs h-9 border border-slate-200 rounded-lg px-3 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 bg-background font-semibold text-black"
+                            />
+                        </div>
+                    </div>
+
                     {/* Actions */}
                     <div className="flex items-center justify-between gap-4 pt-4 border-t border-dashed">
                         <Button
@@ -898,7 +920,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     </div>
                 )}
 
-                {(authUser?.role === "employee" || authUser?.role === "manager") && queryDate !== todayStr && (
+                {isMounted && (authUser?.role === "employee" || authUser?.role === "manager") && queryDate !== todayStr && (
                     <div className="flex items-center gap-3 rounded-xl border border-amber-250 bg-amber-50/20 p-4 text-amber-800">
                         <Lock className="shrink-0 text-amber-600" size={18} />
                         <p className="text-xs font-semibold">
@@ -911,7 +933,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     <div className="flex items-center gap-3 rounded-xl border border-[hsl(var(--brand))]/25 bg-[hsl(var(--brand-light))]/10 p-4 text-[hsl(var(--brand))]">
                         <ClipboardCheck className="shrink-0 text-[hsl(var(--brand))]" size={18} />
                         <p className="text-xs font-semibold">
-                            💾 Draft saved by <strong className="font-extrabold capitalize">{draftSavedBy}</strong> ({draftSavedByRole}) at {new Date(draftSavedAt).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: true })}.
+                            💾 Draft saved by <strong className="font-extrabold capitalize">{draftSavedBy}</strong> ({draftSavedByRole}) at {isMounted ? formatInTimezone(draftSavedAt, { hour: '2-digit', minute: '2-digit', hour12: true }, authUser?.business?.timezone || 'Australia/Sydney') : ""}.
                         </p>
                     </div>
                 )}
@@ -922,12 +944,19 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     <Button
                         variant="ghost"
                         size="sm"
-                        asChild
                         className="flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/30 w-10 h-10 rounded-full transition-colors self-start"
+                        onClick={() => {
+                            if (isForceEditing) {
+                                setIsForceEditing(false);
+                            } else if (shiftIdParam) {
+                                const target = authUser?.role === "manager" ? "/manager/shifts" : "/employee/shifts";
+                                router.push(target);
+                            } else {
+                                router.push(backHref);
+                            }
+                        }}
                     >
-                        <Link href={backHref}>
-                            <MoveLeft size={28} strokeWidth={2.5} />
-                        </Link>
+                        <MoveLeft size={28} strokeWidth={2.5} />
                     </Button>
                     {/* Filters Row */}
                     {!isLoading && categoryTasks.length > 0 && (
@@ -1018,7 +1047,11 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     <Button
                                         onClick={() => saveDraftMutation.mutate()}
                                         disabled={!isClockedIn || ((authUser?.role === 'employee' || authUser?.role === 'manager') && queryDate !== todayStr) || saveDraftMutation.isPending || !hasUnsavedChanges}
-                                        className="h-9 px-3 rounded-xl font-bold gap-1 bg-slate-800 hover:bg-slate-700 text-white border-none shadow-sm text-xs disabled:opacity-50 flex items-center justify-center active:scale-95 transition-all duration-100"
+                                        className={`h-9 px-4 rounded-xl font-bold gap-1.5 text-xs flex items-center justify-center active:scale-95 transition-all duration-150 border-none shadow-md ${
+                                            hasUnsavedChanges
+                                                ? "bg-blue-600 hover:bg-blue-700 text-white ring-2 ring-blue-500/25 font-black"
+                                                : "bg-slate-200 text-slate-500 hover:bg-slate-300"
+                                        }`}
                                         title="Save Draft Progress"
                                     >
                                         {saveDraftMutation.isPending ? (
@@ -1237,6 +1270,12 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         <Button 
                             onClick={() => {
                                 setIsCelebrationOpen(false);
+                                if (shiftIdParam) {
+                                    const target = authUser?.role === "manager" ? "/manager/shifts" : "/employee/shifts";
+                                    router.push(target);
+                                } else {
+                                    router.push(backHref);
+                                }
                             }} 
                             className="rounded-xl font-bold bg-green-600 hover:bg-green-700 text-white border-none px-8 mx-auto"
                         >

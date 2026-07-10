@@ -230,12 +230,13 @@ export async function PUT(
         let currentSortOrder = (lastItem?.sort_order ?? -1) + 1;
         const newItems: any[] = [];
 
-        // Fetch template items (including ordering templates' additional tasks)
-        if (template_ids.length > 0) {
+        // Fetch template items ONLY for non-ordering (general) templates
+        // Ordering templates generate their tasks dynamically per-category below
+        if (generalTemplateIds.length > 0) {
             const { data: templateItems, error: itemsError } = await supabase
                 .from('ChecklistTemplateItem')
                 .select('*')
-                .in('template_id', template_ids)
+                .in('template_id', generalTemplateIds)
                 .eq('is_active', true);
 
             if (itemsError) return errorResponse(itemsError.message, 400);
@@ -277,6 +278,13 @@ export async function PUT(
 
             orderingTemplates.sort((a: any, b: any) => template_ids.indexOf(a.template_id) - template_ids.indexOf(b.template_id));
 
+            const orderingTemplateIds = orderingTemplates.map((t: any) => t.template_id);
+            const { data: templateItems } = await supabase
+                .from('ChecklistTemplateItem')
+                .select('*')
+                .in('template_id', orderingTemplateIds)
+                .eq('is_active', true);
+
             const employee = (shift as any)?.Employee;
             const empRole = employee?.role ?? 'employee';
 
@@ -299,16 +307,30 @@ export async function PUT(
                             return errorResponse(`Cannot assign checklist: Category "${cat.category_name}" is restricted to "manager" role, but the employee assigned to this shift (${empName}) is an "employee".`, 400);
                         }
 
+                        // Check if a template item exists for this category
+                        const customItem = templateItems?.find((item: any) => 
+                            item.template_id === t.template_id && 
+                            item.instructions?.includes(`[category_id:${cat.category_id}]`)
+                        );
+
+                        const taskText = customItem ? customItem.task_text : `Order ${cat.category_name}`;
+                        // Strip any existing [category_id:...] marker from custom instructions,
+                        // then append a clean internal marker for future look-ups
+                        const baseInstructions = customItem
+                            ? (customItem.instructions || '').replace(/\s*\[category_id:[^\]]+\]\s*/g, '').trim()
+                            : `Complete product order checklist tasks for ${cat.category_name}.`;
+                        const itemInstructions = `${baseInstructions} [category_id:${cat.category_id}]`;
+
                         newItems.push({
                             shift_id: id,
                             business_id: authUser.business_id,
-                            task_text: `Order ${cat.category_name}`,
-                            instructions: `Complete product order checklist tasks for ${cat.category_name}.`,
-                            is_required: true,
+                            task_text: taskText,
+                            instructions: itemInstructions,
+                            is_required: customItem ? customItem.is_required : true,
                             sort_order: currentSortOrder++,
                             status: 'pending',
                             source_template_id: t.template_id,
-                            source_item_id: null
+                            source_item_id: customItem ? customItem.item_id : null
                         });
                     }
                 }

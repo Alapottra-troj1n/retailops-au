@@ -38,13 +38,14 @@ export function DashboardLayout({
     const isRosterRoute = pathname?.includes('/roster');
     
     // Use localStorage to persist the user's preference
-    const [isCollapsed, setIsCollapsed] = useState(() => {
-        if (typeof window !== 'undefined') {
-            const saved = localStorage.getItem('sidebar-collapsed');
-            if (saved !== null) return saved === 'true';
+    const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed || isRosterRoute);
+
+    React.useEffect(() => {
+        const saved = localStorage.getItem('sidebar-collapsed');
+        if (saved !== null) {
+            setIsCollapsed(saved === 'true');
         }
-        return defaultCollapsed || isRosterRoute;
-    });
+    }, []);
 
     // Save preference when manually changed
     const handleToggleCollapse = () => {
