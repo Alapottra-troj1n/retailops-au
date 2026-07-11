@@ -24,6 +24,8 @@ export type NotificationType =
     | 'BROADCAST'
     | 'ATTENDANCE_REQUESTED'
     | 'CHECKLIST_REMINDER'
+    | 'SHIFT_CLOCK_IN_REMINDER'
+    | 'SHIFT_CLOCK_OUT_REMINDER'
     // ---- Order Guide ----
     | 'ORDER_REMINDER'         // Sent on clock-in when shift has ordering tasks
     | 'ORDER_CUTOFF_REMINDER'  // Sent by cron before supplier cut-off time
@@ -41,17 +43,18 @@ export interface CreateNotificationParams {
     entity_id?: string | null;
     entity_type?: string | null;
     link_url?: string | null;
+    supabaseClient?: any;
 }
 
 export async function createNotification(params: CreateNotificationParams) {
-    const { business_id, user_ids, actor_id, type, title, message, entity_id, entity_type, link_url } = params;
+    const { business_id, user_ids, actor_id, type, title, message, entity_id, entity_type, link_url, supabaseClient } = params;
 
     if (!user_ids || user_ids.length === 0) {
         return { success: false, error: 'No recipients provided' };
     }
 
     try {
-        const supabase = await createClient();
+        const supabase = supabaseClient || await createClient();
 
         // Check user preferences if it's not a broadcast
         let filteredUserIds = [...user_ids];

@@ -107,5 +107,9 @@ export function getNotificationRoute(
     return null;
   }
 
+  if (type === 'SHIFT_CLOCK_IN_REMINDER' || type === 'SHIFT_CLOCK_OUT_REMINDER') {
+    return '/employee/clock';
+  }
+
   return null;
 }
