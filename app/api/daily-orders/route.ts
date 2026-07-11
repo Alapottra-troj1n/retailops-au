@@ -281,7 +281,9 @@ export async function GET(request: NextRequest) {
             );
             for (const log of sortedReports) {
                 const payload = log.after_value || {};
-                if (payload.date === targetDate && (!shiftIdParam || payload.shiftId === shiftIdParam)) {
+                const reportShiftId = payload.shiftId || null;
+                const filterShiftId = shiftIdParam || null;
+                if (payload.date === targetDate && reportShiftId === filterShiftId) {
                     reportsMap[log.record_id] = {
                         logId: log.audit_id,
                         confirmedAt: log.changed_at,
@@ -395,8 +397,6 @@ export async function GET(request: NextRequest) {
                     const savedDraft = catDrafts.find((d: any) => 
                         d.item_id === item.item_id && 
                         (shiftIdParam ? d.shift_id === shiftIdParam : d.shift_id === null)
-                    ) || catDrafts.find((d: any) => 
-                        d.item_id === item.item_id && d.shift_id === null
                     );
 
                     return {

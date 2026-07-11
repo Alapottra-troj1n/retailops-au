@@ -742,7 +742,11 @@ export async function verifyOrderingTaskCompleteness(
         .eq('table_name', 'OrderReport')
         .eq('record_id', category.category_id);
 
-    const hasReport = (auditReports || []).some((r: any) => r.after_value?.date === shift.shift_date);
+    const targetShiftId = checklistitem.shift_id || null;
+    const hasReport = (auditReports || []).some((r: any) => 
+        r.after_value?.date === shift.shift_date && 
+        (r.after_value?.shiftId || null) === targetShiftId
+    );
 
     if (!hasReport) {
         return {
@@ -791,7 +795,11 @@ export async function autoUpdateChecklistStatus(
             .eq('table_name', 'OrderReport')
             .eq('record_id', categoryId);
 
-        const hasReport = (auditReports || []).some((r: any) => r.after_value?.date === shift.shift_date);
+        const targetShiftId = shiftId || null;
+        const hasReport = (auditReports || []).some((r: any) => 
+            r.after_value?.date === shift.shift_date && 
+            (r.after_value?.shiftId || null) === targetShiftId
+        );
         const allCompleted = hasReport;
 
         // 4. Find the matching ShiftChecklistItem

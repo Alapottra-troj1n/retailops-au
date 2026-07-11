@@ -142,14 +142,14 @@ export async function POST(request: NextRequest) {
 
         // 3. Mark the corresponding shift checklist item as 'done'
         let targetShiftId = shiftId;
-        if (!targetShiftId) {
+        if (!targetShiftId && authUser.role !== 'owner') {
             let shiftQuery = supabase
                 .from('Shift')
                 .select('shift_id')
                 .eq('business_id', authUser.business_id)
                 .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
 
-            if (authUser.role === 'employee' && authUser.employee_id) {
+            if ((authUser.role === 'employee' || authUser.role === 'manager') && authUser.employee_id) {
                 shiftQuery = shiftQuery.eq('employee_id', authUser.employee_id);
             }
 
