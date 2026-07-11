@@ -161,13 +161,13 @@ export default function EmployeeOrdersDashboard() {
             const cat = categoriesGrouped[0];
             const shiftId = searchParams.get("shift_id") || searchParams.get("shiftId");
             const shiftParam = shiftId ? `&shift_id=${shiftId}` : "";
-            const dateParam = dateFilter ? `?date=${dateFilter}` : "?date=all";
+            const dateParam = dateFilter ? `?date=${dateFilter}` : `?date=${todayStr}`;
             const basePath = authUser?.role === "manager" ? "/manager/orders" : "/employee/orders";
             const targetPath = `${basePath}/${cat.category_id}${dateParam}${shiftParam}`;
             console.log(`[Orders Dashboard] Auto-redirecting to single category: ${targetPath}`);
             router.replace(targetPath);
         }
-    }, [isLoading, isAuthLoading, isAttendanceLoading, categoriesGrouped, dateFilter, searchParams, authUser?.role, router]);
+    }, [isLoading, isAuthLoading, isAttendanceLoading, categoriesGrouped, dateFilter, searchParams, authUser?.role, router, todayStr]);
 
     if (isLoading || isAuthLoading || isAttendanceLoading) {
         return (
@@ -298,7 +298,7 @@ export default function EmployeeOrdersDashboard() {
 
                             const getCategoryHref = (categoryId: string) => {
                                 const shiftId = searchParams.get("shift_id") || searchParams.get("shiftId");
-                                const dateParam = dateFilter ? `?date=${dateFilter}` : "?date=all";
+                                const dateParam = dateFilter ? `?date=${dateFilter}` : `?date=${todayStr}`;
                                 const shiftParam = shiftId ? `&shift_id=${shiftId}` : "";
                                 if (authUser?.role === "owner") return `/owner/orders/${categoryId}${dateParam}${shiftParam}`;
                                 if (authUser?.role === "manager") return `/manager/orders/${categoryId}${dateParam}${shiftParam}`;
