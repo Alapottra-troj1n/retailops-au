@@ -155,18 +155,9 @@ export async function POST(request: NextRequest) {
             // Non-blocking, return success anyway
         }
 
-        // Auto-complete the corresponding shift checklist item if all tasks are complete
-        const { data: shifts } = await supabase
-            .from('Shift')
-            .select('shift_id')
-            .eq('business_id', authUser.business_id)
-            .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
-
-        if (shifts && shifts.length > 0) {
+        if (shift_id) {
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
-            for (const s of shifts) {
-                await autoUpdateChecklistStatus(s.shift_id, category_id, supabase);
-            }
+            await autoUpdateChecklistStatus(shift_id, category_id, supabase);
         }
 
         return successResponse(null, 'Draft saved successfully');
