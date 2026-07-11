@@ -13,7 +13,7 @@ import { createNotification } from '@/lib/notifications';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requireRole('owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const supabase = createAdminClient();
@@ -180,30 +180,30 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // 4. Send notification if completed by an employee
-        if (authUser.role === 'employee') {
+        // 4. Send notification if completed by an employee or manager
+        if (authUser.role === 'employee' || authUser.role === 'manager') {
             try {
-                const { data: managers } = await supabase
+                const { data: owners } = await supabase
                     .from('User')
                     .select('user_id')
                     .eq('business_id', authUser.business_id)
-                    .in('role', ['manager', 'owner']);
+                    .eq('role', 'owner');
 
-                const managerUserIds = (managers ?? []).map((m: any) => m.user_id);
-                if (managerUserIds.length > 0) {
-                    const employeeName = `${authUser.first_name} ${authUser.last_name}`;
+                const ownerUserIds = (owners ?? []).map((o: any) => o.user_id);
+                if (ownerUserIds.length > 0) {
+                    const actorName = `${authUser.first_name} ${authUser.last_name}`;
                     const confirmTime = new Date().toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false });
                     
                     await createNotification({
                         business_id: authUser.business_id,
-                        user_ids: managerUserIds,
+                        user_ids: ownerUserIds,
                         actor_id: authUser.user_id,
                         type: 'ORDER_CONFIRMED',
                         title: 'New Order Confirmed',
-                        message: `🎉 Great job! ${employeeName} has submitted the ${categoryName} order successfully at ${confirmTime}.`,
+                        message: `🎉 Great job! ${actorName} has submitted the ${categoryName} order successfully at ${confirmTime}.`,
                         entity_id: categoryId,
                         entity_type: 'order_category',
-                        link_url: '/order-guide/reports'
+                        link_url: '/owner/order-guide/reports'
                     });
                 }
             } catch (notifyErr) {

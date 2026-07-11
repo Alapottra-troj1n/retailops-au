@@ -337,12 +337,12 @@ export async function notifyOrderStatus(
             .maybeSingle();
 
         if (userRec) {
-            if (userRec.role === 'owner') {
-                linkUrl = '/owner/order-guide';
+            if (context?.shiftId) {
+                linkUrl = `/orders?shift_id=${context.shiftId}`;
+            } else if (userRec.role === 'owner') {
+                linkUrl = '/owner/orders';
             } else if (userRec.role === 'manager' || userRec.role === 'supervisor') {
-                linkUrl = '/manager/order-guide';
-            } else if (context?.shiftId) {
-                linkUrl = `/shifts?shiftId=${context.shiftId}`;
+                linkUrl = '/manager/orders';
             }
         }
     } catch (err) {

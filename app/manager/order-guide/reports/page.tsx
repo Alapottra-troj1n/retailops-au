@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -23,9 +23,18 @@ import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import Link from "next/link";
 import { formatInTimezone } from "@/lib/timezone-utils";
+import { useRouter } from "next/navigation";
 
 export default function OrderReports() {
-    const { user } = useAuth();
+    const { user, isLoading: isAuthLoading } = useAuth();
+    const router = useRouter();
+
+    useEffect(() => {
+        if (!isAuthLoading && user && user.role !== "owner") {
+            router.replace(user.role === "manager" ? "/manager/dashboard" : "/employee/dashboard");
+        }
+    }, [user, isAuthLoading, router]);
+
     const basePath = user?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
     
     const [selectedDate, setSelectedDate] = useState("");
@@ -35,25 +44,28 @@ export default function OrderReports() {
     const { data: reports = [], isLoading, refetch } = useQuery<any[]>({
         queryKey: ["order-reports-history"],
         queryFn: () => apiGet<any[]>("/order-reports"),
+        enabled: user?.role === "owner",
     });
 
     // Populate category names for filter dropdown
     const categoriesList = useMemo(() => {
+        if (user?.role !== "owner") return [];
         const names = new Set<string>();
         reports.forEach(r => {
             if (r.categoryName) names.add(r.categoryName);
         });
         return Array.from(names);
-    }, [reports]);
+    }, [reports, user?.role]);
 
     // Filter reports based on UI inputs
     const filteredReports = useMemo(() => {
+        if (user?.role !== "owner") return [];
         return reports.filter((report) => {
             if (selectedDate && report.date !== selectedDate) return false;
             if (categoryFilter !== "all" && report.categoryName !== categoryFilter) return false;
             return true;
         });
-    }, [reports, selectedDate, categoryFilter]);
+    }, [reports, selectedDate, categoryFilter, user?.role]);
 
     // Group reports by date
     const reportsByDate = useMemo(() => {
@@ -100,6 +112,21 @@ export default function OrderReports() {
         link.click();
         document.body.removeChild(link);
     };
+
+    if (isAuthLoading || (user && user.role !== "owner")) {
+        return (
+            <DashboardLayout
+                role={(user?.role as any) || "employee"}
+                pageTitle="Access Denied"
+                pageDescription=""
+            >
+                <div className="flex flex-col items-center justify-center h-[50vh] space-y-4">
+                    <Loader2 className="h-8 w-8 animate-spin text-[hsl(var(--brand))]" />
+                    <p className="text-sm font-semibold text-muted-foreground">Redirecting...</p>
+                </div>
+            </DashboardLayout>
+        );
+    }
 
     return (
         <DashboardLayout

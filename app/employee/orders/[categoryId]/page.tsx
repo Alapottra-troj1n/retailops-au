@@ -106,6 +106,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     // Fetch employee clock status
     const attendanceQueryParams = new URLSearchParams();
     attendanceQueryParams.append("date", queryDate || todayStr);
+    if (shiftIdParam) {
+        attendanceQueryParams.append("shift_id", shiftIdParam);
+    }
     const { data: attendanceData, isLoading: isAttendanceLoading } = useQuery<any>({
         queryKey: ["my-attendance", queryDate, shiftIdParam],
         queryFn: () => apiGet(`/attendance/me?${attendanceQueryParams.toString()}`),
