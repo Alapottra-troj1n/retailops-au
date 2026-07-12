@@ -57,9 +57,9 @@ function StatusBadge({ status, label, className, ghost }: { status: string; labe
         published: { variant: "success", label: "Published" },
         cancelled: { variant: "secondary", label: "Cancelled" },
         confirmed: { variant: "success", label: "Confirmed" },
-        completed: { variant: "success", label: "Completed" },
-        ongoing: { variant: "success", label: "In Progress" },
-        upcoming: { variant: "default", label: "Confirmed" },
+        completed: { variant: "secondary", label: "Completed" },
+        ongoing: { variant: "default", label: "In Progress" },
+        upcoming: { variant: "success", label: "Upcoming" },
         pooled: { variant: "warning", label: "In Pool" },
         pooled_swap: { variant: "warning", label: "Pool Posted (Swap)" },
         pooled_transfer: { variant: "warning", label: "Pool Posted (Transfer)" },
@@ -85,10 +85,16 @@ function StatusBadge({ status, label, className, ghost }: { status: string; labe
         secondary: "text-[hsl(var(--muted-foreground))]",
     };
 
+    const isUpcomingStatus = status?.toLowerCase() === "upcoming";
+
     return (
         <Badge
             variant={ghost ? "ghost" : config.variant}
-            className={cn(ghost && `${colorMap[config.variant as string] || 'text-[hsl(var(--foreground))]'} font-bold`, className)}
+            className={cn(
+                ghost && `${colorMap[config.variant as string] || 'text-[hsl(var(--foreground))]'} font-bold`,
+                isUpcomingStatus && "animate-pulse shadow-sm shadow-emerald-500/25",
+                className
+            )}
         >
             {label || config.label}
         </Badge>
