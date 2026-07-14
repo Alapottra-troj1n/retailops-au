@@ -76,6 +76,22 @@ export async function PATCH(
         if (error) return errorResponse(error.message, 400);
         if (!data)  return errorResponse('Item not found', 404);
 
+        // Sync product changes with daily tasks
+        const { syncDailyOrdersAfterProductChange } = await import('@/lib/order-guide-engine');
+        await syncDailyOrdersAfterProductChange(
+            authUser.business_id,
+            data.category_id,
+            data.item_id,
+            'update',
+            supabase,
+            {
+                is_active: body.is_active,
+                min_stock_qty: min,
+                max_stock_qty: max,
+                default_order_qty: body.default_order_qty !== undefined ? (body.default_order_qty === null ? undefined : Number(body.default_order_qty)) : undefined
+            }
+        );
+
         return successResponse(data, 'Item updated successfully');
     } catch (err) {
         console.error('[order-guide-items/:id PATCH]', err);
@@ -116,6 +132,16 @@ export async function DELETE(
 
         if (error) return errorResponse(error.message, 400);
         if (!data)  return errorResponse('Item not found', 404);
+
+        // Sync deletion with daily tasks
+        const { syncDailyOrdersAfterProductChange } = await import('@/lib/order-guide-engine');
+        await syncDailyOrdersAfterProductChange(
+            authUser.business_id,
+            data.category_id,
+            data.item_id,
+            'delete',
+            supabase
+        );
 
         return successResponse(null, 'Item deleted successfully');
     } catch (err) {

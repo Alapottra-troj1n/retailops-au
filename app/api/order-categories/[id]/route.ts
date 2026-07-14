@@ -129,6 +129,45 @@ export async function PATCH(
         if (error) return errorResponse(error.message, 400);
         if (!data)  return errorResponse('Category not found', 404);
 
+        // Sync category name change with ChecklistTemplateItem and ShiftChecklistItem
+        if (body.category_name && body.category_name !== existingCat.category_name) {
+            // Update ChecklistTemplateItem task_text and instructions
+            const { data: templateItems } = await supabase
+                .from('ChecklistTemplateItem')
+                .select('*')
+                .like('instructions', `%[category_id:${id}]%`);
+
+            if (templateItems && templateItems.length > 0) {
+                for (const item of templateItems) {
+                    await supabase
+                        .from('ChecklistTemplateItem')
+                        .update({
+                            task_text: `Order ${body.category_name}`,
+                            instructions: `Complete product order checklist tasks for ${body.category_name}. [category_id:${id}]`
+                        })
+                        .eq('item_id', item.item_id);
+                }
+            }
+
+            // Update ShiftChecklistItem task_text and instructions
+            const { data: shiftItems } = await supabase
+                .from('ShiftChecklistItem')
+                .select('*')
+                .like('instructions', `%[category_id:${id}]%`);
+
+            if (shiftItems && shiftItems.length > 0) {
+                for (const item of shiftItems) {
+                    await supabase
+                        .from('ShiftChecklistItem')
+                        .update({
+                            task_text: `Order ${body.category_name}`,
+                            instructions: `Complete product order checklist tasks for ${body.category_name}. [category_id:${id}]`
+                        })
+                        .eq('item_id', item.item_id);
+                }
+            }
+        }
+
         return successResponse(data, 'Category updated successfully');
     } catch (err) {
         console.error('[order-categories/:id PATCH]', err);
