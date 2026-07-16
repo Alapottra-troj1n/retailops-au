@@ -269,7 +269,7 @@ export async function POST(request: NextRequest) {
 
         // If notify is requested, trigger the single shift notification
         if (notify && shift) {
-            notifyShiftPublished(shift.shift_id).catch(err => 
+            await notifyShiftPublished(shift.shift_id).catch(err => 
                 console.error(`[Notify] Single shift publish failed for ${shift.shift_id}:`, err)
             );
         }

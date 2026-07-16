@@ -223,9 +223,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 if (!wasAlreadyPublished) {
                     // NEW PUBLISH
                     if (newEmpId) {
-                        notifyShiftPublished(id).catch((err: Error) =>
-                            console.error(`[Notify] new shift assigned email failed for ${id}:`, err)
-                        );
+                    await notifyShiftPublished(id).catch((err: Error) =>
+                        console.error(`[Notify] new shift assigned email failed for ${id}:`, err)
+                    );
                     }
                 } else if (newEmpId !== oldEmpId) {
                     // REASSIGNMENT of already published shift
@@ -234,14 +234,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                         const { data: oldEmp } = await supabase.from('Employee').select('email, first_name, user_id, business_id').eq('employee_id', oldEmpId).single();
                         if (oldEmp) {
                             const shiftTime = `${existing.start_time.split('T')[1]?.substring(0, 5)} - ${existing.end_time.split('T')[1]?.substring(0, 5)}`;
-                            notifyShiftDeleted(oldEmp.email, oldEmp.first_name, existing.shift_date, shiftTime, oldEmp.business_id, oldEmp.user_id).catch(err =>
+                            await notifyShiftDeleted(oldEmp.email, oldEmp.first_name, existing.shift_date, shiftTime, oldEmp.business_id, oldEmp.user_id).catch(err =>
                                 console.error(`[Notify] old shift removed email failed for ${id}:`, err)
                             );
                         }
                     }
                     // 2. Notify NEW about assignment
                     if (newEmpId) {
-                        notifyShiftPublished(id).catch((err: Error) =>
+                        await notifyShiftPublished(id).catch((err: Error) =>
                             console.error(`[Notify] new shift assigned email failed for ${id}:`, err)
                         );
                     }
@@ -250,7 +250,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 // Same employee, just notify update
                 const { data: currentEmp } = await supabase.from('Employee').select('user_id, business_id').eq('employee_id', oldEmpId).single();
                 if (currentEmp) {
-                    notifyShiftUpdated(id, existing.start_time, existing.end_time, currentEmp.business_id, currentEmp.user_id).catch((err: Error) =>
+                    await notifyShiftUpdated(id, existing.start_time, existing.end_time, currentEmp.business_id, currentEmp.user_id).catch((err: Error) =>
                         console.error(`[Notify] shift update email failed for ${id}:`, err)
                     );
                 }
@@ -262,7 +262,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 const { data: oldEmp } = await supabase.from('Employee').select('email, first_name, user_id, business_id').eq('employee_id', oldEmpId).single();
                 if (oldEmp) {
                     const shiftTime = `${existing.start_time.split('T')[1]?.substring(0, 5)} - ${existing.end_time.split('T')[1]?.substring(0, 5)}`;
-                    notifyShiftDeleted(oldEmp.email, oldEmp.first_name, existing.shift_date, shiftTime, oldEmp.business_id, oldEmp.user_id).catch(err =>
+                    await notifyShiftDeleted(oldEmp.email, oldEmp.first_name, existing.shift_date, shiftTime, oldEmp.business_id, oldEmp.user_id).catch(err =>
                         console.error(`[Notify] shift cancellation email failed for ${id}:`, err)
                     );
                 }
@@ -349,7 +349,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
 
             if (emp) {
                 const shiftTime = `${shift.start_time.split('T')[1]?.substring(0, 5)} - ${shift.end_time.split('T')[1]?.substring(0, 5)}`;
-                notifyShiftDeleted(emp.email, emp.first_name, shift.shift_date, shiftTime, emp.business_id, emp.user_id).catch(err =>
+                await notifyShiftDeleted(emp.email, emp.first_name, shift.shift_date, shiftTime, emp.business_id, emp.user_id).catch(err =>
                     console.error(`[Notify] shift delete email failed:`, err)
                 );
             }

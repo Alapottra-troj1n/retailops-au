@@ -44,6 +44,7 @@ export default function ManagerShiftsPage() {
     const [rosterPeriod, setRosterPeriod] = useState<"weekly" | "fortnightly" | "monthly">("weekly");
     const [weekOffset, setWeekOffset] = useState(0);
     const [selectedDayIndex, setSelectedDayIndex] = useState(0);
+    const [activeTab, setActiveTab] = useState("ongoing");
     const [reasonPromptTask, setReasonPromptTask] = useState<any>(null);
     const [reasonText, setReasonText] = useState("");
     const { user } = useAuth();
@@ -243,6 +244,11 @@ export default function ManagerShiftsPage() {
     };
 
     useEffect(() => {
+        const tab = searchParams.get("tab");
+        if (tab && (tab === "ongoing" || tab === "upcoming" || tab === "history")) {
+            setActiveTab(tab);
+        }
+
         const shiftId = searchParams.get("shiftId") || searchParams.get("shift_id");
         if (shiftId && shifts.length > 0) {
             const found = shifts.find((s: any) => String(s.shift_id) === String(shiftId));
@@ -324,7 +330,7 @@ export default function ManagerShiftsPage() {
                 </div>
             )}
         >
-            <Tabs defaultValue="ongoing" className="w-full">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
                 {/* Sticky Page Header */}
                 {isMobile && (
                     <div className="sticky -mt-3 lg:-mt-6 top-0 pt-0 lg:pt-6 z-40 bg-[hsl(var(--background))]/95 backdrop-blur-md pb-4 -mx-6 px-6 border-b border-[hsl(var(--border))]/20 mb-6 flex flex-col gap-0 transition-all duration-300 ease-in-out">

@@ -43,16 +43,24 @@ export async function POST(request: NextRequest) {
 
         if (deleteError) return errorResponse('Failed to delete shifts', 500);
 
-        // 3. Notify employees of removed shifts (non-blocking)
+        // 3. Notify employees of removed shifts (non-blocking in parallel)
         if (publishedShifts && publishedShifts.length > 0) {
-            for (const shift of publishedShifts) {
-                if (shift.Employee) {
+            const notifications = publishedShifts
+                .filter((shift: any) => shift.Employee)
+                .map((shift: any) => {
                     const shiftTime = `${shift.start_time.split('T')[1]?.substring(0, 5)} - ${shift.end_time.split('T')[1]?.substring(0, 5)}`;
-                    notifyShiftDeleted(shift.Employee.email, shift.Employee.first_name, shift.shift_date, shiftTime, shift.Employee.business_id, shift.Employee.user_id).catch((err: Error) => 
+                    return notifyShiftDeleted(
+                        shift.Employee.email,
+                        shift.Employee.first_name,
+                        shift.shift_date,
+                        shiftTime,
+                        shift.Employee.business_id,
+                        shift.Employee.user_id
+                    ).catch((err: Error) => 
                         console.error(`[Notify] Batch shift delete notification failed for ${shift.shift_id}:`, err)
                     );
-                }
-            }
+                });
+            await Promise.allSettled(notifications);
         }
 
         return successResponse({}, `${ids.length} shifts deleted successfully`);
