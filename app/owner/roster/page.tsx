@@ -218,6 +218,7 @@ export default function OwnerRosterPage() {
     const { data: shifts = [], isLoading, isFetching } = useQuery({
         queryKey: ["shifts", rangeStart, rangeEnd],
         queryFn: () => apiGet<any[]>("/shift", { from: rangeStart, to: rangeEnd }),
+        staleTime: 0,
     });
 
     // Scroll mobile day picker to selected day on mount
@@ -547,11 +548,11 @@ export default function OwnerRosterPage() {
                                 </div>
 
                                 <div className="flex-1 min-h-0 flex gap-4 overflow-hidden">
-                                    {/* Left pane: Checklist dropzone & tasks list */}
                                     <div
                                         className={cn(
                                             "flex-1 flex flex-col min-w-0 transition-all duration-200 rounded-2xl p-1 relative",
-                                            isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent"
+                                            isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent",
+                                            attachTemplateMutation.isPending && "pointer-events-none opacity-60"
                                         )}
                                         onDragOver={(e) => {
                                             e.preventDefault();
@@ -563,6 +564,7 @@ export default function OwnerRosterPage() {
                                         onDrop={(e) => {
                                             e.preventDefault();
                                             setIsDraggingOverChecklist(false);
+                                            if (attachTemplateMutation.isPending) return;
                                             const templateId = e.dataTransfer.getData("text/plain");
                                             if (templateId) {
                                                 console.log('[RosterPage] Template dropped:', templateId);
@@ -576,6 +578,12 @@ export default function OwnerRosterPage() {
                                                     <ClipboardList size={20} />
                                                 </div>
                                                 <span className="text-xs font-bold text-[hsl(var(--brand))]">Drop template to attach</span>
+                                            </div>
+                                        )}
+                                        {attachTemplateMutation.isPending && (
+                                            <div className="absolute inset-0 bg-white/70 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
+                                                <RefreshCcw size={20} className="text-[hsl(var(--brand))] animate-spin" />
+                                                <span className="text-[10px] font-bold text-slate-500">Attaching template...</span>
                                             </div>
                                         )}
 
@@ -714,9 +722,11 @@ export default function OwnerRosterPage() {
                                         </div>
                                     </div>
 
-                                    {/* Right pane: Scrollable and searchable templates sidebar */}
                                     {isTemplatesPanelOpen && (
-                                        <div className="w-[210px] shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200">
+                                        <div className={cn(
+                                            "w-[210px] shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
+                                            attachTemplateMutation.isPending && "pointer-events-none opacity-50"
+                                        )}>
                                             <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-2 shrink-0">Templates List</span>
                                             <div className="relative mb-2 shrink-0">
                                                 <input
@@ -1662,6 +1672,7 @@ export default function OwnerRosterPage() {
         queryKey: ["shift-checklist", editingShiftId],
         queryFn: () => apiGet<any[]>(`/shift/${editingShiftId}/checklist`),
         enabled: !!editingShiftId && addShiftOpen,
+        staleTime: 0,
     });
 
     // Auto-scroll to highlighted checklist item once loaded
@@ -1805,6 +1816,7 @@ export default function OwnerRosterPage() {
         queryKey: ["checklist-review", rangeStart, rangeEnd],
         queryFn: () => apiGet<any[]>("/checklist-review", { from: rangeStart, to: rangeEnd }),
         enabled: !!rangeStart && !!rangeEnd,
+        staleTime: 0,
     });
 
     // Helper to calculate progress for a specific shift
@@ -1840,7 +1852,8 @@ export default function OwnerRosterPage() {
                     schema: 'public',
                     table: 'Shift'
                 },
-                () => {
+                (payload) => {
+                    console.log('[RosterPage] Shift change detected:', payload);
                     queryClient.invalidateQueries({ queryKey: ["shifts"] });
                     queryClient.invalidateQueries({ queryKey: ["rosters"] });
                 }
@@ -1852,7 +1865,8 @@ export default function OwnerRosterPage() {
                     schema: 'public',
                     table: 'Roster'
                 },
-                () => {
+                (payload) => {
+                    console.log('[RosterPage] Roster change detected:', payload);
                     queryClient.invalidateQueries({ queryKey: ["shifts"] });
                     queryClient.invalidateQueries({ queryKey: ["rosters"] });
                 }
@@ -1864,7 +1878,8 @@ export default function OwnerRosterPage() {
                     schema: 'public',
                     table: 'ShiftChecklistItem'
                 },
-                () => {
+                (payload) => {
+                    console.log('[RosterPage] ShiftChecklistItem change detected:', payload);
                     queryClient.invalidateQueries({ queryKey: ["shifts"] });
                     queryClient.invalidateQueries({ queryKey: ["shift-checklist"] });
                     queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
@@ -2109,6 +2124,7 @@ export default function OwnerRosterPage() {
             toast.success("Task added to shift");
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", editingShiftId] });
             queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
             setIsAddTaskOpen(false);
             setAdHocTaskText("");
             setAdHocTaskInstructions("");
@@ -2123,6 +2139,7 @@ export default function OwnerRosterPage() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", editingShiftId] });
             queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
         },
         onError: (err: any) => toast.error(err.message),
     });
@@ -2133,6 +2150,7 @@ export default function OwnerRosterPage() {
             toast.success("Task removed");
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", editingShiftId] });
             queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
         },
         onError: (err: any) => toast.error(err.message),
     });
@@ -2147,6 +2165,7 @@ export default function OwnerRosterPage() {
             toast.success("Template tasks attached");
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", editingShiftId] });
             queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
         },
         onError: (err: any) => {
             console.error('[RosterPage] attachTemplateMutation onError called:', err);
@@ -2163,6 +2182,7 @@ export default function OwnerRosterPage() {
             toast.success("Template tasks removed");
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", editingShiftId] });
             queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
         },
         onError: (err: any) => {
             console.error('[RosterPage] removeTemplateTasksMutation onError called:', err);
@@ -2768,7 +2788,8 @@ export default function OwnerRosterPage() {
                                 <div
                                     className={cn(
                                         "flex-1 flex flex-col min-w-0 transition-all duration-200 rounded-2xl p-1 relative",
-                                        isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent"
+                                        isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent",
+                                        attachTemplateMutation.isPending && "pointer-events-none opacity-60"
                                     )}
                                     onDragOver={(e) => {
                                         e.preventDefault();
@@ -2780,6 +2801,7 @@ export default function OwnerRosterPage() {
                                     onDrop={(e) => {
                                         e.preventDefault();
                                         setIsDraggingOverChecklist(false);
+                                        if (attachTemplateMutation.isPending) return;
                                         const templateId = e.dataTransfer.getData("text/plain");
                                         if (templateId) {
                                             console.log('[RosterPage] Template dropped:', templateId);
@@ -2793,6 +2815,12 @@ export default function OwnerRosterPage() {
                                                 <ClipboardList size={20} />
                                             </div>
                                             <span className="text-xs font-bold text-[hsl(var(--brand))]">Drop template to attach</span>
+                                        </div>
+                                    )}
+                                    {attachTemplateMutation.isPending && (
+                                        <div className="absolute inset-0 bg-white/70 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
+                                            <RefreshCcw size={20} className="text-[hsl(var(--brand))] animate-spin" />
+                                            <span className="text-[10px] font-bold text-slate-500">Attaching template...</span>
                                         </div>
                                     )}
 
@@ -2924,7 +2952,10 @@ export default function OwnerRosterPage() {
 
                                 {/* Right pane: Scrollable and searchable templates sidebar */}
                                 {isTemplatesPanelOpen && (
-                                    <div className="w-[210px] shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200">
+                                    <div className={cn(
+                                        "w-[210px] shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
+                                        attachTemplateMutation.isPending && "pointer-events-none opacity-50"
+                                    )}>
                                         <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-2 shrink-0">Templates List</span>
                                         <div className="relative mb-2 shrink-0">
                                             <input
@@ -3784,7 +3815,7 @@ export default function OwnerRosterPage() {
                     {/* 2. Day Selector Carousel */}
                     <div className="sticky top-0 z-30 -mx-6 px-6 py-3 flex flex-col gap-3 backdrop-blur-sm shrink-0">
                         <div className="flex items-center justify-between w-full">
-                             <Button
+                            <Button
                                 variant="ghost"
                                 size="icon"
                                 className="h-11 w-11 rounded-xl text-slate-600 hover:bg-slate-50 shrink-0 active:scale-95 transition-transform"
@@ -3806,7 +3837,7 @@ export default function OwnerRosterPage() {
                                 </span>
                             </button>
 
-                             <Button
+                            <Button
                                 variant="ghost"
                                 size="icon"
                                 className="h-11 w-11 rounded-xl text-slate-600 hover:bg-slate-50 shrink-0 active:scale-95 transition-transform"

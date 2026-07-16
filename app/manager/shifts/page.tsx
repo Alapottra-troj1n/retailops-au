@@ -53,6 +53,7 @@ export default function ManagerShiftsPage() {
         queryKey: ["my-shifts"],
         queryFn: () => apiGet<any[]>("/shifts/me"),
         refetchInterval: 60_000,
+        staleTime: 0,
     });
 
     const { data: attendanceData } = useQuery({
@@ -77,7 +78,7 @@ export default function ManagerShiftsPage() {
         { table: 'Roster', queryKeys: [['my-shifts']] },
         { table: 'ShiftSwapRequest', queryKeys: [['my-shifts'], ['my-swap-requests']] },
         { table: 'AttendanceLog', queryKeys: [['my-attendance'], ['my-shifts']] },
-        { table: 'ShiftChecklistItem', queryKeys: [['my-shifts']] }
+        { table: 'ShiftChecklistItem', queryKeys: [['my-shifts'], ['shift-checklist']] }
     ], []);
 
     // Real-time invalidation
@@ -188,6 +189,7 @@ export default function ManagerShiftsPage() {
         queryKey: ["shift-checklist", selectedShiftDetails?.shift_id],
         queryFn: () => apiGet<any[]>(`/shift/${selectedShiftDetails.shift_id}/checklist`),
         enabled: !!selectedShiftDetails,
+        staleTime: 0,
     });
 
     const shiftDateCleanForDailyOrders = selectedShiftDetails?.shift_date?.includes('T')
@@ -205,6 +207,7 @@ export default function ManagerShiftsPage() {
             apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason }),
         onSuccess: (data: any, variables: any) => {
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", variables.shiftId] });
+            queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
             toast.success("Task updated");
         },
         onError: (err: any) => toast.error(err.message),
