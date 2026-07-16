@@ -53,10 +53,11 @@ export async function POST(request: NextRequest) {
             return errorResponse('ABN must be 11 digits', 400);
         }
 
-        const supabase = await createClient();
+        const { createAdminClient } = await import('@/lib/supabase/admin');
+        const adminClient = createAdminClient();
 
         // Step 1: Create Business record FIRST
-        const { data: businessData, error: businessError } = await supabase
+        const { data: businessData, error: businessError } = await adminClient
             .from('Business')
             .insert({
                 business_name,
@@ -72,41 +73,32 @@ export async function POST(request: NextRequest) {
 
         // Step 2: Create auth user
         const siteUrl = getSiteUrl(request);
-        const { data: authData, error: authError } = await supabase.auth.signUp({
+        const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
             email,
             password,
-            options: {
-                emailRedirectTo: `${siteUrl}/login?confirmed=true`,
-                data: {
-                    role: 'owner',
-                    first_name,
-                    last_name,
-                }
-            },
+            email_confirm: true,
+            user_metadata: {
+                role: 'owner',
+                first_name,
+                last_name,
+            }
         });
 
         if (authError) {
             // Cleanup business
-            await supabase.from('Business').delete().eq('business_id', businessData.business_id);
+            await adminClient.from('Business').delete().eq('business_id', businessData.business_id);
             return errorResponse(authError.message, 400);
         }
 
         if (!authData.user) {
-            await supabase.from('Business').delete().eq('business_id', businessData.business_id);
+            await adminClient.from('Business').delete().eq('business_id', businessData.business_id);
             return errorResponse('Failed to create user account', 500);
         }
 
         const userId = authData.user.id;
 
-        // Auto-confirm user email using Admin Client
-        const { createAdminClient } = await import('@/lib/supabase/admin');
-        const adminClient = createAdminClient();
-        await adminClient.auth.admin.updateUserById(userId, { email_confirm: true }).catch(err => {
-            console.error('[Auth] Failed to auto-confirm user email:', err);
-        });
-
         // Step 3: Create User record (role = owner)
-        const { data: userData, error: userError } = await supabase
+        const { data: userData, error: userError } = await adminClient
             .from('User')
             .insert({
                 user_id: userId,
@@ -120,10 +112,8 @@ export async function POST(request: NextRequest) {
 
         if (userError) {
             // ROLLBACK: Delete Auth User and Business
-            const { createAdminClient } = await import('@/lib/supabase/admin');
-            const adminClient = createAdminClient();
             await adminClient.auth.admin.deleteUser(userId);
-            await supabase.from('Business').delete().eq('business_id', businessData.business_id);
+            await adminClient.from('Business').delete().eq('business_id', businessData.business_id);
             
             return errorResponse(`Failed to create user profile: ${userError.message}. Registration cancelled.`, 400);
         }
@@ -145,7 +135,7 @@ export async function POST(request: NextRequest) {
                     last_name,
                 },
                 business: businessData,
-                session: authData.session,
+                session: null,
             },
             'Registration successful',
             201

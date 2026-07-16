@@ -23,11 +23,10 @@ export async function POST(request: NextRequest) {
             return errorResponse('Missing required fields', 400);
         }
 
-        const supabase = await createClient();
         const adminClient = createAdminClient();
 
         // 1. Validate Join Code
-        const { data: business } = await supabase
+        const { data: business } = await adminClient
             .from('Business')
             .select('business_id, business_name')
             .limit(1)
@@ -58,7 +57,7 @@ export async function POST(request: NextRequest) {
         const authUserId = signUpData.user.id;
 
         // 3. Generate sequential Employee ID using Prefix + 4 digits
-        const { data: allEmps } = await supabase
+        const { data: allEmps } = await adminClient
             .from('Employee')
             .select('employee_id')
             .eq('business_id', business.business_id);
@@ -74,7 +73,7 @@ export async function POST(request: NextRequest) {
 
 
         // 4. Create Employee Record (Set to 'active' immediately)
-        const { error: empError } = await supabase
+        const { error: empError } = await adminClient
             .from('Employee')
             .insert({
                 employee_id,
@@ -105,7 +104,7 @@ export async function POST(request: NextRequest) {
         }
 
         // 5. Initialize Leave Balances
-        const { data: leaveTypes } = await supabase
+        const { data: leaveTypes } = await adminClient
             .from('LeaveType')
             .select('leave_type_id')
             .eq('business_id', business.business_id);
@@ -123,7 +122,7 @@ export async function POST(request: NextRequest) {
                 updated_at: new Date().toISOString()
             }));
 
-            await supabase.from('LeaveBalance').insert(balanceData);
+            await adminClient.from('LeaveBalance').insert(balanceData);
         }
 
         return successResponse({
