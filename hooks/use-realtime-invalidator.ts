@@ -18,6 +18,9 @@ export function useRealtimeInvalidator(options: RealtimeInvalidatorOptions | Rea
     const queryClient = useQueryClient();
     const configs = Array.isArray(options) ? options : [options];
 
+    // Serialize table and keys to prevent constant unsubscribe/subscribe cycles on every component render
+    const configKey = JSON.stringify(configs.map(c => ({ table: c.table, keys: c.queryKeys, filter: c.filter, event: c.event })));
+
     useEffect(() => {
         const supabase = createClient();
         const channelId = `realtime-invalidator-${Math.random().toString(36).substr(2, 9)}`;
@@ -33,6 +36,7 @@ export function useRealtimeInvalidator(options: RealtimeInvalidatorOptions | Rea
                     filter: config.filter
                 },
                 (payload) => {
+                    console.log(`[useRealtimeInvalidator] Received database change on ${config.table}:`, payload);
                     config.queryKeys.forEach(key => {
                         queryClient.invalidateQueries({ queryKey: key });
                     });
@@ -45,5 +49,5 @@ export function useRealtimeInvalidator(options: RealtimeInvalidatorOptions | Rea
         return () => {
             supabase.removeChannel(channel);
         };
-    }, [configs, queryClient]);
+    }, [configKey, queryClient]);
 }

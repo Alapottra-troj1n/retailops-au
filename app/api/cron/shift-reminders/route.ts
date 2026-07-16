@@ -128,7 +128,7 @@ async function handleReminders(request: NextRequest) {
                         message: `Your shift starts in 5 minutes (at ${localStartTimeStr}). Remember to clock in!`,
                         entity_type: 'shift',
                         entity_id: shift.shift_id,
-                        link_url: '/employee/dashboard',
+                        link_url: '/employee/shifts?tab=upcoming',
                         supabaseClient: supabase
                     });
 
@@ -187,7 +187,7 @@ async function handleReminders(request: NextRequest) {
                         message: `Your shift ends in 5 minutes (at ${localEndTimeStr}). Remember to clock out!`,
                         entity_type: 'shift',
                         entity_id: shift.shift_id,
-                        link_url: '/employee/dashboard',
+                        link_url: '/employee/shifts?tab=upcoming',
                         supabaseClient: supabase
                     });
 

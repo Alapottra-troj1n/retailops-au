@@ -47,7 +47,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
         // 3. Send email notification to the employee (non-blocking)
         if (shift.employee_id) {
-            notifyShiftPublished(id).catch(err => 
+            await notifyShiftPublished(id).catch(err => 
                 console.error(`[Notify] shift publish email failed for ${id}:`, err)
             );
         }

@@ -44,6 +44,7 @@ export default function ManagerShiftsPage() {
     const [rosterPeriod, setRosterPeriod] = useState<"weekly" | "fortnightly" | "monthly">("weekly");
     const [weekOffset, setWeekOffset] = useState(0);
     const [selectedDayIndex, setSelectedDayIndex] = useState(0);
+    const [activeTab, setActiveTab] = useState("ongoing");
     const [reasonPromptTask, setReasonPromptTask] = useState<any>(null);
     const [reasonText, setReasonText] = useState("");
     const { user } = useAuth();
@@ -53,6 +54,7 @@ export default function ManagerShiftsPage() {
         queryKey: ["my-shifts"],
         queryFn: () => apiGet<any[]>("/shifts/me"),
         refetchInterval: 60_000,
+        staleTime: 0,
     });
 
     const { data: attendanceData } = useQuery({
@@ -77,7 +79,7 @@ export default function ManagerShiftsPage() {
         { table: 'Roster', queryKeys: [['my-shifts']] },
         { table: 'ShiftSwapRequest', queryKeys: [['my-shifts'], ['my-swap-requests']] },
         { table: 'AttendanceLog', queryKeys: [['my-attendance'], ['my-shifts']] },
-        { table: 'ShiftChecklistItem', queryKeys: [['my-shifts']] }
+        { table: 'ShiftChecklistItem', queryKeys: [['my-shifts'], ['shift-checklist']] }
     ], []);
 
     // Real-time invalidation
@@ -188,6 +190,7 @@ export default function ManagerShiftsPage() {
         queryKey: ["shift-checklist", selectedShiftDetails?.shift_id],
         queryFn: () => apiGet<any[]>(`/shift/${selectedShiftDetails.shift_id}/checklist`),
         enabled: !!selectedShiftDetails,
+        staleTime: 0,
     });
 
     const shiftDateCleanForDailyOrders = selectedShiftDetails?.shift_date?.includes('T')
@@ -205,6 +208,7 @@ export default function ManagerShiftsPage() {
             apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason }),
         onSuccess: (data: any, variables: any) => {
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", variables.shiftId] });
+            queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
             toast.success("Task updated");
         },
         onError: (err: any) => toast.error(err.message),
@@ -240,6 +244,11 @@ export default function ManagerShiftsPage() {
     };
 
     useEffect(() => {
+        const tab = searchParams.get("tab");
+        if (tab && (tab === "ongoing" || tab === "upcoming" || tab === "history")) {
+            setActiveTab(tab);
+        }
+
         const shiftId = searchParams.get("shiftId") || searchParams.get("shift_id");
         if (shiftId && shifts.length > 0) {
             const found = shifts.find((s: any) => String(s.shift_id) === String(shiftId));
@@ -321,7 +330,7 @@ export default function ManagerShiftsPage() {
                 </div>
             )}
         >
-            <Tabs defaultValue="ongoing" className="w-full">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
                 {/* Sticky Page Header */}
                 {isMobile && (
                     <div className="sticky -mt-3 lg:-mt-6 top-0 pt-0 lg:pt-6 z-40 bg-[hsl(var(--background))]/95 backdrop-blur-md pb-4 -mx-6 px-6 border-b border-[hsl(var(--border))]/20 mb-6 flex flex-col gap-0 transition-all duration-300 ease-in-out">

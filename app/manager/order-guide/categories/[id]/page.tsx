@@ -32,10 +32,12 @@ import {
     Globe,
     AlertCircle,
     CheckCircle,
+    Search,
 } from "lucide-react";
 import Link from "next/link";
 import { OrderGuideItem, OrderSupplier, OrderingMethod } from "@/types/database";
 import { useAuth } from "@/hooks/use-auth";
+import { AnimatePresence, motion } from "framer-motion";
 
 const DAYS_OF_WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -296,8 +298,6 @@ function ProductFormModal({
                             </select>
                         </div>
 
-
-
                         {/* Ordering Instruction override */}
                         <div className="space-y-1.5 md:col-span-2">
                             <Label htmlFor="instruction" className="text-xs font-semibold">
@@ -547,7 +547,7 @@ function CategoryImportModal({ isOpen, onClose, categoryId, onSuccess }: Categor
                                     </p>
                                 </div>
                             </div>
-                            
+
                             {importResult.results && Object.keys(importResult.results).length > 0 && (
                                 <div className="space-y-1.5 pt-1 border-t">
                                     {Object.entries(importResult.results).map(([catName, details]: [string, any]) => {
@@ -607,6 +607,11 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
     // Track unsaved inline changes to min/max
     const [inlineChanges, setInlineChanges] = useState<Record<string, { min: string; max: string }>>({});
 
+    // Search, Sorting and Multi-Select states
+    const [searchQuery, setSearchQuery] = useState("");
+    const [sortBy, setSortBy] = useState("default");
+    const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
+
     // Fetch category with items
     const { data: categoryData, isLoading: catLoading } = useQuery<any>({
         queryKey: ["order-category-detail", categoryId],
@@ -653,6 +658,36 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
         },
         onError: (err: any) => {
             toast.error(err.message || "Failed to delete product");
+        },
+    });
+
+    const batchUpdateMutation = useMutation({
+        mutationFn: (items: Array<{ item_id: string; updates: any }>) =>
+            apiPatch("/order-guide-items", { items }),
+        onSuccess: () => {
+            toast.success("Products updated successfully!");
+            queryClient.invalidateQueries({ queryKey: ["order-category-detail", categoryId] });
+            setInlineChanges({});
+            setSelectedItemIds(new Set());
+        },
+        onError: (err: any) => {
+            toast.error(err.message || "Failed to update products");
+        },
+    });
+
+    const bulkDeleteMutation = useMutation({
+        mutationFn: async (ids: string[]) => {
+            for (const id of ids) {
+                await apiDelete(`/order-guide-items/${id}`);
+            }
+        },
+        onSuccess: () => {
+            toast.success("Selected products deleted successfully");
+            queryClient.invalidateQueries({ queryKey: ["order-category-detail", categoryId] });
+            setSelectedItemIds(new Set());
+        },
+        onError: (err: any) => {
+            toast.error(err.message || "Failed to delete selected products");
         },
     });
 
@@ -733,6 +768,43 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
     const category = categoryData;
     const itemsList: OrderGuideItem[] = categoryData?.items || [];
 
+    const filteredAndSortedItems = React.useMemo(() => {
+        let list = [...itemsList];
+
+        // 1. Search filter
+        if (searchQuery.trim()) {
+            const query = searchQuery.toLowerCase().trim();
+            list = list.filter((item) => {
+                const name = (item.product_name || "").toLowerCase();
+                const code = (item.product_code || "").toLowerCase();
+                
+                // Get supplier name for this item
+                let supplierName = "";
+                if (item.supplier_id) {
+                    const sup = suppliers.find((s) => s.supplier_id === item.supplier_id);
+                    supplierName = sup ? sup.supplier_name : "";
+                } else if (category?.supplier) {
+                    supplierName = category.supplier.supplier_name || "";
+                }
+                const supplier = supplierName.toLowerCase();
+                
+                return name.includes(query) || code.includes(query) || supplier.includes(query);
+            });
+        }
+
+        // 2. Sorting
+        if (sortBy === "name_asc") {
+            list.sort((a, b) => (a.product_name || "").localeCompare(b.product_name || ""));
+        } else if (sortBy === "name_desc") {
+            list.sort((a, b) => (b.product_name || "").localeCompare(a.product_name || ""));
+        } else {
+            // Default sort order
+            list.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+        }
+
+        return list;
+    }, [itemsList, searchQuery, sortBy, category, suppliers]);
+
     const getSupplierName = (id: string | null) => {
         if (!id) return "Category Default";
         return suppliers.find((s) => s.supplier_id === id)?.supplier_name || "Unknown";
@@ -811,9 +883,9 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                 {category.supplier?.supplier_name || "None (Ad-Hoc)"}
                                             </p>
                                             {category.supplier?.portal_url && (
-                                                <a 
-                                                    href={category.supplier.portal_url} 
-                                                    target="_blank" 
+                                                <a
+                                                    href={category.supplier.portal_url}
+                                                    target="_blank"
                                                     rel="noopener noreferrer"
                                                     className="text-brand hover:underline text-[10px] font-bold flex items-center gap-0.5 mt-0.5"
                                                 >
@@ -850,6 +922,183 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                             </CardContent>
                         </Card>
 
+                        {/* Search and Sort controls */}
+                        <div className="flex flex-col sm:flex-row gap-3 items-center justify-between pb-1">
+                            <div className="relative w-full sm:max-w-xs">
+                                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                                <Input
+                                    placeholder="Search by name, code or supplier..."
+                                    value={searchQuery}
+                                    onChange={(e) => {
+                                        setSearchQuery(e.target.value);
+                                        setSelectedItemIds(new Set()); // Reset selections on search
+                                    }}
+                                    className="pl-9 h-9 text-xs"
+                                />
+                                {searchQuery && (
+                                    <button
+                                        onClick={() => setSearchQuery("")}
+                                        className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
+                                    >
+                                        <X className="h-4 w-4" />
+                                    </button>
+                                )}
+                            </div>
+                            <div className="flex items-center gap-2 w-full sm:w-auto shrink-0 justify-end">
+                                <span className="text-xs font-semibold text-muted-foreground">Sort By:</span>
+                                <select
+                                    value={sortBy}
+                                    onChange={(e) => {
+                                        setSortBy(e.target.value);
+                                        setSelectedItemIds(new Set()); // Reset selections on sort
+                                    }}
+                                    className="flex h-9 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 cursor-pointer"
+                                >
+                                    <option value="default">Default Order</option>
+                                    <option value="name_asc">Alphabetical (A - Z)</option>
+                                    <option value="name_desc">Alphabetical (Z - A)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        {/* Unsaved Changes notification */}
+                        {Object.keys(inlineChanges).length > 0 && (
+                            <motion.div
+                                initial={{ opacity: 0, y: -10 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-center justify-between gap-3 text-xs font-semibold w-full"
+                            >
+                                <span className="text-amber-800 dark:text-amber-400">
+                                    ⚠️ You have unsaved stock limits on {Object.keys(inlineChanges).length} product(s).
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <Button
+                                        size="sm"
+                                        onClick={() => {
+                                            const itemsToSave = Object.entries(inlineChanges).map(([id, changes]) => ({
+                                                item_id: id,
+                                                updates: {
+                                                    min_stock_qty: Number(changes.min),
+                                                    max_stock_qty: Number(changes.max)
+                                                }
+                                            }));
+                                            batchUpdateMutation.mutate(itemsToSave);
+                                        }}
+                                        loading={batchUpdateMutation.isPending}
+                                        className="bg-amber-600 hover:bg-amber-700 text-white font-bold h-7 text-[11px]"
+                                    >
+                                        Save All
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="text-muted-foreground hover:bg-muted/10 font-bold h-7 text-[11px]"
+                                        onClick={() => setInlineChanges({})}
+                                    >
+                                        Discard
+                                    </Button>
+                                </div>
+                            </motion.div>
+                        )}
+
+                        {/* Bulk actions bar */}
+                        <AnimatePresence>
+                            {selectedItemIds.size > 0 && (
+                                <motion.div
+                                    initial={{ opacity: 0, y: 15 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, y: 15 }}
+                                    className="p-3 bg-brand/5 dark:bg-brand/10 border border-brand/20 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs font-semibold shadow-sm"
+                                >
+                                    <div className="flex items-center gap-2">
+                                        <span className="bg-brand/10 text-brand px-2 py-0.5 rounded-full font-extrabold">
+                                            {selectedItemIds.size} Selected
+                                        </span>
+                                        <span className="text-muted-foreground">
+                                            Choose bulk action:
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        {Object.keys(inlineChanges).some(id => selectedItemIds.has(id)) && (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="bg-green-50 dark:bg-green-950/20 text-green-600 dark:text-green-400 border-green-200 dark:border-green-900/30 hover:bg-green-100 hover:text-green-700 font-bold h-8 text-[11px]"
+                                                onClick={() => {
+                                                    const itemsToSave = Array.from(selectedItemIds)
+                                                        .filter(id => inlineChanges[id])
+                                                        .map(id => ({
+                                                            item_id: id,
+                                                            updates: {
+                                                                min_stock_qty: Number(inlineChanges[id].min),
+                                                                max_stock_qty: Number(inlineChanges[id].max)
+                                                            }
+                                                        }));
+                                                    if (itemsToSave.length > 0) {
+                                                        batchUpdateMutation.mutate(itemsToSave);
+                                                    }
+                                                }}
+                                                loading={batchUpdateMutation.isPending}
+                                            >
+                                                <Save className="mr-1 h-3.5 w-3.5" /> Save Edits
+                                            </Button>
+                                        )}
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="font-bold border-indigo-200 dark:border-indigo-900/30 h-8 text-[11px]"
+                                            onClick={() => {
+                                                const itemsToUpdate = Array.from(selectedItemIds).map(id => ({
+                                                    item_id: id,
+                                                    updates: { is_active: true }
+                                                }));
+                                                batchUpdateMutation.mutate(itemsToUpdate);
+                                            }}
+                                            loading={batchUpdateMutation.isPending}
+                                        >
+                                            Activate
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="font-bold h-8 text-[11px]"
+                                            onClick={() => {
+                                                const itemsToUpdate = Array.from(selectedItemIds).map(id => ({
+                                                    item_id: id,
+                                                    updates: { is_active: false }
+                                                }));
+                                                batchUpdateMutation.mutate(itemsToUpdate);
+                                            }}
+                                            loading={batchUpdateMutation.isPending}
+                                        >
+                                            Deactivate
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="text-red-500 dark:text-red-400 border-red-200 dark:border-red-900/30 hover:bg-red-50 hover:text-red-600 font-bold h-8 text-[11px]"
+                                            onClick={() => {
+                                                if (confirm(`Are you sure you want to delete these ${selectedItemIds.size} products?`)) {
+                                                    bulkDeleteMutation.mutate(Array.from(selectedItemIds));
+                                                }
+                                            }}
+                                            loading={bulkDeleteMutation.isPending}
+                                        >
+                                            <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
+                                        </Button>
+                                        <Button
+                                            size="icon"
+                                            variant="ghost"
+                                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                            onClick={() => setSelectedItemIds(new Set())}
+                                        >
+                                            <X className="h-4 w-4" />
+                                        </Button>
+                                    </div>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+
                         {/* Product list table */}
                         <Card>
                             <CardContent className="p-0">
@@ -857,7 +1106,21 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                     <table className="w-full text-left border-collapse">
                                         <thead>
                                             <tr className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                                                <th className="p-4 pl-6">Product Details</th>
+                                                <th className="p-4 pl-6 w-12 text-center">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={filteredAndSortedItems.length > 0 && filteredAndSortedItems.every(item => selectedItemIds.has(item.item_id))}
+                                                        onChange={(e) => {
+                                                            if (e.target.checked) {
+                                                                setSelectedItemIds(new Set(filteredAndSortedItems.map(item => item.item_id)));
+                                                            } else {
+                                                                setSelectedItemIds(new Set());
+                                                            }
+                                                        }}
+                                                        className="rounded border-gray-300 text-brand focus:ring-brand cursor-pointer h-4 w-4"
+                                                    />
+                                                </th>
+                                                <th className="p-4">Product Details</th>
                                                 <th className="p-4 w-28 text-center">Min Stock</th>
                                                 <th className="p-4 w-28 text-center">Max Stock</th>
                                                 <th className="p-4">Supplier Override</th>
@@ -866,15 +1129,15 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y text-sm">
-                                            {itemsList.length === 0 ? (
+                                            {filteredAndSortedItems.length === 0 ? (
                                                 <tr>
-                                                    <td colSpan={6} className="text-center p-8 text-muted-foreground">
+                                                    <td colSpan={7} className="text-center p-8 text-muted-foreground">
                                                         <PackageOpen className="h-8 w-8 mx-auto mb-2 text-muted-foreground" />
-                                                        No products in this category. Click Add Product to get started.
+                                                        {searchQuery ? "No products match your search query." : "No products in this category. Click Add Product to get started."}
                                                     </td>
                                                 </tr>
                                             ) : (
-                                                itemsList.map((item) => {
+                                                filteredAndSortedItems.map((item) => {
                                                     const changes = inlineChanges[item.item_id];
                                                     const minVal = changes ? changes.min : item.min_stock_qty.toString();
                                                     const maxVal = changes ? changes.max : item.max_stock_qty.toString();
@@ -883,12 +1146,31 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                     return (
                                                         <tr
                                                             key={item.item_id}
-                                                            className={`hover:bg-muted/10 transition-colors ${
-                                                                item.is_active ? "text-foreground" : "text-muted-foreground bg-muted/5 opacity-70"
-                                                            }`}
+                                                            className={`hover:bg-muted/10 transition-colors ${item.is_active ? "text-foreground" : "text-muted-foreground bg-muted/5 opacity-70"
+                                                                }`}
                                                         >
+                                                            {/* Checkbox */}
+                                                            <td className="p-4 pl-6 text-center w-12">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={selectedItemIds.has(item.item_id)}
+                                                                    onChange={(e) => {
+                                                                        setSelectedItemIds((prev) => {
+                                                                            const next = new Set(prev);
+                                                                            if (e.target.checked) {
+                                                                                next.add(item.item_id);
+                                                                            } else {
+                                                                                next.delete(item.item_id);
+                                                                            }
+                                                                            return next;
+                                                                        });
+                                                                    }}
+                                                                    className="rounded border-gray-300 text-brand focus:ring-brand cursor-pointer h-4 w-4"
+                                                                />
+                                                            </td>
+
                                                             {/* Product Info */}
-                                                            <td className="p-4 pl-6">
+                                                            <td className="p-4">
                                                                 <div className="flex items-center gap-1.5">
                                                                     <span className="font-bold">{item.product_name}</span>
                                                                     {item.is_priority && (

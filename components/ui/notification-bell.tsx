@@ -174,12 +174,17 @@ export function NotificationBell() {
 
         // First prioritize explicit link_url if provided
         if (n.link_url) {
-            // Check if it's a relative path that needs role prepending (e.g. /attendance)
-            if (user?.role && n.link_url.startsWith('/') && !n.link_url.startsWith(`/${user.role}`)) {
-                router.push(`/${user.role}${n.link_url}`);
-            } else {
-                router.push(n.link_url);
+            let targetUrl = n.link_url;
+            if (user?.role) {
+                const roles = ['employee', 'manager', 'owner'];
+                const matchingRolePrefix = roles.find(r => targetUrl.startsWith(`/${r}/`));
+                if (matchingRolePrefix && matchingRolePrefix !== user.role) {
+                    targetUrl = `/${user.role}${targetUrl.substring(matchingRolePrefix.length + 1)}`;
+                } else if (targetUrl.startsWith('/') && !targetUrl.startsWith(`/${user.role}`)) {
+                    targetUrl = `/${user.role}${targetUrl}`;
+                }
             }
+            router.push(targetUrl);
             return;
         }
 

@@ -107,13 +107,15 @@ export async function createNotification(params: CreateNotificationParams) {
                 const role = userRecord?.role || 'employee';
                 
                 if (link_url) {
-                    if (link_url.startsWith('/shifts')) {
-                        return `/${role}${link_url}`;
+                    let targetUrl = link_url;
+                    const roles = ['employee', 'manager', 'owner'];
+                    const matchingRolePrefix = roles.find(r => targetUrl.startsWith(`/${r}/`));
+                    if (matchingRolePrefix && matchingRolePrefix !== role) {
+                        targetUrl = `/${role}${targetUrl.substring(matchingRolePrefix.length + 1)}`;
+                    } else if (targetUrl.startsWith('/') && !targetUrl.startsWith(`/${role}`)) {
+                        targetUrl = `/${role}${targetUrl}`;
                     }
-                    if (link_url.startsWith('/') && !link_url.startsWith(`/${role}`)) {
-                        return `/${role}${link_url}`;
-                    }
-                    return link_url;
+                    return targetUrl;
                 }
                 return `/${role}/shifts`;
             } catch (err) {
@@ -122,8 +124,8 @@ export async function createNotification(params: CreateNotificationParams) {
             }
         };
 
-        // Trigger mobile push notifications asynchronously
-        Promise.allSettled(
+        // Trigger mobile push notifications and await them so they are sent before the serverless container suspends execution
+        await Promise.allSettled(
             filteredUserIds.map(async (user_id) => {
                 const targetUrl = await resolvePushUrl(user_id);
                 return sendPushNotification(
@@ -244,8 +246,8 @@ export async function notifyRosterPublished(rosterId: string, businessId: string
         reason: 'Grouped roster publish notifications triggered'
     });
 
-    // 5. Send actual notifications and emails
-    for (const key of notifiedUserKeys) {
+    // 5. Send actual notifications and emails (in parallel)
+    const promises = notifiedUserKeys.map(async (key) => {
         const { employee, newShifts, updatedShifts } = userChanges[key];
         const { email, first_name, user_id } = employee;
 
@@ -261,7 +263,7 @@ export async function notifyRosterPublished(rosterId: string, businessId: string
 
         // Send ONE in-app notification
         if (user_id) {
-            createNotification({
+            await createNotification({
                 business_id: businessId,
                 user_ids: [user_id],
                 type: newShifts.length > 0 ? 'SHIFT_PUBLISHED' : 'SHIFT_UPDATED',
@@ -307,7 +309,9 @@ export async function notifyRosterPublished(rosterId: string, businessId: string
             html,
             text
         });
-    }
+    });
+
+    await Promise.allSettled(promises);
 }
 
 /**

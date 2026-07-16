@@ -381,3 +381,145 @@ function shouldOrderToday(
     const days = category.order_days ?? [];
     return days.length === 0 || days.includes(todayAbbr);
 }
+
+/**
+ * Automatically synchronizes DailyOrderTask checklists when a product item is added, updated, or deleted.
+ * 
+ * - If product is deleted or set to inactive:
+ *   Deletes any pending DailyOrderTask for this product for today.
+ * - If product is added or set to active:
+ *   If today's daily orders are already generated for this category (i.e. at least one task exists for this category today),
+ *   create a new pending DailyOrderTask for this product.
+ * - If product's min/max stock limits are changed:
+ *   If a DailyOrderTask exists for today, and stock was already checked (current_stock_qty is not null),
+ *   recalculate the suggested quantity and stock status using the new limits.
+ */
+export async function syncDailyOrdersAfterProductChange(
+    businessId: string,
+    categoryId: string,
+    itemId: string,
+    action: 'create' | 'update' | 'delete',
+    supabase: SupabaseClient,
+    updates?: { is_active?: boolean; min_stock_qty?: number; max_stock_qty?: number; default_order_qty?: number }
+) {
+    try {
+        const { getBusinessTimezone } = await import('@/lib/auth');
+        const { getDateInTimezone } = await import('@/lib/timezone-utils');
+        
+        // 1. Get today's date in business timezone
+        const timezone = await getBusinessTimezone(businessId) || 'Australia/Sydney';
+        const todayStr = getDateInTimezone(new Date().toISOString(), timezone);
+        
+        console.log(`[OrderGuideEngine] Syncing daily tasks for product ${itemId} on ${todayStr} (action: ${action})`);
+
+        if (action === 'delete' || (action === 'update' && updates?.is_active === false)) {
+            // Delete pending task for today
+            const { error } = await supabase
+                .from('DailyOrderTask')
+                .delete()
+                .eq('business_id', businessId)
+                .eq('item_id', itemId)
+                .eq('order_date', todayStr)
+                .eq('order_status', 'pending'); // only delete if it's still pending
+            if (error) console.error('[OrderGuideEngine] Failed to delete synced tasks:', error);
+        } else if (action === 'create' || (action === 'update' && updates?.is_active === true)) {
+            // Check if tasks are already generated for this category today
+            const { data: existingTasks, error: checkError } = await supabase
+                .from('DailyOrderTask')
+                .select('order_task_id')
+                .eq('business_id', businessId)
+                .eq('category_id', categoryId)
+                .eq('order_date', todayStr)
+                .limit(1);
+
+            if (checkError) throw checkError;
+
+            // If tasks already exist for this category today, generate task for this product
+            if (existingTasks && existingTasks.length > 0) {
+                // Ensure no task exists already
+                const { data: dupTask } = await supabase
+                    .from('DailyOrderTask')
+                    .select('order_task_id')
+                    .eq('business_id', businessId)
+                    .eq('item_id', itemId)
+                    .eq('order_date', todayStr)
+                    .maybeSingle();
+
+                if (!dupTask) {
+                    const { error: insertError } = await supabase
+                        .from('DailyOrderTask')
+                        .insert({
+                            business_id: businessId,
+                            order_date: todayStr,
+                            category_id: categoryId,
+                            item_id: itemId,
+                            supplier_id: null,
+                            suggested_qty: null,
+                            current_stock_qty: null,
+                            final_qty: null,
+                            stock_status: 'not_checked',
+                            order_status: 'pending',
+                            ordered_by: null,
+                            ordered_at: null,
+                            comment_reason: null,
+                            order_reference: null,
+                            shift_id: null
+                        });
+                    if (insertError) console.error('[OrderGuideEngine] Failed to insert synced task:', insertError);
+                }
+            }
+        } else if (action === 'update') {
+            // If min/max limits changed, update suggested quantities on today's task
+            if (updates?.min_stock_qty !== undefined || updates?.max_stock_qty !== undefined) {
+                const { data: task, error: fetchError } = await supabase
+                    .from('DailyOrderTask')
+                    .select('*')
+                    .eq('business_id', businessId)
+                    .eq('item_id', itemId)
+                    .eq('order_date', todayStr)
+                    .maybeSingle();
+
+                if (fetchError) throw fetchError;
+
+                if (task && task.current_stock_qty !== null) {
+                    const { calculateSuggestedQty } = await import('./order-guide-utils');
+                    // We need min_stock_qty and max_stock_qty
+                    // Find values from updates or fall back to DB
+                    let min = updates.min_stock_qty;
+                    let max = updates.max_stock_qty;
+
+                    if (min === undefined || max === undefined) {
+                        const { data: item } = await supabase
+                            .from('OrderGuideItem')
+                            .select('min_stock_qty, max_stock_qty')
+                            .eq('item_id', itemId)
+                            .single();
+                        if (item) {
+                            if (min === undefined) min = item.min_stock_qty;
+                            if (max === undefined) max = item.max_stock_qty;
+                        }
+                    }
+
+                    if (min !== undefined && max !== undefined) {
+                        const calc = calculateSuggestedQty({
+                            min_stock_qty: min,
+                            max_stock_qty: max,
+                            default_order_qty: updates.default_order_qty ?? null
+                        }, task.current_stock_qty);
+
+                        await supabase
+                            .from('DailyOrderTask')
+                            .update({
+                                suggested_qty: calc.suggestedQty,
+                                stock_status: calc.stockStatus
+                            })
+                            .eq('order_task_id', task.order_task_id);
+                    }
+                }
+            }
+        }
+    } catch (err) {
+        console.error('[OrderGuideEngine] syncDailyOrdersAfterProductChange error:', err);
+    }
+}
+

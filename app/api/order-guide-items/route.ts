@@ -98,9 +98,102 @@ export async function POST(request: NextRequest) {
             .single();
 
         if (error) return errorResponse(error.message, 400);
+
+        // Sync with today's daily order checklist
+        if (data.is_active) {
+            const { syncDailyOrdersAfterProductChange } = await import('@/lib/order-guide-engine');
+            await syncDailyOrdersAfterProductChange(
+                authUser.business_id,
+                data.category_id,
+                data.item_id,
+                'create',
+                supabase
+            );
+        }
+
         return successResponse(data, 'Product added to order guide', 201);
     } catch (err) {
         console.error('[order-guide-items POST]', err);
+        return errorResponse('Internal server error', 500);
+    }
+}
+
+/**
+ * PATCH /api/order-guide-items
+ * Bulk update multiple products.
+ * Access: Owner, Manager
+ */
+export async function PATCH(request: NextRequest) {
+    try {
+        const authUser = await requireRole('owner', 'manager');
+        if (!authUser) return errorResponse('Unauthorized', 401);
+
+        const body = await request.json();
+        const { items } = body;
+
+        if (!Array.isArray(items) || items.length === 0) {
+            return errorResponse('Missing or invalid items array', 400);
+        }
+
+        const supabase = await createClient();
+        const { syncDailyOrdersAfterProductChange } = await import('@/lib/order-guide-engine');
+        const updatedItems = [];
+
+        for (const entry of items) {
+            const { item_id, updates } = entry;
+            if (!item_id || !updates) continue;
+
+            const min = updates.min_stock_qty !== undefined ? Number(updates.min_stock_qty) : undefined;
+            const max = updates.max_stock_qty !== undefined ? Number(updates.max_stock_qty) : undefined;
+
+            if (min !== undefined && max !== undefined && max < min) {
+                continue; // skip invalid limits
+            }
+
+            const { data, error } = await supabase
+                .from('OrderGuideItem')
+                .update({
+                    min_stock_qty:        min,
+                    max_stock_qty:        max,
+                    default_order_qty:    updates.default_order_qty !== undefined ? (updates.default_order_qty === null || updates.default_order_qty === '' ? null : Number(updates.default_order_qty)) : undefined,
+                    is_active:            updates.is_active !== undefined ? updates.is_active : undefined,
+                    supplier_id:          updates.supplier_id !== undefined ? updates.supplier_id : undefined,
+                    ordering_method:      updates.ordering_method !== undefined ? updates.ordering_method : undefined,
+                    ordering_instruction: updates.ordering_instruction !== undefined ? updates.ordering_instruction : undefined,
+                    comment:              updates.comment !== undefined ? updates.comment : undefined,
+                })
+                .eq('item_id', item_id)
+                .eq('business_id', authUser.business_id)
+                .select()
+                .maybeSingle();
+
+            if (error) {
+                console.error(`Failed to update item ${item_id}:`, error.message);
+                continue;
+            }
+
+            if (data) {
+                updatedItems.push(data);
+                // Trigger sync daily order tasks
+                await syncDailyOrdersAfterProductChange(
+                    authUser.business_id,
+                    data.category_id,
+                    data.item_id,
+                    'update',
+                    supabase,
+                    {
+                        is_active: updates.is_active,
+                        min_stock_qty: updates.min_stock_qty !== undefined ? Number(updates.min_stock_qty) : undefined,
+                        max_stock_qty: updates.max_stock_qty !== undefined ? Number(updates.max_stock_qty) : undefined,
+                        default_order_qty: updates.default_order_qty !== undefined ? (updates.default_order_qty === null ? undefined : Number(updates.default_order_qty)) : undefined
+                    }
+                );
+            }
+        }
+
+        return successResponse(updatedItems, `Updated ${updatedItems.length} item(s) successfully`);
+    } catch (err) {
+        console.error('[order-guide-items batch PATCH]', err);
         return errorResponse('Internal server error', 500);
     }
 }

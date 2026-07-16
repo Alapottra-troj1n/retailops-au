@@ -5,6 +5,7 @@ import { DashboardLayout } from "@/components/layout";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
@@ -23,6 +24,8 @@ import {
     Loader2,
     CheckCircle,
     MoveLeft,
+    Search,
+    X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -35,12 +38,34 @@ export default function SupplierManagement() {
     const [isCreateOpen, setIsCreateOpen] = useState(false);
     const [editingSupplier, setEditingSupplier] = useState<any | null>(null);
     const [supplierToDelete, setSupplierToDelete] = useState<{ id: string; name: string } | null>(null);
+    const [searchQuery, setSearchQuery] = useState("");
+    const [methodFilter, setMethodFilter] = useState("all");
 
     // Fetch suppliers list
     const { data: suppliers = [], isLoading } = useQuery({
         queryKey: ["order-suppliers"],
         queryFn: () => apiGet<any[]>("/order-suppliers"),
     });
+
+    const filteredSuppliers = React.useMemo(() => {
+        let list = [...suppliers];
+
+        if (methodFilter !== "all") {
+            list = list.filter((s: any) => s.ordering_method === methodFilter);
+        }
+
+        if (searchQuery.trim()) {
+            const query = searchQuery.toLowerCase().trim();
+            list = list.filter((s: any) => {
+                const name = (s.supplier_name || "").toLowerCase();
+                const contact = (s.contact_person || "").toLowerCase();
+                const email = (s.email || "").toLowerCase();
+                return name.includes(query) || contact.includes(query) || email.includes(query);
+            });
+        }
+
+        return list;
+    }, [suppliers, searchQuery, methodFilter]);
 
     const createMutation = useMutation({
         mutationFn: (newSup: any) => apiPost("/order-suppliers", newSup),
@@ -107,7 +132,7 @@ export default function SupplierManagement() {
                     >
                         <MoveLeft size={20} strokeWidth={2.5} />
                     </Link>
-                    <span>Supplier Directory</span>
+                    <span>Suppliers</span>
                 </span>
             }
             pageDescription="Maintain delivery partners, cutoff times, primary ordering methods, and portal links safely."
@@ -126,17 +151,57 @@ export default function SupplierManagement() {
                 </div>
 
                 {/* Header Action Bar */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-muted/20 border p-4 rounded-2xl">
-                    <div className="flex items-center gap-2">
-                        <Truck className="h-4 w-4 text-muted-foreground" />
-                        <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                            Total Suppliers: {suppliers.length}
-                        </span>
+                <div className="flex flex-col gap-4 bg-muted/20 border p-4 rounded-2xl">
+                    <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                        <div className="flex items-center gap-2">
+                            <Truck className="h-4 w-4 text-muted-foreground" />
+                            <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                                Total Suppliers: {filteredSuppliers.length}
+                            </span>
+                        </div>
+                        <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
+                            <Plus className="mr-1.5 h-4 w-4" /> Add Supplier
+                        </Button>
                     </div>
 
-                    <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
-                        <Plus className="mr-1.5 h-4 w-4" /> Add Supplier
-                    </Button>
+                    <div className="flex flex-col sm:flex-row flex-wrap items-center gap-3 pt-2 border-t border-muted/50 w-full">
+                        {/* Search Input */}
+                        <div className="relative w-full sm:max-w-xs">
+                            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                            <Input
+                                placeholder="Search by name, contact or email..."
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                className="pl-9 h-9 text-xs"
+                            />
+                            {searchQuery && (
+                                <button
+                                    onClick={() => setSearchQuery("")}
+                                    className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Method Filter */}
+                        <div className="flex items-center gap-2 w-full sm:w-auto">
+                            <span className="text-xs font-semibold text-muted-foreground shrink-0">Method:</span>
+                            <select
+                                value={methodFilter}
+                                onChange={(e) => setMethodFilter(e.target.value)}
+                                className="flex h-9 w-full sm:w-36 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50 text-foreground"
+                            >
+                                <option value="all">All Methods</option>
+                                <option value="portal">Web Portal</option>
+                                <option value="phone">Phone Call</option>
+                                <option value="sms">SMS</option>
+                                <option value="email">Email</option>
+                                <option value="rep">Sales Rep</option>
+                                <option value="metcash">Metcash</option>
+                            </select>
+                        </div>
+                    </div>
                 </div>
 
                 {isLoading ? (
@@ -156,9 +221,22 @@ export default function SupplierManagement() {
                             </Button>
                         </CardContent>
                     </Card>
+                ) : filteredSuppliers.length === 0 ? (
+                    <Card className="border-dashed border-2 text-center py-12 bg-muted/5">
+                        <CardContent className="space-y-2">
+                            <Truck className="h-10 w-10 text-muted-foreground mx-auto opacity-50" />
+                            <h4 className="font-bold text-foreground">No Suppliers Found</h4>
+                            <p className="text-sm text-muted-foreground">
+                                No suppliers match your search or filter options.
+                            </p>
+                            <Button variant="outline" size="sm" onClick={() => { setSearchQuery(""); setMethodFilter("all"); }} className="mt-1 font-semibold text-xs">
+                                Clear Filters
+                            </Button>
+                        </CardContent>
+                    </Card>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        {suppliers.map((supplier) => {
+                        {filteredSuppliers.map((supplier) => {
                             const isPortal = supplier.portal_url;
                             const dDays = supplier.delivery_days || [];
 

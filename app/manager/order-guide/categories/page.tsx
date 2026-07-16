@@ -5,6 +5,7 @@ import { DashboardLayout } from "@/components/layout";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
@@ -27,6 +28,8 @@ import {
     Archive,
     ArchiveRestore,
     ClipboardList,
+    Search,
+    X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -43,6 +46,8 @@ export default function CategoryManagement() {
     const [categoryToArchive, setCategoryToArchive] = useState<{ id: string; name: string; isArchived: boolean } | null>(null);
 
     const [showArchived, setShowArchived] = useState(false);
+    const [searchQuery, setSearchQuery] = useState("");
+    const [roleFilter, setRoleFilter] = useState("all");
 
     const [linkingCategory, setLinkingCategory] = useState<any | null>(null);
     const [tempMappings, setTempMappings] = useState<Record<string, boolean>>({});
@@ -161,7 +166,24 @@ export default function CategoryManagement() {
         return found ? found.supplier_name : "None (Ad-Hoc)";
     };
 
-    const filteredCategories = categories.filter((c: any) => showArchived || !c.is_archived);
+    const filteredCategories = React.useMemo(() => {
+        let list = categories.filter((c: any) => showArchived || !c.is_archived);
+
+        if (roleFilter !== "all") {
+            list = list.filter((c: any) => c.responsible_role === roleFilter);
+        }
+
+        if (searchQuery.trim()) {
+            const query = searchQuery.toLowerCase().trim();
+            list = list.filter((c: any) => {
+                const name = (c.category_name || "").toLowerCase();
+                const supplierName = getSupplierName(c.default_supplier_id).toLowerCase();
+                return name.includes(query) || supplierName.includes(query);
+            });
+        }
+
+        return list;
+    }, [categories, showArchived, searchQuery, roleFilter, suppliers]);
 
     return (
         <DashboardLayout
@@ -174,22 +196,62 @@ export default function CategoryManagement() {
                     >
                         <MoveLeft size={20} strokeWidth={2.5} />
                     </Link>
-                    <span>Category Setup</span>
+                    <span>Product Categories</span>
                 </span>
             }
             pageDescription="Group products into checklists (e.g. Fruit & Veg, Liquor, Dairy) to allocate stocktakes to daily shifts."
         >
             <div className="space-y-6">
                 {/* Header Action Bar */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-muted/20 border p-4 rounded-2xl">
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-4 w-full sm:w-auto">
+                <div className="flex flex-col gap-4 bg-muted/20 border p-4 rounded-2xl">
+                    <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                         <div className="flex items-center gap-2">
                             <ListFilter className="h-4 w-4 text-muted-foreground" />
                             <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                                 Total Groups: {filteredCategories.length}
                             </span>
                         </div>
-                        <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                        <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
+                            <Plus className="mr-1.5 h-4 w-4" /> Add Category
+                        </Button>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row flex-wrap items-center gap-3 pt-2 border-t border-muted/50 w-full">
+                        {/* Search Input */}
+                        <div className="relative w-full sm:max-w-xs">
+                            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                            <Input
+                                placeholder="Search categories or default suppliers..."
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                className="pl-9 h-9 text-xs"
+                            />
+                            {searchQuery && (
+                                <button
+                                    onClick={() => setSearchQuery("")}
+                                    className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Role Filter */}
+                        <div className="flex items-center gap-2 w-full sm:w-auto">
+                            <span className="text-xs font-semibold text-muted-foreground shrink-0">Role:</span>
+                            <select
+                                value={roleFilter}
+                                onChange={(e) => setRoleFilter(e.target.value)}
+                                className="flex h-9 w-full sm:w-36 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
+                            >
+                                <option value="all">All Roles</option>
+                                <option value="manager">Managers Only</option>
+                                <option value="owner">Owners Only</option>
+                            </select>
+                        </div>
+
+                        {/* Show Archived Checkbox */}
+                        <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer select-none text-muted-foreground hover:text-foreground sm:ml-auto">
                             <input
                                 type="checkbox"
                                 checked={showArchived}
@@ -199,10 +261,6 @@ export default function CategoryManagement() {
                             <span>Show Archived Categories</span>
                         </label>
                     </div>
-
-                    <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
-                        <Plus className="mr-1.5 h-4 w-4" /> Add Category
-                    </Button>
                 </div>
 
                 {isLoading ? (
