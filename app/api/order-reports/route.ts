@@ -80,7 +80,7 @@ export async function POST(request: NextRequest) {
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));
-        const { date, categoryId, categoryName, totalQuantity, progress, items, shiftId } = body;
+        const { date, categoryId, categoryName, totalQuantity, progress, items, shiftId, proofImageUrl } = body;
 
         if (!date || !categoryId || !categoryName) {
             return errorResponse('Missing required fields (date, categoryId, categoryName)', 400);
@@ -113,7 +113,8 @@ export async function POST(request: NextRequest) {
                 totalQuantity,
                 progress,
                 items, // [{ id, name, quantity, completed }]
-                shiftId: shiftId || null
+                shiftId: shiftId || null,
+                proofImageUrl: proofImageUrl || null
             },
             reason: categoryName
         });
@@ -163,18 +164,23 @@ export async function POST(request: NextRequest) {
             const targetTaskText = `Order ${categoryName}`;
             const { data: checklistItem } = await supabase
                 .from('ShiftChecklistItem')
-                .select('checklist_item_id, status')
+                .select('checklist_item_id, status, proof_image_required, proof_image_url')
                 .eq('shift_id', targetShiftId)
                 .eq('task_text', targetTaskText)
                 .maybeSingle();
 
             if (checklistItem) {
+                if (checklistItem.proof_image_required && !proofImageUrl && !checklistItem.proof_image_url) {
+                    return errorResponse('A proof image is required to finalize this category order.', 400);
+                }
+
                 await supabase
                     .from('ShiftChecklistItem')
                     .update({
                         status: 'done',
                         completed_by: authUser.user_id,
-                        completed_at: new Date().toISOString()
+                        completed_at: new Date().toISOString(),
+                        proof_image_url: proofImageUrl || checklistItem.proof_image_url || null
                     })
                     .eq('checklist_item_id', checklistItem.checklist_item_id);
             }
@@ -193,7 +199,7 @@ export async function POST(request: NextRequest) {
                 if (ownerUserIds.length > 0) {
                     const actorName = `${authUser.first_name} ${authUser.last_name}`;
                     const confirmTime = new Date().toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false });
-                    
+
                     await createNotification({
                         business_id: authUser.business_id,
                         user_ids: ownerUserIds,

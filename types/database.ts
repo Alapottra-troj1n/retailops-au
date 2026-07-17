@@ -390,6 +390,7 @@ export interface ChecklistTemplateItem {
   task_text: string;
   instructions: string | null;
   is_required: boolean;
+  proof_image_required: boolean;
   is_active: boolean;
   sort_order: number;
   created_at: string;
@@ -496,6 +497,7 @@ export interface ShiftChecklistItem {
   task_text: string;
   instructions: string | null;
   is_required: boolean;
+  proof_image_required: boolean;
   sort_order: number;
   status: ShiftChecklistItemStatus;
   reason: string | null;
@@ -503,6 +505,7 @@ export interface ShiftChecklistItem {
   completed_at: string | null;
   source_template_id: string | null;
   source_item_id: string | null;
+  proof_image_url: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -620,21 +623,24 @@ export type ChecklistTemplateInsert = Omit<ChecklistTemplate, 'template_id' | 'c
   template_id?: string;
 };
 
-export type ChecklistTemplateItemInsert = Omit<ChecklistTemplateItem, 'item_id' | 'created_at'> & {
+export type ChecklistTemplateItemInsert = Omit<ChecklistTemplateItem, 'item_id' | 'created_at' | 'proof_image_required'> & {
   item_id?: string;
+  proof_image_required?: boolean;
 };
 
 export type ShiftTypeTemplateDefaultInsert = Omit<ShiftTypeTemplateDefault, 'mapping_id' | 'created_at'> & {
   mapping_id?: string;
 };
 
-export type ShiftChecklistItemInsert = Omit<ShiftChecklistItem, 'checklist_item_id' | 'created_at' | 'updated_at'> & {
+export type ShiftChecklistItemInsert = Omit<ShiftChecklistItem, 'checklist_item_id' | 'created_at' | 'updated_at' | 'proof_image_url' | 'proof_image_required'> & {
   checklist_item_id?: string;
   reason?: string | null;
   completed_by?: string | null;
   completed_at?: string | null;
   source_template_id?: string | null;
   source_item_id?: string | null;
+  proof_image_url?: string | null;
+  proof_image_required?: boolean;
 };
 
 // ==================== API RESPONSE TYPES ====================

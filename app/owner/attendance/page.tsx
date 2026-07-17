@@ -45,6 +45,11 @@ import { createClient } from "@/lib/supabase/client";
 import { EditAttendanceModal } from "@/components/attendance/edit-attendance-modal";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone, createBusinessTimestamp } from "@/lib/timezone-utils";
+import {
+    Dialog,
+    DialogContent,
+    DialogTitle
+} from "@/components/ui/dialog";
 
 /* ===== Types ===== */
 
@@ -160,6 +165,7 @@ function OwnerAttendanceContent() {
     const [isManualEntryModalOpen, setIsManualEntryModalOpen] = useState(false);
     const [editingLog, setEditingLog] = useState<any | null>(null);
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+    const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
     const [calendarAnchor, setCalendarAnchor] = useState<Date>(() => getStartOfWeek(new Date()));
@@ -246,9 +252,9 @@ function OwnerAttendanceContent() {
 
     const activeShift = useMemo(() => {
         if (!detailRow) return null;
-        
+
         const cleanShiftDate = (sDate: string) => sDate?.split("T")[0] || sDate;
-        
+
         // If we fetched a specific targetShift via query param, check if it matches the current detailRow
         if (targetShift && targetShift.employee_id === detailRow.employee_id && cleanShiftDate(targetShift.shift_date) === detailRow.date) {
             return targetShift;
@@ -259,7 +265,7 @@ function OwnerAttendanceContent() {
             (s: any) => s.employee_id === detailRow.employee_id && cleanShiftDate(s.shift_date) === detailRow.date
         );
         if (match) return match;
-        
+
         // 2. Direct date match in fallback/targeted shift query
         match = (fallbackShifts || []).find(
             (s: any) => s.employee_id === detailRow.employee_id && cleanShiftDate(s.shift_date) === detailRow.date
@@ -276,14 +282,14 @@ function OwnerAttendanceContent() {
                 const twoHours = 2 * 60 * 60 * 1000;
                 return (clockInTime >= shiftStart - twoHours && clockInTime <= shiftEnd);
             });
-            
+
             match = findOverlap(shifts);
             if (match) return match;
-            
+
             match = findOverlap(fallbackShifts);
             if (match) return match;
         }
-        
+
         return null;
     }, [detailRow, shifts, targetShift, fallbackShifts]);
 
@@ -303,7 +309,7 @@ function OwnerAttendanceContent() {
 
     const groupedChecklist = useMemo(() => {
         const groups: { [key: string]: { name: string; items: any[] } } = {};
-        
+
         checklistItems.forEach((item: any) => {
             const tempId = item.source_template_id || 'custom';
             if (!groups[tempId]) {
@@ -1240,24 +1246,24 @@ function OwnerAttendanceContent() {
                                                 const formattedOverrideTime = isNaN(overrideDate.getTime())
                                                     ? "Unknown"
                                                     : new Intl.DateTimeFormat("en-AU", {
-                                                          day: "2-digit",
-                                                          month: "2-digit",
-                                                          year: "numeric",
-                                                          hour: "2-digit",
-                                                          minute: "2-digit",
-                                                          hour12: false,
-                                                          timeZone: businessTimezone
-                                                      }).format(overrideDate);
+                                                        day: "2-digit",
+                                                        month: "2-digit",
+                                                        year: "numeric",
+                                                        hour: "2-digit",
+                                                        minute: "2-digit",
+                                                        hour12: false,
+                                                        timeZone: businessTimezone
+                                                    }).format(overrideDate);
 
                                                 const logTime = new Date(log.timestamp);
                                                 const formattedLogTime = isNaN(logTime.getTime())
                                                     ? "Unknown"
                                                     : new Intl.DateTimeFormat("en-AU", {
-                                                          hour: "2-digit",
-                                                          minute: "2-digit",
-                                                          hour12: false,
-                                                          timeZone: businessTimezone
-                                                      }).format(logTime);
+                                                        hour: "2-digit",
+                                                        minute: "2-digit",
+                                                        hour12: false,
+                                                        timeZone: businessTimezone
+                                                    }).format(logTime);
 
                                                 return (
                                                     <div key={idx} className="p-3.5 rounded-xl border border-amber-200/40 bg-amber-50/20 text-xs space-y-2">
@@ -1277,7 +1283,7 @@ function OwnerAttendanceContent() {
                                                             <div>
                                                                 <span className="font-semibold text-[hsl(var(--foreground))]">Submitted By:</span>
                                                                 <p className="mt-0.5 font-bold text-amber-900">
-                                                                    {log.override_user 
+                                                                    {log.override_user
                                                                         ? `${log.override_user.first_name} ${log.override_user.last_name} (${log.override_user.role ? log.override_user.role.charAt(0).toUpperCase() + log.override_user.role.slice(1) : 'User'})`
                                                                         : "Unknown"}
                                                                 </p>
@@ -1374,8 +1380,8 @@ function OwnerAttendanceContent() {
                                                                             key={item.checklist_item_id}
                                                                             className={cn(
                                                                                 "flex flex-col gap-2 p-3 rounded-lg border text-xs transition-colors",
-                                                                                isDone 
-                                                                                    ? "border-[hsl(var(--success))]/25 bg-[hsl(var(--success-light))]/5" 
+                                                                                isDone
+                                                                                    ? "border-[hsl(var(--success))]/25 bg-[hsl(var(--success-light))]/5"
                                                                                     : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20"
                                                                             )}
                                                                         >
@@ -1393,6 +1399,11 @@ function OwnerAttendanceContent() {
                                                                                                 Required
                                                                                             </span>
                                                                                         )}
+                                                                                        {item.proof_image_required && (
+                                                                                            <span className="text-[9px] uppercase font-black tracking-wider text-rose-600 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
+                                                                                                Photo Required
+                                                                                            </span>
+                                                                                        )}
                                                                                     </div>
                                                                                     {item.instructions && (() => {
                                                                                         const display = item.instructions.replace(/\s*\[category_id:[^\]]+\]\s*/gi, '').trim();
@@ -1402,6 +1413,25 @@ function OwnerAttendanceContent() {
                                                                                             </p>
                                                                                         ) : null;
                                                                                     })()}
+
+                                                                                    {/* Proof Image in Attendance Drawer */}
+                                                                                    {item.proof_image_url && (
+                                                                                        <div className="mt-2 flex flex-wrap gap-2">
+                                                                                            {item.proof_image_url.split(',').map((url: string, index: number) => (
+                                                                                                <div key={index} className="shrink-0 border border-slate-200 rounded-lg overflow-hidden w-11 h-11 bg-slate-50 shadow-sm hover:scale-105 transition-transform">
+                                                                                                    <img
+                                                                                                        src={url}
+                                                                                                        alt={`proof-${index}`}
+                                                                                                        className="w-full h-full object-cover cursor-zoom-in"
+                                                                                                        onClick={(e) => {
+                                                                                                            e.stopPropagation();
+                                                                                                            setActiveImageUrl(url);
+                                                                                                        }}
+                                                                                                    />
+                                                                                                </div>
+                                                                                            ))}
+                                                                                        </div>
+                                                                                    )}
                                                                                 </div>
 
                                                                                 {/* Status Badge */}
@@ -1510,6 +1540,22 @@ function OwnerAttendanceContent() {
                     role="owner"
                 />
             )}
+
+            {/* Lightbox Modal for Proof Images */}
+            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
+                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
+                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
+                    {activeImageUrl && (
+                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
+                            <img
+                                src={activeImageUrl}
+                                alt="Verification Proof"
+                                className="w-full h-full object-contain rounded-lg"
+                            />
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
         </DashboardLayout>
     );
 }

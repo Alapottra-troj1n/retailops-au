@@ -12,11 +12,11 @@ import { StatusBadge } from "@/components/ui/badge";
 import {
     Tabs, TabsContent, TabsList, TabsTrigger
 } from "@/components/ui/tabs";
-import { apiGet, apiPost, apiPut, apiPatch } from "@/lib/api-client";
+import { apiGet, apiPost, apiPut, apiPatch, apiUpload } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { createBusinessTimestamp } from "@/lib/timezone-utils";
 import { toast } from "sonner";
-import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play } from "lucide-react";
+import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
@@ -46,6 +46,9 @@ export default function EmployeeShiftsPage() {
     const [weekOffset, setWeekOffset] = useState(0);
     const [selectedDayIndex, setSelectedDayIndex] = useState(0);
     const [activeTab, setActiveTab] = useState("ongoing");
+    const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+    const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
+    const [deleteConfirmTask, setDeleteConfirmTask] = useState<{ itemId: string; url: string } | null>(null);
 
     const [reasonPromptTask, setReasonPromptTask] = useState<any>(null);
     const [reasonText, setReasonText] = useState("");
@@ -244,15 +247,68 @@ export default function EmployeeShiftsPage() {
     });
 
     const toggleTaskMutation = useMutation({
-        mutationFn: ({ shiftId, id, status, reason }: { shiftId: string, id: string, status: string, reason?: string | null }) =>
-            apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason }),
+        mutationFn: ({ shiftId, id, status, reason, proof_image_url }: { shiftId: string, id: string, status: string, reason?: string | null, proof_image_url?: string | null }) =>
+            apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason, proof_image_url }),
         onSuccess: (data: any, variables: any) => {
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", variables.shiftId] });
             queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
-            toast.success("Task updated");
+            if (variables.proof_image_url === undefined) {
+                toast.success("Task updated");
+            }
         },
         onError: (err: any) => toast.error(err.message),
     });
+
+    const handleUploadProof = async (itemId: string, file: File) => {
+        const task = detailsChecklist.find((t: any) => t.checklist_item_id === itemId);
+        const currentUrls = task?.proof_image_url ? task.proof_image_url.split(',') : [];
+
+        setUploadingItemId(itemId);
+        try {
+            const formData = new FormData();
+            formData.append("file", file);
+
+            const res = await apiUpload<any>("/upload/checklist-proof", formData);
+            if (!res.url) {
+                throw new Error("Failed to get public URL");
+            }
+
+            const nextUrls = [...currentUrls, res.url].join(',');
+
+            await toggleTaskMutation.mutateAsync({
+                shiftId: selectedShiftDetails.shift_id,
+                id: itemId,
+                status: 'done',
+                proof_image_url: nextUrls
+            });
+
+            toast.success("Proof image uploaded successfully!");
+        } catch (err: any) {
+            console.error(err);
+            toast.error(err.message || "Failed to upload image");
+        } finally {
+            setUploadingItemId(null);
+        }
+    };
+
+    const handleDeleteProof = async (itemId: string, targetUrl: string) => {
+        const task = detailsChecklist.find((t: any) => t.checklist_item_id === itemId);
+        const currentUrls = task?.proof_image_url ? task.proof_image_url.split(',') : [];
+        const nextUrls = currentUrls.filter((u: string) => u !== targetUrl).join(',');
+
+        try {
+            await toggleTaskMutation.mutateAsync({
+                shiftId: selectedShiftDetails.shift_id,
+                id: itemId,
+                status: nextUrls ? task.status : 'pending',
+                proof_image_url: nextUrls || null
+            });
+            toast.success("Proof image removed");
+        } catch (err: any) {
+            console.error(err);
+            toast.error("Failed to remove proof image");
+        }
+    };
 
     // Timezone-safe date component formatter (YYYY-MM-DD)
     const formatToDateString = (date: Date) => {
@@ -1141,12 +1197,79 @@ export default function EmployeeShiftsPage() {
                                                                                 Required
                                                                             </span>
                                                                         )}
+                                                                        {task.proof_image_required && (
+                                                                            <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-rose-500 bg-rose-50 px-1 py-0.5 rounded border border-rose-200">
+                                                                                Photo Required
+                                                                            </span>
+                                                                        )}
                                                                     </div>
                                                                     {task.instructions && (
                                                                         <p className="text-[9px] text-slate-400 mt-0.5">
                                                                             {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
                                                                         </p>
                                                                     )}
+
+                                                                    {/* Proof Image UI */}
+                                                                    <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                                                                        {(() => {
+                                                                            const urls = task.proof_image_url ? task.proof_image_url.split(',') : [];
+                                                                            return (
+                                                                                <>
+                                                                                    {urls.map((url: string, index: number) => (
+                                                                                        <div key={index} className="relative shrink-0 border border-slate-200 rounded-lg overflow-hidden w-14 h-14 bg-slate-50 shadow-sm group/img">
+                                                                                            <img
+                                                                                                src={url}
+                                                                                                alt={`proof-${index}`}
+                                                                                                className="w-full h-full object-cover cursor-zoom-in"
+                                                                                                onClick={(e) => {
+                                                                                                    e.stopPropagation();
+                                                                                                    setActiveImageUrl(url);
+                                                                                                }}
+                                                                                            />
+                                                                                            {isEditable && (
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    className="absolute top-0.5 right-0.5 text-red-500 hover:text-red-650 transition-colors z-10 cursor-pointer p-0.5 sm:opacity-0 sm:group-hover/img:opacity-100"
+                                                                                                    onClick={(e) => {
+                                                                                                        e.stopPropagation();
+                                                                                                        setDeleteConfirmTask({ itemId: task.checklist_item_id, url });
+                                                                                                    }}
+                                                                                                >
+                                                                                                    <Trash2 size={13} />
+                                                                                                </button>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    ))}
+                                                                                    {isEditable && (
+                                                                                        <div className="flex items-center">
+                                                                                            {uploadingItemId === task.checklist_item_id ? (
+                                                                                                <span className="flex items-center gap-1.5 text-[10px] font-medium text-slate-400 animate-pulse">
+                                                                                                    <Loader2 size={12} className="animate-spin text-[hsl(var(--brand))]" />
+                                                                                                    Uploading...
+                                                                                                </span>
+                                                                                            ) : (
+                                                                                                <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
+                                                                                                    <Camera size={12} />
+                                                                                                    <span>{urls.length > 0 ? "Add Another" : "Add Photo Proof"}</span>
+                                                                                                    <input
+                                                                                                        type="file"
+                                                                                                        accept="image/*"
+                                                                                                        className="hidden"
+                                                                                                        onChange={(e) => {
+                                                                                                            const file = e.target.files?.[0];
+                                                                                                            if (file) {
+                                                                                                                handleUploadProof(task.checklist_item_id, file);
+                                                                                                            }
+                                                                                                        }}
+                                                                                                    />
+                                                                                                </label>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    )}
+                                                                                </>
+                                                                            );
+                                                                        })()}
+                                                                    </div>
                                                                     {task.task_text?.toLowerCase().includes('order') && (
                                                                         <button
                                                                             type="button"
@@ -1216,6 +1339,10 @@ export default function EmployeeShiftsPage() {
                                                                     )}
                                                                     disabled={!isEditable}
                                                                     onClick={() => {
+                                                                        if (task.proof_image_required && !task.proof_image_url) {
+                                                                            toast.error("A proof image is required to complete this task. Please upload a photo proof first!");
+                                                                            return;
+                                                                        }
                                                                         toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'done', reason: null });
                                                                     }}
                                                                 >
@@ -1336,6 +1463,54 @@ export default function EmployeeShiftsPage() {
                     </DialogContent>
                 </Dialog>
             </Tabs>
+
+            {/* Lightbox Modal for Proof Images */}
+            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
+                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
+                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
+                    {activeImageUrl && (
+                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
+                            <img
+                                src={activeImageUrl}
+                                alt="Verification Proof"
+                                className="w-full h-full object-contain rounded-lg"
+                            />
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
+
+            {/* Delete Photo Proof Confirmation Modal */}
+            <Dialog open={!!deleteConfirmTask} onOpenChange={(open) => { if (!open) setDeleteConfirmTask(null); }}>
+                <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-xl">
+                    <DialogHeader>
+                        <DialogTitle className="text-lg font-black text-slate-800">Delete Photo Proof</DialogTitle>
+                        <DialogDescription className="text-xs text-slate-500 font-medium">
+                            Are you sure you want to remove this verification photo? This action cannot be undone.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter className="flex items-center justify-end gap-2 mt-4">
+                        <Button 
+                            variant="ghost" 
+                            className="h-10 rounded-xl"
+                            onClick={() => setDeleteConfirmTask(null)}
+                        >
+                            Cancel
+                        </Button>
+                        <Button 
+                            className="h-10 rounded-xl bg-red-600 hover:bg-red-750 text-white border-none px-5"
+                            onClick={() => {
+                                if (deleteConfirmTask) {
+                                    handleDeleteProof(deleteConfirmTask.itemId, deleteConfirmTask.url);
+                                }
+                                setDeleteConfirmTask(null);
+                            }}
+                        >
+                            Confirm Delete
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </DashboardLayout>
     );
 }

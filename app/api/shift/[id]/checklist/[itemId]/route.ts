@@ -55,6 +55,7 @@ export async function PATCH(
                     body.task_text !== undefined ||
                     body.instructions !== undefined ||
                     body.is_required !== undefined ||
+                    body.proof_image_required !== undefined ||
                     body.sort_order !== undefined
                 ) {
                     return errorResponse('Cannot edit task details on a published shift once it has ended. Only status updates are allowed.', 400);
@@ -71,6 +72,7 @@ export async function PATCH(
             if (body.task_text !== undefined) updates.task_text = body.task_text;
             if (body.instructions !== undefined) updates.instructions = body.instructions;
             if (body.is_required !== undefined) updates.is_required = body.is_required;
+            if (body.proof_image_required !== undefined) updates.proof_image_required = body.proof_image_required;
             if (body.sort_order !== undefined) updates.sort_order = body.sort_order;
             if (body.status !== undefined) {
                 updates.status = body.status;
@@ -96,6 +98,10 @@ export async function PATCH(
                 }
             }
             if (body.reason !== undefined) updates.reason = body.reason;
+            if (body.proof_image_url !== undefined) updates.proof_image_url = body.proof_image_url;
+            if (body.status !== undefined && body.status !== 'done') {
+                updates.proof_image_url = null;
+            }
         } else {
             // Employees can only update status and reason
             if (body.status !== undefined) {
@@ -122,6 +128,10 @@ export async function PATCH(
                 }
             }
             if (body.reason !== undefined) updates.reason = body.reason;
+            if (body.proof_image_url !== undefined) updates.proof_image_url = body.proof_image_url;
+            if (body.status !== undefined && body.status !== 'done') {
+                updates.proof_image_url = null;
+            }
         }
 
         const { data: item, error } = await supabase

@@ -23,6 +23,11 @@ import {
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
+import {
+    Dialog,
+    DialogContent,
+    DialogTitle
+} from "@/components/ui/dialog";
 
 export default function ChecklistAuditPage() {
     const router = useRouter();
@@ -32,6 +37,7 @@ export default function ChecklistAuditPage() {
         to: format(new Date(), 'yyyy-MM-dd')
     });
     const [filterStatus, setFilterStatus] = useState<string>("all");
+    const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
 
     const { data: records = [], isLoading } = useQuery({
         queryKey: ["checklist-audit", dateRange.from, dateRange.to],
@@ -220,6 +226,7 @@ export default function ChecklistAuditPage() {
                                         <th className="px-6 py-4 text-left font-black text-[10px] uppercase tracking-widest text-slate-400">Task</th>
                                         <th className="px-6 py-4 text-left font-black text-[10px] uppercase tracking-widest text-slate-400">Shift Type</th>
                                         <th className="px-6 py-4 text-left font-black text-[10px] uppercase tracking-widest text-slate-400">Status</th>
+                                        <th className="px-6 py-4 text-left font-black text-[10px] uppercase tracking-widest text-slate-400">Proof</th>
                                         <th className="px-6 py-4 text-left font-black text-[10px] uppercase tracking-widest text-slate-400">Reason / Notes</th>
                                         <th className="px-6 py-4 text-left font-black text-[10px] uppercase tracking-widest text-slate-400">Completed At</th>
                                     </tr>
@@ -287,6 +294,23 @@ export default function ChecklistAuditPage() {
                                                 </div>
                                             </td>
                                             <td className="px-6 py-4">
+                                                {record.proof_image_url ? (
+                                                    <div className="shrink-0 border border-slate-200 rounded-lg overflow-hidden w-11 h-11 bg-slate-50 shadow-sm hover:scale-105 transition-transform">
+                                                        <img
+                                                            src={record.proof_image_url}
+                                                            alt="proof"
+                                                            className="w-full h-full object-cover cursor-zoom-in"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setActiveImageUrl(record.proof_image_url);
+                                                            }}
+                                                        />
+                                                    </div>
+                                                ) : (
+                                                    <span className="text-slate-300">-</span>
+                                                )}
+                                            </td>
+                                            <td className="px-6 py-4">
                                                 {record.status === 'not_done' && record.reason ? (
                                                     <span className="text-xs text-rose-600 font-semibold bg-rose-50/50 border border-rose-100 px-2 py-1 rounded-md italic inline-block max-w-xs truncate" title={record.reason}>
                                                         "{record.reason}"
@@ -313,6 +337,22 @@ export default function ChecklistAuditPage() {
                     </CardContent>
                 </Card>
             </div>
+
+            {/* Lightbox Modal for Proof Images */}
+            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
+                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-100">
+                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
+                    {activeImageUrl && (
+                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
+                            <img
+                                src={activeImageUrl}
+                                alt="Verification Proof"
+                                className="w-full h-full object-contain rounded-lg"
+                            />
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
         </DashboardLayout>
     );
 }

@@ -77,6 +77,7 @@ export async function GET(request: NextRequest) {
         }
 
         // 3. Resolve shift checklist assigned ordering categories for employee check
+        const assignedCategoriesMap = new Map<string, { proof_image_required: boolean, proof_image_url: string | null }>();
         const assignedCategoryNames = new Set<string>();
         if (authUser.role === 'employee' || authUser.role === 'manager') {
             let employeeShift: any = null;
@@ -108,7 +109,7 @@ export async function GET(request: NextRequest) {
             if (employeeShift) {
                 const { data: shiftChecklist } = await supabase
                     .from('ShiftChecklistItem')
-                    .select('task_text, source_item_id')
+                    .select('task_text, source_item_id, proof_image_required, proof_image_url')
                     .eq('shift_id', employeeShift.shift_id);
 
                 if (shiftChecklist) {
@@ -143,7 +144,30 @@ export async function GET(request: NextRequest) {
 
                     shiftChecklist.forEach((item: any) => {
                         const text = item.task_text.trim();
+                        let targetCatId: string | null = null;
                         
+                        if (item.source_item_id) {
+                            const catId = itemCategoryMap.get(item.source_item_id);
+                            if (catId) {
+                                targetCatId = catId;
+                            }
+                        }
+
+                        if (!targetCatId && text.toLowerCase().startsWith('order ')) {
+                            const catName = text.substring(6).trim().toLowerCase();
+                            const matchedCat = allCategories?.find((c: any) => c.category_name.toLowerCase().trim() === catName);
+                            if (matchedCat) {
+                                targetCatId = matchedCat.category_id;
+                            }
+                        }
+
+                        if (targetCatId) {
+                            assignedCategoriesMap.set(targetCatId, {
+                                proof_image_required: !!item.proof_image_required,
+                                proof_image_url: item.proof_image_url || null
+                            });
+                        }
+
                         if (item.source_item_id) {
                             const catId = itemCategoryMap.get(item.source_item_id);
                             if (catId) {
@@ -254,10 +278,7 @@ export async function GET(request: NextRequest) {
         // 6. Fetch DailyOrderTask drafts
         const { data: drafts, error: draftsError } = await supabase
             .from('DailyOrderTask')
-            .select(`
-                *,
-                ordered_by_user:ordered_by(user_id, first_name, last_name, role)
-            `)
+            .select('*')
             .eq('business_id', authUser.business_id)
             .eq('order_date', targetDate)
             .in('category_id', categoryIds);
@@ -294,13 +315,16 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        const reporterIds = [...new Set(Object.values(reportsMap).map((r: any) => r.confirmedBy).filter(Boolean))];
+        const draftUserIds = (drafts ?? []).map((d: any) => d.ordered_by).filter(Boolean);
+        const reportUserIds = Object.values(reportsMap).map((r: any) => r.confirmedBy).filter(Boolean);
+        const allUserIds = [...new Set([...draftUserIds, ...reportUserIds])];
+
         const usersMap: Record<string, { first_name: string; last_name: string; role: string }> = {};
-        if (reporterIds.length > 0) {
+        if (allUserIds.length > 0) {
             const { data: users } = await supabase
                 .from('User')
                 .select('user_id, first_name, last_name, role')
-                .in('user_id', reporterIds);
+                .in('user_id', allUserIds);
 
             if (users) {
                 users.forEach((u: any) => {
@@ -310,6 +334,27 @@ export async function GET(request: NextRequest) {
                         role: u.role
                     };
                 });
+            }
+
+            // Query Employee table for any missing plain employees
+            const missingUserIds = allUserIds.filter(id => !usersMap[id]);
+            if (missingUserIds.length > 0) {
+                const { data: employees } = await supabase
+                    .from('Employee')
+                    .select('user_id, first_name, last_name, role')
+                    .in('user_id', missingUserIds);
+
+                if (employees) {
+                    employees.forEach((e: any) => {
+                        if (e.user_id) {
+                            usersMap[e.user_id] = {
+                                first_name: e.first_name || '',
+                                last_name: e.last_name || '',
+                                role: e.role || 'employee'
+                            };
+                        }
+                    });
+                }
             }
         }
 
@@ -418,7 +463,12 @@ export async function GET(request: NextRequest) {
                         shift_id: null,
                         item: item,
                         category: cat,
-                        ordered_by_user: savedDraft?.ordered_by_user || null
+                        ordered_by_user: savedDraft?.ordered_by ? (usersMap[savedDraft.ordered_by] ? {
+                            user_id: savedDraft.ordered_by,
+                            first_name: usersMap[savedDraft.ordered_by].first_name,
+                            last_name: usersMap[savedDraft.ordered_by].last_name,
+                            role: usersMap[savedDraft.ordered_by].role
+                        } : null) : null
                     };
                 });
             }
@@ -472,6 +522,10 @@ export async function GET(request: NextRequest) {
                 }
             }
 
+            const catMeta = assignedCategoriesMap.get(cat.category_id);
+            const proofImageRequired = catMeta ? catMeta.proof_image_required : false;
+            const proofImageUrl = catMeta ? catMeta.proof_image_url : null;
+
             groupedResults.push({
                 category_id: cat.category_id,
                 category_name: cat.category_name,
@@ -485,7 +539,9 @@ export async function GET(request: NextRequest) {
                 finalized_at: isCategoryFinalized ? catFinalizedReport.confirmedAt : null,
                 draft_saved_by_name,
                 draft_saved_by_role,
-                draft_saved_at
+                draft_saved_at,
+                proof_image_required: proofImageRequired,
+                proof_image_url: proofImageUrl
             });
         }
 
@@ -495,7 +551,9 @@ export async function GET(request: NextRequest) {
             grouped: groupedResults.sort((a, b) => a.sort_order - b.sort_order),
             is_finalized: isSingleCategoryFinalized,
             shifts: shiftsWithOrders,
-            default_shift_id: null
+            default_shift_id: null,
+            proof_image_required: categoryId ? (assignedCategoriesMap.get(categoryId)?.proof_image_required ?? false) : false,
+            proof_image_url: categoryId ? (assignedCategoriesMap.get(categoryId)?.proof_image_url ?? null) : null
         };
 
         return successResponse(responseData);

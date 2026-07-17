@@ -28,6 +28,7 @@ export async function PUT(
                 task_text: body.task_text,
                 instructions: body.instructions,
                 is_required: body.is_required,
+                proof_image_required: body.proof_image_required,
                 is_active: body.is_active,
                 sort_order: body.sort_order
             })

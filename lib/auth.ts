@@ -172,6 +172,7 @@ export async function getAuthUser(): Promise<AuthUser | null> {
             can_order_liquor: userRecord.can_order_liquor ?? false,
         };
     } else if (employeeRecord) {
+
         authUser = {
             user_id: user.id,
             email: user.email!,

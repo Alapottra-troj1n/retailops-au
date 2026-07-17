@@ -5,9 +5,9 @@ import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
+import { apiGet, apiPatch, apiPost, apiUpload } from "@/lib/api-client";
 import { toast } from "sonner";
-import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3 } from "lucide-react";
+import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3, Camera, Trash2, Image } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { ProductOrderRow } from "@/components/order-guide/ProductOrderRow";
@@ -65,6 +65,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
     const [isSearchExpanded, setIsSearchExpanded] = useState(false);
     const [isForceEditing, setIsForceEditing] = useState(false);
+    const [localProofUrl, setLocalProofUrl] = useState<string | null>(null);
+    const [isUploadingProof, setIsUploadingProof] = useState(false);
+    const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
     const [isMounted, setIsMounted] = useState(false);
     useEffect(() => {
         setIsMounted(true);
@@ -144,7 +147,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     // Unsaved changes check
     const hasUnsavedChanges = useMemo(() => {
         if (!categoryData?.tasks || localTasks.length === 0) return false;
-        
+
         return localTasks.some((t: any) => {
             const orig = categoryData.tasks.find((ot: any) => ot.item_id === t.item_id);
             if (!orig) return false;
@@ -156,9 +159,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             const origFinalNum = orig.final_qty === "" ? null : orig.final_qty;
 
             return currentStockNum !== origStockNum ||
-                   currentFinalNum !== origFinalNum ||
-                   t.order_status !== orig.order_status ||
-                   t.comment_reason !== orig.comment_reason;
+                currentFinalNum !== origFinalNum ||
+                t.order_status !== orig.order_status ||
+                t.comment_reason !== orig.comment_reason;
         });
     }, [categoryData?.tasks, localTasks]);
 
@@ -168,8 +171,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             const itemsToSave = localTasks
                 .filter((t: any) => {
                     return t.current_stock_qty !== null ||
-                           t.final_qty !== null ||
-                           t.order_status !== 'pending';
+                        t.final_qty !== null ||
+                        t.order_status !== 'pending';
                 })
                 .map((t: any) => ({
                     item_id: t.item_id,
@@ -230,6 +233,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 progress,
                 items: itemsPayload,
                 shiftId: shiftIdParam || undefined,
+                proofImageUrl: localProofUrl || categoryData?.proof_image_url || null
             });
         },
         onSuccess: () => {
@@ -266,8 +270,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         setLocalTasks(prev => prev.map(t => {
             if (t.order_task_id === taskId) {
                 // Pass order_date and category_id in case we need to map to virtual items
-                return { 
-                    ...t, 
+                return {
+                    ...t,
                     ...updates,
                     order_date: t.order_date || queryDate || todayStr,
                     category_id: t.category_id || categoryId,
@@ -288,6 +292,41 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
             }
             return next;
         });
+    };
+
+    React.useEffect(() => {
+        if (categoryData?.proof_image_url) {
+            setLocalProofUrl(categoryData.proof_image_url);
+        }
+    }, [categoryData?.proof_image_url]);
+
+    const handleUploadProof = async (file: File) => {
+        setIsUploadingProof(true);
+        try {
+            const formData = new FormData();
+            formData.append("file", file);
+
+            const res = await apiUpload<any>("/upload/checklist-proof", formData);
+            if (!res.url) {
+                throw new Error("Failed to get public URL");
+            }
+            const currentUrls = localProofUrl ? localProofUrl.split(',') : [];
+            const nextUrls = [...currentUrls, res.url].join(',');
+            setLocalProofUrl(nextUrls);
+            toast.success("Proof image uploaded successfully!");
+        } catch (err: any) {
+            console.error("Upload proof error:", err);
+            toast.error(err.message || "Failed to upload proof image");
+        } finally {
+            setIsUploadingProof(false);
+        }
+    };
+
+    const handleDeleteProof = (targetUrl: string) => {
+        const currentUrls = localProofUrl ? localProofUrl.split(',') : [];
+        const nextUrls = currentUrls.filter((u: string) => u !== targetUrl).join(',');
+        setLocalProofUrl(nextUrls || null);
+        toast.success("Proof image removed");
     };
 
     const handleCompleteFinalize = () => {
@@ -521,8 +560,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                             {(authUser?.role === "employee" || authUser?.role === "manager") && attendanceData?.current_status === "CLOCK_OUT"
                                 ? "You have clocked out and can no longer access this category checklist."
                                 : (authUser?.role === "employee" || authUser?.role === "manager") && !isClockedIn
-                                ? "You must clock in for your shift to access this category checklist."
-                                : "Your role does not have permission to access this category checklist."}
+                                    ? "You must clock in for your shift to access this category checklist."
+                                    : "Your role does not have permission to access this category checklist."}
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="text-center space-y-4">
@@ -862,6 +901,80 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         </div>
                     </div>
 
+                    {/* Photo Proof Verification Section */}
+                    {(categoryData?.proof_image_required || localProofUrl) && (
+                        <div className="p-5 rounded-2xl border border-dashed border-slate-200 bg-slate-50/30 space-y-3.5 mt-4">
+                            <div className="flex items-start justify-between gap-4">
+                                <div className="space-y-1">
+                                    <div className="flex items-center gap-2">
+                                        <span className="p-1 rounded-md bg-rose-500/10 text-rose-600">
+                                            <Camera size={15} />
+                                        </span>
+                                        <h4 className="text-sm font-bold text-slate-800">Verification Proof Required</h4>
+                                    </div>
+                                    <p className="text-xs text-muted-foreground font-semibold">
+                                        A photo proof is required to finalize order completion for this category.
+                                    </p>
+                                </div>
+                                {categoryData?.proof_image_required && !localProofUrl && !categoryData?.proof_image_url && (
+                                    <span className="text-[10px] uppercase font-black tracking-wider text-rose-650 bg-rose-50 border border-rose-250 px-2 py-0.5 rounded-full animate-pulse shrink-0">
+                                        Action Required
+                                    </span>
+                                )}
+                            </div>
+
+                            {/* Upload UI */}
+                            <div className="flex flex-wrap items-center gap-3">
+                                {(() => {
+                                    const urls = localProofUrl ? localProofUrl.split(',') : [];
+                                    return (
+                                        <>
+                                            {urls.map((url: string, index: number) => (
+                                                <div key={index} className="relative group shrink-0 border border-slate-200 rounded-xl overflow-hidden w-20 h-20 bg-slate-50 shadow-md hover:scale-105 transition-transform">
+                                                    <img
+                                                        src={url}
+                                                        alt={`proof-${index}`}
+                                                        className="w-full h-full object-cover cursor-zoom-in"
+                                                        onClick={() => setActiveImageUrl(url)}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-white animate-in fade-in duration-200"
+                                                        onClick={() => handleDeleteProof(url)}
+                                                    >
+                                                        <Trash2 size={16} className="hover:scale-110 transition-transform" />
+                                                    </button>
+                                                </div>
+                                            ))}
+                                            {isUploadingProof ? (
+                                                <div className="flex items-center gap-2 px-4 py-2 border border-slate-150 rounded-xl text-xs font-semibold text-slate-400 bg-slate-50 animate-pulse">
+                                                    <Loader2 className="animate-spin text-emerald-650 h-4 w-4" />
+                                                    Uploading...
+                                                </div>
+                                            ) : (
+                                                <label className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-slate-355 text-xs font-bold text-slate-650 hover:text-emerald-600 hover:border-emerald-500/50 hover:bg-emerald-50/5 cursor-pointer transition-all shadow-sm">
+                                                    <Camera size={14} />
+                                                    <span>{urls.length > 0 ? "Add Another" : "Upload Photo Proof"}</span>
+                                                    <input
+                                                        type="file"
+                                                        accept="image/*"
+                                                        className="hidden"
+                                                        onChange={(e) => {
+                                                            const file = e.target.files?.[0];
+                                                            if (file) {
+                                                                handleUploadProof(file);
+                                                            }
+                                                        }}
+                                                    />
+                                                </label>
+                                            )}
+                                        </>
+                                    );
+                                })()}
+                            </div>
+                        </div>
+                    )}
+
                     {/* Actions */}
                     <div className="flex items-center justify-between gap-4 pt-4 border-t border-dashed">
                         <Button
@@ -875,6 +988,10 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
 
                         <Button
                             onClick={() => {
+                                if (categoryData?.proof_image_required && !localProofUrl && !categoryData?.proof_image_url) {
+                                    toast.error("A photo proof is required to complete this order checklist. Please upload a photo proof first!");
+                                    return;
+                                }
                                 if (overstockedTasks.length > 0) {
                                     setIsOverstockConfirmOpen(true);
                                 } else {
@@ -1050,11 +1167,10 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                     <Button
                                         onClick={() => saveDraftMutation.mutate()}
                                         disabled={!isClockedIn || ((authUser?.role === 'employee' || authUser?.role === 'manager') && queryDate !== todayStr) || saveDraftMutation.isPending || !hasUnsavedChanges}
-                                        className={`h-9 px-4 rounded-xl font-bold gap-1.5 text-xs flex items-center justify-center active:scale-95 transition-all duration-150 border-none shadow-md ${
-                                            hasUnsavedChanges
+                                        className={`h-9 px-4 rounded-xl font-bold gap-1.5 text-xs flex items-center justify-center active:scale-95 transition-all duration-150 border-none shadow-md ${hasUnsavedChanges
                                                 ? "bg-blue-600 hover:bg-blue-700 text-white ring-2 ring-blue-500/25 font-black"
                                                 : "bg-slate-200 text-slate-500 hover:bg-slate-300"
-                                        }`}
+                                            }`}
                                         title="Save Draft Progress"
                                     >
                                         {saveDraftMutation.isPending ? (
@@ -1264,13 +1380,13 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         </div>
                         <DialogTitle className="text-2xl font-black text-slate-900">Success!</DialogTitle>
                     </DialogHeader>
-                    
+
                     <p className="text-sm text-muted-foreground mt-2 leading-relaxed font-semibold">
                         🎉 Great job! Your order has been submitted successfully. Your shift task has been marked as completed, and your manager has been notified.
                     </p>
 
                     <DialogFooter className="mt-8 flex justify-center w-full">
-                        <Button 
+                        <Button
                             onClick={() => {
                                 setIsCelebrationOpen(false);
                                 if (shiftIdParam) {
@@ -1279,12 +1395,28 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 } else {
                                     router.push(backHref);
                                 }
-                            }} 
+                            }}
                             className="rounded-xl font-bold bg-green-600 hover:bg-green-700 text-white border-none px-8 mx-auto"
                         >
                             Done
                         </Button>
                     </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Lightbox Modal for Proof Images */}
+            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
+                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
+                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
+                    {activeImageUrl && (
+                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
+                            <img
+                                src={activeImageUrl}
+                                alt="Verification Proof"
+                                className="w-full h-full object-contain rounded-lg"
+                            />
+                        </div>
+                    )}
                 </DialogContent>
             </Dialog>
         </DashboardLayout>
