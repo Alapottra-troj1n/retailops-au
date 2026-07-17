@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { createNotification } from '@/lib/notifications';
 import { getBusinessTimezone } from '@/lib/auth';
 import { EventType } from '@/types/database';
@@ -32,7 +32,7 @@ export async function notifyAttendanceEvent(
   }
 
   try {
-    const supabase = await createClient();
+    const supabase = createAdminClient();
 
     // 1. Fetch employee details
     const { data: employee, error: empError } = await supabase
@@ -127,7 +127,8 @@ export async function notifyAttendanceEvent(
       message,
       entity_id: null,
       entity_type: 'attendance',
-      link_url: `/attendance?employee_id=${employeeId}`
+      link_url: `/attendance?employee_id=${employeeId}`,
+      supabaseClient: supabase
     });
 
 
