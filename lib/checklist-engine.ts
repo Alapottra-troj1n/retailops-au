@@ -397,7 +397,7 @@ export async function syncTemplateItemInsert(
 
         const modifiableShifts = shifts.filter(s => {
             if (s.shift_status === 'draft') return true;
-            if (s.shift_status === 'published' && nowBusinessTimestamp < s.start_time) return true;
+            if (s.shift_status === 'published' && nowBusinessTimestamp < s.end_time) return true;
             return false;
         });
 
@@ -512,7 +512,7 @@ export async function syncTemplateItemUpdate(
 
         const modifiableShifts = shifts.filter(s => {
             if (s.shift_status === 'draft') return true;
-            if (s.shift_status === 'published' && nowBusinessTimestamp < s.start_time) return true;
+            if (s.shift_status === 'published' && nowBusinessTimestamp < s.end_time) return true;
             return false;
         });
 
@@ -521,11 +521,20 @@ export async function syncTemplateItemUpdate(
         const modifiableShiftIds = modifiableShifts.map(s => s.shift_id);
 
         if (!item.is_active) {
-            // Delete from modifiable shifts if deactivated
+            // Delete from modifiable shifts if deactivated, but only if they are still pending
             await supabase
                 .from('ShiftChecklistItem')
                 .delete()
                 .eq('source_item_id', itemId)
+                .eq('status', 'pending')
+                .in('shift_id', modifiableShiftIds);
+
+            // Nullify template links for completed tasks so they remain in history but are detached
+            await supabase
+                .from('ShiftChecklistItem')
+                .update({ source_item_id: null, source_template_id: null })
+                .eq('source_item_id', itemId)
+                .neq('status', 'pending')
                 .in('shift_id', modifiableShiftIds);
         } else {
             // Update existing checklist items in modifiable shifts
@@ -636,18 +645,27 @@ export async function syncTemplateItemDelete(
 
         const modifiableShifts = shifts.filter(s => {
             if (s.shift_status === 'draft') return true;
-            if (s.shift_status === 'published' && nowBusinessTimestamp < s.start_time) return true;
+            if (s.shift_status === 'published' && nowBusinessTimestamp < s.end_time) return true;
             return false;
         });
 
         const modifiableShiftIds = modifiableShifts.map(s => s.shift_id);
 
         if (modifiableShiftIds.length > 0) {
-            // Delete from modifiable shifts
+            // Delete pending items from modifiable shifts
             await supabase
                 .from('ShiftChecklistItem')
                 .delete()
                 .eq('source_item_id', itemId)
+                .eq('status', 'pending')
+                .in('shift_id', modifiableShiftIds);
+
+            // Nullify template links for completed tasks so they remain in history but are detached
+            await supabase
+                .from('ShiftChecklistItem')
+                .update({ source_item_id: null, source_template_id: null })
+                .eq('source_item_id', itemId)
+                .neq('status', 'pending')
                 .in('shift_id', modifiableShiftIds);
         }
 
