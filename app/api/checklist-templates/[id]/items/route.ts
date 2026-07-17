@@ -114,6 +114,7 @@ export async function POST(
                 task_text: body.task_text,
                 instructions: body.instructions || null,
                 is_required: body.is_required === true,
+                proof_image_required: body.proof_image_required === true,
                 is_active: body.is_active !== false,
                 sort_order: body.sort_order ?? newSortOrder
             })

@@ -96,6 +96,7 @@ export async function copyTemplateTasksToShift(
                     task_text: item.task_text,
                     instructions: item.instructions,
                     is_required: item.is_required,
+                    proof_image_required: item.proof_image_required || false,
                     sort_order: currentSortOrder++,
                     status: 'pending',
                     reason: null,
@@ -178,6 +179,7 @@ export async function copyTemplateTasksToShift(
                             task_text: taskText,
                             instructions: itemInstructions,
                             is_required: customItem ? customItem.is_required : true,
+                            proof_image_required: customItem ? customItem.proof_image_required : false,
                             sort_order: currentSortOrder++,
                             status: 'pending',
                             reason: null,
@@ -321,6 +323,7 @@ export async function duplicateChecklist(
             task_text: item.task_text,
             instructions: item.instructions,
             is_required: item.is_required,
+            proof_image_required: item.proof_image_required || false,
             sort_order: item.sort_order,
             status: 'pending',
             reason: null,
@@ -457,6 +460,7 @@ export async function syncTemplateItemInsert(
                         task_text: item.task_text,
                         instructions: item.instructions,
                         is_required: item.is_required,
+                        proof_image_required: item.proof_image_required || false,
                         sort_order: newSortOrder,
                         status: 'pending',
                         source_template_id: item.template_id,
@@ -544,6 +548,7 @@ export async function syncTemplateItemUpdate(
                     task_text: item.task_text,
                     instructions: item.instructions,
                     is_required: item.is_required,
+                    proof_image_required: item.proof_image_required,
                     sort_order: item.sort_order
                 })
                 .eq('source_item_id', itemId)
@@ -603,6 +608,7 @@ export async function syncTemplateItemUpdate(
                             task_text: item.task_text,
                             instructions: item.instructions,
                             is_required: item.is_required,
+                            proof_image_required: item.proof_image_required || false,
                             sort_order: newSortOrder,
                             status: 'pending',
                             source_template_id: item.template_id,

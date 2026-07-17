@@ -9,11 +9,11 @@ import { StatusBadge } from "@/components/ui/badge";
 import {
     Tabs, TabsContent, TabsList, TabsTrigger
 } from "@/components/ui/tabs";
-import { apiGet, apiPost, apiPut, apiPatch } from "@/lib/api-client";
+import { apiGet, apiPost, apiPut, apiPatch, apiUpload } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { createBusinessTimestamp } from "@/lib/timezone-utils";
 import { toast } from "sonner";
-import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play } from "lucide-react";
+import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
@@ -47,6 +47,9 @@ export default function ManagerShiftsPage() {
     const [activeTab, setActiveTab] = useState("ongoing");
     const [reasonPromptTask, setReasonPromptTask] = useState<any>(null);
     const [reasonText, setReasonText] = useState("");
+    const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+    const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
+    const [deleteConfirmTask, setDeleteConfirmTask] = useState<{ itemId: string; url: string } | null>(null);
     const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
 
@@ -204,15 +207,68 @@ export default function ManagerShiftsPage() {
     });
 
     const toggleTaskMutation = useMutation({
-        mutationFn: ({ shiftId, id, status, reason }: { shiftId: string, id: string, status: string, reason?: string | null }) => 
-            apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason }),
+        mutationFn: ({ shiftId, id, status, reason, proof_image_url }: { shiftId: string, id: string, status: string, reason?: string | null, proof_image_url?: string | null }) =>
+            apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason, proof_image_url }),
         onSuccess: (data: any, variables: any) => {
             queryClient.invalidateQueries({ queryKey: ["shift-checklist", variables.shiftId] });
             queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
-            toast.success("Task updated");
+            if (variables.proof_image_url === undefined) {
+                toast.success("Task updated");
+            }
         },
         onError: (err: any) => toast.error(err.message),
     });
+
+    const handleUploadProof = async (itemId: string, file: File) => {
+        const task = detailsChecklist.find((t: any) => t.checklist_item_id === itemId);
+        const currentUrls = task?.proof_image_url ? task.proof_image_url.split(',') : [];
+
+        setUploadingItemId(itemId);
+        try {
+            const formData = new FormData();
+            formData.append("file", file);
+
+            const res = await apiUpload<any>("/upload/checklist-proof", formData);
+            if (!res.url) {
+                throw new Error("Failed to get public URL");
+            }
+
+            const nextUrls = [...currentUrls, res.url].join(',');
+
+            await toggleTaskMutation.mutateAsync({
+                shiftId: selectedShiftDetails.shift_id,
+                id: itemId,
+                status: 'done',
+                proof_image_url: nextUrls
+            });
+
+            toast.success("Proof image uploaded successfully!");
+        } catch (err: any) {
+            console.error(err);
+            toast.error(err.message || "Failed to upload image");
+        } finally {
+            setUploadingItemId(null);
+        }
+    };
+
+    const handleDeleteProof = async (itemId: string, targetUrl: string) => {
+        const task = detailsChecklist.find((t: any) => t.checklist_item_id === itemId);
+        const currentUrls = task?.proof_image_url ? task.proof_image_url.split(',') : [];
+        const nextUrls = currentUrls.filter((u: string) => u !== targetUrl).join(',');
+
+        try {
+            await toggleTaskMutation.mutateAsync({
+                shiftId: selectedShiftDetails.shift_id,
+                id: itemId,
+                status: nextUrls ? task.status : 'pending',
+                proof_image_url: nextUrls || null
+            });
+            toast.success("Proof image removed");
+        } catch (err: any) {
+            console.error(err);
+            toast.error("Failed to remove proof image");
+        }
+    };
 
     const formatToDateString = (date: Date) => {
         const y = date.getFullYear();
@@ -414,8 +470,8 @@ export default function ManagerShiftsPage() {
                                                 size="sm"
                                                 className={cn(
                                                     "h-8 px-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all",
-                                                    rosterPeriod === p 
-                                                        ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/30" 
+                                                    rosterPeriod === p
+                                                        ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/30"
                                                         : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--brand-light))]/10"
                                                 )}
                                                 onClick={() => { setRosterPeriod(p); setWeekOffset(0); }}
@@ -427,20 +483,20 @@ export default function ManagerShiftsPage() {
                                 </div>
                             ) : (
                                 <TabsList className="bg-transparent p-0 rounded-none flex items-center gap-1 h-auto">
-                                    <TabsTrigger 
-                                        value="ongoing" 
+                                    <TabsTrigger
+                                        value="ongoing"
                                         className="text-[10px] font-bold uppercase tracking-wider bg-transparent data-[state=active]:bg-[hsl(var(--brand-light))]/30 data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:font-bold data-[state=active]:shadow-none rounded-lg px-2 py-1.5 h-8 text-[hsl(var(--muted-foreground))]"
                                     >
                                         Ongoing
                                     </TabsTrigger>
-                                    <TabsTrigger 
-                                        value="upcoming" 
+                                    <TabsTrigger
+                                        value="upcoming"
                                         className="text-[10px] font-bold uppercase tracking-wider bg-transparent data-[state=active]:bg-[hsl(var(--brand-light))]/30 data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:font-bold data-[state=active]:shadow-none rounded-lg px-2 py-1.5 h-8 text-[hsl(var(--muted-foreground))]"
                                     >
                                         Upcoming
                                     </TabsTrigger>
-                                    <TabsTrigger 
-                                        value="history" 
+                                    <TabsTrigger
+                                        value="history"
                                         className="text-[10px] font-bold uppercase tracking-wider bg-transparent data-[state=active]:bg-[hsl(var(--brand-light))]/30 data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:font-bold data-[state=active]:shadow-none rounded-lg px-2 py-1.5 h-8 text-[hsl(var(--muted-foreground))]"
                                     >
                                         History
@@ -450,496 +506,392 @@ export default function ManagerShiftsPage() {
                         </div>
                     </div>
                 )}
-            {/* Incoming Swap Requests */}
-            {pendingIncomingSwaps.length > 0 && (
-                <div className="mb-8 p-4 bg-[hsl(var(--warning-light))] border border-[hsl(var(--warning))] rounded-xl">
-                    <h2 className="text-lg font-semibold text-[hsl(var(--warning-foreground))] mb-3 flex items-center gap-2">
-                        <ArrowLeftRight size={18} /> Shift Requests
-                    </h2>
-                    <div className="space-y-3">
-                        {pendingIncomingSwaps.map((sr: any) => (
-                            <div key={sr.request_id} className="bg-white rounded-lg p-3 flex flex-wrap gap-4 items-center justify-between shadow-sm">
-                                <div>
-                                    <p className="font-medium text-sm">
-                                        <span className="font-bold">{sr.Requester?.first_name} {sr.Requester?.last_name}</span> wants to {sr.target_shift_id ? "swap" : "transfer"} their shift:
-                                    </p>
-                                    <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                                        {new Date(sr.Shift?.start_time).toLocaleDateString("en-AU", { weekday: "short", month: "short", day: "numeric" })}
-                                        {" · "}
-                                        {sr.Shift?.start_time?.split('T')[1]?.substring(0, 5)}
-                                        {" – "}
-                                        {sr.Shift?.end_time?.split('T')[1]?.substring(0, 5)}
-                                    </p>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <Button size="sm" variant="outline" className="text-[hsl(var(--danger))]" onClick={() => respondSwapMutation.mutate({ id: sr.request_id, action: "decline" })}>
-                                        <X size={14} className="mr-1" /> Decline
-                                    </Button>
-                                    <Button size="sm" variant="success" onClick={() => respondSwapMutation.mutate({ id: sr.request_id, action: "accept" })}>
-                                        <Check size={14} className="mr-1" /> Accept
-                                    </Button>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            )}
-
-            {/* Shift Pool */}
-            {openPoolShifts.length > 0 && (
-                <div className="mb-8">
-                    <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
-                        <Users size={18} className="text-[hsl(var(--brand))]" /> Available to Claim
-                    </h2>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {openPoolShifts.map((pool: any) => (
-                            <Card key={pool.request_id} className="border-[hsl(var(--brand))]/20 bg-[hsl(var(--brand-light))]/10">
-                                <CardContent className="p-4">
-                                    <div className="flex items-start justify-between mb-3">
-                                        <div>
-                                            <p className="text-[10px] font-bold text-[hsl(var(--brand))] uppercase tracking-wider mb-1">
-                                                {pool.manager_note === 'swap' ? 'Swap Requested' : 'Open Transfer'}
-                                            </p>
-                                            <p className="font-semibold text-sm">{pool.Requester?.first_name} {pool.Requester?.last_name}</p>
-                                        </div>
-                                        <div className="h-8 w-8 rounded-full bg-[hsl(var(--brand-light))] flex items-center justify-center">
-                                            <Users size={14} className="text-[hsl(var(--brand))]" />
-                                        </div>
+                {/* Incoming Swap Requests */}
+                {pendingIncomingSwaps.length > 0 && (
+                    <div className="mb-8 p-4 bg-[hsl(var(--warning-light))] border border-[hsl(var(--warning))] rounded-xl">
+                        <h2 className="text-lg font-semibold text-[hsl(var(--warning-foreground))] mb-3 flex items-center gap-2">
+                            <ArrowLeftRight size={18} /> Shift Requests
+                        </h2>
+                        <div className="space-y-3">
+                            {pendingIncomingSwaps.map((sr: any) => (
+                                <div key={sr.request_id} className="bg-white rounded-lg p-3 flex flex-wrap gap-4 items-center justify-between shadow-sm">
+                                    <div>
+                                        <p className="font-medium text-sm">
+                                            <span className="font-bold">{sr.Requester?.first_name} {sr.Requester?.last_name}</span> wants to {sr.target_shift_id ? "swap" : "transfer"} their shift:
+                                        </p>
+                                        <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                                            {new Date(sr.Shift?.start_time).toLocaleDateString("en-AU", { weekday: "short", month: "short", day: "numeric" })}
+                                            {" · "}
+                                            {sr.Shift?.start_time?.split('T')[1]?.substring(0, 5)}
+                                            {" – "}
+                                            {sr.Shift?.end_time?.split('T')[1]?.substring(0, 5)}
+                                        </p>
                                     </div>
-                                    <div className="space-y-2 mb-4">
-                                        <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-                                            <CalendarDays size={14} />
-                                            {new Date(pool.Shift?.start_time).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })}
-                                        </div>
-                                        <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-                                            <Clock size={14} />
-                                            {pool.Shift?.start_time?.split('T')[1]?.substring(0, 5)} - {pool.Shift?.end_time?.split('T')[1]?.substring(0, 5)}
-                                        </div>
+                                    <div className="flex items-center gap-2">
+                                        <Button size="sm" variant="outline" className="text-[hsl(var(--danger))]" onClick={() => respondSwapMutation.mutate({ id: sr.request_id, action: "decline" })}>
+                                            <X size={14} className="mr-1" /> Decline
+                                        </Button>
+                                        <Button size="sm" variant="success" onClick={() => respondSwapMutation.mutate({ id: sr.request_id, action: "accept" })}>
+                                            <Check size={14} className="mr-1" /> Accept
+                                        </Button>
                                     </div>
-                                    <Button
-                                        className="w-full h-8 text-xs bg-[hsl(var(--brand))]"
-                                        onClick={() => claimShiftMutation.mutate(pool.request_id)}
-                                        loading={claimShiftMutation.isPending}
-                                    >
-                                        Claim Shift
-                                    </Button>
-                                </CardContent>
-                            </Card>
-                        ))}
-                    </div>
-                </div>
-            )}
-
-            {/* Main Roster/List Content */}
-            <div className="mb-8">
-                {!isMobile && (
-                    <div className={cn(
-                        "flex items-center justify-between border-b border-[hsl(var(--border))]/20 transition-all duration-300 ease-in-out overflow-hidden",
-                        viewMode === "grid" ? "mb-4 pb-3 max-h-16 opacity-100" : "max-h-0 opacity-0 pb-0 mb-0 border-none pointer-events-none"
-                    )}>
-                        {/* Left Side: Roster Period Selector Tabs */}
-                        <div className="flex items-center gap-5 bg-transparent">
-                            {(["weekly", "fortnightly", "monthly"] as const).map((p) => (
-                                <Button
-                                    key={p}
-                                    variant="ghost"
-                                    size="sm"
-                                    className={cn(
-                                        "h-8 px-2 rounded-lg text-sm font-bold uppercase tracking-wider transition-all",
-                                        rosterPeriod === p 
-                                            ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/30" 
-                                            : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--brand-light))]/10"
-                                    )}
-                                    onClick={() => { setRosterPeriod(p); setWeekOffset(0); }}
-                                >
-                                    {p}
-                                </Button>
+                                </div>
                             ))}
-                        </div>
-
-                        {/* Right Side: Roster Date Selector (Prev, range, Next) */}
-                        <div className="flex items-center gap-2 bg-transparent">
-                            <Button variant="ghost" size="icon" className="h-9 w-9 bg-transparent hover:bg-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]" onClick={() => setWeekOffset(prev => prev - 1)}>
-                                <Play className="fill-current rotate-180" size={12} />
-                            </Button>
-                            <Button 
-                                variant="outline" 
-                                className={cn(
-                                    "flex items-center gap-2 px-4 py-2 h-9 rounded-lg text-sm font-semibold transition-all border",
-                                    weekOffset === 0
-                                        ? "bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] border-[hsl(var(--brand))]/20 hover:bg-[hsl(var(--brand))]/15"
-                                        : "bg-white text-[hsl(var(--foreground))] border-[hsl(var(--border))] hover:bg-[hsl(var(--brand))]/5"
-                                )}
-                                onClick={() => {
-                                    setWeekOffset(0);
-                                    const todayStr = formatToDateString(new Date());
-                                    const todayIdx = currentRosterDates.findIndex(day => formatToDateString(day) === todayStr);
-                                    if (todayIdx !== -1) {
-                                        setSelectedDayIndex(todayIdx);
-                                    }
-                                }}
-                            >
-                                <CalendarDays size={14} className="shrink-0" />
-                                <span>
-                                    {currentRosterDates[0]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                    {" – "}
-                                    {currentRosterDates[currentRosterDates.length - 1]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                </span>
-                            </Button>
-                            <Button variant="ghost" size="icon" className="h-9 w-9 bg-transparent hover:bg-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]" onClick={() => setWeekOffset(prev => prev + 1)}>
-                                <Play className="fill-current" size={12} />
-                            </Button>
                         </div>
                     </div>
                 )}
 
-
-                {viewMode === "grid" ? (
-                    <div className="w-full pb-4">
-                        <div className={cn(
-                            "flex flex-col gap-2 w-full",
-                            !isMobile && "overflow-y-auto max-h-[calc(100vh-280px)] pr-1.5 scrollbar-thin"
-                        )}>
-                            {currentRosterDates.map((day: Date) => {
-                                const dateStr = formatToDateString(day);
-                                const dayShifts = shifts.filter((s: any) => (s.shift_date?.split('T')[0] || s.shift_date) === dateStr);
-                                const isToday = formatToDateString(new Date()) === dateStr;
-
-                                return (
-                                    <div
-                                        key={dateStr}
-                                        className={cn(
-                                            "flex flex-col md:flex-row gap-3 p-2.5 rounded-xl border bg-white/50 backdrop-blur-sm transition-all duration-200",
-                                            isToday ? "border-[hsl(var(--brand))]/35 bg-[hsl(var(--brand-light))]/5 shadow-sm" : "border-[hsl(var(--border))]/40"
-                                        )}
-                                    >
-                                        {/* Date Badge */}
-                                        <div className="flex md:flex-col items-start md:items-center justify-between md:justify-center w-full md:w-24 shrink-0 pb-2 md:pb-0 md:border-r border-[hsl(var(--border))]/30">
-                                            <div className="flex flex-row md:flex-col items-baseline md:items-center gap-1.5 md:gap-0">
-                                                <span className={cn(
-                                                    "text-[10px] font-black uppercase tracking-wider",
-                                                    isToday ? "text-[hsl(var(--brand))]" : "text-[hsl(var(--muted-foreground))]/70"
-                                                )}>
-                                                    {day.toLocaleDateString("en-AU", { weekday: 'short' })}
-                                                </span>
-                                                <span className={cn(
-                                                    "text-sm font-black leading-none md:mt-0.5",
-                                                    isToday ? "text-[hsl(var(--brand))]" : "text-[hsl(var(--foreground))]/80"
-                                                )}>
-                                                    {day.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                </span>
+                {/* Shift Pool */}
+                {openPoolShifts.length > 0 && (
+                    <div className="mb-8">
+                        <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
+                            <Users size={18} className="text-[hsl(var(--brand))]" /> Available to Claim
+                        </h2>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                            {openPoolShifts.map((pool: any) => (
+                                <Card key={pool.request_id} className="border-[hsl(var(--brand))]/20 bg-[hsl(var(--brand-light))]/10">
+                                    <CardContent className="p-4">
+                                        <div className="flex items-start justify-between mb-3">
+                                            <div>
+                                                <p className="text-[10px] font-bold text-[hsl(var(--brand))] uppercase tracking-wider mb-1">
+                                                    {pool.manager_note === 'swap' ? 'Swap Requested' : 'Open Transfer'}
+                                                </p>
+                                                <p className="font-semibold text-sm">{pool.Requester?.first_name} {pool.Requester?.last_name}</p>
                                             </div>
-                                            {isToday && (
-                                                <span className="md:mt-1 text-[8px] uppercase font-black tracking-widest text-white bg-[hsl(var(--brand))] px-1 py-0.5 rounded shadow-sm">
-                                                    Today
-                                                </span>
-                                            )}
+                                            <div className="h-8 w-8 rounded-full bg-[hsl(var(--brand-light))] flex items-center justify-center">
+                                                <Users size={14} className="text-[hsl(var(--brand))]" />
+                                            </div>
                                         </div>
-
-                                        {/* Shifts content */}
-                                        <div className="flex-1 flex flex-col justify-center">
-                                            {dayShifts.length === 0 ? (
-                                                <div className="flex items-center text-[hsl(var(--muted-foreground))]/60 italic py-2 text-xs">
-                                                    No shifts rostered
-                                                </div>
-                                            ) : (
-                                                <div className="flex flex-wrap gap-2 w-full">
-                                                    {dayShifts.map((s: any) => {
-                                                        const status = getShiftStatus(s);
-                                                        const isOngoing = status === "ongoing";
-                                                        const isUpcoming = status === "upcoming";
-                                                        const isCompleted = status === "completed";
-                                                        const hasTasks = s.ShiftChecklistItem && s.ShiftChecklistItem.length > 0;
-                                                        const initials = user ? `${user.first_name?.[0] || ""}${user.last_name?.[0] || ""}`.toUpperCase() : "M";
-                                                        
-                                                        // Left accent border color
-                                                        let accentColor = "border-l-4 border-l-[hsl(var(--muted-foreground))]/30";
-                                                        if (status === "ongoing") accentColor = "border-l-4 border-l-[hsl(var(--brand))]";
-                                                        else if (status === "upcoming") accentColor = "border-l-4 border-l-emerald-500";
-                                                        else if (status === "completed") accentColor = "border-l-4 border-l-slate-400";
-                                                        
-                                                        return (
-                                                            <div
-                                                                key={s.shift_id}
-                                                                onClick={() => setSelectedShiftDetails(s)}
-                                                                className={cn(
-                                                                    "w-full sm:w-[200px] shrink-0 p-2 rounded-lg border border-[hsl(var(--border))]/40 bg-white hover:-translate-y-0.5 hover:shadow-md hover:border-[hsl(var(--brand))]/25 transition-all duration-200 cursor-pointer relative overflow-hidden flex flex-col justify-between",
-                                                                    accentColor,
-                                                                    isOngoing && "bg-[hsl(var(--brand-light))]/15 border-[hsl(var(--brand))]/20 shadow-sm shadow-[hsl(var(--brand-light))]/10",
-                                                                    isUpcoming && "bg-emerald-50/80 border-emerald-300/80 shadow-sm shadow-emerald-500/5",
-                                                                    isCompleted && "bg-slate-50/70 border-slate-200/60 opacity-80"
-                                                                )}
-                                                            >
-                                                                <div>
-                                                                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                                                                        <div className="flex items-center gap-1.5">
-                                                                            <div className="h-5 w-5 rounded-full bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] font-bold text-[9px] flex items-center justify-center border border-[hsl(var(--brand))]/20">
-                                                                                {initials}
-                                                                            </div>
-                                                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[8px] uppercase tracking-wider">
-                                                                                {s.shift_type}
-                                                                            </span>
-                                                                        </div>
-                                                                        <StatusBadge status={status} />
-                                                                    </div>
-                                                                    <div className="flex items-center gap-1.5 text-xs font-black tracking-tight tabular-nums text-[hsl(var(--foreground))]">
-                                                                        <Clock size={11} className="text-[hsl(var(--brand))] opacity-70 shrink-0" />
-                                                                        <span>
-                                                                            {s.start_time?.split('T')[1]?.substring(0, 5)}
-                                                                            {" – "}
-                                                                            {s.end_time?.split('T')[1]?.substring(0, 5)}
-                                                                        </span>
-                                                                        {s.start_time && s.end_time && (
-                                                                            <span className="text-[9px] text-[hsl(var(--muted-foreground))] font-normal ml-0.5">
-                                                                                ({formatDurationHours(calculateShiftDuration(s.start_time.split('T')[1]?.substring(0, 5) || "00:00", s.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    
-                                                                    {/* Progress bar for ongoing shift */}
-                                                                    {isOngoing && (() => {
-                                                                        const now = new Date();
-                                                                        const start = new Date(s.start_time);
-                                                                        const end = new Date(s.end_time);
-                                                                        const total = end.getTime() - start.getTime();
-                                                                        const elapsed = now.getTime() - start.getTime();
-                                                                        const progressPercent = Math.min(100, Math.max(0, (elapsed / total) * 100));
-                                                                        return (
-                                                                            <div className="w-full bg-slate-100 h-1 mt-1.5 rounded-full overflow-hidden">
-                                                                                <div className="bg-[hsl(var(--brand))] h-full rounded-full transition-all duration-300" style={{ width: `${progressPercent}%` }} />
-                                                                            </div>
-                                                                        );
-                                                                    })()}
-                                                                </div>
-
-                                                                {hasTasks && (
-                                                                    <div className="mt-2 flex items-center gap-1 text-[8px] text-emerald-600 font-bold uppercase">
-                                                                        <ClipboardList size={10} className="shrink-0" />
-                                                                        <span>
-                                                                            {s.ShiftChecklistItem.filter((item: any) => item.status === 'done').length}/{s.ShiftChecklistItem.length} Tasks Done
-                                                                        </span>
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-                                            )}
+                                        <div className="space-y-2 mb-4">
+                                            <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+                                                <CalendarDays size={14} />
+                                                {new Date(pool.Shift?.start_time).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })}
+                                            </div>
+                                            <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+                                                <Clock size={14} />
+                                                {pool.Shift?.start_time?.split('T')[1]?.substring(0, 5)} - {pool.Shift?.end_time?.split('T')[1]?.substring(0, 5)}
+                                            </div>
                                         </div>
-                                    </div>
-                                );
-                            })}
+                                        <Button
+                                            className="w-full h-8 text-xs bg-[hsl(var(--brand))]"
+                                            onClick={() => claimShiftMutation.mutate(pool.request_id)}
+                                            loading={claimShiftMutation.isPending}
+                                        >
+                                            Claim Shift
+                                        </Button>
+                                    </CardContent>
+                                </Card>
+                            ))}
                         </div>
                     </div>
-                ) : (
-                    <>
-                        {!isMobile && (
-                            <TabsList className="mb-4 bg-[hsl(var(--muted))]/50">
-                                <TabsTrigger value="ongoing" className="text-xs">Ongoing ({ongoing.length})</TabsTrigger>
-                                <TabsTrigger value="upcoming" className="text-xs">Upcoming ({upcoming.length})</TabsTrigger>
-                                <TabsTrigger value="history" className="text-xs">History ({past.length})</TabsTrigger>
-                            </TabsList>
-                        )}
+                )}
 
-                        {(['ongoing', 'upcoming', 'history'] as const).map(tabKey => {
-                            const data = tabKey === 'ongoing' ? ongoing : tabKey === 'upcoming' ? upcoming : past;
-                            return (
-                                <TabsContent key={tabKey} value={tabKey}>
-                                    {isMobile ? (
-                                        <div className="space-y-3">
-                                            {data.length === 0 ? (
-                                                <div className="flex flex-col items-center justify-center min-h-[350px] w-full text-center text-[hsl(var(--muted-foreground))] rounded-xl px-4 bg-white/10">
-                                                    <div className="flex flex-col items-center gap-2 max-w-[280px]">
-                                                        <CalendarDays size={32} className="text-[hsl(var(--muted-foreground))]/40" />
-                                                        <p className="text-sm font-semibold text-[hsl(var(--muted-foreground))]/80 capitalize">
-                                                            No {tabKey} shifts found
-                                                        </p>
-                                                        <p className="text-xs text-[hsl(var(--muted-foreground))]/50">
-                                                            There are no shifts scheduled under this category at the moment.
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            ) : (
-                                                data.map((shift: any) => {
-                                                    const status = getShiftStatus(shift);
-                                                    const isOngoing = status === "ongoing";
-                                                    const hasTasks = shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0;
-                                                    
-                                                    return (
-                                                        <div 
-                                                            key={shift.shift_id} 
-                                                            className={cn(
-                                                                "p-4 rounded-xl bg-[hsl(var(--card))] shadow-sm transition-all active:scale-[0.98] cursor-pointer flex flex-col gap-3 relative overflow-hidden",
-                                                                isOngoing && "bg-[hsl(var(--brand-light))]/5"
-                                                            )}
-                                                            onClick={() => setSelectedShiftDetails(shift)}
-                                                        >
-                                                            
-                                                            <div className="flex items-start justify-between">
-                                                                <div>
-                                                                    <p className="font-bold text-sm text-[hsl(var(--foreground))]">
-                                                                        {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
-                                                                    </p>
-                                                                    <div className="flex items-center gap-1.5 mt-1">
-                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
-                                                                            {shift.shift_type}
-                                                                        </span>
-                                                                        {hasTasks && (
-                                                                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
-                                                                                <ClipboardList size={10} className="shrink-0" />
-                                                                                {shift.ShiftChecklistItem.length} Tasks
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                </div>
-                                                                <StatusBadge status={status} />
-                                                            </div>
-                                                            
-                                                            <div className="space-y-2 text-xs pt-2.5">
-                                                                <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
-                                                                    <Clock size={14} className="opacity-70 shrink-0" />
-                                                                    <span>
-                                                                        {shift.start_time?.split('T')[1]?.substring(0, 5)}
-                                                                        {" – "}
-                                                                        {shift.end_time?.split('T')[1]?.substring(0, 5)}
-                                                                    </span>
-                                                                    {shift.start_time && shift.end_time && (
-                                                                        <span className="text-[10px] text-[hsl(var(--muted-foreground))] font-normal">
-                                                                            ({formatDurationHours(calculateShiftDuration(shift.start_time.split('T')[1]?.substring(0, 5) || "00:00", shift.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                
-                                                                {shift.Roster && (
-                                                                    <p className="text-[hsl(var(--muted-foreground))] text-[11px] font-medium flex items-center gap-1.5">
-                                                                        <CalendarDays size={13} className="opacity-60 shrink-0" />
-                                                                        <span>
-                                                                            Roster: {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                                            {" – "}
-                                                                            {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                                        </span>
-                                                                    </p>
-                                                                )}
-                                                            </div>
+                {/* Main Roster/List Content */}
+                <div className="mb-8">
+                    {!isMobile && (
+                        <div className={cn(
+                            "flex items-center justify-between border-b border-[hsl(var(--border))]/20 transition-all duration-300 ease-in-out overflow-hidden",
+                            viewMode === "grid" ? "mb-4 pb-3 max-h-16 opacity-100" : "max-h-0 opacity-0 pb-0 mb-0 border-none pointer-events-none"
+                        )}>
+                            {/* Left Side: Roster Period Selector Tabs */}
+                            <div className="flex items-center gap-5 bg-transparent">
+                                {(["weekly", "fortnightly", "monthly"] as const).map((p) => (
+                                    <Button
+                                        key={p}
+                                        variant="ghost"
+                                        size="sm"
+                                        className={cn(
+                                            "h-8 px-2 rounded-lg text-sm font-bold uppercase tracking-wider transition-all",
+                                            rosterPeriod === p
+                                                ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/30"
+                                                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--brand-light))]/10"
+                                        )}
+                                        onClick={() => { setRosterPeriod(p); setWeekOffset(0); }}
+                                    >
+                                        {p}
+                                    </Button>
+                                ))}
+                            </div>
 
-                                                            {tabKey !== 'history' && (
-                                                                <div className="flex items-center justify-end gap-2 pt-2.5">
-                                                                    {(status === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(status)) && (
-                                                                        <Button
-                                                                            variant="outline"
-                                                                            size="sm"
-                                                                            className="h-9 w-full text-xs gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
-                                                                            onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
-                                                                            disabled={!!(swapRequests || []).find((sr: any) =>
-                                                                                String(sr.shift_id) === String(shift.shift_id) &&
-                                                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                            )}
-                                                                        >
-                                                                            <ArrowLeftRight size={13} /> Shift Actions
-                                                                        </Button>
-                                                                    )}
+                            {/* Right Side: Roster Date Selector (Prev, range, Next) */}
+                            <div className="flex items-center gap-2 bg-transparent">
+                                <Button variant="ghost" size="icon" className="h-9 w-9 bg-transparent hover:bg-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]" onClick={() => setWeekOffset(prev => prev - 1)}>
+                                    <Play className="fill-current rotate-180" size={12} />
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    className={cn(
+                                        "flex items-center gap-2 px-4 py-2 h-9 rounded-lg text-sm font-semibold transition-all border",
+                                        weekOffset === 0
+                                            ? "bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] border-[hsl(var(--brand))]/20 hover:bg-[hsl(var(--brand))]/15"
+                                            : "bg-white text-[hsl(var(--foreground))] border-[hsl(var(--border))] hover:bg-[hsl(var(--brand))]/5"
+                                    )}
+                                    onClick={() => {
+                                        setWeekOffset(0);
+                                        const todayStr = formatToDateString(new Date());
+                                        const todayIdx = currentRosterDates.findIndex(day => formatToDateString(day) === todayStr);
+                                        if (todayIdx !== -1) {
+                                            setSelectedDayIndex(todayIdx);
+                                        }
+                                    }}
+                                >
+                                    <CalendarDays size={14} className="shrink-0" />
+                                    <span>
+                                        {currentRosterDates[0]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                        {" – "}
+                                        {currentRosterDates[currentRosterDates.length - 1]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                    </span>
+                                </Button>
+                                <Button variant="ghost" size="icon" className="h-9 w-9 bg-transparent hover:bg-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]" onClick={() => setWeekOffset(prev => prev + 1)}>
+                                    <Play className="fill-current" size={12} />
+                                </Button>
+                            </div>
+                        </div>
+                    )}
 
-                                                                    {(swapRequests || []).find((sr: any) =>
-                                                                        String(sr.shift_id) === String(shift.shift_id) &&
-                                                                        String(sr.requester_id) === String(user?.employee_id) &&
-                                                                        ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                    ) && (
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="sm"
-                                                                            className="h-9 w-full text-xs text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
-                                                                            onClick={(e) => {
-                                                                                e.stopPropagation();
-                                                                                const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
-                                                                                if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
-                                                                            }}
-                                                                        >
-                                                                            <X size={13} className="mr-1" /> Undo Request
-                                                                        </Button>
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    );
-                                                })
+
+                    {viewMode === "grid" ? (
+                        <div className="w-full pb-4">
+                            <div className={cn(
+                                "flex flex-col gap-2 w-full",
+                                !isMobile && "overflow-y-auto max-h-[calc(100vh-280px)] pr-1.5 scrollbar-thin"
+                            )}>
+                                {currentRosterDates.map((day: Date) => {
+                                    const dateStr = formatToDateString(day);
+                                    const dayShifts = shifts.filter((s: any) => (s.shift_date?.split('T')[0] || s.shift_date) === dateStr);
+                                    const isToday = formatToDateString(new Date()) === dateStr;
+
+                                    return (
+                                        <div
+                                            key={dateStr}
+                                            className={cn(
+                                                "flex flex-col md:flex-row gap-3 p-2.5 rounded-xl border bg-white/50 backdrop-blur-sm transition-all duration-200",
+                                                isToday ? "border-[hsl(var(--brand))]/35 bg-[hsl(var(--brand-light))]/5 shadow-sm" : "border-[hsl(var(--border))]/40"
                                             )}
+                                        >
+                                            {/* Date Badge */}
+                                            <div className="flex md:flex-col items-start md:items-center justify-between md:justify-center w-full md:w-24 shrink-0 pb-2 md:pb-0 md:border-r border-[hsl(var(--border))]/30">
+                                                <div className="flex flex-row md:flex-col items-baseline md:items-center gap-1.5 md:gap-0">
+                                                    <span className={cn(
+                                                        "text-[10px] font-black uppercase tracking-wider",
+                                                        isToday ? "text-[hsl(var(--brand))]" : "text-[hsl(var(--muted-foreground))]/70"
+                                                    )}>
+                                                        {day.toLocaleDateString("en-AU", { weekday: 'short' })}
+                                                    </span>
+                                                    <span className={cn(
+                                                        "text-sm font-black leading-none md:mt-0.5",
+                                                        isToday ? "text-[hsl(var(--brand))]" : "text-[hsl(var(--foreground))]/80"
+                                                    )}>
+                                                        {day.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                    </span>
+                                                </div>
+                                                {isToday && (
+                                                    <span className="md:mt-1 text-[8px] uppercase font-black tracking-widest text-white bg-[hsl(var(--brand))] px-1 py-0.5 rounded shadow-sm">
+                                                        Today
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            {/* Shifts content */}
+                                            <div className="flex-1 flex flex-col justify-center">
+                                                {dayShifts.length === 0 ? (
+                                                    <div className="flex items-center text-[hsl(var(--muted-foreground))]/60 italic py-2 text-xs">
+                                                        No shifts rostered
+                                                    </div>
+                                                ) : (
+                                                    <div className="flex flex-wrap gap-2 w-full">
+                                                        {dayShifts.map((s: any) => {
+                                                            const status = getShiftStatus(s);
+                                                            const isOngoing = status === "ongoing";
+                                                            const isUpcoming = status === "upcoming";
+                                                            const isCompleted = status === "completed";
+                                                            const hasTasks = s.ShiftChecklistItem && s.ShiftChecklistItem.length > 0;
+                                                            const initials = user ? `${user.first_name?.[0] || ""}${user.last_name?.[0] || ""}`.toUpperCase() : "M";
+
+                                                            // Left accent border color
+                                                            let accentColor = "border-l-4 border-l-[hsl(var(--muted-foreground))]/30";
+                                                            if (status === "ongoing") accentColor = "border-l-4 border-l-[hsl(var(--brand))]";
+                                                            else if (status === "upcoming") accentColor = "border-l-4 border-l-emerald-500";
+                                                            else if (status === "completed") accentColor = "border-l-4 border-l-slate-400";
+
+                                                            return (
+                                                                <div
+                                                                    key={s.shift_id}
+                                                                    onClick={() => setSelectedShiftDetails(s)}
+                                                                    className={cn(
+                                                                        "w-full sm:w-[200px] shrink-0 p-2 rounded-lg border border-[hsl(var(--border))]/40 bg-white hover:-translate-y-0.5 hover:shadow-md hover:border-[hsl(var(--brand))]/25 transition-all duration-200 cursor-pointer relative overflow-hidden flex flex-col justify-between",
+                                                                        accentColor,
+                                                                        isOngoing && "bg-[hsl(var(--brand-light))]/15 border-[hsl(var(--brand))]/20 shadow-sm shadow-[hsl(var(--brand-light))]/10",
+                                                                        isUpcoming && "bg-emerald-50/80 border-emerald-300/80 shadow-sm shadow-emerald-500/5",
+                                                                        isCompleted && "bg-slate-50/70 border-slate-200/60 opacity-80"
+                                                                    )}
+                                                                >
+                                                                    <div>
+                                                                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                                                                            <div className="flex items-center gap-1.5">
+                                                                                <div className="h-5 w-5 rounded-full bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] font-bold text-[9px] flex items-center justify-center border border-[hsl(var(--brand))]/20">
+                                                                                    {initials}
+                                                                                </div>
+                                                                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[8px] uppercase tracking-wider">
+                                                                                    {s.shift_type}
+                                                                                </span>
+                                                                            </div>
+                                                                            <StatusBadge status={status} />
+                                                                        </div>
+                                                                        <div className="flex items-center gap-1.5 text-xs font-black tracking-tight tabular-nums text-[hsl(var(--foreground))]">
+                                                                            <Clock size={11} className="text-[hsl(var(--brand))] opacity-70 shrink-0" />
+                                                                            <span>
+                                                                                {s.start_time?.split('T')[1]?.substring(0, 5)}
+                                                                                {" – "}
+                                                                                {s.end_time?.split('T')[1]?.substring(0, 5)}
+                                                                            </span>
+                                                                            {s.start_time && s.end_time && (
+                                                                                <span className="text-[9px] text-[hsl(var(--muted-foreground))] font-normal ml-0.5">
+                                                                                    ({formatDurationHours(calculateShiftDuration(s.start_time.split('T')[1]?.substring(0, 5) || "00:00", s.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+
+                                                                        {/* Progress bar for ongoing shift */}
+                                                                        {isOngoing && (() => {
+                                                                            const now = new Date();
+                                                                            const start = new Date(s.start_time);
+                                                                            const end = new Date(s.end_time);
+                                                                            const total = end.getTime() - start.getTime();
+                                                                            const elapsed = now.getTime() - start.getTime();
+                                                                            const progressPercent = Math.min(100, Math.max(0, (elapsed / total) * 100));
+                                                                            return (
+                                                                                <div className="w-full bg-slate-100 h-1 mt-1.5 rounded-full overflow-hidden">
+                                                                                    <div className="bg-[hsl(var(--brand))] h-full rounded-full transition-all duration-300" style={{ width: `${progressPercent}%` }} />
+                                                                                </div>
+                                                                            );
+                                                                        })()}
+                                                                    </div>
+
+                                                                    {hasTasks && (
+                                                                        <div className="mt-2 flex items-center gap-1 text-[8px] text-emerald-600 font-bold uppercase">
+                                                                            <ClipboardList size={10} className="shrink-0" />
+                                                                            <span>
+                                                                                {s.ShiftChecklistItem.filter((item: any) => item.status === 'done').length}/{s.ShiftChecklistItem.length} Tasks Done
+                                                                            </span>
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                            </div>
                                         </div>
-                                    ) : (
-                                        <div className="rounded-xl border border-[hsl(var(--border))] overflow-hidden bg-[hsl(var(--card))]">
-                                            <div className="overflow-auto max-h-[calc(100vh-280px)]">
-                                                <table className="w-full text-xs">
-                                                    <thead>
-                                                        <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 sticky top-0 z-10">
-                                                            <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Date & Type</th>
-                                                            <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] hidden md:table-cell bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Roster Period</th>
-                                                            <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Shift Hours</th>
-                                                            <th className="px-4 py-3 text-center font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Status</th>
-                                                            <th className="px-4 py-3 text-right font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Action</th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody className="divide-y divide-[hsl(var(--border))]">
-                                                        {data.length === 0 ? (
-                                                            <tr>
-                                                                <td colSpan={5} className="py-12 text-center text-[hsl(var(--muted-foreground))] italic">
-                                                                    No {tabKey} shifts found.
-                                                                </td>
-                                                            </tr>
-                                                        ) : data.map((shift: any) => (
-                                                            <tr 
-                                                                key={shift.shift_id} 
-                                                                className="hover:bg-[hsl(var(--muted))]/5 transition-colors group cursor-pointer"
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    ) : (
+                        <>
+                            {!isMobile && (
+                                <TabsList className="mb-4 bg-[hsl(var(--muted))]/50">
+                                    <TabsTrigger value="ongoing" className="text-xs">Ongoing ({ongoing.length})</TabsTrigger>
+                                    <TabsTrigger value="upcoming" className="text-xs">Upcoming ({upcoming.length})</TabsTrigger>
+                                    <TabsTrigger value="history" className="text-xs">History ({past.length})</TabsTrigger>
+                                </TabsList>
+                            )}
+
+                            {(['ongoing', 'upcoming', 'history'] as const).map(tabKey => {
+                                const data = tabKey === 'ongoing' ? ongoing : tabKey === 'upcoming' ? upcoming : past;
+                                return (
+                                    <TabsContent key={tabKey} value={tabKey}>
+                                        {isMobile ? (
+                                            <div className="space-y-3">
+                                                {data.length === 0 ? (
+                                                    <div className="flex flex-col items-center justify-center min-h-[350px] w-full text-center text-[hsl(var(--muted-foreground))] rounded-xl px-4 bg-white/10">
+                                                        <div className="flex flex-col items-center gap-2 max-w-[280px]">
+                                                            <CalendarDays size={32} className="text-[hsl(var(--muted-foreground))]/40" />
+                                                            <p className="text-sm font-semibold text-[hsl(var(--muted-foreground))]/80 capitalize">
+                                                                No {tabKey} shifts found
+                                                            </p>
+                                                            <p className="text-xs text-[hsl(var(--muted-foreground))]/50">
+                                                                There are no shifts scheduled under this category at the moment.
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    data.map((shift: any) => {
+                                                        const status = getShiftStatus(shift);
+                                                        const isOngoing = status === "ongoing";
+                                                        const hasTasks = shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0;
+
+                                                        return (
+                                                            <div
+                                                                key={shift.shift_id}
+                                                                className={cn(
+                                                                    "p-4 rounded-xl bg-[hsl(var(--card))] shadow-sm transition-all active:scale-[0.98] cursor-pointer flex flex-col gap-3 relative overflow-hidden",
+                                                                    isOngoing && "bg-[hsl(var(--brand-light))]/5"
+                                                                )}
                                                                 onClick={() => setSelectedShiftDetails(shift)}
                                                             >
-                                                                <td className="px-4 py-4">
-                                                                    <p className="font-semibold text-sm">
-                                                                        {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
-                                                                    </p>
-                                                                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
-                                                                            {shift.shift_type}
+
+                                                                <div className="flex items-start justify-between">
+                                                                    <div>
+                                                                        <p className="font-bold text-sm text-[hsl(var(--foreground))]">
+                                                                            {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                        </p>
+                                                                        <div className="flex items-center gap-1.5 mt-1">
+                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
+                                                                                {shift.shift_type}
+                                                                            </span>
+                                                                            {hasTasks && (
+                                                                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
+                                                                                    <ClipboardList size={10} className="shrink-0" />
+                                                                                    {shift.ShiftChecklistItem.length} Tasks
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+                                                                    <StatusBadge status={status} />
+                                                                </div>
+
+                                                                <div className="space-y-2 text-xs pt-2.5">
+                                                                    <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
+                                                                        <Clock size={14} className="opacity-70 shrink-0" />
+                                                                        <span>
+                                                                            {shift.start_time?.split('T')[1]?.substring(0, 5)}
+                                                                            {" – "}
+                                                                            {shift.end_time?.split('T')[1]?.substring(0, 5)}
                                                                         </span>
-                                                                        {shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0 && (
-                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
-                                                                                <ClipboardList size={10} className="shrink-0" />
-                                                                                {shift.ShiftChecklistItem.length} Tasks
+                                                                        {shift.start_time && shift.end_time && (
+                                                                            <span className="text-[10px] text-[hsl(var(--muted-foreground))] font-normal">
+                                                                                ({formatDurationHours(calculateShiftDuration(shift.start_time.split('T')[1]?.substring(0, 5) || "00:00", shift.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
                                                                             </span>
                                                                         )}
                                                                     </div>
-                                                                </td>
-                                                                <td className="px-4 py-4 hidden md:table-cell">
-                                                                    {shift.Roster ? (
-                                                                        <p className="text-[hsl(var(--muted-foreground))] font-medium">
-                                                                            {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                                            {" – "}
-                                                                            {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+
+                                                                    {shift.Roster && (
+                                                                        <p className="text-[hsl(var(--muted-foreground))] text-[11px] font-medium flex items-center gap-1.5">
+                                                                            <CalendarDays size={13} className="opacity-60 shrink-0" />
+                                                                            <span>
+                                                                                Roster: {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                {" – "}
+                                                                                {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                            </span>
                                                                         </p>
-                                                                    ) : "-"}
-                                                                </td>
-                                                                <td className="px-4 py-4">
-                                                                    <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
-                                                                        <Clock size={14} className="opacity-50" />
-                                                                        {shift.start_time?.split('T')[1]?.substring(0, 5)}
-                                                                        {" – "}
-                                                                        {shift.end_time?.split('T')[1]?.substring(0, 5)}
-                                                                    </div>
-                                                                </td>
-                                                                <td className="px-4 py-4 text-center">
-                                                                    <StatusBadge status={getShiftStatus(shift)} />
-                                                                </td>
-                                                                <td className="px-4 py-4 text-right">
-                                                                    <div className="flex items-center justify-end gap-2">
-                                                                        {tabKey !== 'history' && (getShiftStatus(shift) === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(getShiftStatus(shift))) && (
+                                                                    )}
+                                                                </div>
+
+                                                                {tabKey !== 'history' && (
+                                                                    <div className="flex items-center justify-end gap-2 pt-2.5">
+                                                                        {(status === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(status)) && (
                                                                             <Button
                                                                                 variant="outline"
                                                                                 size="sm"
-                                                                                className="h-8 text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
+                                                                                className="h-9 w-full text-xs gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
                                                                                 onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
                                                                                 disabled={!!(swapRequests || []).find((sr: any) =>
                                                                                     String(sr.shift_id) === String(shift.shift_id) &&
                                                                                     ['pending_acceptance', 'pending_approval'].includes(sr.status)
                                                                                 )}
                                                                             >
-                                                                                <ArrowLeftRight size={12} /> Shift Actions
+                                                                                <ArrowLeftRight size={13} /> Shift Actions
                                                                             </Button>
                                                                         )}
 
@@ -951,363 +903,586 @@ export default function ManagerShiftsPage() {
                                                                                 <Button
                                                                                     variant="ghost"
                                                                                     size="sm"
-                                                                                    className="h-8 text-[10px] text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
+                                                                                    className="h-9 w-full text-xs text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
                                                                                     onClick={(e) => {
                                                                                         e.stopPropagation();
                                                                                         const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
                                                                                         if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
                                                                                     }}
                                                                                 >
-                                                                                    <X size={12} className="mr-1" /> Undo Request
+                                                                                    <X size={13} className="mr-1" /> Undo Request
                                                                                 </Button>
                                                                             )}
                                                                     </div>
-                                                                </td>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <div className="rounded-xl border border-[hsl(var(--border))] overflow-hidden bg-[hsl(var(--card))]">
+                                                <div className="overflow-auto max-h-[calc(100vh-280px)]">
+                                                    <table className="w-full text-xs">
+                                                        <thead>
+                                                            <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 sticky top-0 z-10">
+                                                                <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Date & Type</th>
+                                                                <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] hidden md:table-cell bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Roster Period</th>
+                                                                <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Shift Hours</th>
+                                                                <th className="px-4 py-3 text-center font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Status</th>
+                                                                <th className="px-4 py-3 text-right font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Action</th>
                                                             </tr>
-                                                        ))}
-                                                    </tbody>
-                                                </table>
-                                            </div>
-                                        </div>
-                                    )}
-                                </TabsContent>
-                            );
-                        })}
-                    </>
-                )}
-            </div>
+                                                        </thead>
+                                                        <tbody className="divide-y divide-[hsl(var(--border))]">
+                                                            {data.length === 0 ? (
+                                                                <tr>
+                                                                    <td colSpan={5} className="py-12 text-center text-[hsl(var(--muted-foreground))] italic">
+                                                                        No {tabKey} shifts found.
+                                                                    </td>
+                                                                </tr>
+                                                            ) : data.map((shift: any) => (
+                                                                <tr
+                                                                    key={shift.shift_id}
+                                                                    className="hover:bg-[hsl(var(--muted))]/5 transition-colors group cursor-pointer"
+                                                                    onClick={() => setSelectedShiftDetails(shift)}
+                                                                >
+                                                                    <td className="px-4 py-4">
+                                                                        <p className="font-semibold text-sm">
+                                                                            {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                        </p>
+                                                                        <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
+                                                                                {shift.shift_type}
+                                                                            </span>
+                                                                            {shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0 && (
+                                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
+                                                                                    <ClipboardList size={10} className="shrink-0" />
+                                                                                    {shift.ShiftChecklistItem.length} Tasks
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="px-4 py-4 hidden md:table-cell">
+                                                                        {shift.Roster ? (
+                                                                            <p className="text-[hsl(var(--muted-foreground))] font-medium">
+                                                                                {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                {" – "}
+                                                                                {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                            </p>
+                                                                        ) : "-"}
+                                                                    </td>
+                                                                    <td className="px-4 py-4">
+                                                                        <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
+                                                                            <Clock size={14} className="opacity-50" />
+                                                                            {shift.start_time?.split('T')[1]?.substring(0, 5)}
+                                                                            {" – "}
+                                                                            {shift.end_time?.split('T')[1]?.substring(0, 5)}
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="px-4 py-4 text-center">
+                                                                        <StatusBadge status={getShiftStatus(shift)} />
+                                                                    </td>
+                                                                    <td className="px-4 py-4 text-right">
+                                                                        <div className="flex items-center justify-end gap-2">
+                                                                            {tabKey !== 'history' && (getShiftStatus(shift) === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(getShiftStatus(shift))) && (
+                                                                                <Button
+                                                                                    variant="outline"
+                                                                                    size="sm"
+                                                                                    className="h-8 text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
+                                                                                    onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
+                                                                                    disabled={!!(swapRequests || []).find((sr: any) =>
+                                                                                        String(sr.shift_id) === String(shift.shift_id) &&
+                                                                                        ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                                                                    )}
+                                                                                >
+                                                                                    <ArrowLeftRight size={12} /> Shift Actions
+                                                                                </Button>
+                                                                            )}
 
-            <ShiftSwapDialog
-                open={swapDialogOpen}
-                onOpenChange={setSwapDialogOpen}
-                shift={selectedShift}
-                role="manager"
-            />
-
-            <Dialog open={!!selectedShiftDetails} onOpenChange={(open) => { if (!open) setSelectedShiftDetails(null); }}>
-                <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white border-none shadow-2xl p-6">
-                    <DialogHeader className="pb-4 border-b border-slate-100">
-                        <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
-                            <CalendarDays className="text-[hsl(var(--brand))]" size={22} />
-                            Shift Details
-                        </DialogTitle>
-                        <DialogDescription className="text-xs font-medium text-slate-500 mt-1">
-                            Detailed schedule and checklist for this shift.
-                        </DialogDescription>
-                    </DialogHeader>
-
-                    {selectedShiftDetails && (
-                        <div className="space-y-6 py-4">
-                            {/* Shift Details Summary */}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
-                                <div>
-                                    <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
-                                    <p className="text-sm font-bold text-slate-800 mt-1">
-                                        {new Date(selectedShiftDetails.start_time).toLocaleDateString("en-AU", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
-                                    </p>
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase mt-2">
-                                        {selectedShiftDetails.shift_type}
-                                    </span>
-                                </div>
-                                <div>
-                                    <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Hours</p>
-                                    <p className="text-sm font-bold text-[hsl(var(--brand))] mt-1 flex items-center gap-1.5">
-                                        <Clock size={16} />
-                                        {selectedShiftDetails.start_time?.split('T')[1]?.substring(0, 5)}
-                                        {" – "}
-                                        {selectedShiftDetails.end_time?.split('T')[1]?.substring(0, 5)}
-                                    </p>
-                                    <div className="mt-2 flex items-center gap-2">
-                                        <span className="text-[10px] text-slate-400 font-medium">Status:</span>
-                                        <StatusBadge status={getShiftStatus(selectedShiftDetails)} />
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Shift Actions */}
-                            {getShiftStatus(selectedShiftDetails) === 'upcoming' && (
-                                <div className="flex justify-end border-b border-slate-100 pb-4">
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        className="text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
-                                        onClick={() => {
-                                            const shift = selectedShiftDetails;
-                                            setSelectedShiftDetails(null);
-                                            setSelectedShift(shift);
-                                            setSwapDialogOpen(true);
-                                        }}
-                                        disabled={!!(swapRequests || []).find((sr: any) =>
-                                            String(sr.shift_id) === String(selectedShiftDetails.shift_id) &&
-                                            ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                        )}
-                                    >
-                                        <ArrowLeftRight size={12} /> Shift Actions / Swap Request
-                                    </Button>
-                                </div>
-                            )}
-
-                            {/* Checklist Section */}
-                            <div>
-                                <div className="flex items-center justify-between mb-3">
-                                    <h3 className="text-sm font-bold flex items-center gap-2 text-slate-800">
-                                        <ClipboardList size={18} className="text-[hsl(var(--brand))]" />
-                                        Shift Tasks
-                                    </h3>
-                                    {detailsChecklist.length > 0 && (
-                                        <div className="flex items-center gap-2 px-2.5 py-0.5 bg-white border border-slate-200 rounded-full shadow-sm">
-                                            <div className="w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
-                                                <div 
-                                                    className="h-full bg-emerald-500 transition-all duration-500" 
-                                                    style={{ width: `${Math.round((detailsChecklist.filter((t: any) => t.status === 'done').length / detailsChecklist.length) * 100)}%` }}
-                                                />
-                                            </div>
-                                            <span className="text-[9px] font-black text-slate-500 tabular-nums">
-                                                {detailsChecklist.filter((t: any) => t.status === 'done').length}/{detailsChecklist.length}
-                                            </span>
-                                        </div>
-                                    )}
-                                </div>
-
-                                {isLoadingDetailsChecklist ? (
-                                    <div className="py-8 text-center text-xs text-slate-400">Loading checklist...</div>
-                                ) : detailsChecklist.length === 0 ? (
-                                    <div className="py-8 text-center text-xs text-slate-400 italic bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                                        No tasks configured for this shift.
-                                    </div>
-                                ) : (
-                                    <div className="space-y-3">
-                                        {/* Alert lock warning */}
-                                        {(!isClockedIn || selectedShiftDetails.shift_id !== activeShift?.shift_id) && (
-                                            <div className="p-3 bg-amber-50/80 border border-amber-200/60 rounded-xl flex items-start gap-2.5 text-amber-800 shadow-sm animate-in fade-in duration-300">
-                                                <Lock size={16} className="shrink-0 mt-0.5 text-amber-500" />
-                                                <div className="text-[11px] font-semibold leading-relaxed">
-                                                    {selectedShiftDetails.shift_id !== activeShift?.shift_id
-                                                        ? "Tasks are locked because this is not your active shift."
-                                                        : "Tasks are locked because you are not actively clocked in."}
+                                                                            {(swapRequests || []).find((sr: any) =>
+                                                                                String(sr.shift_id) === String(shift.shift_id) &&
+                                                                                String(sr.requester_id) === String(user?.employee_id) &&
+                                                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                                                            ) && (
+                                                                                    <Button
+                                                                                        variant="ghost"
+                                                                                        size="sm"
+                                                                                        className="h-8 text-[10px] text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
+                                                                                        onClick={(e) => {
+                                                                                            e.stopPropagation();
+                                                                                            const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
+                                                                                            if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
+                                                                                        }}
+                                                                                    >
+                                                                                        <X size={12} className="mr-1" /> Undo Request
+                                                                                    </Button>
+                                                                                )}
+                                                                        </div>
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
                                                 </div>
                                             </div>
                                         )}
+                                    </TabsContent>
+                                );
+                            })}
+                        </>
+                    )}
+                </div>
 
-                                        <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100 bg-white">
-                                            {detailsChecklist.map((task: any) => {
-                                                const isEditable = isClockedIn && selectedShiftDetails.shift_id === activeShift?.shift_id;
-                                                return (
-                                                    <div 
-                                                        key={task.checklist_item_id}
-                                                        className={cn(
-                                                            "flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 transition-all hover:bg-slate-50/50",
-                                                            task.status !== 'pending' && "bg-slate-50/20"
-                                                        )}
-                                                    >
-                                                        <div className="flex items-start gap-2.5 flex-1 min-w-0">
-                                                            <div className="shrink-0 mt-0.5">
-                                                                {task.status === 'done' && <CheckCircle2 className="w-4.5 h-4.5 text-emerald-500 animate-in zoom-in-50" />}
-                                                                {task.status === 'not_done' && <XCircle className="w-4.5 h-4.5 text-rose-500 animate-in zoom-in-50" />}
-                                                                {task.status === 'not_applicable' && <MinusCircle className="w-4.5 h-4.5 text-slate-400 animate-in zoom-in-50" />}
-                                                                {task.status === 'pending' && <ClipboardList className="w-4.5 h-4.5 text-slate-300" />}
-                                                            </div>
-                                                            
-                                                            <div className="flex-1 min-w-0">
-                                                                <div className="flex items-center gap-1.5 flex-wrap">
-                                                                    <p className={cn(
-                                                                        "text-xs font-bold transition-all",
-                                                                        task.status === 'done' ? "text-slate-400 line-through" : "text-slate-700"
-                                                                    )}>
-                                                                        {task.task_text}
-                                                                    </p>
-                                                                    {task.is_required && (
-                                                                        <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-amber-500 bg-amber-50 px-1 py-0.5 rounded border border-amber-200">
-                                                                            Required
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                {task.instructions && (
-                                                                    <p className="text-[9px] text-slate-400 mt-0.5">
-                                                                        {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
-                                                                    </p>
-                                                                )}
-                                                                {task.task_text?.toLowerCase().includes('order') && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            const shiftDateClean = selectedShiftDetails?.shift_date?.includes('T')
-                                                                                ? selectedShiftDetails.shift_date.split('T')[0]
-                                                                                : selectedShiftDetails?.shift_date;
-                                                                            
-                                                                            // Determine role-based base path
-                                                                            let targetPath = "/employee/orders";
-                                                                            if (user?.role === "owner") {
-                                                                                targetPath = "/owner/orders";
-                                                                            } else if (user?.role === "manager") {
-                                                                                targetPath = "/manager/orders";
-                                                                            }
+                <ShiftSwapDialog
+                    open={swapDialogOpen}
+                    onOpenChange={setSwapDialogOpen}
+                    shift={selectedShift}
+                    role="manager"
+                />
 
-                                                                            const catIdMatch = task.instructions?.match(/\[category_id:([a-f0-9\-]+)\]/i);
-                                                                            const categoryId = catIdMatch ? catIdMatch[1] : null;
+                <Dialog open={!!selectedShiftDetails} onOpenChange={(open) => { if (!open) setSelectedShiftDetails(null); }}>
+                    <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white border-none shadow-2xl p-6">
+                        <DialogHeader className="pb-4 border-b border-slate-100">
+                            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                                <CalendarDays className="text-[hsl(var(--brand))]" size={22} />
+                                Shift Details
+                            </DialogTitle>
+                            <DialogDescription className="text-xs font-medium text-slate-500 mt-1">
+                                Detailed schedule and checklist for this shift.
+                            </DialogDescription>
+                        </DialogHeader>
 
-                                                                            if (categoryId) {
-                                                                                router.push(shiftDateClean ? `${targetPath}/${categoryId}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${categoryId}?shift_id=${selectedShiftDetails.shift_id}`);
-                                                                            } else {
-                                                                                // Extract category name from task_text
-                                                                                const cleanTaskName = task.task_text.toLowerCase().trim();
-                                                                                const catNameFromTask = cleanTaskName.startsWith("order ")
-                                                                                    ? cleanTaskName.substring(6).trim()
-                                                                                    : cleanTaskName;
-
-                                                                                // Find match in daily orders
-                                                                                const matchedTask = dailyOrdersData?.tasks?.find(
-                                                                                    (t: any) => t.category?.category_name?.toLowerCase().trim() === catNameFromTask
-                                                                                );
-
-                                                                                if (matchedTask?.category_id) {
-                                                                                    router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${matchedTask.category_id}?shift_id=${selectedShiftDetails.shift_id}`);
-                                                                                } else {
-                                                                                    router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}?shift_id=${selectedShiftDetails.shift_id}`);
-                                                                                }
-                                                                            }
-                                                                        }}
-                                                                        className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
-                                                                    >
-                                                                        Go to Orders →
-                                                                    </button>
-                                                                )}
-                                                                {task.status === 'not_done' && task.reason && (
-                                                                    <p className="text-[9px] text-rose-500 font-medium mt-1">
-                                                                        Reason: <span className="italic">"{task.reason}"</span>
-                                                                    </p>
-                                                                )}
-                                                            </div>
-                                                        </div>
-
-                                                        <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
-                                                            <button
-                                                                className={cn(
-                                                                    "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
-                                                                    task.status === 'done'
-                                                                        ? (isEditable
-                                                                            ? "bg-emerald-500 border-emerald-500 text-white shadow-sm font-black"
-                                                                            : "bg-emerald-500/60 border-emerald-500/10 text-white/80 shadow-sm font-black")
-                                                                        : (isEditable
-                                                                            ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
-                                                                            : "bg-white border-slate-200 text-slate-300"),
-                                                                    !isEditable && "cursor-not-allowed"
-                                                                )}
-                                                                disabled={!isEditable}
-                                                                onClick={() => {
-                                                                    toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'done', reason: null });
-                                                                }}
-                                                            >
-                                                                Done
-                                                            </button>
-                                                            
-                                                            <button
-                                                                className={cn(
-                                                                    "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
-                                                                    task.status === 'not_done'
-                                                                        ? (isEditable
-                                                                            ? "bg-rose-500 border-rose-500 text-white shadow-sm font-black"
-                                                                            : "bg-rose-500/60 border-rose-500/10 text-white/80 shadow-sm font-black")
-                                                                        : (isEditable
-                                                                            ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
-                                                                            : "bg-white border-slate-200 text-slate-300"),
-                                                                    !isEditable && "cursor-not-allowed"
-                                                                )}
-                                                                disabled={!isEditable}
-                                                                onClick={() => {
-                                                                    if (task.is_required) {
-                                                                        setReasonPromptTask(task);
-                                                                        setReasonText(task.reason || "");
-                                                                    } else {
-                                                                        toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_done', reason: null });
-                                                                    }
-                                                                }}
-                                                            >
-                                                                Not Done
-                                                            </button>
-
-                                                            <button
-                                                                className={cn(
-                                                                    "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
-                                                                    task.status === 'not_applicable'
-                                                                        ? (isEditable
-                                                                            ? "bg-slate-500 border-slate-500 text-white shadow-sm font-black"
-                                                                            : "bg-slate-500/60 border-slate-500/10 text-white/80 shadow-sm font-black")
-                                                                        : (isEditable
-                                                                            ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
-                                                                            : "bg-white border-slate-200 text-slate-300"),
-                                                                    !isEditable && "cursor-not-allowed"
-                                                                )}
-                                                                disabled={!isEditable}
-                                                                onClick={() => {
-                                                                    toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_applicable', reason: null });
-                                                                }}
-                                                            >
-                                                                N/A
-                                                            </button>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })}
+                        {selectedShiftDetails && (
+                            <div className="space-y-6 py-4">
+                                {/* Shift Details Summary */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
+                                    <div>
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
+                                        <p className="text-sm font-bold text-slate-800 mt-1">
+                                            {new Date(selectedShiftDetails.start_time).toLocaleDateString("en-AU", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                                        </p>
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase mt-2">
+                                            {selectedShiftDetails.shift_type}
+                                        </span>
+                                    </div>
+                                    <div>
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Hours</p>
+                                        <p className="text-sm font-bold text-[hsl(var(--brand))] mt-1 flex items-center gap-1.5">
+                                            <Clock size={16} />
+                                            {selectedShiftDetails.start_time?.split('T')[1]?.substring(0, 5)}
+                                            {" – "}
+                                            {selectedShiftDetails.end_time?.split('T')[1]?.substring(0, 5)}
+                                        </p>
+                                        <div className="mt-2 flex items-center gap-2">
+                                            <span className="text-[10px] text-slate-400 font-medium">Status:</span>
+                                            <StatusBadge status={getShiftStatus(selectedShiftDetails)} />
                                         </div>
                                     </div>
-                                )}
-                            </div>
-                        </div>
-                    )}
-                    <DialogFooter className="border-t border-slate-100 pt-4 flex justify-end">
-                        <Button className="h-10 rounded-xl animate-in fade-in" onClick={() => setSelectedShiftDetails(null)}>Close</Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+                                </div>
 
-            <Dialog open={!!reasonPromptTask} onOpenChange={(open) => { if (!open) setReasonPromptTask(null); }}>
-                <DialogContent className="max-w-md bg-white border-none shadow-2xl">
-                    <DialogHeader>
-                        <DialogTitle className="text-lg font-black text-slate-800">Reason Required</DialogTitle>
-                        <DialogDescription className="text-xs text-slate-500 font-medium">
-                            Please explain why the required task <strong className="text-slate-700">"{reasonPromptTask?.task_text}"</strong> cannot be completed.
-                        </DialogDescription>
-                    </DialogHeader>
-                    <div className="py-4">
-                        <textarea
-                            className="w-full min-h-[120px] p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))] text-sm resize-none"
-                            placeholder="e.g. Stock runout, delivery cancelled, etc."
-                            value={reasonText}
-                            onChange={(e) => setReasonText(e.target.value)}
-                        />
-                    </div>
-                    <DialogFooter className="flex items-center justify-end gap-2">
-                        <Button 
-                            variant="ghost" 
-                            className="h-10 rounded-xl"
-                            onClick={() => {
-                                setReasonPromptTask(null);
-                                setReasonText("");
-                            }}
-                        >
-                            Cancel
-                        </Button>
-                        <Button 
-                            disabled={!reasonText.trim()}
-                            className="h-10 rounded-xl px-5"
-                            onClick={() => {
-                                toggleTaskMutation.mutate({
-                                    shiftId: selectedShiftDetails.shift_id,
-                                    id: reasonPromptTask.checklist_item_id,
-                                    status: 'not_done',
-                                    reason: reasonText
-                                });
-                                setReasonPromptTask(null);
-                                setReasonText("");
-                            }}
-                        >
-                            Submit Reason
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+                                {/* Shift Actions */}
+                                {getShiftStatus(selectedShiftDetails) === 'upcoming' && (
+                                    <div className="flex justify-end border-b border-slate-100 pb-4">
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
+                                            onClick={() => {
+                                                const shift = selectedShiftDetails;
+                                                setSelectedShiftDetails(null);
+                                                setSelectedShift(shift);
+                                                setSwapDialogOpen(true);
+                                            }}
+                                            disabled={!!(swapRequests || []).find((sr: any) =>
+                                                String(sr.shift_id) === String(selectedShiftDetails.shift_id) &&
+                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                            )}
+                                        >
+                                            <ArrowLeftRight size={12} /> Shift Actions / Swap Request
+                                        </Button>
+                                    </div>
+                                )}
+
+                                {/* Checklist Section */}
+                                <div>
+                                    <div className="flex items-center justify-between mb-3">
+                                        <h3 className="text-sm font-bold flex items-center gap-2 text-slate-800">
+                                            <ClipboardList size={18} className="text-[hsl(var(--brand))]" />
+                                            Shift Tasks
+                                        </h3>
+                                        {detailsChecklist.length > 0 && (
+                                            <div className="flex items-center gap-2 px-2.5 py-0.5 bg-white border border-slate-200 rounded-full shadow-sm">
+                                                <div className="w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
+                                                    <div
+                                                        className="h-full bg-emerald-500 transition-all duration-500"
+                                                        style={{ width: `${Math.round((detailsChecklist.filter((t: any) => t.status === 'done').length / detailsChecklist.length) * 100)}%` }}
+                                                    />
+                                                </div>
+                                                <span className="text-[9px] font-black text-slate-500 tabular-nums">
+                                                    {detailsChecklist.filter((t: any) => t.status === 'done').length}/{detailsChecklist.length}
+                                                </span>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {isLoadingDetailsChecklist ? (
+                                        <div className="py-8 text-center text-xs text-slate-400">Loading checklist...</div>
+                                    ) : detailsChecklist.length === 0 ? (
+                                        <div className="py-8 text-center text-xs text-slate-400 italic bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                                            No tasks configured for this shift.
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            {/* Alert lock warning */}
+                                            {(!isClockedIn || selectedShiftDetails.shift_id !== activeShift?.shift_id) && (
+                                                <div className="p-3 bg-amber-50/80 border border-amber-200/60 rounded-xl flex items-start gap-2.5 text-amber-800 shadow-sm animate-in fade-in duration-300">
+                                                    <Lock size={16} className="shrink-0 mt-0.5 text-amber-500" />
+                                                    <div className="text-[11px] font-semibold leading-relaxed">
+                                                        {selectedShiftDetails.shift_id !== activeShift?.shift_id
+                                                            ? "Tasks are locked because this is not your active shift."
+                                                            : "Tasks are locked because you are not actively clocked in."}
+                                                    </div>
+                                                </div>
+                                            )}
+
+                                            <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100 bg-white">
+                                                {detailsChecklist.map((task: any) => {
+                                                    const isEditable = isClockedIn && selectedShiftDetails.shift_id === activeShift?.shift_id;
+                                                    return (
+                                                        <div
+                                                            key={task.checklist_item_id}
+                                                            className={cn(
+                                                                "flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 transition-all hover:bg-slate-50/50",
+                                                                task.status !== 'pending' && "bg-slate-50/20"
+                                                            )}
+                                                        >
+                                                            <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                                                                <div className="shrink-0 mt-0.5">
+                                                                    {task.status === 'done' && <CheckCircle2 className="w-4.5 h-4.5 text-emerald-500 animate-in zoom-in-50" />}
+                                                                    {task.status === 'not_done' && <XCircle className="w-4.5 h-4.5 text-rose-500 animate-in zoom-in-50" />}
+                                                                    {task.status === 'not_applicable' && <MinusCircle className="w-4.5 h-4.5 text-slate-400 animate-in zoom-in-50" />}
+                                                                    {task.status === 'pending' && <ClipboardList className="w-4.5 h-4.5 text-slate-300" />}
+                                                                </div>
+
+                                                                <div className="flex-1 min-w-0">
+                                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                                        <p className={cn(
+                                                                            "text-xs font-bold transition-all",
+                                                                            task.status === 'done' ? "text-slate-400 line-through" : "text-slate-700"
+                                                                        )}>
+                                                                            {task.task_text}
+                                                                        </p>
+                                                                        {task.is_required && (
+                                                                            <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-amber-500 bg-amber-50 px-1 py-0.5 rounded border border-amber-200">
+                                                                                Required
+                                                                            </span>
+                                                                        )}
+                                                                        {task.proof_image_required && (
+                                                                            <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-rose-500 bg-rose-50 px-1 py-0.5 rounded border border-rose-200">
+                                                                                Photo Required
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                    {task.instructions && (
+                                                                        <p className="text-[9px] text-slate-400 mt-0.5">
+                                                                            {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
+                                                                        </p>
+                                                                    )}
+
+                                                                    {/* Proof Image UI */}
+                                                                    <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                                                                        {(() => {
+                                                                            const urls = task.proof_image_url ? task.proof_image_url.split(',') : [];
+                                                                            return (
+                                                                                <>
+                                                                                    {urls.map((url: string, index: number) => (
+                                                                                        <div key={index} className="relative shrink-0 border border-slate-200 rounded-lg overflow-hidden w-14 h-14 bg-slate-50 shadow-sm group/img">
+                                                                                            <img
+                                                                                                src={url}
+                                                                                                alt={`proof-${index}`}
+                                                                                                className="w-full h-full object-cover cursor-zoom-in"
+                                                                                                onClick={(e) => {
+                                                                                                    e.stopPropagation();
+                                                                                                    setActiveImageUrl(url);
+                                                                                                }}
+                                                                                            />
+                                                                                            {isEditable && (
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    className="absolute top-0.5 right-0.5 text-red-500 hover:text-red-650 transition-colors z-10 cursor-pointer p-0.5 sm:opacity-0 sm:group-hover/img:opacity-100"
+                                                                                                    onClick={(e) => {
+                                                                                                        e.stopPropagation();
+                                                                                                        setDeleteConfirmTask({ itemId: task.checklist_item_id, url });
+                                                                                                    }}
+                                                                                                >
+                                                                                                    <Trash2 size={13} />
+                                                                                                </button>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    ))}
+                                                                                    {isEditable && (
+                                                                                        <div className="flex items-center">
+                                                                                            {uploadingItemId === task.checklist_item_id ? (
+                                                                                                <span className="flex items-center gap-1.5 text-[10px] font-medium text-slate-400 animate-pulse">
+                                                                                                    <Loader2 size={12} className="animate-spin text-[hsl(var(--brand))]" />
+                                                                                                    Uploading...
+                                                                                                </span>
+                                                                                            ) : (
+                                                                                                <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
+                                                                                                    <Camera size={12} />
+                                                                                                    <span>{urls.length > 0 ? "Add Another" : "Add Photo Proof"}</span>
+                                                                                                    <input
+                                                                                                        type="file"
+                                                                                                        accept="image/*"
+                                                                                                        className="hidden"
+                                                                                                        onChange={(e) => {
+                                                                                                            const file = e.target.files?.[0];
+                                                                                                            if (file) {
+                                                                                                                handleUploadProof(task.checklist_item_id, file);
+                                                                                                            }
+                                                                                                        }}
+                                                                                                    />
+                                                                                                </label>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    )}
+                                                                                </>
+                                                                            );
+                                                                        })()}
+                                                                    </div>
+                                                                    {task.task_text?.toLowerCase().includes('order') && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                const shiftDateClean = selectedShiftDetails?.shift_date?.includes('T')
+                                                                                    ? selectedShiftDetails.shift_date.split('T')[0]
+                                                                                    : selectedShiftDetails?.shift_date;
+
+                                                                                // Determine role-based base path
+                                                                                let targetPath = "/employee/orders";
+                                                                                if (user?.role === "owner") {
+                                                                                    targetPath = "/owner/orders";
+                                                                                } else if (user?.role === "manager") {
+                                                                                    targetPath = "/manager/orders";
+                                                                                }
+
+                                                                                const catIdMatch = task.instructions?.match(/\[category_id:([a-f0-9\-]+)\]/i);
+                                                                                const categoryId = catIdMatch ? catIdMatch[1] : null;
+
+                                                                                if (categoryId) {
+                                                                                    router.push(shiftDateClean ? `${targetPath}/${categoryId}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${categoryId}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                                } else {
+                                                                                    // Extract category name from task_text
+                                                                                    const cleanTaskName = task.task_text.toLowerCase().trim();
+                                                                                    const catNameFromTask = cleanTaskName.startsWith("order ")
+                                                                                        ? cleanTaskName.substring(6).trim()
+                                                                                        : cleanTaskName;
+
+                                                                                    // Find match in daily orders
+                                                                                    const matchedTask = dailyOrdersData?.tasks?.find(
+                                                                                        (t: any) => t.category?.category_name?.toLowerCase().trim() === catNameFromTask
+                                                                                    );
+
+                                                                                    if (matchedTask?.category_id) {
+                                                                                        router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${matchedTask.category_id}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                                    } else {
+                                                                                        router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}?shift_id=${selectedShiftDetails.shift_id}`);
+                                                                                    }
+                                                                                }
+                                                                            }}
+                                                                            className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
+                                                                        >
+                                                                            Go to Orders →
+                                                                        </button>
+                                                                    )}
+                                                                    {task.status === 'not_done' && task.reason && (
+                                                                        <p className="text-[9px] text-rose-500 font-medium mt-1">
+                                                                            Reason: <span className="italic">"{task.reason}"</span>
+                                                                        </p>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
+                                                                <button
+                                                                    className={cn(
+                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                        task.status === 'done'
+                                                                            ? (isEditable
+                                                                                ? "bg-emerald-500 border-emerald-500 text-white shadow-sm font-black"
+                                                                                : "bg-emerald-500/60 border-emerald-500/10 text-white/80 shadow-sm font-black")
+                                                                            : (isEditable
+                                                                                ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
+                                                                                : "bg-white border-slate-200 text-slate-300"),
+                                                                        !isEditable && "cursor-not-allowed"
+                                                                    )}
+                                                                    disabled={!isEditable}
+                                                                    onClick={() => {
+                                                                        if (task.proof_image_required && !task.proof_image_url) {
+                                                                            toast.error("A proof image is required to complete this task. Please upload a photo proof first!");
+                                                                            return;
+                                                                        }
+                                                                        toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'done', reason: null });
+                                                                    }}
+                                                                >
+                                                                    Done
+                                                                </button>
+
+                                                                <button
+                                                                    className={cn(
+                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                        task.status === 'not_done'
+                                                                            ? (isEditable
+                                                                                ? "bg-rose-500 border-rose-500 text-white shadow-sm font-black"
+                                                                                : "bg-rose-500/60 border-rose-500/10 text-white/80 shadow-sm font-black")
+                                                                            : (isEditable
+                                                                                ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
+                                                                                : "bg-white border-slate-200 text-slate-300"),
+                                                                        !isEditable && "cursor-not-allowed"
+                                                                    )}
+                                                                    disabled={!isEditable}
+                                                                    onClick={() => {
+                                                                        if (task.is_required) {
+                                                                            setReasonPromptTask(task);
+                                                                            setReasonText(task.reason || "");
+                                                                        } else {
+                                                                            toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_done', reason: null });
+                                                                        }
+                                                                    }}
+                                                                >
+                                                                    Not Done
+                                                                </button>
+
+                                                                <button
+                                                                    className={cn(
+                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                        task.status === 'not_applicable'
+                                                                            ? (isEditable
+                                                                                ? "bg-slate-500 border-slate-500 text-white shadow-sm font-black"
+                                                                                : "bg-slate-500/60 border-slate-500/10 text-white/80 shadow-sm font-black")
+                                                                            : (isEditable
+                                                                                ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
+                                                                                : "bg-white border-slate-200 text-slate-300"),
+                                                                        !isEditable && "cursor-not-allowed"
+                                                                    )}
+                                                                    disabled={!isEditable}
+                                                                    onClick={() => {
+                                                                        toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_applicable', reason: null });
+                                                                    }}
+                                                                >
+                                                                    N/A
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                        <DialogFooter className="border-t border-slate-100 pt-4 flex justify-end">
+                            <Button className="h-10 rounded-xl animate-in fade-in" onClick={() => setSelectedShiftDetails(null)}>Close</Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+
+                <Dialog open={!!reasonPromptTask} onOpenChange={(open) => { if (!open) setReasonPromptTask(null); }}>
+                    <DialogContent className="max-w-md bg-white border-none shadow-2xl">
+                        <DialogHeader>
+                            <DialogTitle className="text-lg font-black text-slate-800">Reason Required</DialogTitle>
+                            <DialogDescription className="text-xs text-slate-500 font-medium">
+                                Please explain why the required task <strong className="text-slate-700">"{reasonPromptTask?.task_text}"</strong> cannot be completed.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <div className="py-4">
+                            <textarea
+                                className="w-full min-h-[120px] p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))] text-sm resize-none"
+                                placeholder="e.g. Stock runout, delivery cancelled, etc."
+                                value={reasonText}
+                                onChange={(e) => setReasonText(e.target.value)}
+                            />
+                        </div>
+                        <DialogFooter className="flex items-center justify-end gap-2">
+                            <Button
+                                variant="ghost"
+                                className="h-10 rounded-xl"
+                                onClick={() => {
+                                    setReasonPromptTask(null);
+                                    setReasonText("");
+                                }}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                disabled={!reasonText.trim()}
+                                className="h-10 rounded-xl px-5"
+                                onClick={() => {
+                                    toggleTaskMutation.mutate({
+                                        shiftId: selectedShiftDetails.shift_id,
+                                        id: reasonPromptTask.checklist_item_id,
+                                        status: 'not_done',
+                                        reason: reasonText
+                                    });
+                                    setReasonPromptTask(null);
+                                    setReasonText("");
+                                }}
+                            >
+                                Submit Reason
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+
+                {/* Lightbox Modal for Proof Images */}
+                <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
+                    <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
+                        <DialogTitle className="sr-only">Verification Proof</DialogTitle>
+                        {activeImageUrl && (
+                            <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
+                                <img
+                                    src={activeImageUrl}
+                                    alt="Verification Proof"
+                                    className="w-full h-full object-contain rounded-lg"
+                                />
+                            </div>
+                        )}
+                    </DialogContent>
+                </Dialog>
+
+                {/* Delete Photo Proof Confirmation Modal */}
+                <Dialog open={!!deleteConfirmTask} onOpenChange={(open) => { if (!open) setDeleteConfirmTask(null); }}>
+                    <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-xl">
+                        <DialogHeader>
+                            <DialogTitle className="text-lg font-black text-slate-800">Delete Photo Proof</DialogTitle>
+                            <DialogDescription className="text-xs text-slate-500 font-medium">
+                                Are you sure you want to remove this verification photo? This action cannot be undone.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <DialogFooter className="flex items-center justify-end gap-2 mt-4">
+                            <Button 
+                                variant="ghost" 
+                                className="h-10 rounded-xl"
+                                onClick={() => setDeleteConfirmTask(null)}
+                            >
+                                Cancel
+                            </Button>
+                            <Button 
+                                className="h-10 rounded-xl bg-red-600 hover:bg-red-750 text-white border-none px-5"
+                                onClick={() => {
+                                    if (deleteConfirmTask) {
+                                        handleDeleteProof(deleteConfirmTask.itemId, deleteConfirmTask.url);
+                                    }
+                                    setDeleteConfirmTask(null);
+                                }}
+                            >
+                                Confirm Delete
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
             </Tabs>
         </DashboardLayout>
     );
