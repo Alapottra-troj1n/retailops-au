@@ -118,6 +118,17 @@ export async function POST(request: NextRequest) {
                 shift_status: inheritedStatus,
             };
 
+            // Prevent duplicate shifts from within the same batch
+            const duplicateInBatch = successes.find((ns_item: any) =>
+                ns_item.employee_id === ns.employee_id &&
+                ns_item.shift_date === ns.shift_date &&
+                ns_item.start_time === ns.start_time &&
+                ns_item.end_time === ns.end_time
+            );
+            if (duplicateInBatch) {
+                continue;
+            }
+
             // Check for overlap
             const conflict = existingShifts?.find((es: any) => 
                 es.employee_id === ns.employee_id && 
@@ -143,6 +154,20 @@ export async function POST(request: NextRequest) {
 
         const newShiftIds: string[] = [];
         if (successes.length > 0) {
+            // Double-check shift count in target range to prevent race condition/concurrent double-inserts
+            const { count: currentCount, error: countError } = await supabase
+                .from('Shift')
+                .select('*', { count: 'exact', head: true })
+                .eq('business_id', authUser.business_id)
+                .gte('shift_date', target_start)
+                .lte('shift_date', target_end);
+
+            if (countError) return errorResponse('Failed to verify shift status', 500);
+
+            if (currentCount !== null && currentCount > (existingShifts?.length || 0)) {
+                return errorResponse('Shifts have already been copied by another request.', 400);
+            }
+
             const { data: insertedShifts, error: insertError } = await supabase
                 .from('Shift')
                 .insert(successes)

@@ -1114,7 +1114,7 @@ export default function ManagerRosterPage() {
                                             }
                                         }
 
-                                        if (payload) {
+                                        if (payload && !duplicateRosterMutation.isPending) {
                                             duplicateRosterMutation.mutate(payload);
                                         }
                                     }}
@@ -3343,7 +3343,7 @@ export default function ManagerRosterPage() {
                                         }
                                     }
 
-                                    if (payload) {
+                                    if (payload && !duplicateRosterMutation.isPending) {
                                         duplicateRosterMutation.mutate(payload);
                                     }
                                 }}
