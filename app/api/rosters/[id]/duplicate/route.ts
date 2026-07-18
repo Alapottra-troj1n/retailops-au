@@ -51,6 +51,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
         const newTargetEndStr = dNewEnd.toISOString().split('T')[0];
 
+        // Pre-existence check: verify if shifts already exist in this target range
+        const { count: existingCount, error: countError } = await supabase
+            .from('Shift')
+            .select('*', { count: 'exact', head: true })
+            .eq('business_id', authUser.business_id)
+            .gte('shift_date', target_start)
+            .lte('shift_date', newTargetEndStr);
+
+        if (countError) return errorResponse('Failed to verify target shifts status', 500);
+
+        if (existingCount !== null && existingCount > 0) {
+            return errorResponse('Shifts already exist in the target period.', 400);
+        }
+
         // 3. Create the NEW Roster
         const { data: newRoster, error: rosterError } = await supabase
             .from('Roster')
@@ -68,7 +82,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
         // 4. Duplicate Shifts
         if (original.Shift && original.Shift.length > 0) {
+            const sourceIds: string[] = [];
             const newShifts = original.Shift.map((s: any) => {
+                sourceIds.push(s.shift_id);
                 // Shift Date: Move exactly by 'offsetDays'
                 // Extract just the date part in case shift_date includes a timestamp
                 const dateOnlyStr = s.shift_date.split('T')[0];
@@ -101,11 +117,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
                 };
             });
 
-            const { error: shiftError } = await supabase.from('Shift').insert(newShifts);
+            const { data: insertedShifts, error: shiftError } = await supabase
+                .from('Shift')
+                .insert(newShifts)
+                .select('shift_id');
+
             if (shiftError) {
                 console.error('Error copying shifts during duplication:', shiftError);
                 // We don't rollback since we want the new roster to stay even if some shifts fail
                 // but let's notify
+            } else if (insertedShifts) {
+                const { duplicateChecklist } = await import('@/lib/checklist-engine');
+                Promise.all(insertedShifts.map((ns: any, idx: number) => 
+                    duplicateChecklist(sourceIds[idx], ns.shift_id, authUser.business_id, supabase)
+                )).catch(err => console.error('[Checklist] Bulk duplication failed:', err));
             }
         }
 

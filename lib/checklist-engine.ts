@@ -309,6 +309,7 @@ export async function duplicateChecklist(
     supabase: SupabaseClient
 ) {
     try {
+        // 1. Fetch source checklist items
         const { data: sourceItems, error: fetchError } = await supabase
             .from('ShiftChecklistItem')
             .select('*')
@@ -317,27 +318,95 @@ export async function duplicateChecklist(
         if (fetchError) throw fetchError;
         if (!sourceItems || sourceItems.length === 0) return;
 
-        const newItems: ShiftChecklistItemInsert[] = sourceItems.map(item => ({
-            shift_id: targetShiftId,
-            business_id: businessId,
-            task_text: item.task_text,
-            instructions: item.instructions,
-            is_required: item.is_required,
-            proof_image_required: item.proof_image_required || false,
-            sort_order: item.sort_order,
-            status: 'pending',
-            reason: null,
-            completed_by: null,
-            completed_at: null,
-            source_template_id: item.source_template_id,
-            source_item_id: item.source_item_id
-        }));
+        // Extract unique template IDs attached to the source shift
+        const templateIds = Array.from(
+            new Set(
+                sourceItems
+                    .map(item => item.source_template_id)
+                    .filter((id): id is string => id !== null && id !== undefined)
+            )
+        );
 
-        const { error: insertError } = await supabase
-            .from('ShiftChecklistItem')
-            .insert(newItems);
+        const newItems: ShiftChecklistItemInsert[] = [];
+        let currentSortOrder = 0;
 
-        if (insertError) throw insertError;
+        // Fetch latest active tasks for the referenced templates
+        const templateItemsMap = new Map<string, any[]>();
+        if (templateIds.length > 0) {
+            const { data: latestItems, error: latestItemsError } = await supabase
+                .from('ChecklistTemplateItem')
+                .select('*')
+                .in('template_id', templateIds)
+                .eq('is_active', true);
+
+            if (latestItemsError) {
+                console.error('[ChecklistEngine] Failed to fetch latest template items for duplication:', latestItemsError);
+            } else if (latestItems) {
+                // Group template items by template_id
+                latestItems.forEach((item: any) => {
+                    const tId = item.template_id;
+                    if (!templateItemsMap.has(tId)) {
+                        templateItemsMap.set(tId, []);
+                    }
+                    templateItemsMap.get(tId)!.push(item);
+                });
+            }
+        }
+
+        // For each template, add its latest active items
+        templateIds.forEach(tId => {
+            const items = templateItemsMap.get(tId) || [];
+            // Sort by their defined sort_order
+            items.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+            
+            items.forEach(item => {
+                newItems.push({
+                    shift_id: targetShiftId,
+                    business_id: businessId,
+                    task_text: item.task_text,
+                    instructions: item.instructions,
+                    is_required: item.is_required,
+                    proof_image_required: item.proof_image_required || false,
+                    sort_order: currentSortOrder++,
+                    status: 'pending',
+                    reason: null,
+                    completed_by: null,
+                    completed_at: null,
+                    source_template_id: item.template_id,
+                    source_item_id: item.item_id
+                });
+            });
+        });
+
+        // Copy any custom ad-hoc tasks that do not belong to any template
+        const adHocItems = sourceItems.filter(item => !item.source_template_id);
+        adHocItems.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+        
+        adHocItems.forEach(item => {
+            newItems.push({
+                shift_id: targetShiftId,
+                business_id: businessId,
+                task_text: item.task_text,
+                instructions: item.instructions,
+                is_required: item.is_required,
+                proof_image_required: item.proof_image_required || false,
+                sort_order: currentSortOrder++,
+                status: 'pending',
+                reason: null,
+                completed_by: null,
+                completed_at: null,
+                source_template_id: null,
+                source_item_id: null
+            });
+        });
+
+        if (newItems.length > 0) {
+            const { error: insertError } = await supabase
+                .from('ShiftChecklistItem')
+                .insert(newItems);
+
+            if (insertError) throw insertError;
+        }
     } catch (err) {
         console.error(`[ChecklistEngine] Failed to duplicate checklist from ${sourceShiftId} to ${targetShiftId}:`, err);
     }
