@@ -11,10 +11,11 @@ import {
 } from "@/components/ui/tabs";
 import { apiGet, apiPost, apiPut, apiPatch, apiUpload } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { createBusinessTimestamp } from "@/lib/timezone-utils";
 import { toast } from "sonner";
-import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2 } from "lucide-react";
+import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2, Image } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
@@ -1061,29 +1062,29 @@ export default function ManagerShiftsPage() {
                                 {/* Shift Details Summary */}
                                 {(!isMobile || detailsChecklist.length === 0) && (
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
-                                    <div>
-                                        <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
-                                        <p className="text-sm font-bold text-slate-800 mt-1">
-                                            {new Date(selectedShiftDetails.start_time).toLocaleDateString("en-AU", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
-                                        </p>
-                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase mt-2">
-                                            {selectedShiftDetails.shift_type}
-                                        </span>
-                                    </div>
-                                    <div>
-                                        <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Hours</p>
-                                        <p className="text-sm font-bold text-[hsl(var(--brand))] mt-1 flex items-center gap-1.5">
-                                            <Clock size={16} />
-                                            {selectedShiftDetails.start_time?.split('T')[1]?.substring(0, 5)}
-                                            {" – "}
-                                            {selectedShiftDetails.end_time?.split('T')[1]?.substring(0, 5)}
-                                        </p>
-                                        <div className="mt-2 flex items-center gap-2">
-                                            <span className="text-[10px] text-slate-400 font-medium">Status:</span>
-                                            <StatusBadge status={getShiftStatus(selectedShiftDetails)} />
+                                        <div>
+                                            <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
+                                            <p className="text-sm font-bold text-slate-800 mt-1">
+                                                {new Date(selectedShiftDetails.start_time).toLocaleDateString("en-AU", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                                            </p>
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase mt-2">
+                                                {selectedShiftDetails.shift_type}
+                                            </span>
+                                        </div>
+                                        <div>
+                                            <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Hours</p>
+                                            <p className="text-sm font-bold text-[hsl(var(--brand))] mt-1 flex items-center gap-1.5">
+                                                <Clock size={16} />
+                                                {selectedShiftDetails.start_time?.split('T')[1]?.substring(0, 5)}
+                                                {" – "}
+                                                {selectedShiftDetails.end_time?.split('T')[1]?.substring(0, 5)}
+                                            </p>
+                                            <div className="mt-2 flex items-center gap-2">
+                                                <span className="text-[10px] text-slate-400 font-medium">Status:</span>
+                                                <StatusBadge status={getShiftStatus(selectedShiftDetails)} />
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
                                 )}
 
                                 {/* Shift Actions */}
@@ -1236,21 +1237,43 @@ export default function ManagerShiftsPage() {
                                                                                                     Uploading...
                                                                                                 </span>
                                                                                             ) : (
-                                                                                                <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
-                                                                                                    <Camera size={12} />
-                                                                                                    <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
-                                                                                                    <input
-                                                                                                        type="file"
-                                                                                                        accept="image/*"
-                                                                                                        className="hidden"
-                                                                                                        onChange={(e) => {
-                                                                                                            const file = e.target.files?.[0];
-                                                                                                            if (file) {
-                                                                                                                handleUploadProof(task.checklist_item_id, file);
-                                                                                                            }
-                                                                                                        }}
-                                                                                                    />
-                                                                                                </label>
+                                                                                                <DropdownMenu>
+                                                                                                    <DropdownMenuTrigger asChild>
+                                                                                                        <button className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
+                                                                                                            <Camera size={12} />
+                                                                                                            <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
+                                                                                                        </button>
+                                                                                                    </DropdownMenuTrigger>
+                                                                                                    <DropdownMenuContent align="end" className="bg-white border border-slate-100 shadow-lg rounded-xl p-1 z-99999">
+                                                                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
+                                                                                                            const input = document.createElement('input');
+                                                                                                            input.type = 'file';
+                                                                                                            input.accept = 'image/*';
+                                                                                                            input.capture = 'environment';
+                                                                                                            input.onchange = (e) => {
+                                                                                                                const file = (e.target as HTMLInputElement).files?.[0];
+                                                                                                                if (file) handleUploadProof(task.checklist_item_id, file);
+                                                                                                            };
+                                                                                                            input.click();
+                                                                                                        }}>
+                                                                                                            <Camera size={14} />
+                                                                                                            Take Photo
+                                                                                                        </DropdownMenuItem>
+                                                                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
+                                                                                                            const input = document.createElement('input');
+                                                                                                            input.type = 'file';
+                                                                                                            input.accept = 'image/*';
+                                                                                                            input.onchange = (e) => {
+                                                                                                                const file = (e.target as HTMLInputElement).files?.[0];
+                                                                                                                if (file) handleUploadProof(task.checklist_item_id, file);
+                                                                                                            };
+                                                                                                            input.click();
+                                                                                                        }}>
+                                                                                                            <Image size={14} />
+                                                                                                            Choose Photo
+                                                                                                        </DropdownMenuItem>
+                                                                                                    </DropdownMenuContent>
+                                                                                                </DropdownMenu>
                                                                                             )}
                                                                                         </div>
                                                                                     )}
@@ -1470,14 +1493,14 @@ export default function ManagerShiftsPage() {
                             </DialogDescription>
                         </DialogHeader>
                         <DialogFooter className="flex items-center justify-end gap-2 mt-4">
-                            <Button 
-                                variant="ghost" 
+                            <Button
+                                variant="ghost"
                                 className="h-10 rounded-xl"
                                 onClick={() => setDeleteConfirmTask(null)}
                             >
                                 Cancel
                             </Button>
-                            <Button 
+                            <Button
                                 className="h-10 rounded-xl bg-red-600 hover:bg-red-750 text-white border-none px-5"
                                 onClick={() => {
                                     if (deleteConfirmTask) {
