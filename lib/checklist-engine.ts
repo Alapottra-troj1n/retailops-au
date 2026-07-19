@@ -61,8 +61,7 @@ export async function copyTemplateTasksToShift(
             .select(`
                 shift_date, employee_id,
                 Employee:employee_id(
-                    employee_id, first_name, last_name, role, user_id,
-                    User:user_id(role)
+                    employee_id, first_name, last_name, role, user_id
                 )
             `)
             .eq('shift_id', shiftId)
@@ -71,6 +70,19 @@ export async function copyTemplateTasksToShift(
         if (shiftError || !shift) {
             console.error(`[ChecklistEngine] Shift ${shiftId} not found:`, shiftError);
             return;
+        }
+
+        let userRole: string | null = null;
+        const employeeRecord = (shift as any)?.Employee;
+        if (employeeRecord?.user_id) {
+            const { data: userData } = await supabase
+                .from('User')
+                .select('role')
+                .eq('user_id', employeeRecord.user_id)
+                .maybeSingle();
+            if (userData) {
+                userRole = userData.role;
+            }
         }
 
         // 2. Fetch general template items
@@ -137,7 +149,7 @@ export async function copyTemplateTasksToShift(
             const existingTasksSet = new Set((existingShiftItems || []).map((item: any) => item.task_text));
             const addedCategoryIds = new Set<string>();
             const employee = (shift as any)?.Employee;
-            const empRole = employee?.User?.role || employee?.role || 'employee';
+            const empRole = userRole || employee?.role || 'employee';
 
             for (const t of orderingTemplates) {
                 const selectedCats = t.selected_categories || [];
