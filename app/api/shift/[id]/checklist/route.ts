@@ -159,14 +159,26 @@ export async function PUT(
             .select(`
                 shift_status, start_time, end_time, business_id, shift_date, employee_id,
                 Employee:employee_id(
-                    employee_id, first_name, last_name, role, user_id,
-                    User:user_id(role)
+                    employee_id, first_name, last_name, role, user_id
                 )
             `)
             .eq('shift_id', id)
             .single();
 
         if (shiftError || !shift) return errorResponse('Shift not found', 404);
+
+        let userRole: string | null = null;
+        const employeeRecord = (shift as any)?.Employee;
+        if (employeeRecord?.user_id) {
+            const { data: userData } = await supabase
+                .from('User')
+                .select('role')
+                .eq('user_id', employeeRecord.user_id)
+                .maybeSingle();
+            if (userData) {
+                userRole = userData.role;
+            }
+        }
 
         const tz = await getBusinessTimezone(shift.business_id);
         const nowStr = new Date().toISOString();
@@ -290,7 +302,7 @@ export async function PUT(
                 .eq('is_active', true);
 
             const employee = (shift as any)?.Employee;
-            const empRole = employee?.User?.role || employee?.role || 'employee';
+            const empRole = userRole || employee?.role || 'employee';
 
             for (const t of orderingTemplates) {
                 const selectedCats = t.selected_categories || [];
