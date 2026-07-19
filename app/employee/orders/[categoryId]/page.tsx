@@ -960,7 +960,6 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                                     <input
                                                         type="file"
                                                         accept="image/*"
-                                                        capture="environment"
                                                         className="hidden"
                                                         onChange={(e) => {
                                                             const file = e.target.files?.[0];
