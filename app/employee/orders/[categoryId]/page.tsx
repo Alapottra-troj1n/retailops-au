@@ -956,10 +956,11 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                             ) : (
                                                 <label className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-slate-355 text-xs font-bold text-slate-650 hover:text-emerald-600 hover:border-emerald-500/50 hover:bg-emerald-50/5 cursor-pointer transition-all shadow-sm">
                                                     <Camera size={14} />
-                                                    <span>{urls.length > 0 ? "Add Another" : "Upload Photo Proof"}</span>
+                                                    <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
                                                     <input
                                                         type="file"
                                                         accept="image/*"
+                                                        capture="environment"
                                                         className="hidden"
                                                         onChange={(e) => {
                                                             const file = e.target.files?.[0];
