@@ -1416,20 +1416,43 @@ function OwnerAttendanceContent() {
 
                                                                                     {/* Proof Image in Attendance Drawer */}
                                                                                     {item.proof_image_url && (
-                                                                                        <div className="mt-2 flex flex-wrap gap-2">
-                                                                                            {item.proof_image_url.split(',').map((url: string, index: number) => (
-                                                                                                <div key={index} className="shrink-0 border border-slate-200 rounded-lg overflow-hidden w-11 h-11 bg-slate-50 shadow-sm hover:scale-105 transition-transform">
-                                                                                                    <img
-                                                                                                        src={url}
-                                                                                                        alt={`proof-${index}`}
-                                                                                                        className="w-full h-full object-cover cursor-zoom-in"
-                                                                                                        onClick={(e) => {
-                                                                                                            e.stopPropagation();
-                                                                                                            setActiveImageUrl(url);
-                                                                                                        }}
-                                                                                                    />
-                                                                                                </div>
-                                                                                            ))}
+                                                                                        <div className="mt-2.5">
+                                                                                            <div className="flex flex-wrap gap-2">
+                                                                                                {item.proof_image_url.split(',').map((url: string, index: number) => (
+                                                                                                    <div key={index} className="shrink-0 border border-slate-200 rounded-lg overflow-hidden w-11 h-11 bg-slate-50 shadow-sm hover:scale-105 transition-transform">
+                                                                                                        <img
+                                                                                                            src={url}
+                                                                                                            alt={`proof-${index}`}
+                                                                                                            className="w-full h-full object-cover cursor-zoom-in"
+                                                                                                            onClick={(e) => {
+                                                                                                                e.stopPropagation();
+                                                                                                                setActiveImageUrl(url);
+                                                                                                            }}
+                                                                                                        />
+                                                                                                    </div>
+                                                                                                ))}
+                                                                                            </div>
+                                                                                            {(() => {
+                                                                                                const uploadTime = item.completed_at || item.updated_at;
+                                                                                                if (!uploadTime) return null;
+                                                                                                const completedDate = new Date(uploadTime);
+                                                                                                const now = new Date();
+                                                                                                const diffTime = Math.max(0, now.getTime() - completedDate.getTime());
+                                                                                                const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+                                                                                                const remainingDays = Math.max(0, 30 - diffDays);
+
+                                                                                                return (
+                                                                                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9px] text-slate-550 font-bold">
+                                                                                                        <span className="text-slate-500">
+                                                                                                            Uploaded: {diffDays === 0 ? "today" : `${diffDays} ${diffDays === 1 ? "day" : "days"} ago`}
+                                                                                                        </span>
+                                                                                                        <span className="text-slate-300 font-normal">•</span>
+                                                                                                        <span className={remainingDays <= 3 ? "text-rose-500 font-bold" : "text-amber-600 font-bold"}>
+                                                                                                            Auto-deletes in: {remainingDays === 0 ? "today" : `${remainingDays} ${remainingDays === 1 ? "day" : "days"}`}
+                                                                                                        </span>
+                                                                                                    </div>
+                                                                                                );
+                                                                                            })()}
                                                                                         </div>
                                                                                     )}
                                                                                 </div>

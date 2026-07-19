@@ -57,13 +57,20 @@ async function handleCleanup(request: NextRequest) {
         const itemIds: string[] = [];
         const filePaths: string[] = [];
 
-        // 2. Parse file paths from public URLs
+        // 2. Parse file paths from public URLs (supporting comma-separated lists of multiple photos)
         for (const item of oldItems) {
             if (item.proof_image_url) {
-                const parts = item.proof_image_url.split('/checklist_proofs/');
-                if (parts.length > 1) {
-                    const filePath = decodeURIComponent(parts[1]);
-                    filePaths.push(filePath);
+                const urls = item.proof_image_url.split(',');
+                let foundAny = false;
+                for (const url of urls) {
+                    const parts = url.split('/checklist_proofs/');
+                    if (parts.length > 1) {
+                        const filePath = decodeURIComponent(parts[1]);
+                        filePaths.push(filePath);
+                        foundAny = true;
+                    }
+                }
+                if (foundAny) {
                     itemIds.push(item.checklist_item_id);
                 }
             }

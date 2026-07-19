@@ -158,7 +158,10 @@ export async function PUT(
             .from('Shift')
             .select(`
                 shift_status, start_time, end_time, business_id, shift_date, employee_id,
-                Employee:employee_id(employee_id, first_name, last_name, role)
+                Employee:employee_id(
+                    employee_id, first_name, last_name, role, user_id,
+                    User:user_id(role)
+                )
             `)
             .eq('shift_id', id)
             .single();
@@ -287,7 +290,7 @@ export async function PUT(
                 .eq('is_active', true);
 
             const employee = (shift as any)?.Employee;
-            const empRole = employee?.role ?? 'employee';
+            const empRole = employee?.User?.role || employee?.role || 'employee';
 
             for (const t of orderingTemplates) {
                 const selectedCats = t.selected_categories || [];
