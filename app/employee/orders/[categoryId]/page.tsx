@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPatch, apiPost, apiUpload } from "@/lib/api-client";
+import { compressImage } from "@/lib/image-compress";
 import { toast } from "sonner";
 import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3, Camera, Trash2, Image } from "lucide-react";
 import Link from "next/link";
@@ -303,8 +304,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const handleUploadProof = async (file: File) => {
         setIsUploadingProof(true);
         try {
+            const compressed = await compressImage(file);
             const formData = new FormData();
-            formData.append("file", file);
+            formData.append("file", compressed);
 
             const res = await apiUpload<any>("/upload/checklist-proof", formData);
             if (!res.url) {
