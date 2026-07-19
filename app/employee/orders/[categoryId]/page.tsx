@@ -954,21 +954,43 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                                     Uploading...
                                                 </div>
                                             ) : (
-                                                <label className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-slate-355 text-xs font-bold text-slate-650 hover:text-emerald-600 hover:border-emerald-500/50 hover:bg-emerald-50/5 cursor-pointer transition-all shadow-sm">
-                                                    <Camera size={14} />
-                                                    <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
-                                                    <input
-                                                        type="file"
-                                                        accept="image/*"
-                                                        className="hidden"
-                                                        onChange={(e) => {
-                                                            const file = e.target.files?.[0];
-                                                            if (file) {
-                                                                handleUploadProof(file);
-                                                            }
-                                                        }}
-                                                    />
-                                                </label>
+                                                <DropdownMenu>
+                                                    <DropdownMenuTrigger asChild>
+                                                        <button className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-slate-355 text-xs font-bold text-slate-650 hover:text-emerald-600 hover:border-emerald-500/50 hover:bg-emerald-50/5 cursor-pointer transition-all shadow-sm">
+                                                            <Camera size={14} />
+                                                            <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
+                                                        </button>
+                                                    </DropdownMenuTrigger>
+                                                    <DropdownMenuContent align="end" className="bg-white border border-slate-100 shadow-lg rounded-xl p-1 z-99999">
+                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
+                                                            const input = document.createElement('input');
+                                                            input.type = 'file';
+                                                            input.accept = 'image/*';
+                                                            input.capture = 'environment';
+                                                            input.onchange = (e) => {
+                                                                const file = (e.target as HTMLInputElement).files?.[0];
+                                                                if (file) handleUploadProof(file);
+                                                            };
+                                                            input.click();
+                                                        }}>
+                                                            <Camera size={14} />
+                                                            Take Photo
+                                                        </DropdownMenuItem>
+                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
+                                                            const input = document.createElement('input');
+                                                            input.type = 'file';
+                                                            input.accept = 'image/*';
+                                                            input.onchange = (e) => {
+                                                                const file = (e.target as HTMLInputElement).files?.[0];
+                                                                if (file) handleUploadProof(file);
+                                                            };
+                                                            input.click();
+                                                        }}>
+                                                            <Image size={14} />
+                                                            Choose Photo
+                                                        </DropdownMenuItem>
+                                                    </DropdownMenuContent>
+                                                </DropdownMenu>
                                             )}
                                         </>
                                     );
@@ -1170,8 +1192,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                         onClick={() => saveDraftMutation.mutate()}
                                         disabled={!isClockedIn || ((authUser?.role === 'employee' || authUser?.role === 'manager') && queryDate !== todayStr) || saveDraftMutation.isPending || !hasUnsavedChanges}
                                         className={`h-9 px-4 rounded-xl font-bold gap-1.5 text-xs flex items-center justify-center active:scale-95 transition-all duration-150 border-none shadow-md ${hasUnsavedChanges
-                                                ? "bg-blue-600 hover:bg-blue-700 text-white ring-2 ring-blue-500/25 font-black"
-                                                : "bg-slate-200 text-slate-500 hover:bg-slate-300"
+                                            ? "bg-blue-600 hover:bg-blue-700 text-white ring-2 ring-blue-500/25 font-black"
+                                            : "bg-slate-200 text-slate-500 hover:bg-slate-300"
                                             }`}
                                         title="Save Draft Progress"
                                     >
