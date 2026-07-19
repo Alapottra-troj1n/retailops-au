@@ -189,6 +189,7 @@ export async function POST(request: NextRequest) {
                 business_id: authUser.business_id,
                 user_id: authData.user.id,
                 status: 'active',
+                role: 'manager',
             });
 
         if (employeeError) {

@@ -158,12 +158,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             }
         }
 
+        if (body.role !== undefined) {
+            if (body.role === 'employee' || body.role === 'manager' || body.role === 'supervisor') {
+                updateData.role = body.role;
+            }
+        }
+
         // Handle date_of_birth alias from frontend
         if (body.date_of_birth !== undefined && updateData.dob === undefined) {
             updateData.dob = body.date_of_birth;
         }
 
-        if (Object.keys(updateData).length === 0 && body.role === undefined) {
+        if (Object.keys(updateData).length === 0) {
             return errorResponse('No valid fields to update', 400);
         }
 

@@ -60,7 +60,10 @@ export async function copyTemplateTasksToShift(
             .from('Shift')
             .select(`
                 shift_date, employee_id,
-                Employee:employee_id(employee_id, first_name, last_name, role)
+                Employee:employee_id(
+                    employee_id, first_name, last_name, role, user_id,
+                    User:user_id(role)
+                )
             `)
             .eq('shift_id', shiftId)
             .single();
@@ -134,7 +137,7 @@ export async function copyTemplateTasksToShift(
             const existingTasksSet = new Set((existingShiftItems || []).map((item: any) => item.task_text));
             const addedCategoryIds = new Set<string>();
             const employee = (shift as any)?.Employee;
-            const empRole = employee?.role ?? 'employee';
+            const empRole = employee?.User?.role || employee?.role || 'employee';
 
             for (const t of orderingTemplates) {
                 const selectedCats = t.selected_categories || [];
