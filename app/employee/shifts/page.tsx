@@ -1067,17 +1067,20 @@ export default function EmployeeShiftsPage() {
                         <DialogHeader className="pb-4 border-b border-slate-100">
                             <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
                                 <CalendarDays className="text-[hsl(var(--brand))]" size={22} />
-                                Shift Details
+                                {isMobile && detailsChecklist.length > 0 ? "Shift Tasks" : "Shift Details"}
                             </DialogTitle>
                             <DialogDescription className="text-xs font-medium text-slate-500 mt-1">
-                                Detailed schedule and checklist for this shift.
+                                {isMobile && detailsChecklist.length > 0
+                                    ? "Checklist tasks for this shift."
+                                    : "Detailed schedule and checklist for this shift."}
                             </DialogDescription>
                         </DialogHeader>
 
                         {selectedShiftDetails && (
                             <div className="space-y-6 py-4">
                                 {/* Shift Details Summary */}
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
+                                {(!isMobile || detailsChecklist.length === 0) && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
                                     <div>
                                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
                                         <p className="text-sm font-bold text-slate-800 mt-1">
@@ -1101,9 +1104,10 @@ export default function EmployeeShiftsPage() {
                                         </div>
                                     </div>
                                 </div>
+                                )}
 
                                 {/* Shift Actions */}
-                                {getShiftStatus(selectedShiftDetails) === 'upcoming' && (
+                                {(!isMobile || detailsChecklist.length === 0) && getShiftStatus(selectedShiftDetails) === 'upcoming' && (
                                     <div className="flex justify-end border-b border-slate-100 pb-4">
                                         <Button
                                             variant="outline"
@@ -1127,11 +1131,13 @@ export default function EmployeeShiftsPage() {
 
                                 {/* Checklist Section */}
                                 <div>
-                                    <div className="flex items-center justify-between mb-3">
-                                        <h3 className="text-sm font-bold flex items-center gap-2 text-slate-800">
-                                            <ClipboardList size={18} className="text-[hsl(var(--brand))]" />
-                                            Shift Tasks
-                                        </h3>
+                                    <div className={`flex items-center justify-between mb-3 ${isMobile && detailsChecklist.length > 0 ? "justify-end" : ""}`}>
+                                        {(!isMobile || detailsChecklist.length === 0) && (
+                                            <h3 className="text-sm font-bold flex items-center gap-2 text-slate-800">
+                                                <ClipboardList size={18} className="text-[hsl(var(--brand))]" />
+                                                Shift Tasks
+                                            </h3>
+                                        )}
                                         {detailsChecklist.length > 0 && (
                                             <div className="flex items-center gap-2 px-2.5 py-0.5 bg-white border border-slate-200 rounded-full shadow-sm">
                                                 <div className="w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
@@ -1252,10 +1258,11 @@ export default function EmployeeShiftsPage() {
                                                                                             ) : (
                                                                                                 <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
                                                                                                     <Camera size={12} />
-                                                                                                    <span>{urls.length > 0 ? "Add Another" : "Add Photo Proof"}</span>
+                                                                                                    <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
                                                                                                     <input
                                                                                                         type="file"
                                                                                                         accept="image/*"
+                                                                                                        capture="environment"
                                                                                                         className="hidden"
                                                                                                         onChange={(e) => {
                                                                                                             const file = e.target.files?.[0];
