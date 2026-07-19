@@ -10,6 +10,7 @@ import {
     Tabs, TabsContent, TabsList, TabsTrigger
 } from "@/components/ui/tabs";
 import { apiGet, apiPost, apiPut, apiPatch, apiUpload } from "@/lib/api-client";
+import { compressImage } from "@/lib/image-compress";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { createBusinessTimestamp } from "@/lib/timezone-utils";
 import { toast } from "sonner";
@@ -225,8 +226,9 @@ export default function ManagerShiftsPage() {
 
         setUploadingItemId(itemId);
         try {
+            const compressed = await compressImage(file);
             const formData = new FormData();
-            formData.append("file", file);
+            formData.append("file", compressed);
 
             const res = await apiUpload<any>("/upload/checklist-proof", formData);
             if (!res.url) {

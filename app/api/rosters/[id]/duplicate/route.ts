@@ -128,7 +128,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
                 // but let's notify
             } else if (insertedShifts) {
                 const { duplicateChecklist } = await import('@/lib/checklist-engine');
-                Promise.all(insertedShifts.map((ns: any, idx: number) => 
+                await Promise.all(insertedShifts.map((ns: any, idx: number) => 
                     duplicateChecklist(sourceIds[idx], ns.shift_id, authUser.business_id, supabase)
                 )).catch(err => console.error('[Checklist] Bulk duplication failed:', err));
             }
