@@ -170,6 +170,8 @@ export default function ManagerRosterPage() {
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [selectedDate, setSelectedDate] = useState("");
     const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
+    const [localChecklist, setLocalChecklist] = useState<any[]>([]);
+    const [isChecklistDirty, setIsChecklistDirty] = useState(false);
 
     // Auto-open shift checklist editor if query parameters are present
     useEffect(() => {
@@ -229,7 +231,7 @@ export default function ManagerRosterPage() {
             <>
                 <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                     <DialogContent className="max-w-md sm:max-w-xl p-0 overflow-hidden rounded-2xl border-none shadow-2xl bg-white">
-                        <Tabs defaultValue="details" className="w-full">
+                        <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="w-full">
                             <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2">
                                 <DialogHeader className="mb-4">
                                     <DialogTitle className="text-2xl font-bold flex items-center justify-between">
@@ -255,19 +257,19 @@ export default function ManagerRosterPage() {
                                         <Clock size={14} className="mr-2" />
                                         Details
                                     </TabsTrigger>
-                                    <TabsTrigger value="checklist" disabled={!editingShiftId} className="rounded-lg font-bold text-xs data-[state=active]:bg-white data-[state=active]:shadow-sm">
+                                    <TabsTrigger value="checklist" className="rounded-lg font-bold text-xs data-[state=active]:bg-white data-[state=active]:shadow-sm">
                                         <ClipboardList size={14} className="mr-2" />
                                         Checklist
-                                        {shiftChecklist.length > 0 && (
+                                        {displayChecklist.length > 0 && (
                                             <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[hsl(var(--brand))] text-white text-[9px]">
-                                                {shiftChecklist.length}
+                                                {displayChecklist.length}
                                             </span>
                                         )}
                                     </TabsTrigger>
                                 </TabsList>
                             </div>
 
-                            <TabsContent value="details" className="p-6 m-0 flex flex-col h-[480px]">
+                            <TabsContent value="details" className="p-6 m-0 flex flex-col h-120">
                                 <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1">
                                     <Input
                                         label="Shift Date"
@@ -546,7 +548,7 @@ export default function ManagerRosterPage() {
                                 </DialogFooter>
                             </TabsContent>
 
-                            <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-[480px]">
+                            <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-120">
                                 <div className="flex items-center justify-between mb-4 shrink-0">
                                     <h3 className="font-bold text-sm">Tasks Snapshot</h3>
                                     <div className="flex items-center gap-2">
@@ -601,7 +603,7 @@ export default function ManagerRosterPage() {
                                             const templateId = e.dataTransfer.getData("text/plain");
                                             if (templateId) {
                                                 console.log('[RosterPage] Template dropped:', templateId);
-                                                attachTemplateMutation.mutate([templateId]);
+                                                handleAttachTemplate(templateId);
                                             }
                                         }}
                                     >
@@ -625,11 +627,11 @@ export default function ManagerRosterPage() {
                                                 <div className="space-y-2 py-4">
                                                     {[1, 2, 3].map(i => <div key={i} className="h-12 bg-slate-50 rounded-xl animate-pulse" />)}
                                                 </div>
-                                            ) : shiftChecklist.length === 0 ? (
-                                                <div className="flex flex-col items-center justify-center py-12 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-100 h-full min-h-[220px]">
+                                            ) : displayChecklist.length === 0 ? (
+                                                <div className="flex flex-col items-center justify-center py-12 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-100 h-full min-h-55">
                                                     <ClipboardList size={32} className="text-slate-300 mb-2" />
                                                     <p className="text-xs font-bold text-slate-400">No tasks for this shift yet.</p>
-                                                    <p className="text-[10px] text-slate-400 max-w-[180px] mt-1">Add tasks manually or attach a template.</p>
+                                                    <p className="text-[10px] text-slate-400 max-w-45 mt-1">Add tasks manually or attach a template.</p>
                                                 </div>
                                             ) : (
                                                 groupedChecklist.map((group) => {
@@ -659,7 +661,7 @@ export default function ManagerRosterPage() {
                                                                             className="h-7 w-7 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
-                                                                                removeTemplateTasksMutation.mutate(group.id);
+                                                                                handleRemoveTemplateTasks(group.id);
                                                                             }}
                                                                             disabled={isEditingShiftLocked}
                                                                         >
@@ -706,10 +708,7 @@ export default function ManagerRosterPage() {
                                                                                     onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                                                                     onBlur={(e) => {
                                                                                         if (e.target.value !== item.task_text) {
-                                                                                            updateTaskMutation.mutate({
-                                                                                                itemId: item.checklist_item_id,
-                                                                                                data: { task_text: e.target.value }
-                                                                                            });
+                                                                                            handleUpdateTask(item.checklist_item_id, { task_text: e.target.value });
                                                                                         }
                                                                                     }}
                                                                                     disabled={isEditingShiftLocked}
@@ -728,10 +727,7 @@ export default function ManagerRosterPage() {
                                                                                     <Switch
                                                                                         checked={item.is_required}
                                                                                         onCheckedChange={(val) => {
-                                                                                            updateTaskMutation.mutate({
-                                                                                                itemId: item.checklist_item_id,
-                                                                                                data: { is_required: val }
-                                                                                            });
+                                                                                            handleUpdateTask(item.checklist_item_id, { is_required: val });
                                                                                         }}
                                                                                         className="scale-[0.55] data-[state=checked]:bg-[hsl(var(--brand))]"
                                                                                         disabled={isEditingShiftLocked}
@@ -741,7 +737,7 @@ export default function ManagerRosterPage() {
                                                                                     variant="ghost"
                                                                                     size="icon"
                                                                                     className="h-7 w-7 rounded-full text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                                    onClick={() => deleteTaskMutation.mutate(item.checklist_item_id)}
+                                                                                    onClick={() => handleDeleteTask(item.checklist_item_id)}
                                                                                     disabled={isEditingShiftLocked}
                                                                                 >
                                                                                     <Trash2 size={14} />
@@ -761,7 +757,7 @@ export default function ManagerRosterPage() {
                                     {/* Right pane: Scrollable and searchable templates sidebar */}
                                     {isTemplatesPanelOpen && (
                                         <div className={cn(
-                                            "w-[210px] shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
+                                            "w-52.5 shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
                                             attachTemplateMutation.isPending && "pointer-events-none opacity-50"
                                         )}>
                                             <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-2 shrink-0">Templates List</span>
@@ -824,7 +820,7 @@ export default function ManagerRosterPage() {
                                                                                 onClick={() => {
                                                                                     if (isEditingShiftLocked) return;
                                                                                     console.log('[RosterPage] Template clicked:', t.name);
-                                                                                    attachTemplateMutation.mutate([t.template_id]);
+                                                                                    handleAttachTemplate(t.template_id);
                                                                                 }}
                                                                                 className="group flex items-center justify-between px-2.5 py-2 text-xs font-bold text-slate-700 bg-slate-50 hover:bg-[hsl(var(--brand-light))]/60 border border-slate-100 hover:border-[hsl(var(--brand))]/20 rounded-xl cursor-grab active:cursor-grabbing transition-all select-none"
                                                                             >
@@ -848,7 +844,7 @@ export default function ManagerRosterPage() {
                                                                                     className="h-5 w-5 rounded-md text-slate-400 hover:text-[hsl(var(--brand))] hover:bg-white shrink-0"
                                                                                     onClick={(e) => {
                                                                                         e.stopPropagation();
-                                                                                        attachTemplateMutation.mutate([t.template_id]);
+                                                                                        handleAttachTemplate(t.template_id);
                                                                                     }}
                                                                                     disabled={isEditingShiftLocked}
                                                                                 >
@@ -1193,7 +1189,7 @@ export default function ManagerRosterPage() {
                 </Dialog>
 
                 <Dialog open={isShiftTypeModalOpen} onOpenChange={setIsShiftTypeModalOpen}>
-                    <DialogContent className="sm:max-w-[425px] bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
+                    <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
                         <DialogHeader>
                             <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
                                 <Clock className="text-[hsl(var(--brand))]" size={20} />
@@ -1357,7 +1353,7 @@ export default function ManagerRosterPage() {
 
                 {/* Add Custom Task Modal */}
                 <Dialog open={isAddTaskOpen} onOpenChange={setIsAddTaskOpen}>
-                    <DialogContent className="sm:max-w-[425px] bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
+                    <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
                         <DialogHeader>
                             <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
                                 <ClipboardList className="text-[hsl(var(--brand))]" size={20} />
@@ -1385,7 +1381,7 @@ export default function ManagerRosterPage() {
                                     value={adHocTaskInstructions}
                                     onChange={(e) => setAdHocTaskInstructions(e.target.value)}
                                     placeholder="Describe step-by-step instructions..."
-                                    className="w-full min-h-[80px] rounded-xl border border-slate-200 focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))] p-3 text-sm font-semibold outline-none resize-none"
+                                    className="w-full min-h-20 rounded-xl border border-slate-200 focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))] p-3 text-sm font-semibold outline-none resize-none"
                                 />
                             </div>
 
@@ -1413,21 +1409,11 @@ export default function ManagerRosterPage() {
                             </Button>
                             <Button
                                 type="button"
-                                onClick={() => {
-                                    if (!adHocTaskText.trim()) {
-                                        toast.error("Please enter a task name");
-                                        return;
-                                    }
-                                    addTaskMutation.mutate({
-                                        task_text: adHocTaskText.trim(),
-                                        instructions: adHocTaskInstructions.trim() || null,
-                                        is_required: adHocTaskRequired
-                                    });
-                                }}
-                                disabled={addTaskMutation.isPending}
+                                onClick={handleAddTaskClick}
+                                disabled={addTaskMutation.isPending && !!editingShiftId}
                                 className="h-10 rounded-xl text-xs font-black uppercase tracking-wider bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white shadow-lg transition-colors px-6"
                             >
-                                {addTaskMutation.isPending ? "Adding..." : "Add Task"}
+                                {addTaskMutation.isPending && !!editingShiftId ? "Adding..." : "Add Task"}
                             </Button>
                         </DialogFooter>
                     </DialogContent>
@@ -1683,6 +1669,13 @@ export default function ManagerRosterPage() {
         staleTime: 0,
     });
 
+    const displayChecklist = useMemo(() => {
+        if (editingShiftId) {
+            return shiftChecklist;
+        }
+        return localChecklist;
+    }, [editingShiftId, shiftChecklist, localChecklist]);
+
     // Auto-scroll to highlighted checklist item once loaded
     useEffect(() => {
         if (highlightedItemId && shiftChecklist.length > 0) {
@@ -1777,7 +1770,7 @@ export default function ManagerRosterPage() {
     const groupedChecklist = useMemo(() => {
         const groups: { [key: string]: { name: string, items: any[] } } = {};
 
-        shiftChecklist.forEach((item: any) => {
+        displayChecklist.forEach((item: any) => {
             const tempId = item.source_template_id || 'custom';
             if (!groups[tempId]) {
                 let name = '🔧 Custom Tasks';
@@ -1813,7 +1806,7 @@ export default function ManagerRosterPage() {
         });
 
         return finalGroups;
-    }, [shiftChecklist, sortedTemplates]);
+    }, [displayChecklist, sortedTemplates]);
 
     const { data: checklistSummary = [] } = useQuery({
         queryKey: ["checklist-review", rangeStart, rangeEnd],
@@ -1934,8 +1927,18 @@ export default function ManagerRosterPage() {
             ]);
             return { previousShifts };
         },
-        onSuccess: () => {
-            toast.success("Shift created");
+        onSuccess: async (data: any) => {
+            const newShiftId = (data as any)?.shift_id;
+            if (newShiftId && isChecklistDirty && localChecklist.length > 0) {
+                try {
+                    await apiPost(`/shift/${newShiftId}/checklist`, localChecklist);
+                    toast.success("Shift created with custom checklist");
+                } catch (err: any) {
+                    toast.error(`Shift created, but checklist save failed: ${err.message}`);
+                }
+            } else {
+                toast.success("Shift created");
+            }
             setAddShiftOpen(false);
         },
         onError: (err: Error, newShift, context: any) => {
@@ -2181,6 +2184,103 @@ export default function ManagerRosterPage() {
         },
     });
 
+    const handleAddTaskClick = () => {
+        if (!adHocTaskText.trim()) {
+            toast.error("Please enter a task name");
+            return;
+        }
+
+        const taskData = {
+            task_text: adHocTaskText.trim(),
+            instructions: adHocTaskInstructions.trim() || null,
+            is_required: adHocTaskRequired
+        };
+
+        if (editingShiftId) {
+            addTaskMutation.mutate(taskData);
+        } else {
+            const newItem = {
+                checklist_item_id: `temp_${Date.now()}`,
+                task_text: taskData.task_text,
+                instructions: taskData.instructions,
+                is_required: taskData.is_required,
+                status: 'pending',
+                source_template_id: null,
+                source_item_id: null
+            };
+            setLocalChecklist((prev: any[]) => [...prev, newItem]);
+            setIsChecklistDirty(true);
+            toast.success("Task added locally");
+            setIsAddTaskOpen(false);
+            setAdHocTaskText("");
+            setAdHocTaskInstructions("");
+            setAdHocTaskRequired(false);
+        }
+    };
+
+    const handleAttachTemplate = async (templateId: string) => {
+        if (editingShiftId) {
+            attachTemplateMutation.mutate([templateId]);
+        } else {
+            try {
+                const items = await apiGet<any[]>(`/checklist-templates/${templateId}/items`);
+                const newItems = items.map((item: any, index: number) => ({
+                    checklist_item_id: `temp_${item.item_id}_${Date.now()}`,
+                    task_text: item.task_text,
+                    instructions: item.instructions || null,
+                    is_required: item.is_required === true,
+                    status: 'pending',
+                    source_template_id: templateId,
+                    source_item_id: item.item_id
+                }));
+                const hasDuplicate = localChecklist.some((existing: any) => existing.source_template_id === templateId);
+                if (hasDuplicate) {
+                    toast.error("Template already attached");
+                    return;
+                }
+                setLocalChecklist((prev: any[]) => [...prev, ...newItems]);
+                setIsChecklistDirty(true);
+                toast.success("Template tasks attached locally");
+            } catch (err: any) {
+                toast.error(err.message || "Failed to fetch template tasks");
+            }
+        }
+    };
+
+    const handleRemoveTemplateTasks = (templateId: string) => {
+        if (editingShiftId) {
+            removeTemplateTasksMutation.mutate(templateId);
+        } else {
+            setLocalChecklist((prev: any[]) => prev.filter((item: any) => item.source_template_id !== templateId));
+            setIsChecklistDirty(true);
+            toast.success("Template tasks removed locally");
+        }
+    };
+
+    const handleUpdateTask = (itemId: string, updatedFields: any) => {
+        if (editingShiftId) {
+            updateTaskMutation.mutate({ itemId, data: updatedFields });
+        } else {
+            setLocalChecklist((prev: any[]) => prev.map((item: any) => {
+                if (item.checklist_item_id === itemId) {
+                    return { ...item, ...updatedFields };
+                }
+                return item;
+            }));
+            setIsChecklistDirty(true);
+        }
+    };
+
+    const handleDeleteTask = (itemId: string) => {
+        if (editingShiftId) {
+            deleteTaskMutation.mutate(itemId);
+        } else {
+            setLocalChecklist((prev: any[]) => prev.filter((item: any) => item.checklist_item_id !== itemId));
+            setIsChecklistDirty(true);
+            toast.success("Task removed locally");
+        }
+    };
+
     const handleAddShift = (notify = false, status?: 'draft' | 'published') => {
         if (!shiftEmployee || !selectedDate) {
             toast.error("Please select an employee and date");
@@ -2287,6 +2387,7 @@ export default function ManagerRosterPage() {
         if (readOnly && !shift) return;
         setSelectedDate(date);
         setShiftEmployee(empId);
+        setActiveDialogTab("details");
 
         if (shift) {
             setEditingShiftId(shift.shift_id);
@@ -2341,6 +2442,9 @@ export default function ManagerRosterPage() {
             }
             setShiftType("morning");
             setIsShiftTypeOverridden(false);
+
+            setLocalChecklist([]);
+            setIsChecklistDirty(false);
         }
         setAddShiftOpen(true);
     };
@@ -2495,19 +2599,19 @@ export default function ManagerRosterPage() {
                                     <Clock size={14} className="mr-2" />
                                     Details
                                 </TabsTrigger>
-                                <TabsTrigger value="checklist" disabled={!editingShiftId} className="rounded-lg font-bold text-xs data-[state=active]:bg-white data-[state=active]:shadow-sm">
+                                <TabsTrigger value="checklist" className="rounded-lg font-bold text-xs data-[state=active]:bg-white data-[state=active]:shadow-sm">
                                     <ClipboardList size={14} className="mr-2" />
                                     Checklist
-                                    {shiftChecklist.length > 0 && (
+                                    {displayChecklist.length > 0 && (
                                         <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[hsl(var(--brand))] text-white text-[9px]">
-                                            {shiftChecklist.length}
+                                            {displayChecklist.length}
                                         </span>
                                     )}
                                 </TabsTrigger>
                             </TabsList>
                         </div>
 
-                        <TabsContent value="details" className="p-6 m-0 flex flex-col h-[480px]">
+                        <TabsContent value="details" className="p-6 m-0 flex flex-col h-120">
                             <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1">
                                 <Input
                                     label="Shift Date"
@@ -2786,9 +2890,11 @@ export default function ManagerRosterPage() {
                             </DialogFooter>
                         </TabsContent>
 
-                        <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-[480px]">
+                        <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-120">
                             <div className="flex items-center justify-between mb-4 shrink-0">
-                                <h3 className="font-bold text-sm">Tasks Snapshot</h3>
+                                <h3 className="font-bold text-sm">
+                                    {isTemplatesPanelOpen ? "Templates Library" : "Tasks Snapshot"}
+                                </h3>
                                 <div className="flex items-center gap-2">
                                     <Button
                                         variant={isTemplatesPanelOpen ? "secondary" : "outline"}
@@ -2805,16 +2911,18 @@ export default function ManagerRosterPage() {
                                         }}
                                         disabled={isEditingShiftLocked}
                                     >
-                                        {isTemplatesPanelOpen ? "Hide Templates" : "Attach Template"}
+                                        {isTemplatesPanelOpen ? "Back to Tasks" : "Attach Template"}
                                     </Button>
-                                    <Button
-                                        size="sm"
-                                        className="h-8 rounded-lg text-[10px] font-black uppercase"
-                                        onClick={() => setIsAddTaskOpen(true)}
-                                        disabled={isEditingShiftLocked}
-                                    >
-                                        Add Task
-                                    </Button>
+                                    {!isTemplatesPanelOpen && (
+                                        <Button
+                                            size="sm"
+                                            className="h-8 rounded-lg text-[10px] font-black uppercase"
+                                            onClick={() => setIsAddTaskOpen(true)}
+                                            disabled={isEditingShiftLocked}
+                                        >
+                                            Add Task
+                                        </Button>
+                                    )}
                                 </div>
                             </div>
 
@@ -2823,6 +2931,7 @@ export default function ManagerRosterPage() {
                                 <div
                                     className={cn(
                                         "flex-1 flex flex-col min-w-0 transition-all duration-200 rounded-2xl p-1 relative",
+                                        isTemplatesPanelOpen ? "hidden" : "flex",
                                         isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent",
                                         attachTemplateMutation.isPending && "pointer-events-none opacity-60"
                                     )}
@@ -2842,7 +2951,7 @@ export default function ManagerRosterPage() {
                                         const templateId = e.dataTransfer.getData("text/plain");
                                         if (templateId) {
                                             console.log('[RosterPage] Template dropped:', templateId);
-                                            attachTemplateMutation.mutate([templateId]);
+                                            handleAttachTemplate(templateId);
                                         }
                                     }}
                                 >
@@ -2866,11 +2975,11 @@ export default function ManagerRosterPage() {
                                             <div className="space-y-2 py-4">
                                                 {[1, 2, 3].map(i => <div key={i} className="h-12 bg-slate-50 rounded-xl animate-pulse" />)}
                                             </div>
-                                        ) : shiftChecklist.length === 0 ? (
-                                            <div className="flex flex-col items-center justify-center py-12 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-100 h-full min-h-[220px]">
+                                        ) : displayChecklist.length === 0 ? (
+                                            <div className="flex flex-col items-center justify-center py-12 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-100 h-full min-h-55">
                                                 <ClipboardList size={32} className="text-slate-300 mb-2" />
                                                 <p className="text-xs font-bold text-slate-400">No tasks for this shift yet.</p>
-                                                <p className="text-[10px] text-slate-400 max-w-[180px] mt-1">Add tasks manually or attach a template.</p>
+                                                <p className="text-[10px] text-slate-400 max-w-45 mt-1">Add tasks manually or attach a template.</p>
                                             </div>
                                         ) : (
                                             groupedChecklist.map((group) => {
@@ -2900,7 +3009,7 @@ export default function ManagerRosterPage() {
                                                                         className="h-7 w-7 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                                                                         onClick={(e) => {
                                                                             e.stopPropagation();
-                                                                            removeTemplateTasksMutation.mutate(group.id);
+                                                                            handleRemoveTemplateTasks(group.id);
                                                                         }}
                                                                         disabled={isEditingShiftLocked}
                                                                     >
@@ -2938,10 +3047,7 @@ export default function ManagerRosterPage() {
                                                                                 onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                                                                 onBlur={(e) => {
                                                                                     if (e.target.value !== item.task_text) {
-                                                                                        updateTaskMutation.mutate({
-                                                                                            itemId: item.checklist_item_id,
-                                                                                            data: { task_text: e.target.value }
-                                                                                        });
+                                                                                        handleUpdateTask(item.checklist_item_id, { task_text: e.target.value });
                                                                                     }
                                                                                 }}
                                                                                 disabled={isEditingShiftLocked}
@@ -2957,10 +3063,7 @@ export default function ManagerRosterPage() {
                                                                                 <Switch
                                                                                     checked={item.is_required}
                                                                                     onCheckedChange={(val) => {
-                                                                                        updateTaskMutation.mutate({
-                                                                                            itemId: item.checklist_item_id,
-                                                                                            data: { is_required: val }
-                                                                                        });
+                                                                                        handleUpdateTask(item.checklist_item_id, { is_required: val });
                                                                                     }}
                                                                                     className="scale-[0.55] data-[state=checked]:bg-[hsl(var(--brand))]"
                                                                                     disabled={isEditingShiftLocked}
@@ -2969,8 +3072,8 @@ export default function ManagerRosterPage() {
                                                                             <Button
                                                                                 variant="ghost"
                                                                                 size="icon"
-                                                                                className="h-7 w-7 rounded-full text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                                onClick={() => deleteTaskMutation.mutate(item.checklist_item_id)}
+                                                                                className="h-7 w-7 rounded-full text-slate-400 hover:text-red-500 transition-colors"
+                                                                                onClick={() => handleDeleteTask(item.checklist_item_id)}
                                                                                 disabled={isEditingShiftLocked}
                                                                             >
                                                                                 <Trash2 size={14} />
@@ -2990,7 +3093,7 @@ export default function ManagerRosterPage() {
                                 {/* Right pane: Scrollable and searchable templates sidebar */}
                                 {isTemplatesPanelOpen && (
                                     <div className={cn(
-                                        "w-[210px] shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
+                                        "w-full flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
                                         attachTemplateMutation.isPending && "pointer-events-none opacity-50"
                                     )}>
                                         <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-2 shrink-0">Templates List</span>
@@ -3053,7 +3156,7 @@ export default function ManagerRosterPage() {
                                                                             onClick={() => {
                                                                                 if (isEditingShiftLocked) return;
                                                                                 console.log('[RosterPage] Template clicked:', t.name);
-                                                                                attachTemplateMutation.mutate([t.template_id]);
+                                                                                handleAttachTemplate(t.template_id);
                                                                             }}
                                                                             className="group flex items-center justify-between px-2.5 py-2 text-xs font-bold text-slate-700 bg-slate-50 hover:bg-[hsl(var(--brand-light))]/60 border border-slate-100 hover:border-[hsl(var(--brand))]/20 rounded-xl cursor-grab active:cursor-grabbing transition-all select-none"
                                                                         >
@@ -3077,7 +3180,7 @@ export default function ManagerRosterPage() {
                                                                                 className="h-5 w-5 rounded-md text-slate-400 hover:text-[hsl(var(--brand))] hover:bg-white shrink-0"
                                                                                 onClick={(e) => {
                                                                                     e.stopPropagation();
-                                                                                    attachTemplateMutation.mutate([t.template_id]);
+                                                                                    handleAttachTemplate(t.template_id);
                                                                                 }}
                                                                                 disabled={isEditingShiftLocked}
                                                                             >
@@ -3093,7 +3196,7 @@ export default function ManagerRosterPage() {
                                             )}
                                         </div>
                                         <div className="mt-2 text-[9px] text-slate-400 leading-tight shrink-0 bg-slate-50 p-2 rounded-lg border border-slate-100/50">
-                                            💡 Drag a template and drop on the left, or click it to attach.
+                                            💡 Tap a template to attach its tasks to this shift snapshot.
                                         </div>
                                     </div>
                                 )}
@@ -3422,7 +3525,7 @@ export default function ManagerRosterPage() {
             </Dialog>
 
             <Dialog open={isShiftTypeModalOpen} onOpenChange={setIsShiftTypeModalOpen}>
-                <DialogContent className="sm:max-w-[425px] bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
+                <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
                     <DialogHeader>
                         <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
                             <Clock className="text-[hsl(var(--brand))]" size={20} />
@@ -3586,7 +3689,7 @@ export default function ManagerRosterPage() {
 
             {/* Add Custom Task Modal */}
             <Dialog open={isAddTaskOpen} onOpenChange={setIsAddTaskOpen}>
-                <DialogContent className="sm:max-w-[425px] bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
+                <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
                     <DialogHeader>
                         <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
                             <ClipboardList className="text-[hsl(var(--brand))]" size={20} />
@@ -3614,7 +3717,7 @@ export default function ManagerRosterPage() {
                                 value={adHocTaskInstructions}
                                 onChange={(e) => setAdHocTaskInstructions(e.target.value)}
                                 placeholder="Describe step-by-step instructions..."
-                                className="w-full min-h-[80px] rounded-xl border border-slate-200 focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))] p-3 text-sm font-semibold outline-none resize-none"
+                                className="w-full min-h-20 rounded-xl border border-slate-200 focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))] p-3 text-sm font-semibold outline-none resize-none"
                             />
                         </div>
 
@@ -3642,21 +3745,11 @@ export default function ManagerRosterPage() {
                         </Button>
                         <Button
                             type="button"
-                            onClick={() => {
-                                if (!adHocTaskText.trim()) {
-                                    toast.error("Please enter a task name");
-                                    return;
-                                }
-                                addTaskMutation.mutate({
-                                    task_text: adHocTaskText.trim(),
-                                    instructions: adHocTaskInstructions.trim() || null,
-                                    is_required: adHocTaskRequired
-                                });
-                            }}
-                            disabled={addTaskMutation.isPending}
+                            onClick={handleAddTaskClick}
+                            disabled={addTaskMutation.isPending && !!editingShiftId}
                             className="h-10 rounded-xl text-xs font-black uppercase tracking-wider bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white shadow-lg transition-colors px-6"
                         >
-                            {addTaskMutation.isPending ? "Adding..." : "Add Task"}
+                            {addTaskMutation.isPending && !!editingShiftId ? "Adding..." : "Add Task"}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -3713,7 +3806,7 @@ export default function ManagerRosterPage() {
                                             </span>
                                         </button>
                                     </PopoverTrigger>
-                                    <PopoverContent className="w-[280px] p-0 z-100 bg-white shadow-2xl border-[hsl(var(--border))] rounded-xl overflow-hidden" align="start">
+                                    <PopoverContent className="w-70 p-0 z-100 bg-white shadow-2xl border-[hsl(var(--border))] rounded-xl overflow-hidden" align="start">
                                         <div className="p-4 bg-white">
                                             <div className="flex items-center justify-between mb-4 px-1">
                                                 <h4 className="font-bold text-[hsl(var(--foreground))] text-base">
@@ -4270,14 +4363,14 @@ export default function ManagerRosterPage() {
             <div
                 ref={mobileHeaderRef}
                 className={cn(
-                    "flex flex-col sm:flex-row items-center justify-between gap-4 min-h-[44px]",
+                    "flex flex-col sm:flex-row items-center justify-between gap-4 min-h-11",
                     isMobile ? "sticky top-0 z-30 bg-white pt-2 pb-3 -mx-6 px-6 " : "mb-6"
                 )}
             >
                 {/* 1. Search & Filters (Top on Mobile, Middle on Desktop) */}
                 <div className="hidden sm:flex flex-wrap lg:flex-nowrap items-center gap-3 flex-1 w-full lg:max-w-xl sm:mx-4 order-1 sm:order-2">
                     {/* Desktop Search */}
-                    <div className="relative group transition-all duration-300 flex-1 min-w-[150px]">
+                    <div className="relative group transition-all duration-300 flex-1 min-w-37.5">
                         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] group-focus-within:text-[hsl(var(--brand))] transition-colors z-10" />
                         <Input
                             placeholder="Search employee..."
@@ -5002,7 +5095,7 @@ export default function ManagerRosterPage() {
                                                     <div className={cn(
                                                         "flex flex-col min-w-0 transition-all",
                                                         rosterPeriod === "monthly"
-                                                            ? "absolute left-[calc(100%-14px)] z-50 bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl shadow-2xl p-3 px-4 opacity-0 group-hover/profile:opacity-100 group-hover/profile:visible pointer-events-none scale-90 group-hover/profile:scale-100 transform origin-left min-w-[160px] invisible animate-in fade-in slide-in-from-left-2 duration-200"
+                                                            ? "absolute left-[calc(100%-14px)] z-50 bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl shadow-2xl p-3 px-4 opacity-0 group-hover/profile:opacity-100 group-hover/profile:visible pointer-events-none scale-90 group-hover/profile:scale-100 transform origin-left min-w-40 invisible animate-in fade-in slide-in-from-left-2 duration-200"
                                                             : ""
                                                     )}>
                                                         {/* Message bubble tail (carets) */}
@@ -5042,7 +5135,7 @@ export default function ManagerRosterPage() {
                                                                 align="end"
                                                                 side="bottom"
                                                                 sideOffset={8}
-                                                                className="min-w-[140px] p-1 bg-white/95 backdrop-blur-md border-[hsl(var(--border))] rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-200"
+                                                                className="min-w-35 p-1 bg-white/95 backdrop-blur-md border-[hsl(var(--border))] rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-200"
                                                             >
                                                                 <DropdownMenuItem asChild className="focus:bg-transparent focus:text-blue-600 data-highlighted:bg-transparent data-highlighted:text-blue-600">
                                                                     <Link
@@ -5076,7 +5169,7 @@ export default function ManagerRosterPage() {
                                                         key={dateStr}
                                                         className={cn(
                                                             "border-b border-l border-[hsl(var(--border))] align-top transition-colors relative group/cell",
-                                                            rosterPeriod === "monthly" ? "p-1 min-w-0" : "p-2 min-w-[140px]",
+                                                            rosterPeriod === "monthly" ? "p-1 min-w-0" : "p-2 min-w-35",
                                                             formatDate(d) === formatDate(new Date()) ? "bg-[hsl(var(--brand-light))]/5" : "",
                                                             isPast ? "bg-[hsl(var(--muted))]/10" : (!isAvailable ? "bg-[hsl(var(--danger))]/5" : "hover:bg-[hsl(var(--brand))]/5")
                                                         )}
@@ -5129,7 +5222,7 @@ export default function ManagerRosterPage() {
                                                         {dayShifts.length > 0 && (
                                                             <div className={cn(
                                                                 "flex flex-col gap-1 w-full h-full py-1",
-                                                                rosterPeriod === "monthly" ? "min-h-[64px]" : "min-h-[72px]"
+                                                                rosterPeriod === "monthly" ? "min-h-16" : "min-h-18"
                                                             )}>
                                                                 {dayShifts.map((s: any) => {
                                                                     const isPublished = s.shift_status === 'published';
@@ -5141,7 +5234,7 @@ export default function ManagerRosterPage() {
                                                                         <div
                                                                             key={s.shift_id}
                                                                             className={cn(
-                                                                                "rounded-lg px-2 py-1.5 font-bold mb-1 transition-all cursor-pointer border relative group/shift overflow-hidden flex flex-col h-full min-h-[64px] shadow-sm",
+                                                                                "rounded-lg px-2 py-1.5 font-bold mb-1 transition-all cursor-pointer border relative group/shift overflow-hidden flex flex-col h-full min-h-16 shadow-sm",
                                                                                 isPublished
                                                                                     ? "bg-[#E8F5E9] border-[#C8E6C9] text-green-900"
                                                                                     : "bg-[#F5F5F5] border-[#E0E0E0] text-gray-700",
