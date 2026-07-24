@@ -114,11 +114,16 @@ export function getDateInTimezone(timestamp: string, timezone: string = FALLBACK
   });
 
   const parts = formatter.formatToParts(date);
-  const year = parts.find(p => p.type === 'year')?.value;
-  const month = parts.find(p => p.type === 'month')?.value;
-  const day = parts.find(p => p.type === 'day')?.value;
+  const yearRaw = parts.find(p => p.type === 'year')?.value || '';
+  const monthRaw = parts.find(p => p.type === 'month')?.value || '';
+  const dayRaw = parts.find(p => p.type === 'day')?.value || '';
 
-  return `${year}-${month}-${day}`;
+  // Strip non-digit characters (e.g. LTR marks) and pad to 2 digits
+  const cleanYear = yearRaw.replace(/\D/g, '');
+  const cleanMonth = monthRaw.replace(/\D/g, '').padStart(2, '0');
+  const cleanDay = dayRaw.replace(/\D/g, '').padStart(2, '0');
+
+  return `${cleanYear}-${cleanMonth}-${cleanDay}`;
 }
 
 /**
@@ -140,7 +145,9 @@ export function getTimeInTimezone(timestamp: string, timezone: string = FALLBACK
     timeZone: tz,
   });
 
-  return formatter.format(date);
+  const formatted = formatter.format(date);
+  // Keep only digits and colons (strips LTR marks)
+  return formatted.replace(/[^\d:]/g, '');
 }
 
 /**
