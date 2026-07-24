@@ -1,5 +1,5 @@
 import webpush from 'web-push';
-import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 
 const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY as string;
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY as string;
@@ -29,7 +29,7 @@ export async function sendPushNotification(userId: string, title: string, body: 
     return;
   }
 
-  const supabase = await createClient();
+  const supabase = createAdminClient();
   
   // Get all active subscriptions for this user
   const { data: subscriptions, error } = await supabase
