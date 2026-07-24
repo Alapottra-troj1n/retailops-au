@@ -126,11 +126,15 @@ export async function POST(request: NextRequest) {
             .limit(1)
             .maybeSingle();
 
+        // Get the business timezone
+        const tz = await getBusinessTimezone(authUser.business_id);
+
         // Auto-determine next event type
         const now = new Date().toISOString();
         const nextEventType = getNextAttendanceEvent(
             lastLog as { event_type: EventType; timestamp: string } | null,
-            now
+            now,
+            tz
         );
 
         // Validate the transition
@@ -147,7 +151,6 @@ export async function POST(request: NextRequest) {
 
         // Checklist check for CLOCK_OUT
         if (nextEventType === 'CLOCK_OUT') {
-            const tz = await getBusinessTimezone(authUser.business_id);
             let targetDate = getDateInTimezone(now, tz);
             if (lastLog && lastLog.event_type !== 'CLOCK_OUT' && lastLog.timestamp) {
                 targetDate = getDateInTimezone(lastLog.timestamp, tz);

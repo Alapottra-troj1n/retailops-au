@@ -6,6 +6,7 @@ import { getAvailableActions } from '@/lib/attendance-logic';
 import { EventType } from '@/types/database';
 import { cookies } from 'next/headers';
 import { generateBusinessPrefix } from '@/lib/utils/employee-id';
+import { getBusinessTimezone } from '@/lib/auth';
 
 /**
  * GET /api/attendance/kiosk/status?employee_id=EMP001
@@ -103,7 +104,8 @@ export async function GET(request: NextRequest) {
 
 
         // 3. Determine available actions
-        const actions = getAvailableActions(typedLastLog);
+        const tz = await getBusinessTimezone(employee.business_id);
+        const actions = getAvailableActions(typedLastLog, tz);
 
 
 

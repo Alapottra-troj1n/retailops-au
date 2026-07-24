@@ -1,24 +1,46 @@
 import { EventType } from '@/types/database';
+import { getDateInTimezone } from './timezone-utils';
 
 /**
  * Determines the next logical attendance action for a "Toggle" system.
  * 
  * Logic with Breaks:
  * - No previous logs? -> CLOCK_IN
- * - Last log was > 16 hours ago? -> CLOCK_IN (assumes new shift)
+ * - Last log was > 14 hours ago AND on a different day? -> CLOCK_IN (assumes new shift)
  * - Last log was CLOCK_OUT? -> CLOCK_IN
  * - Last log was CLOCK_IN? -> CLOCK_OUT (default toggle)
  * - Last log was BREAK_START? -> BREAK_END
  * 
  * @param lastLog The last log entry (nullable).
  * @param currentTime Current timestamp (for reset logic).
+ * @param timezone The business timezone to compare dates.
  * @returns The EventType that should be recorded.
  */
 export function getNextAttendanceEvent(
     lastLog: { event_type: EventType; timestamp: string } | null,
-    currentTime: string = new Date().toISOString()
+    currentTime: string = new Date().toISOString(),
+    timezone: string = 'Australia/Sydney'
 ): EventType {
     if (!lastLog) return 'CLOCK_IN';
+
+    const lastTime = new Date(lastLog.timestamp).getTime();
+    const now = new Date(currentTime).getTime();
+    const hoursSinceLast = (now - lastTime) / (1000 * 60 * 60);
+
+    // Get the local calendar dates (YYYY-MM-DD) in the business timezone
+    const lastLocalDate = getDateInTimezone(lastLog.timestamp, timezone);
+    const currentLocalDate = getDateInTimezone(currentTime, timezone);
+
+    // If the last action was CLOCK_IN (or any state that is not CLOCK_OUT),
+    // and it is a different calendar day, AND it has been more than 14 hours,
+    // automatically reset to CLOCK_IN to start a fresh day's shift.
+    if (
+        lastLog.event_type !== 'CLOCK_OUT' &&
+        lastLocalDate !== currentLocalDate &&
+        hoursSinceLast > 14
+    ) {
+        return 'CLOCK_IN';
+    }
 
     // State machine logic
     if (lastLog.event_type === 'CLOCK_IN') return 'CLOCK_OUT';
@@ -33,7 +55,8 @@ export function getNextAttendanceEvent(
  * Returns the list of actions available for a kiosk UI based on current state.
  */
 export function getAvailableActions(
-    lastLog: { event_type: EventType; timestamp: string } | null
+    lastLog: { event_type: EventType; timestamp: string } | null,
+    timezone: string = 'Australia/Sydney'
 ): { type: EventType; label: string; variant: 'default' | 'outline' | 'destructive' }[] {
     // 1. No history? Always Clock In.
     if (!lastLog) {
@@ -44,25 +67,24 @@ export function getAvailableActions(
     const now = Date.now();
     const hoursSinceLast = (now - lastTime) / (1000 * 60 * 60);
 
+    const lastLocalDate = getDateInTimezone(lastLog.timestamp, timezone);
+    const currentLocalDate = getDateInTimezone(new Date().toISOString(), timezone);
+
     // 2. Logic for when they are currently CLOCKED OUT
     if (lastLog.event_type === 'CLOCK_OUT') {
         return [{ type: 'CLOCK_IN', label: 'Clock In', variant: 'default' }];
     }
 
     // 3. Logic for when they are currently CLOCKED IN or on BREAK
-    // We allow Clock Out even if it's been a long time (to handle long shifts/forgotten clock outs)
-    // but if it's been more than 24 hours, something is wrong, and we might want to suggest Clock In 
-    // to start a new session. However, to keep it simple and fix the user's issue, 
-    // we prioritize showing the "Clock Out" if they are currently "In".
-    
-    if (lastLog.event_type === 'CLOCK_IN' || lastLog.event_type === 'BREAK_END') {
-        // If they've been clocked in for more than 20 hours without any action, 
-        // it's almost certainly a forgotten clock out from a previous day.
-        // We offer Clock In to start a fresh day.
-        if (hoursSinceLast > 20) {
-            return [{ type: 'CLOCK_IN', label: 'Clock In (New Shift)', variant: 'default' }];
-        }
+    // If they forgot to clock out (different day AND hoursSinceLast > 14), offer Clock In.
+    if (
+        lastLocalDate !== currentLocalDate &&
+        hoursSinceLast > 14
+    ) {
+        return [{ type: 'CLOCK_IN', label: 'Clock In (New Shift)', variant: 'default' }];
+    }
 
+    if (lastLog.event_type === 'CLOCK_IN' || lastLog.event_type === 'BREAK_END') {
         return [
             { type: 'CLOCK_OUT', label: 'Clock Out', variant: 'destructive' },
             { type: 'BREAK_START', label: 'Take Break', variant: 'outline' }

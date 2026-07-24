@@ -98,10 +98,13 @@ export async function POST(request: NextRequest) {
 
         if (lastLogError) return errorResponse('Error checking current status.', 500);
 
+        const tz = await getBusinessTimezone(employee.business_id);
+
         if (!event_type) {
             event_type = getNextAttendanceEvent(
                 lastLog as { event_type: EventType, timestamp: string } | null,
-                body.timestamp || localTimestamp
+                body.timestamp || localTimestamp,
+                tz
             );
         } else {
             const transitionError = validateAttendanceTransition(
@@ -115,7 +118,6 @@ export async function POST(request: NextRequest) {
         // --- CHECKLIST LOGIC FOR CLOCK_OUT ---
         let rosteredShift = null;
         if (event_type === 'CLOCK_OUT') {
-            const tz = await getBusinessTimezone(employee.business_id);
             const requestTime = body.timestamp || localTimestamp;
             let targetDate = getDateInTimezone(requestTime, tz);
             if (lastLog && lastLog.event_type !== 'CLOCK_OUT' && lastLog.timestamp) {
