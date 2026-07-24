@@ -97,12 +97,12 @@ export default function EmployeeAttendancePage() {
                                             </td>
                                         </tr>
                                     ) : (
-                                        sessions.map((session: any) => {
+                                        sessions.map((session: any, index: number) => {
                                             const startTime = session.clock_in?.timestamp;
                                             const endTime = session.clock_out?.timestamp;
 
                                             return (
-                                                <tr key={session.session_id || startTime} className="hover:bg-[hsl(var(--muted))]/20 transition-colors">
+                                                <tr key={session.clock_in?.log_id || session.clock_out?.log_id || `session-${index}`} className="hover:bg-[hsl(var(--muted))]/20 transition-colors">
                                                     <td className="px-6 py-4 font-medium">
                                                         {startTime ? new Date(startTime).toLocaleDateString("en-AU", {
                                                             weekday: 'short',

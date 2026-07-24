@@ -444,8 +444,8 @@ export default function OwnerEmployeesPage() {
                         row.role === 'manager'
                             ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
                             : row.role === 'supervisor'
-                            ? "bg-blue-100 text-blue-700"
-                            : "bg-slate-100 text-slate-500"
+                                ? "bg-blue-100 text-blue-700"
+                                : "bg-slate-100 text-slate-500"
                     )}>
                         {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
                     </span>
@@ -525,9 +525,7 @@ export default function OwnerEmployeesPage() {
                                 </DropdownMenuItem>
                             )}
 
-                            {/* turned off impersonate feature dev for emg update */}
-
-                            {/* Impersonate — only for active users with a linked account
+                            {/* Impersonate — only for active users with a linked account */}
                             {row.user_id && row.status === "active" && (
                                 <>
                                     <DropdownMenuSeparator />
@@ -539,7 +537,7 @@ export default function OwnerEmployeesPage() {
                                         Impersonate
                                     </DropdownMenuItem>
                                 </>
-                            )} */}
+                            )}
 
                         </DropdownMenuContent>
                     </DropdownMenu>
@@ -589,7 +587,7 @@ export default function OwnerEmployeesPage() {
                                 <span className={cn(
                                     "absolute bottom-0 right-0 block h-2 w-2 rounded-full ring-1 ring-white",
                                     row.status === 'active' ? "bg-emerald-500" :
-                                    row.status === 'invited' ? "bg-amber-400" : "bg-slate-300"
+                                        row.status === 'invited' ? "bg-amber-400" : "bg-slate-300"
                                 )} />
                             </div>
                             <div className="flex flex-col min-w-0">
@@ -603,7 +601,7 @@ export default function OwnerEmployeesPage() {
                                     </span>
                                     <span className="text-slate-300">•</span>
                                     <Briefcase size={10} className="text-slate-400 shrink-0" />
-                                    <span className="font-semibold truncate max-w-[100px]">
+                                    <span className="font-semibold truncate max-w-25">
                                         {row.role_title || "No Title"}
                                     </span>
                                 </div>
@@ -642,7 +640,7 @@ export default function OwnerEmployeesPage() {
                                 variant="ghost"
                                 size="icon"
                                 onClick={() => setStatusFilter("all")}
-                                className="h-9 w-9 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] shrink-0 ml-[-8px]"
+                                className="h-9 w-9 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] shrink-0 -ml-2"
                             >
                                 <X size={14} />
                             </Button>
@@ -680,7 +678,7 @@ export default function OwnerEmployeesPage() {
                                 variant="ghost"
                                 size="icon"
                                 onClick={() => setRoleFilter("all")}
-                                className="h-9 w-9 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] shrink-0 ml-[-8px]"
+                                className="h-9 w-9 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] shrink-0 -ml-2"
                             >
                                 <X size={14} />
                             </Button>
