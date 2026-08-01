@@ -343,6 +343,7 @@ export async function notifyShiftPublished(shiftId: string) {
         }).catch(err => console.error('[Notify] In-app single shift publish failed:', err));
     }
 
+    /*
     await sendEmail({
         to: email,
         subject: 'New Shift Assigned',
@@ -358,6 +359,7 @@ export async function notifyShiftPublished(shiftId: string) {
         </div>`,
         text: `Hi ${first_name}, new shift on ${shift.shift_date} (${time}).`,
     });
+    */
 }
 
 /**
@@ -393,6 +395,7 @@ export async function notifyShiftUpdated(shiftId: string, previousStart: string,
         }).catch(err => console.error('[Notify] In-app shift update failed:', err));
     }
 
+    /*
     await sendEmail({
         to: email,
         subject: 'Shift Updated',
@@ -408,6 +411,7 @@ export async function notifyShiftUpdated(shiftId: string, previousStart: string,
         </div>`,
         text: `Hi ${first_name}, your shift on ${shift.shift_date} was updated to ${newTime}.`,
     });
+    */
 }
 
 /**
@@ -426,6 +430,7 @@ export async function notifyShiftDeleted(employeeEmail: string, employeeName: st
         }).catch(err => console.error('[Notify] In-app shift delete failed:', err));
     }
 
+    /*
     await sendEmail({
         to: employeeEmail,
         subject: 'Shift Removed',
@@ -438,4 +443,5 @@ export async function notifyShiftDeleted(employeeEmail: string, employeeName: st
         </div>`,
         text: `Hi ${employeeName}, your shift on ${shiftDate} (${shiftTime}) has been removed.`,
     });
+    */
 }

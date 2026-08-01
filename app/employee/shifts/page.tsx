@@ -16,7 +16,7 @@ import { apiGet, apiPost, apiPut, apiPatch, apiUpload } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useBusinessTimezone } from "@/lib/timezone-context";
-import { createBusinessTimestamp } from "@/lib/timezone-utils";
+import { createBusinessTimestamp, getDateInTimezone, getTimeInTimezone } from "@/lib/timezone-utils";
 import { toast } from "sonner";
 import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2, Image } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
@@ -26,6 +26,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { calculateShiftDuration, formatDurationHours } from "@/lib/shift-utils";
 
 import { ShiftSwapDialog } from "@/components/shifts/swap-dialog";
+import { FormRunner } from "@/components/compliance/form-runner";
 import {
     Dialog,
     DialogContent,
@@ -55,28 +56,21 @@ export default function EmployeeShiftsPage() {
     const [reasonPromptTask, setReasonPromptTask] = useState<any>(null);
     const [reasonText, setReasonText] = useState("");
 
+    const [selectedComplianceTemplateId, setSelectedComplianceTemplateId] = useState<string | null>(null);
+    const [selectedChecklistItemId, setSelectedChecklistItemId] = useState<string | null>(null);
+
+    const { data: complianceTemplate } = useQuery({
+        queryKey: ["compliance-template-details", selectedComplianceTemplateId],
+        queryFn: () => selectedComplianceTemplateId ? apiGet<any>(`/compliance-templates/${selectedComplianceTemplateId}`) : Promise.resolve(null),
+        enabled: !!selectedComplianceTemplateId
+    });
+
 
     // Refs for scrolling
     const swapsRef = useRef<HTMLDivElement>(null);
     const poolRef = useRef<HTMLDivElement>(null);
     const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
-
-    const { data: shifts = [], isLoading } = useQuery({
-        queryKey: ["my-shifts"],
-        queryFn: () => apiGet<any[]>("/shifts/me"),
-        // Refresh every 60s so the ongoing/upcoming classification stays accurate
-        // without requiring a manual page reload when a shift start time passes.
-        refetchInterval: 60_000,
-        staleTime: 0,
-    });
-
-    const { data: attendanceData } = useQuery({
-        queryKey: ["my-attendance"],
-        queryFn: () => apiGet<any>("/attendance/me"),
-    });
-
-    const isClockedIn = ["CLOCK_IN", "BREAK_START", "BREAK_END"].includes(attendanceData?.current_status);
 
     const [now, setNow] = useState(new Date());
 
@@ -86,6 +80,145 @@ export default function EmployeeShiftsPage() {
         }, 10000);
         return () => clearInterval(interval);
     }, []);
+
+    const nowLocalStr = useMemo(() => {
+        const iso = now.toISOString();
+        const datePart = getDateInTimezone(iso, businessTimezone);
+        const timePart = getTimeInTimezone(iso, businessTimezone);
+        return `${datePart}T${timePart}:00`;
+    }, [now, businessTimezone]);
+
+    // Timezone-safe date component formatter (YYYY-MM-DD)
+    const formatToDateString = (date: Date) => {
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, '0');
+        const d = String(date.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    };
+
+    // Flexible Roster Range calculation
+    const currentRosterDates = useMemo(() => {
+        const d = new Date();
+        const day = d.getDay();
+        const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Monday start
+        const monday = new Date(d.setDate(diff));
+        monday.setHours(0, 0, 0, 0);
+
+        const days = [];
+        let count = 7;
+        if (rosterPeriod === "fortnightly") count = 14;
+        if (rosterPeriod === "monthly") count = 31; // Simplification for grid size
+
+        // Adjust based on offset
+        let startDiff = 0;
+        if (rosterPeriod === "weekly") startDiff = weekOffset * 7;
+        if (rosterPeriod === "fortnightly") startDiff = weekOffset * 14;
+        if (rosterPeriod === "monthly") {
+            // For monthly, align to the first of the month for better UX
+            const currentMonth = new Date();
+            currentMonth.setMonth(currentMonth.getMonth() + weekOffset);
+            currentMonth.setDate(1);
+            currentMonth.setHours(0, 0, 0, 0);
+
+            const daysInMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0).getDate();
+            for (let i = 0; i < daysInMonth; i++) {
+                const next = new Date(currentMonth);
+                next.setDate(i + 1);
+                days.push(next);
+            }
+            return days;
+        }
+
+        const start = new Date(monday);
+        start.setDate(monday.getDate() + startDiff);
+
+        for (let i = 0; i < count; i++) {
+            const next = new Date(start);
+            next.setDate(start.getDate() + i);
+            days.push(next);
+        }
+        return days;
+    }, [weekOffset, rosterPeriod]);
+
+    const todayStr = useMemo(() => {
+        return getDateInTimezone(new Date().toISOString(), businessTimezone);
+    }, [businessTimezone]);
+
+    const fromDate = useMemo(() => {
+        if (currentRosterDates.length === 0) return "";
+        return formatToDateString(currentRosterDates[0]);
+    }, [currentRosterDates]);
+
+    const toDate = useMemo(() => {
+        if (currentRosterDates.length === 0) return "";
+        return formatToDateString(currentRosterDates[currentRosterDates.length - 1]);
+    }, [currentRosterDates]);
+
+    const { data: ongoingShiftsRaw = [], isFetching: isOngoingFetching } = useQuery({
+        queryKey: ["my-shifts", "ongoing", todayStr, nowLocalStr],
+        queryFn: () => apiGet<any[]>("/shifts/me", { tab: "ongoing", today: todayStr, nowLocal: nowLocalStr }),
+        refetchInterval: 60_000,
+        staleTime: 0,
+    });
+
+    const [upcomingLimit, setUpcomingLimit] = useState(10);
+    const { data: upcomingShiftsData, isFetching: isFetchingUpcoming } = useQuery({
+        queryKey: ["my-shifts", "upcoming", todayStr, upcomingLimit, nowLocalStr],
+        queryFn: () => apiGet<{ shifts: any[]; hasMore: boolean }>("/shifts/me", {
+            tab: "upcoming",
+            today: todayStr,
+            limit: upcomingLimit,
+            offset: 0,
+            nowLocal: nowLocalStr
+        }),
+    });
+    const upcomingShiftsRaw = upcomingShiftsData?.shifts || [];
+    const upcomingHasMore = upcomingShiftsData?.hasMore || false;
+
+    const [historyLimit, setHistoryLimit] = useState(10);
+    const { data: historyShiftsData, isFetching: isFetchingHistory } = useQuery({
+        queryKey: ["my-shifts", "history", todayStr, historyLimit, nowLocalStr],
+        queryFn: () => apiGet<{ shifts: any[]; hasMore: boolean }>("/shifts/me", {
+            tab: "history",
+            today: todayStr,
+            limit: historyLimit,
+            offset: 0,
+            nowLocal: nowLocalStr
+        }),
+    });
+    const historyShiftsRaw = historyShiftsData?.shifts || [];
+    const historyHasMore = historyShiftsData?.hasMore || false;
+
+    const { data: gridShifts = [], isLoading: isGridLoading } = useQuery({
+        queryKey: ["my-shifts", "grid", fromDate, toDate],
+        queryFn: () => apiGet<any[]>("/shifts/me", { from: fromDate, to: toDate }),
+        enabled: viewMode === "grid" && !!fromDate && !!toDate,
+    });
+
+    const shifts = useMemo(() => {
+        if (viewMode === "grid") {
+            return gridShifts;
+        }
+        const allShifts = [...ongoingShiftsRaw, ...upcomingShiftsRaw, ...historyShiftsRaw];
+        const unique = new Map();
+        for (const s of allShifts) {
+            if (s && s.shift_id) {
+                unique.set(s.shift_id, s);
+            }
+        }
+        return Array.from(unique.values());
+    }, [viewMode, gridShifts, ongoingShiftsRaw, upcomingShiftsRaw, historyShiftsRaw]);
+
+    const isLoading = viewMode === "grid" ? isGridLoading : false;
+
+    const { data: attendanceData } = useQuery({
+        queryKey: ["my-attendance"],
+        queryFn: () => apiGet<any>("/attendance/me"),
+    });
+
+    const isClockedIn = ["CLOCK_IN", "BREAK_START", "BREAK_END"].includes(attendanceData?.current_status);
+
+
 
     // Memoized configs for real-time invalidator
     const realtimeConfigs = useMemo(() => [
@@ -99,6 +232,14 @@ export default function EmployeeShiftsPage() {
     // Real-time invalidation
     useRealtimeInvalidator(realtimeConfigs);
 
+    const shiftIdParam = searchParams.get("shiftId") || searchParams.get("shift_id");
+
+    const { data: deepLinkedShiftData } = useQuery({
+        queryKey: ["my-shifts", "detail", shiftIdParam],
+        queryFn: () => apiGet<any[]>("/shifts/me", { shiftId: shiftIdParam }),
+        enabled: !!shiftIdParam,
+    });
+
     // Handle deep linking from notifications
     useEffect(() => {
         const tab = searchParams.get("tab");
@@ -110,14 +251,15 @@ export default function EmployeeShiftsPage() {
             setActiveTab(tab);
         }
 
-        const shiftId = searchParams.get("shiftId") || searchParams.get("shift_id");
-        if (shiftId && shifts.length > 0) {
-            const found = shifts.find((s: any) => String(s.shift_id) === String(shiftId));
+        if (shiftIdParam) {
+            const found = shifts.find((s: any) => String(s.shift_id) === String(shiftIdParam));
             if (found) {
                 setSelectedShiftDetails(found);
+            } else if (deepLinkedShiftData && deepLinkedShiftData.length > 0) {
+                setSelectedShiftDetails(deepLinkedShiftData[0]);
             }
         }
-    }, [searchParams, shifts]);
+    }, [searchParams, shifts, shiftIdParam, deepLinkedShiftData]);
 
     // Detect default roster period based on data
     useEffect(() => {
@@ -313,57 +455,7 @@ export default function EmployeeShiftsPage() {
         }
     };
 
-    // Timezone-safe date component formatter (YYYY-MM-DD)
-    const formatToDateString = (date: Date) => {
-        const y = date.getFullYear();
-        const m = String(date.getMonth() + 1).padStart(2, '0');
-        const d = String(date.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    };
 
-    // Flexible Roster Range calculation
-    const currentRosterDates = useMemo(() => {
-        const d = new Date();
-        const day = d.getDay();
-        const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Monday start
-        const monday = new Date(d.setDate(diff));
-        monday.setHours(0, 0, 0, 0);
-
-        const days = [];
-        let count = 7;
-        if (rosterPeriod === "fortnightly") count = 14;
-        if (rosterPeriod === "monthly") count = 31; // Simplification for grid size
-
-        // Adjust based on offset
-        let startDiff = 0;
-        if (rosterPeriod === "weekly") startDiff = weekOffset * 7;
-        if (rosterPeriod === "fortnightly") startDiff = weekOffset * 14;
-        if (rosterPeriod === "monthly") {
-            // For monthly, align to the first of the month for better UX
-            const currentMonth = new Date();
-            currentMonth.setMonth(currentMonth.getMonth() + weekOffset);
-            currentMonth.setDate(1);
-            currentMonth.setHours(0, 0, 0, 0);
-
-            const daysInMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0).getDate();
-            for (let i = 0; i < daysInMonth; i++) {
-                const next = new Date(currentMonth);
-                next.setDate(i + 1);
-                days.push(next);
-            }
-            return days;
-        }
-
-        const start = new Date(monday);
-        start.setDate(monday.getDate() + startDiff);
-
-        for (let i = 0; i < count; i++) {
-            const next = new Date(start);
-            next.setDate(start.getDate() + i);
-            days.push(next);
-        }
-        return days;
-    }, [weekOffset, rosterPeriod]);
 
     const getShiftStatus = (shift: any) => {
         const now = new Date();
@@ -752,7 +844,7 @@ export default function EmployeeShiftsPage() {
                                                                     key={s.shift_id}
                                                                     onClick={() => setSelectedShiftDetails(s)}
                                                                     className={cn(
-                                                                        "w-full sm:w-[200px] shrink-0 p-2 rounded-lg border border-[hsl(var(--border))]/40 bg-white hover:-translate-y-0.5 hover:shadow-md hover:border-[hsl(var(--brand))]/25 transition-all duration-200 cursor-pointer relative overflow-hidden flex flex-col justify-between",
+                                                                        "w-full sm:w-50 shrink-0 p-2 rounded-lg border border-[hsl(var(--border))]/40 bg-white hover:-translate-y-0.5 hover:shadow-md hover:border-[hsl(var(--brand))]/25 transition-all duration-200 cursor-pointer relative overflow-hidden flex flex-col justify-between",
                                                                         accentColor,
                                                                         isOngoing && "bg-[hsl(var(--brand-light))]/15 border-[hsl(var(--brand))]/20 shadow-sm shadow-[hsl(var(--brand-light))]/10",
                                                                         isUpcoming && "bg-emerald-50/80 border-emerald-300/80 shadow-sm shadow-emerald-500/5",
@@ -829,233 +921,287 @@ export default function EmployeeShiftsPage() {
                                 const data = tabKey === 'ongoing' ? ongoing : tabKey === 'upcoming' ? upcoming : past;
                                 return (
                                     <TabsContent key={tabKey} value={tabKey}>
-                                        {isMobile ? (
-                                            <div className="space-y-3">
-                                                {data.length === 0 ? (
-                                                    <div className="flex flex-col items-center justify-center min-h-[350px] w-full text-center text-[hsl(var(--muted-foreground))] rounded-xl px-4 bg-white/10">
-                                                        <div className="flex flex-col items-center gap-2 max-w-[280px]">
-                                                            <CalendarDays size={32} className="text-[hsl(var(--muted-foreground))]/40" />
-                                                            <p className="text-sm font-semibold text-[hsl(var(--muted-foreground))]/80 capitalize">
-                                                                No {tabKey} shifts found
+                                        {(() => {
+                                            const isInitialLoading =
+                                                tabKey === 'ongoing' ? (ongoingShiftsRaw.length === 0 && isOngoingFetching) :
+                                                    tabKey === 'upcoming' ? (upcomingShiftsRaw.length === 0 && isFetchingUpcoming) :
+                                                        tabKey === 'history' ? (historyShiftsRaw.length === 0 && isFetchingHistory) : false;
+
+                                            if (isInitialLoading) {
+                                                return (
+                                                    <div className="flex flex-col items-center justify-center min-h-75 w-full bg-white/50 backdrop-blur-sm rounded-2xl border border-[hsl(var(--border))]/20 transition-all duration-500 ease-in-out animate-pulse py-12">
+                                                        <div className="flex flex-col items-center gap-3 p-6 text-center">
+                                                            <div className="h-12 w-12 rounded-full bg-[hsl(var(--brand-light))]/30 flex items-center justify-center animate-spin">
+                                                                <Loader2 className="h-6 w-6 text-[hsl(var(--brand))]" />
+                                                            </div>
+                                                            <p className="text-sm font-semibold text-[hsl(var(--foreground))]/70">
+                                                                Fetching your shifts...
                                                             </p>
-                                                            <p className="text-xs text-[hsl(var(--muted-foreground))]/50">
-                                                                There are no shifts scheduled under this category at the moment.
+                                                            <p className="text-xs text-[hsl(var(--muted-foreground))]/60">
+                                                                Please wait a moment while we load the schedules.
                                                             </p>
                                                         </div>
                                                     </div>
-                                                ) : (
-                                                    data.map((shift: any) => {
-                                                        const status = getShiftStatus(shift);
-                                                        const isOngoing = status === "ongoing";
-                                                        const hasTasks = shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0;
-                                                        const completedTasks = hasTasks ? shift.ShiftChecklistItem.filter((item: any) => item.status === 'done').length : 0;
+                                                );
+                                            }
 
-                                                        return (
-                                                            <div
-                                                                key={shift.shift_id}
-                                                                className={cn(
-                                                                    "p-4 rounded-xl bg-[hsl(var(--card))] shadow-sm transition-all active:scale-[0.98] cursor-pointer flex flex-col gap-3 relative overflow-hidden",
-                                                                    isOngoing && "bg-[hsl(var(--brand-light))]/5"
-                                                                )}
-                                                                onClick={() => setSelectedShiftDetails(shift)}
-                                                            >
-
-                                                                <div className="flex items-start justify-between">
-                                                                    <div>
-                                                                        <p className="font-bold text-sm text-[hsl(var(--foreground))]">
-                                                                            {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
-                                                                        </p>
-                                                                        <div className="flex items-center gap-1.5 mt-1">
-                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
-                                                                                {shift.shift_type}
-                                                                            </span>
-                                                                            {hasTasks && (
-                                                                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
-                                                                                    <ClipboardList size={10} className="shrink-0" />
-                                                                                    {completedTasks}/{shift.ShiftChecklistItem.length} Tasks
-                                                                                </span>
-                                                                            )}
-                                                                        </div>
-                                                                    </div>
-                                                                    <StatusBadge status={status} />
-                                                                </div>
-
-                                                                <div className="space-y-2 text-xs pt-2.5">
-                                                                    <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
-                                                                        <Clock size={14} className="opacity-70 shrink-0" />
-                                                                        <span>
-                                                                            {shift.start_time?.split('T')[1]?.substring(0, 5)}
-                                                                            {" – "}
-                                                                            {shift.end_time?.split('T')[1]?.substring(0, 5)}
-                                                                        </span>
-                                                                        {shift.start_time && shift.end_time && (
-                                                                            <span className="text-[10px] text-[hsl(var(--muted-foreground))] font-normal">
-                                                                                ({formatDurationHours(calculateShiftDuration(shift.start_time.split('T')[1]?.substring(0, 5) || "00:00", shift.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-
-                                                                    {shift.Roster && (
-                                                                        <p className="text-[hsl(var(--muted-foreground))] text-[11px] font-medium flex items-center gap-1.5">
-                                                                            <CalendarDays size={13} className="opacity-60 shrink-0" />
-                                                                            <span>
-                                                                                Roster: {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                                                {" – "}
-                                                                                {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                                            </span>
-                                                                        </p>
-                                                                    )}
-                                                                </div>
-
-                                                                {tabKey !== 'history' && (
-                                                                    <div className="flex items-center justify-end gap-2 pt-2.5">
-                                                                        {(status === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(status)) && (
-                                                                            <Button
-                                                                                variant="outline"
-                                                                                size="sm"
-                                                                                className="h-9 w-full text-xs gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
-                                                                                onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
-                                                                                disabled={!!(swapRequests || []).find((sr: any) =>
-                                                                                    String(sr.shift_id) === String(shift.shift_id) &&
-                                                                                    ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                                )}
-                                                                            >
-                                                                                <ArrowLeftRight size={13} /> Shift Actions
-                                                                            </Button>
-                                                                        )}
-
-                                                                        {(swapRequests || []).find((sr: any) =>
-                                                                            String(sr.shift_id) === String(shift.shift_id) &&
-                                                                            String(sr.requester_id) === String(user?.employee_id) &&
-                                                                            ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                        ) && (
-                                                                                <Button
-                                                                                    variant="ghost"
-                                                                                    size="sm"
-                                                                                    className="h-9 w-full text-xs text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
-                                                                                    onClick={(e) => {
-                                                                                        e.stopPropagation();
-                                                                                        const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
-                                                                                        if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
-                                                                                    }}
-                                                                                >
-                                                                                    <X size={13} className="mr-1" /> Undo Request
-                                                                                </Button>
-                                                                            )}
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        );
-                                                    })
-                                                )}
-                                            </div>
-                                        ) : (
-                                            <div className="rounded-xl border border-[hsl(var(--border))] overflow-hidden bg-[hsl(var(--card))]">
-                                                <div className="overflow-auto max-h-[calc(100vh-280px)]">
-                                                    <table className="w-full text-xs">
-                                                        <thead>
-                                                            <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 sticky top-0 z-10">
-                                                                <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Date & Type</th>
-                                                                <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] hidden md:table-cell bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Roster Period</th>
-                                                                <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Shift Hours</th>
-                                                                <th className="px-4 py-3 text-center font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Status</th>
-                                                                <th className="px-4 py-3 text-right font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Action</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody className="divide-y divide-[hsl(var(--border))]">
+                                            return (
+                                                <div className="transition-all duration-500 ease-in-out animate-in fade-in slide-in-from-bottom-2">
+                                                    {isMobile ? (
+                                                        <div className="space-y-3">
                                                             {data.length === 0 ? (
-                                                                <tr>
-                                                                    <td colSpan={5} className="py-12 text-center text-[hsl(var(--muted-foreground))] italic">
-                                                                        No {tabKey} shifts found.
-                                                                    </td>
-                                                                </tr>
-                                                            ) : data.map((shift: any) => (
-                                                                <tr
-                                                                    key={shift.shift_id}
-                                                                    className="hover:bg-[hsl(var(--muted))]/5 transition-colors group cursor-pointer"
-                                                                    onClick={() => setSelectedShiftDetails(shift)}
-                                                                >
-                                                                    <td className="px-4 py-4">
-                                                                        <p className="font-semibold text-sm">
-                                                                            {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                <div className="flex flex-col items-center justify-center min-h-87.5 w-full text-center text-[hsl(var(--muted-foreground))] rounded-xl px-4 bg-white/10">
+                                                                    <div className="flex flex-col items-center gap-2 max-w-70">
+                                                                        <CalendarDays size={32} className="text-[hsl(var(--muted-foreground))]/40" />
+                                                                        <p className="text-sm font-semibold text-[hsl(var(--muted-foreground))]/80 capitalize">
+                                                                            No {tabKey} shifts found
                                                                         </p>
-                                                                        <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
-                                                                                {shift.shift_type}
-                                                                            </span>
-                                                                            {shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0 && (
-                                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
-                                                                                    <ClipboardList size={10} className="shrink-0" />
-                                                                                    {shift.ShiftChecklistItem.filter((item: any) => item.status === 'done').length}/{shift.ShiftChecklistItem.length} Tasks
-                                                                                </span>
-                                                                            )}
-                                                                        </div>
-                                                                    </td>
-                                                                    <td className="px-4 py-4 hidden md:table-cell">
-                                                                        {shift.Roster ? (
-                                                                            <p className="text-[hsl(var(--muted-foreground))] font-medium">
-                                                                                {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                                                {" – "}
-                                                                                {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
-                                                                            </p>
-                                                                        ) : "-"}
-                                                                    </td>
-                                                                    <td className="px-4 py-4">
-                                                                        <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
-                                                                            <Clock size={14} className="opacity-50" />
-                                                                            {shift.start_time?.split('T')[1]?.substring(0, 5)}
-                                                                            {" – "}
-                                                                            {shift.end_time?.split('T')[1]?.substring(0, 5)}
-                                                                        </div>
-                                                                    </td>
-                                                                    <td className="px-4 py-4 text-center">
-                                                                        <StatusBadge status={getShiftStatus(shift)} />
-                                                                    </td>
-                                                                    <td className="px-4 py-4 text-right">
-                                                                        <div className="flex items-center justify-end gap-2">
-                                                                            {tabKey !== 'history' && (getShiftStatus(shift) === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(getShiftStatus(shift))) && (
-                                                                                <Button
-                                                                                    variant="outline"
-                                                                                    size="sm"
-                                                                                    className="h-8 text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
-                                                                                    onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
-                                                                                    disabled={!!(swapRequests || []).find((sr: any) =>
-                                                                                        String(sr.shift_id) === String(shift.shift_id) &&
-                                                                                        ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                                    )}
-                                                                                >
-                                                                                    <ArrowLeftRight size={12} /> Shift Actions
-                                                                                </Button>
-                                                                            )}
+                                                                        <p className="text-xs text-[hsl(var(--muted-foreground))]/50">
+                                                                            There are no shifts scheduled under this category at the moment.
+                                                                        </p>
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                data.map((shift: any) => {
+                                                                    const status = getShiftStatus(shift);
+                                                                    const isOngoing = status === "ongoing";
+                                                                    const hasTasks = shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0;
+                                                                    const completedTasks = hasTasks ? shift.ShiftChecklistItem.filter((item: any) => item.status === 'done').length : 0;
 
-                                                                            {/* Cancel/Undo Button for Active Requests (Owned by user) */}
-                                                                            {(swapRequests || []).find((sr: any) =>
-                                                                                String(sr.shift_id) === String(shift.shift_id) &&
-                                                                                String(sr.requester_id) === String(user?.employee_id) &&
-                                                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                            ) && (
-                                                                                    <Button
-                                                                                        variant="ghost"
-                                                                                        size="sm"
-                                                                                        className="h-8 text-[10px] text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
-                                                                                        onClick={(e) => {
-                                                                                            e.stopPropagation();
-                                                                                            const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
-                                                                                            if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
-                                                                                        }}
-                                                                                    >
-                                                                                        <X size={12} className="mr-1" /> Undo Request
-                                                                                    </Button>
+                                                                    return (
+                                                                        <div
+                                                                            key={shift.shift_id}
+                                                                            className={cn(
+                                                                                "p-4 rounded-xl bg-[hsl(var(--card))] shadow-sm transition-all active:scale-[0.98] cursor-pointer flex flex-col gap-3 relative overflow-hidden",
+                                                                                isOngoing && "bg-[hsl(var(--brand-light))]/5"
+                                                                            )}
+                                                                            onClick={() => setSelectedShiftDetails(shift)}
+                                                                        >
+
+                                                                            <div className="flex items-start justify-between">
+                                                                                <div>
+                                                                                    <p className="font-bold text-sm text-[hsl(var(--foreground))]">
+                                                                                        {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                                    </p>
+                                                                                    <div className="flex items-center gap-1.5 mt-1">
+                                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
+                                                                                            {shift.shift_type}
+                                                                                        </span>
+                                                                                        {hasTasks && (
+                                                                                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
+                                                                                                <ClipboardList size={10} className="shrink-0" />
+                                                                                                {completedTasks}/{shift.ShiftChecklistItem.length} Tasks
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                </div>
+                                                                                <StatusBadge status={status} />
+                                                                            </div>
+
+                                                                            <div className="space-y-2 text-xs pt-2.5">
+                                                                                <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
+                                                                                    <Clock size={14} className="opacity-70 shrink-0" />
+                                                                                    <span>
+                                                                                        {shift.start_time?.split('T')[1]?.substring(0, 5)}
+                                                                                        {" – "}
+                                                                                        {shift.end_time?.split('T')[1]?.substring(0, 5)}
+                                                                                    </span>
+                                                                                    {shift.start_time && shift.end_time && (
+                                                                                        <span className="text-[10px] text-[hsl(var(--muted-foreground))] font-normal">
+                                                                                            ({formatDurationHours(calculateShiftDuration(shift.start_time.split('T')[1]?.substring(0, 5) || "00:00", shift.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
+                                                                                        </span>
+                                                                                    )}
+                                                                                </div>
+
+                                                                                {shift.Roster && (
+                                                                                    <p className="text-[hsl(var(--muted-foreground))] text-[11px] font-medium flex items-center gap-1.5">
+                                                                                        <CalendarDays size={13} className="opacity-60 shrink-0" />
+                                                                                        <span>
+                                                                                            Roster: {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                            {" – "}
+                                                                                            {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                        </span>
+                                                                                    </p>
                                                                                 )}
+                                                                            </div>
+
+                                                                            {tabKey !== 'history' && (
+                                                                                <div className="flex items-center justify-end gap-2 pt-2.5">
+                                                                                    {(status === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(status)) && (
+                                                                                        <Button
+                                                                                            variant="outline"
+                                                                                            size="sm"
+                                                                                            className="h-9 w-full text-xs gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
+                                                                                            onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
+                                                                                            disabled={!!(swapRequests || []).find((sr: any) =>
+                                                                                                String(sr.shift_id) === String(shift.shift_id) &&
+                                                                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                                                                            )}
+                                                                                        >
+                                                                                            <ArrowLeftRight size={13} /> Shift Actions
+                                                                                        </Button>
+                                                                                    )}
+
+                                                                                    {(swapRequests || []).find((sr: any) =>
+                                                                                        String(sr.shift_id) === String(shift.shift_id) &&
+                                                                                        String(sr.requester_id) === String(user?.employee_id) &&
+                                                                                        ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                                                                    ) && (
+                                                                                            <Button
+                                                                                                variant="ghost"
+                                                                                                size="sm"
+                                                                                                className="h-9 w-full text-xs text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
+                                                                                                onClick={(e) => {
+                                                                                                    e.stopPropagation();
+                                                                                                    const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
+                                                                                                    if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
+                                                                                                }}
+                                                                                            >
+                                                                                                <X size={13} className="mr-1" /> Undo Request
+                                                                                            </Button>
+                                                                                        )}
+                                                                                </div>
+                                                                            )}
                                                                         </div>
-                                                                    </td>
-                                                                </tr>
-                                                            ))}
-                                                        </tbody>
-                                                    </table>
+                                                                    );
+                                                                })
+                                                            )}
+                                                        </div>
+                                                    ) : (
+                                                        <div className="rounded-xl border border-[hsl(var(--border))] overflow-hidden bg-[hsl(var(--card))]">
+                                                            <div className="overflow-auto max-h-[calc(100vh-280px)]">
+                                                                <table className="w-full text-xs">
+                                                                    <thead>
+                                                                        <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 sticky top-0 z-10">
+                                                                            <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Date & Type</th>
+                                                                            <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] hidden md:table-cell bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Roster Period</th>
+                                                                            <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Shift Hours</th>
+                                                                            <th className="px-4 py-3 text-center font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Status</th>
+                                                                            <th className="px-4 py-3 text-right font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/90 backdrop-blur-sm">Action</th>
+                                                                        </tr>
+                                                                    </thead>
+                                                                    <tbody className="divide-y divide-[hsl(var(--border))]">
+                                                                        {data.length === 0 ? (
+                                                                            <tr>
+                                                                                <td colSpan={5} className="py-12 text-center text-[hsl(var(--muted-foreground))] italic">
+                                                                                    No {tabKey} shifts found.
+                                                                                </td>
+                                                                            </tr>
+                                                                        ) : data.map((shift: any) => (
+                                                                            <tr
+                                                                                key={shift.shift_id}
+                                                                                className="hover:bg-[hsl(var(--muted))]/5 transition-colors group cursor-pointer"
+                                                                                onClick={() => setSelectedShiftDetails(shift)}
+                                                                            >
+                                                                                <td className="px-4 py-4">
+                                                                                    <p className="font-semibold text-sm">
+                                                                                        {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                                    </p>
+                                                                                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
+                                                                                            {shift.shift_type}
+                                                                                        </span>
+                                                                                        {shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0 && (
+                                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
+                                                                                                <ClipboardList size={10} className="shrink-0" />
+                                                                                                {shift.ShiftChecklistItem.filter((item: any) => item.status === 'done').length}/{shift.ShiftChecklistItem.length} Tasks
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                </td>
+                                                                                <td className="px-4 py-4 hidden md:table-cell">
+                                                                                    {shift.Roster ? (
+                                                                                        <p className="text-[hsl(var(--muted-foreground))] font-medium">
+                                                                                            {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                            {" – "}
+                                                                                            {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                        </p>
+                                                                                    ) : "-"}
+                                                                                </td>
+                                                                                <td className="px-4 py-4">
+                                                                                    <div className="flex items-center gap-2 text-[hsl(var(--brand))] font-bold">
+                                                                                        <Clock size={14} className="opacity-50" />
+                                                                                        {shift.start_time?.split('T')[1]?.substring(0, 5)}
+                                                                                        {" – "}
+                                                                                        {shift.end_time?.split('T')[1]?.substring(0, 5)}
+                                                                                    </div>
+                                                                                </td>
+                                                                                <td className="px-4 py-4 text-center">
+                                                                                    <StatusBadge status={getShiftStatus(shift)} />
+                                                                                </td>
+                                                                                <td className="px-4 py-4 text-right">
+                                                                                    <div className="flex items-center justify-end gap-2">
+                                                                                        {tabKey !== 'history' && (getShiftStatus(shift) === 'upcoming' || ['pooled_swap', 'pooled_transfer', 'swap_pending', 'transfer_pending'].includes(getShiftStatus(shift))) && (
+                                                                                            <Button
+                                                                                                variant="outline"
+                                                                                                size="sm"
+                                                                                                className="h-8 text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
+                                                                                                onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
+                                                                                                disabled={!!(swapRequests || []).find((sr: any) =>
+                                                                                                    String(sr.shift_id) === String(shift.shift_id) &&
+                                                                                                    ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                                                                                )}
+                                                                                            >
+                                                                                                <ArrowLeftRight size={12} /> Shift Actions
+                                                                                            </Button>
+                                                                                        )}
+
+                                                                                        {/* Cancel/Undo Button for Active Requests (Owned by user) */}
+                                                                                        {(swapRequests || []).find((sr: any) =>
+                                                                                            String(sr.shift_id) === String(shift.shift_id) &&
+                                                                                            String(sr.requester_id) === String(user?.employee_id) &&
+                                                                                            ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                                                                        ) && (
+                                                                                                <Button
+                                                                                                    variant="ghost"
+                                                                                                    size="sm"
+                                                                                                    className="h-8 text-[10px] text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
+                                                                                                    onClick={(e) => {
+                                                                                                        e.stopPropagation();
+                                                                                                        const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
+                                                                                                        if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
+                                                                                                    }}
+                                                                                                >
+                                                                                                    <X size={12} className="mr-1" /> Undo Request
+                                                                                                </Button>
+                                                                                            )}
+                                                                                    </div>
+                                                                                </td>
+                                                                            </tr>
+                                                                        ))}
+                                                                    </tbody>
+                                                                </table>
+                                                            </div>
+                                                        </div>
+                                                    )}
+
+                                                    {/* Load More Button */}
+                                                    {((tabKey === "upcoming" && upcomingHasMore) || (tabKey === "history" && historyHasMore)) && (
+                                                        <div className="flex justify-center mt-6">
+                                                            <Button
+                                                                variant="outline"
+                                                                size="sm"
+                                                                onClick={() => {
+                                                                    if (tabKey === "upcoming") setUpcomingLimit(prev => prev + 10);
+                                                                    else if (tabKey === "history") setHistoryLimit(prev => prev + 10);
+                                                                }}
+                                                                disabled={tabKey === "upcoming" ? isFetchingUpcoming : isFetchingHistory}
+                                                                className="w-full sm:w-auto min-w-50 h-10 border-[hsl(var(--brand))]/20 hover:bg-[hsl(var(--brand-light))]/10 hover:border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] font-bold shadow-sm transition-all duration-200"
+                                                            >
+                                                                {(tabKey === "upcoming" ? isFetchingUpcoming : isFetchingHistory) ? (
+                                                                    <>
+                                                                        <Loader2 className="animate-spin mr-2 h-4 w-4 shrink-0" />
+                                                                        Loading Shifts...
+                                                                    </>
+                                                                ) : (
+                                                                    "Load More Shifts"
+                                                                )}
+                                                            </Button>
+                                                        </div>
+                                                    )}
                                                 </div>
-                                            </div>
-                                        )}
+                                            );
+                                        })()}
                                     </TabsContent>
                                 );
                             })}
@@ -1347,6 +1493,20 @@ export default function EmployeeShiftsPage() {
                                                                             Go to Orders →
                                                                         </button>
                                                                     )}
+                                                                    {task.item_type === 'compliance_log' && task.compliance_template_id && (
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={!isEditable}
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                setSelectedComplianceTemplateId(task.compliance_template_id);
+                                                                                setSelectedChecklistItemId(task.checklist_item_id);
+                                                                            }}
+                                                                            className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
+                                                                        >
+                                                                            {task.status === 'done' ? "View Submitted Log →" : "Open Compliance Form →"}
+                                                                        </button>
+                                                                    )}
                                                                     {task.status === 'not_done' && task.reason && (
                                                                         <p className="text-[9px] text-rose-500 font-medium mt-1">
                                                                             Reason: <span className="italic">"{task.reason}"</span>
@@ -1370,6 +1530,11 @@ export default function EmployeeShiftsPage() {
                                                                     )}
                                                                     disabled={!isEditable}
                                                                     onClick={() => {
+                                                                        if (task.item_type === 'compliance_log') {
+                                                                            setSelectedComplianceTemplateId(task.compliance_template_id);
+                                                                            setSelectedChecklistItemId(task.checklist_item_id);
+                                                                            return;
+                                                                        }
                                                                         if (task.proof_image_required && !task.proof_image_url) {
                                                                             toast.error("A proof image is required to complete this task. Please upload a photo proof first!");
                                                                             return;
@@ -1457,7 +1622,7 @@ export default function EmployeeShiftsPage() {
                         </DialogHeader>
                         <div className="py-4">
                             <textarea
-                                className="w-full min-h-[120px] p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))] text-sm resize-none"
+                                className="w-full min-h-30 p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))] text-sm resize-none"
                                 placeholder="e.g. Stock runout, delivery cancelled, etc."
                                 value={reasonText}
                                 onChange={(e) => setReasonText(e.target.value)}
@@ -1542,6 +1707,26 @@ export default function EmployeeShiftsPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+
+            {selectedComplianceTemplateId && complianceTemplate && (() => {
+                const selectedTask = detailsChecklist.find((t: any) => t.checklist_item_id === selectedChecklistItemId);
+                const submissionId = selectedTask?.compliance_submission_id || null;
+                return (
+                    <FormRunner
+                        template={complianceTemplate}
+                        shiftId={selectedShiftDetails?.shift_id}
+                        submissionId={submissionId}
+                        open={!!selectedComplianceTemplateId}
+                        onClose={() => {
+                            setSelectedComplianceTemplateId(null);
+                            setSelectedChecklistItemId(null);
+                        }}
+                        onComplete={() => {
+                            queryClient.invalidateQueries({ queryKey: ["shift-checklist", selectedShiftDetails?.shift_id] });
+                        }}
+                    />
+                );
+            })()}
         </DashboardLayout>
     );
 }

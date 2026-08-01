@@ -1,3 +1,0 @@
-[jasmin 2cae923] image upload time decreess with image compresser,
- 6 files changed, 90 insertions(+), 6 deletions(-)
- create mode 100644 lib/image-compress.ts

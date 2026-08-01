@@ -16,6 +16,14 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
  * 
  * This ensures managers can create draft shifts without employees seeing them,
  * then publish rosters/shifts when they're ready.
+ *
+ * PAGINATION (optional query params):
+ *   tab=ongoing|upcoming|history   – which time-category to fetch
+ *   today=YYYY-MM-DD               – the current business-local date (required when tab is set)
+ *   limit=N                        – page size (default 10, only for upcoming/history)
+ *   offset=N                       – number of rows to skip (default 0)
+ *
+ * When `tab` is omitted the endpoint returns ALL published shifts (legacy behaviour).
  */
 export async function GET(request: NextRequest) {
     try {
@@ -27,12 +35,14 @@ export async function GET(request: NextRequest) {
 
         const supabase = await createClient();
         const { searchParams } = new URL(request.url);
+        const tab = searchParams.get('tab');           // ongoing | upcoming | history
+        const today = searchParams.get('today');       // YYYY-MM-DD in business timezone
+        const limit = parseInt(searchParams.get('limit') || '10', 10);
+        const offset = parseInt(searchParams.get('offset') || '0', 10);
         const from = searchParams.get('from');
         const to = searchParams.get('to');
 
-        // Query shifts assigned to this employee
-        // LOGIC: Show shifts from rosters that HAVE a published_at timestamp.
-        // HIDE shifts created AFTER the most recent published_at (these are draft additions).
+        // Build base query selecting shifts for this employee
         let query = supabase
             .from('Shift')
             .select(`
@@ -50,11 +60,46 @@ export async function GET(request: NextRequest) {
             `)
             .eq('employee_id', authUser.employee_id)
             .eq('business_id', authUser.business_id)
-            .eq('shift_status', 'published')
-            .order('shift_date', { ascending: true });
+            .eq('shift_status', 'published');
 
-        if (from) query = query.gte('shift_date', from);
-        if (to) query = query.lte('shift_date', to);
+        const shiftId = searchParams.get('shiftId') || searchParams.get('shift_id');
+        if (shiftId) {
+            query = query.eq('shift_id', shiftId);
+        }
+
+        // ── Tab-based filtering (paginated) ──────────────────────
+        if (tab && today) {
+            const nowLocal = searchParams.get('nowLocal') || `${today}T00:00:00`;
+
+            if (tab === 'ongoing') {
+                // Fetch ongoing shifts active right now. No pagination.
+                query = query
+                    .lte('start_time', nowLocal)
+                    .gte('end_time', nowLocal)
+                    .order('start_time', { ascending: true });
+            } else if (tab === 'upcoming') {
+                // Future shifts, ascending order, paginated
+                query = query
+                    .gt('start_time', nowLocal)
+                    .order('shift_date', { ascending: true })
+                    .order('start_time', { ascending: true });
+                // Fetch one extra row to determine hasMore
+                query = query.range(offset, offset + limit);
+            } else if (tab === 'history') {
+                // Past shifts, descending order (most recent first), paginated
+                query = query
+                    .lt('end_time', nowLocal)
+                    .order('shift_date', { ascending: false })
+                    .order('end_time', { ascending: false });
+                // Fetch one extra row to determine hasMore
+                query = query.range(offset, offset + limit);
+            }
+        } else {
+            // ── Legacy behaviour (no tab) ────────────────────────
+            if (from) query = query.gte('shift_date', from);
+            if (to) query = query.lte('shift_date', to);
+            query = query.order('shift_date', { ascending: true });
+        }
 
         const { data: shifts, error } = await query;
 
@@ -73,10 +118,25 @@ export async function GET(request: NextRequest) {
             return isPublished;
         });
 
+        // ── Paginated response (upcoming / history) ──────────────
+        if (tab === 'upcoming' || tab === 'history') {
+            // We fetched limit+1 rows; if we got more than limit, there are more pages
+            const hasMore = visibleShifts.length > limit;
+            const pageShifts = hasMore ? visibleShifts.slice(0, limit) : visibleShifts;
+            return successResponse({ shifts: pageShifts, hasMore }, `Found ${pageShifts.length} ${tab} shift(s)`);
+        }
 
+        // ── Non-paginated response (ongoing / legacy) ────────────
         return successResponse(visibleShifts, `Found ${visibleShifts.length} published shift(s)`);
     } catch (err) {
         console.error('My shifts error:', err);
         return errorResponse('Internal server error', 500);
     }
+}
+
+/** Given a date string YYYY-MM-DD, return the previous day's date string. */
+function getYesterday(dateStr: string): string {
+    const d = new Date(dateStr + 'T00:00:00');
+    d.setDate(d.getDate() - 1);
+    return d.toISOString().split('T')[0];
 }

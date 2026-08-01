@@ -5,7 +5,6 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
 import {
   ArrowRight,
   CalendarDays,

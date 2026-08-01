@@ -56,6 +56,9 @@ const CATEGORIES = [
     { id: 'ordering', label: 'Ordering' },
     { id: 'manager', label: 'Manager' },
     { id: 'daily', label: 'Daily' },
+    { id: 'weekly', label: 'Weekly' },
+    { id: 'fortnightly', label: 'Fortnightly' },
+    { id: 'monthly', label: 'Monthly' },
 ];
 
 const SHIFT_TYPES = ['morning', 'afternoon', 'evening', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
@@ -76,7 +79,17 @@ export default function ChecklistsPage() {
     const [searchQuery, setSearchQuery] = useState("");
     const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
     const [newTemplate, setNewTemplate] = useState({ name: '', category: 'morning', description: '' });
-    const [customShiftTypes, setCustomShiftTypes] = useState<string[]>([]);
+    const [customShiftTypes, setCustomShiftTypes] = useState<string[]>(() => {
+        if (typeof window !== 'undefined') {
+            const saved = localStorage.getItem('custom_shift_types');
+            return saved ? JSON.parse(saved) : [];
+        }
+        return [];
+    });
+
+    useEffect(() => {
+        localStorage.setItem('custom_shift_types', JSON.stringify(customShiftTypes));
+    }, [customShiftTypes]);
     const [newShiftTypeName, setNewShiftTypeName] = useState("");
 
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -88,6 +101,8 @@ export default function ChecklistsPage() {
     const [newTaskText, setNewTaskText] = useState("");
     const [newTaskInstructions, setNewTaskInstructions] = useState("");
     const [newTaskIsRequired, setNewTaskIsRequired] = useState(false);
+    const [newTaskType, setNewTaskType] = useState<"task" | "compliance_log">("task");
+    const [newComplianceTemplateId, setNewComplianceTemplateId] = useState("");
 
     const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
     const [editTemplateName, setEditTemplateName] = useState("");
@@ -96,6 +111,8 @@ export default function ChecklistsPage() {
     const [newSelectedCategories, setNewSelectedCategories] = useState<string[]>([]);
     const [editSelectedCategories, setEditSelectedCategories] = useState<string[]>([]);
     const [dialogSelectedCategories, setDialogSelectedCategories] = useState<string[]>([]);
+    const [newTemplateScheduleDay, setNewTemplateScheduleDay] = useState("1");
+    const [editTemplateScheduleDay, setEditTemplateScheduleDay] = useState("1");
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editCategoryName, setEditCategoryName] = useState("");
     const [editCategoryInstructions, setEditCategoryInstructions] = useState("");
@@ -161,6 +178,12 @@ export default function ChecklistsPage() {
     const { data: orderCategories = [] } = useQuery<any[]>({
         queryKey: ["order-categories-active"],
         queryFn: () => apiGet("/order-categories?is_active=true"),
+        staleTime: 5 * 60 * 1000,
+    });
+
+    const { data: complianceTemplates = [] } = useQuery<any[]>({
+        queryKey: ["compliance-templates-active"],
+        queryFn: () => apiGet("/compliance-templates?is_active=true"),
         staleTime: 5 * 60 * 1000,
     });
 
@@ -347,9 +370,17 @@ export default function ChecklistsPage() {
 
     const handleCreateTemplate = () => {
         if (!newTemplate.name) return toast.error("Template name is required");
+        
+        let scheduleVal: string[] | null = null;
+        if (newTemplate.category === 'ordering') {
+            scheduleVal = newSelectedCategories;
+        } else if (['weekly', 'fortnightly', 'monthly'].includes(newTemplate.category)) {
+            scheduleVal = [newTemplateScheduleDay];
+        }
+
         createTemplateMutation.mutate({
             ...newTemplate,
-            selected_categories: newTemplate.category === 'ordering' ? newSelectedCategories : null
+            selected_categories: scheduleVal
         });
     };
 
@@ -357,6 +388,8 @@ export default function ChecklistsPage() {
         setNewTaskText("");
         setNewTaskInstructions("");
         setNewTaskIsRequired(false);
+        setNewTaskType("task");
+        setNewComplianceTemplateId(complianceTemplates[0]?.template_id || "");
         setIsAddTaskDialogOpen(true);
     };
 
@@ -372,13 +405,19 @@ export default function ChecklistsPage() {
             toast.error("Task text is required");
             return;
         }
+        if (newTaskType === "compliance_log" && !newComplianceTemplateId) {
+            toast.error("Please select a compliance template");
+            return;
+        }
         addItemMutation.mutate({
             id: selectedTemplateId,
             data: {
                 task_text: newTaskText.trim(),
                 instructions: newTaskInstructions.trim() || null,
                 is_required: newTaskIsRequired,
-                is_active: true
+                is_active: true,
+                item_type: newTaskType,
+                compliance_template_id: newTaskType === "compliance_log" ? newComplianceTemplateId : null
             }
         }, {
             onSuccess: () => {
@@ -412,6 +451,11 @@ export default function ChecklistsPage() {
         setEditTemplateCategory(selectedTemplate.category);
         setEditTemplateDescription(selectedTemplate.description || "");
         setEditSelectedCategories(selectedTemplate.selected_categories || []);
+        if (['weekly', 'fortnightly', 'monthly'].includes(selectedTemplate.category)) {
+            setEditTemplateScheduleDay(selectedTemplate.selected_categories?.[0] || "1");
+        } else {
+            setEditTemplateScheduleDay("1");
+        }
         setIsEditDialogOpen(true);
     };
 
@@ -420,6 +464,13 @@ export default function ChecklistsPage() {
         if (!editTemplateName.trim()) {
             toast.error("Template name is required");
             return;
+        }
+
+        let scheduleVal: string[] | null = null;
+        if (editTemplateCategory === 'ordering') {
+            scheduleVal = editSelectedCategories;
+        } else if (['weekly', 'fortnightly', 'monthly'].includes(editTemplateCategory)) {
+            scheduleVal = [editTemplateScheduleDay];
         }
 
         const prevSelected = selectedTemplate.selected_categories || [];
@@ -434,7 +485,7 @@ export default function ChecklistsPage() {
                 category: editTemplateCategory,
                 description: editTemplateDescription.trim() || null,
                 is_active: selectedTemplate.is_active,
-                selected_categories: editTemplateCategory === 'ordering' ? editSelectedCategories : null
+                selected_categories: scheduleVal
             }
         }, {
             onSuccess: async () => {
@@ -660,7 +711,7 @@ export default function ChecklistsPage() {
                                                             ref={provided.innerRef}
                                                             {...provided.droppableProps}
                                                             className={cn(
-                                                                "space-y-1 min-h-[10px] transition-colors rounded-xl",
+                                                                "space-y-1 min-h-2.5 transition-colors rounded-xl",
                                                                 snapshot.isDraggingOver && "bg-[hsl(var(--muted))]/20"
                                                             )}
                                                         >
@@ -682,7 +733,7 @@ export default function ChecklistsPage() {
                                                                                 selectedTemplateId === t.template_id
                                                                                     ? "bg-[hsl(var(--brand))] text-white shadow-lg shadow-[hsl(var(--brand))]/20 scale-[1.02] z-10"
                                                                                     : "hover:bg-[hsl(var(--muted))]/50 text-[hsl(var(--foreground))]",
-                                                                                snapshot.isDragging && "shadow-xl bg-[hsl(var(--accent))] scale-[1.04]"
+                                                                                snapshot.isDragging && "shadow-xl bg-[hsl(var(--brand))] text-white scale-[1.04] z-50"
                                                                             )}
                                                                         >
                                                                             {/* Drag Grabber Icon */}
@@ -700,7 +751,7 @@ export default function ChecklistsPage() {
                                                                             >
                                                                                 <div className="truncate pr-2">
                                                                                     <p className="text-sm font-bold truncate leading-tight mb-0.5">{t.name}</p>
-                                                                                    <p className={cn("text-[10px] font-medium opacity-60", selectedTemplateId === t.template_id ? "text-white" : "")}>
+                                                                                    <p className={cn("text-[10px] font-medium opacity-60", (selectedTemplateId === t.template_id || snapshot.isDragging) ? "text-white" : "")}>
                                                                                         {(t as any).item_count} tasks
                                                                                     </p>
                                                                                 </div>
@@ -1102,6 +1153,69 @@ export default function ChecklistsPage() {
                                                                                                 }
                                                                                             }}
                                                                                         />
+
+                                                                                        {item.item_type === 'compliance_log' ? (
+                                                                                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                                                                                                <Badge className="bg-[hsl(var(--brand))] text-white text-[9px] border-none flex items-center gap-1 font-black py-0.5 rounded-lg px-2">
+                                                                                                    📋 Compliance Log
+                                                                                                </Badge>
+                                                                                                <select
+                                                                                                    value={item.compliance_template_id || ""}
+                                                                                                    onChange={(e) => {
+                                                                                                        const val = e.target.value;
+                                                                                                        updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: {
+                                                                                                                item_type: val ? 'compliance_log' : 'task',
+                                                                                                                compliance_template_id: val || null
+                                                                                                            }
+                                                                                                        });
+                                                                                                    }}
+                                                                                                    className="rounded bg-white border border-slate-200 text-[10px] px-2 py-0.5 font-bold text-slate-700 outline-none h-6 shadow-sm"
+                                                                                                >
+                                                                                                    <option value="">-- Choose Compliance Template --</option>
+                                                                                                    {complianceTemplates.map((ct: any) => (
+                                                                                                        <option key={ct.template_id} value={ct.template_id}>{ct.name}</option>
+                                                                                                    ))}
+                                                                                                </select>
+                                                                                                <Button
+                                                                                                    variant="ghost"
+                                                                                                    onClick={() => {
+                                                                                                        updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: {
+                                                                                                                item_type: 'task',
+                                                                                                                compliance_template_id: null
+                                                                                                            }
+                                                                                                        });
+                                                                                                    }}
+                                                                                                    className="h-5 text-[9px] text-slate-500 hover:text-slate-700 px-1 font-semibold"
+                                                                                                >
+                                                                                                    Convert to Standard Task
+                                                                                                </Button>
+                                                                                            </div>
+                                                                                        ) : (
+                                                                                            <div className="mt-2 flex items-center gap-2">
+                                                                                                <Button
+                                                                                                    variant="ghost"
+                                                                                                    onClick={() => {
+                                                                                                        updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: {
+                                                                                                                item_type: 'compliance_log',
+                                                                                                                compliance_template_id: complianceTemplates[0]?.template_id || null
+                                                                                                            }
+                                                                                                        });
+                                                                                                    }}
+                                                                                                    className="h-6 text-[9px] text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/10 border border-[hsl(var(--brand))]/20 hover:border-[hsl(var(--brand))]/40 px-2 font-black rounded-lg"
+                                                                                                >
+                                                                                                    Link Compliance Template
+                                                                                                </Button>
+                                                                                            </div>
+                                                                                        )}
                                                                                     </div>
 
                                                                                     <div className="flex items-center gap-6 shrink-0">
@@ -1235,9 +1349,29 @@ export default function ChecklistsPage() {
                                                                     <Clock size={16} className="text-[hsl(var(--brand))]" />
                                                                     {shiftType} Shift
                                                                 </h4>
-                                                                <Badge variant="secondary" className="bg-slate-100 text-slate-500 border-none font-bold text-[10px]">
-                                                                    {typeMappings.length} assigned
-                                                                </Badge>
+                                                                <div className="flex items-center gap-2">
+                                                                    <Badge variant="secondary" className="bg-slate-100 text-slate-500 border-none font-bold text-[10px]">
+                                                                        {typeMappings.length} assigned
+                                                                    </Badge>
+                                                                    {customShiftTypes.includes(shiftType) && (
+                                                                        <Button
+                                                                            variant="ghost"
+                                                                            size="icon"
+                                                                            className="h-6 w-6 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-full shrink-0"
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                if (typeMappings.length > 0) {
+                                                                                    toast.error("Please unassign all templates first before deleting this shift type.");
+                                                                                    return;
+                                                                                }
+                                                                                setCustomShiftTypes(prev => prev.filter(t => t !== shiftType));
+                                                                                toast.success(`Shift type "${shiftType}" deleted.`);
+                                                                            }}
+                                                                        >
+                                                                            <Trash2 size={13} />
+                                                                        </Button>
+                                                                    )}
+                                                                </div>
                                                             </div>
 
                                                             {!isCollapsed && (
@@ -1318,6 +1452,38 @@ export default function ChecklistsPage() {
                                 ))}
                             </div>
                         </div>
+                        {['weekly', 'fortnightly'].includes(newTemplate.category) && (
+                            <div className="space-y-1.5 animate-in fade-in duration-200">
+                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Week</label>
+                                <select
+                                    value={newTemplateScheduleDay}
+                                    onChange={(e) => setNewTemplateScheduleDay(e.target.value)}
+                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
+                                >
+                                    <option value="0">Sunday</option>
+                                    <option value="1">Monday</option>
+                                    <option value="2">Tuesday</option>
+                                    <option value="3">Wednesday</option>
+                                    <option value="4">Thursday</option>
+                                    <option value="5">Friday</option>
+                                    <option value="6">Saturday</option>
+                                </select>
+                            </div>
+                        )}
+                        {newTemplate.category === 'monthly' && (
+                            <div className="space-y-1.5 animate-in fade-in duration-200">
+                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Month</label>
+                                <select
+                                    value={newTemplateScheduleDay}
+                                    onChange={(e) => setNewTemplateScheduleDay(e.target.value)}
+                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
+                                >
+                                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
+                                        <option key={day} value={day.toString()}>{day}{day === 1 ? 'st' : day === 2 ? 'nd' : day === 3 ? 'rd' : 'th'}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        )}
                         {newTemplate.category === 'ordering' && (
                             <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-900/10">
                                 <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">
@@ -1326,12 +1492,12 @@ export default function ChecklistsPage() {
                                 <p className="text-[11px] text-muted-foreground mb-3 leading-snug">
                                     Toggle which categories are included in this template. If none are selected, all categories will be ordered by default.
                                 </p>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[160px] overflow-y-auto pr-1">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-40 overflow-y-auto pr-1">
                                     {orderCategories.map((c: any) => {
                                         const isSelected = newSelectedCategories.includes(c.category_id);
                                         return (
                                             <div key={c.category_id} className="flex items-center justify-between text-xs font-semibold p-2 bg-[hsl(var(--card))] border rounded-xl">
-                                                <span className="truncate max-w-[130px]" title={c.category_name}>{c.category_name}</span>
+                                                <span className="truncate max-w-32.5" title={c.category_name}>{c.category_name}</span>
                                                 <Switch
                                                     checked={isSelected}
                                                     onCheckedChange={(checked) => {
@@ -1473,6 +1639,32 @@ export default function ChecklistsPage() {
                                 onChange={(e) => setNewTaskInstructions(e.target.value)}
                             />
                         </div>
+                        <div className="space-y-2">
+                            <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Task Type</label>
+                            <select
+                                value={newTaskType}
+                                onChange={(e) => setNewTaskType(e.target.value as any)}
+                                className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none"
+                            >
+                                <option value="task">Standard Checklist Task</option>
+                                <option value="compliance_log">Compliance Log Link</option>
+                            </select>
+                        </div>
+                        {newTaskType === 'compliance_log' && (
+                            <div className="space-y-2 animate-in fade-in duration-200">
+                                <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Select Compliance Template</label>
+                                <select
+                                    value={newComplianceTemplateId}
+                                    onChange={(e) => setNewComplianceTemplateId(e.target.value)}
+                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none"
+                                >
+                                    <option value="">-- Choose Compliance Template --</option>
+                                    {complianceTemplates.map((ct: any) => (
+                                        <option key={ct.template_id} value={ct.template_id}>{ct.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        )}
                         <div className="flex items-center justify-between p-4 bg-[hsl(var(--muted))]/20 rounded-2xl border border-[hsl(var(--border))]">
                             <div className="space-y-0.5">
                                 <p className="text-sm font-bold">Required Task</p>
@@ -1510,7 +1702,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-3 py-4 max-h-[300px] overflow-y-auto pr-1">
+                    <div className="space-y-3 py-4 max-h-75 overflow-y-auto pr-1">
                         {orderCategories.map((c: any) => {
                             const isSelected = dialogSelectedCategories.includes(c.category_id);
                             return (
@@ -1621,6 +1813,38 @@ export default function ChecklistsPage() {
                                 ))}
                             </div>
                         </div>
+                        {['weekly', 'fortnightly'].includes(editTemplateCategory) && (
+                            <div className="space-y-1.5 animate-in fade-in duration-200">
+                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Week</label>
+                                <select
+                                    value={editTemplateScheduleDay}
+                                    onChange={(e) => setEditTemplateScheduleDay(e.target.value)}
+                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
+                                >
+                                    <option value="0">Sunday</option>
+                                    <option value="1">Monday</option>
+                                    <option value="2">Tuesday</option>
+                                    <option value="3">Wednesday</option>
+                                    <option value="4">Thursday</option>
+                                    <option value="5">Friday</option>
+                                    <option value="6">Saturday</option>
+                                </select>
+                            </div>
+                        )}
+                        {editTemplateCategory === 'monthly' && (
+                            <div className="space-y-1.5 animate-in fade-in duration-200">
+                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Month</label>
+                                <select
+                                    value={editTemplateScheduleDay}
+                                    onChange={(e) => setEditTemplateScheduleDay(e.target.value)}
+                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
+                                >
+                                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
+                                        <option key={day} value={day.toString()}>{day}{day === 1 ? 'st' : day === 2 ? 'nd' : day === 3 ? 'rd' : 'th'}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        )}
                         {editTemplateCategory === 'ordering' && (
                             <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-900/10">
                                 <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">
@@ -1629,14 +1853,13 @@ export default function ChecklistsPage() {
                                 <p className="text-[11px] text-muted-foreground mb-3 leading-snug">
                                     Toggle which categories are included in this template. If none are selected, all categories will be ordered by default.
                                 </p>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[160px] overflow-y-auto pr-1">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-40 overflow-y-auto pr-1">
                                     {orderCategories.map((c: any) => {
                                         const isSelected = editSelectedCategories.includes(c.category_id);
                                         return (
                                             <div key={c.category_id} className="flex items-center justify-between text-xs font-semibold p-2 bg-[hsl(var(--card))] border rounded-xl">
-                                                <span className="truncate max-w-[130px]" title={c.category_name}>{c.category_name}</span>
-                                                <Switch
-                                                    checked={isSelected}
+                                                <span className="truncate max-w-32.5" title={c.category_name}>{c.category_name}</span>
+                                                <Switch checked={isSelected}
                                                     onCheckedChange={(checked) => {
                                                         if (checked) {
                                                             setEditSelectedCategories(prev => [...prev, c.category_id]);
