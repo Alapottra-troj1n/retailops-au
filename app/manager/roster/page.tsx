@@ -1986,10 +1986,12 @@ export default function ManagerRosterPage() {
     const [deleteRosterConfirmOpen, setDeleteRosterConfirmOpen] = useState(false);
     const deleteRosterMutation = useMutation({
         mutationFn: (rosterId: string) => apiDelete(`/rosters/${rosterId}`),
-        onSuccess: () => {
+        onSuccess: async () => {
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["rosters"] }),
+                queryClient.invalidateQueries({ queryKey: ["shifts"] })
+            ]);
             toast.success("Roster deleted successfully");
-            queryClient.invalidateQueries({ queryKey: ["rosters"] });
-            queryClient.invalidateQueries({ queryKey: ["shifts"] });
             setDeleteRosterConfirmOpen(false);
         },
         onError: (err: Error) => toast.error(err.message),
@@ -2023,7 +2025,12 @@ export default function ManagerRosterPage() {
     const duplicateRosterMutation = useMutation({
         mutationFn: (data: { source_from: string; source_to: string; target_start: string }) =>
             apiPost(`/rosters/copy-shifts`, data),
-        onSuccess: (res: any) => {
+        onSuccess: async (res: any) => {
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["rosters"] }),
+                queryClient.invalidateQueries({ queryKey: ["shifts"] })
+            ]);
+
             setCopyResult({
                 copiedCount: res.copiedCount,
                 overlapCount: res.overlapCount,
@@ -2031,9 +2038,6 @@ export default function ManagerRosterPage() {
             });
             setLastNewShiftIds(res.newShiftIds || []);
             setResultModalOpen(true);
-
-            queryClient.invalidateQueries({ queryKey: ["rosters"] });
-            queryClient.invalidateQueries({ queryKey: ["shifts"] });
             setDuplicateOpen(false);
 
             // Auto-jump to the target period
@@ -2044,11 +2048,13 @@ export default function ManagerRosterPage() {
 
     const undoLastCopyMutation = useMutation({
         mutationFn: () => apiPost("/shift/delete-many", { ids: lastNewShiftIds }),
-        onSuccess: () => {
+        onSuccess: async () => {
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["shifts"] }),
+                queryClient.invalidateQueries({ queryKey: ["rosters"] })
+            ]);
             toast.success("Last copy operation undone successfully");
             setLastNewShiftIds([]);
-            queryClient.invalidateQueries({ queryKey: ["shifts"] });
-            queryClient.invalidateQueries({ queryKey: ["rosters"] });
             setUndoConfirmOpen(false);
             setResultModalOpen(false);
             // Optionally jump back?
@@ -2169,7 +2175,11 @@ export default function ManagerRosterPage() {
             );
             return { previousShifts };
         },
-        onSuccess: () => {
+        onSuccess: async () => {
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["rosters"] }),
+                queryClient.invalidateQueries({ queryKey: ["shifts"] })
+            ]);
             toast.success("Shifts published and employees notified!");
         },
         onError: (err: Error, rosterId, context: any) => {
@@ -2177,10 +2187,6 @@ export default function ManagerRosterPage() {
             if (context?.previousShifts) {
                 queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
             }
-        },
-        onSettled: () => {
-            queryClient.invalidateQueries({ queryKey: ["rosters"] });
-            queryClient.invalidateQueries({ queryKey: ["shifts"] });
         },
     });
 
