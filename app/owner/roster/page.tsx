@@ -2060,11 +2060,9 @@ export default function OwnerRosterPage() {
     const duplicateRosterMutation = useMutation({
         mutationFn: (data: { source_from: string; source_to: string; target_start: string }) =>
             apiPost(`/rosters/copy-shifts`, data),
-        onSuccess: async (res: any) => {
-            await Promise.all([
-                queryClient.invalidateQueries({ queryKey: ["rosters"] }),
-                queryClient.invalidateQueries({ queryKey: ["shifts"] })
-            ]);
+        onSuccess: (res: any) => {
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
 
             setCopyResult({
                 copiedCount: res.copiedCount,
@@ -2083,11 +2081,9 @@ export default function OwnerRosterPage() {
 
     const undoLastCopyMutation = useMutation({
         mutationFn: () => apiPost("/shift/delete-many", { ids: lastNewShiftIds }),
-        onSuccess: async () => {
-            await Promise.all([
-                queryClient.invalidateQueries({ queryKey: ["shifts"] }),
-                queryClient.invalidateQueries({ queryKey: ["rosters"] })
-            ]);
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
             toast.success("Last copy operation undone successfully");
             setLastNewShiftIds([]);
             setUndoConfirmOpen(false);
