@@ -24,20 +24,25 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         const { id } = await params;
         const supabase = await createClient();
 
-        const { data: roster, error } = await supabase
-            .from('Roster')
-            .select(`
-        *,
-        Shift (
-          *,
-          Employee:employee_id ( employee_id, first_name, last_name, role_title )
-        )
-      `)
-            .eq('roster_id', id)
-            .eq('business_id', authUser.business_id)
-            .single();
+        const [rosterRes, shiftsRes] = await Promise.all([
+            supabase
+                .from('Roster')
+                .select('*')
+                .eq('roster_id', id)
+                .eq('business_id', authUser.business_id)
+                .single(),
+            supabase
+                .from('Shift')
+                .select('*, Employee:employee_id ( employee_id, first_name, last_name, role_title )')
+                .eq('roster_id', id)
+        ]);
 
-        if (error || !roster) return errorResponse('Roster not found', 404);
+        if (rosterRes.error || !rosterRes.data) return errorResponse('Roster not found', 404);
+
+        const roster = {
+            ...rosterRes.data,
+            Shift: shiftsRes.data || []
+        };
 
         return successResponse(roster);
     } catch (err) {
@@ -130,6 +135,28 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
 
         if (roster.status === 'published') {
             return errorResponse('Cannot delete a published roster. Unpublish it first.', 409);
+        }
+
+        // Fetch all shifts belonging to the roster first to get their IDs
+        const { data: shifts } = await supabase
+            .from('Shift')
+            .select('shift_id')
+            .eq('roster_id', id);
+
+        if (shifts && shifts.length > 0) {
+            const shiftIds = shifts.map((s: any) => s.shift_id);
+
+            // Bulk delete associated child records to prevent slow database triggers/cascading scans
+            await Promise.all([
+                supabase
+                    .from('ShiftChecklistItem')
+                    .delete()
+                    .in('shift_id', shiftIds),
+                supabase
+                    .from('ShiftSwapRequest')
+                    .delete()
+                    .in('shift_id', shiftIds)
+            ]);
         }
 
         // Delete all shifts belonging to this roster first

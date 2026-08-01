@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
 
         let query = supabase
             .from('Roster')
-            .select('*, Shift(*)')
+            .select('*')
             .eq('business_id', authUser.business_id)
             .order('start_date', { ascending: false });
 
