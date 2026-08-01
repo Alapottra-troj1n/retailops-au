@@ -155,6 +155,14 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                 supabase
                     .from('ShiftSwapRequest')
                     .delete()
+                    .in('shift_id', shiftIds),
+                supabase
+                    .from('DailyOrderTask')
+                    .update({ shift_id: null })
+                    .in('shift_id', shiftIds),
+                supabase
+                    .from('ComplianceSubmission')
+                    .update({ shift_id: null })
                     .in('shift_id', shiftIds)
             ]);
         }
