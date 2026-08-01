@@ -30,7 +30,9 @@ export async function PUT(
                 is_required: body.is_required,
                 proof_image_required: body.proof_image_required,
                 is_active: body.is_active,
-                sort_order: body.sort_order
+                sort_order: body.sort_order,
+                item_type: body.item_type,
+                compliance_template_id: body.compliance_template_id
             })
             .eq('item_id', itemId)
             .eq('business_id', authUser.business_id)

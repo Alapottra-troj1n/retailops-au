@@ -116,7 +116,9 @@ export async function POST(
                 is_required: body.is_required === true,
                 proof_image_required: body.proof_image_required === true,
                 is_active: body.is_active !== false,
-                sort_order: body.sort_order ?? newSortOrder
+                sort_order: body.sort_order ?? newSortOrder,
+                item_type: body.item_type || 'task',
+                compliance_template_id: body.compliance_template_id || null
             })
             .select()
             .single();

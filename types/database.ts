@@ -394,6 +394,9 @@ export interface ChecklistTemplateItem {
   is_active: boolean;
   sort_order: number;
   created_at: string;
+  item_type?: 'task' | 'order' | 'compliance_log';
+  compliance_template_id?: string | null;
+  order_category_id?: string | null;
 }
 
 export interface ShiftTypeTemplateDefault {
@@ -508,6 +511,9 @@ export interface ShiftChecklistItem {
   proof_image_url: string | null;
   created_at: string;
   updated_at: string;
+  item_type?: 'task' | 'order' | 'compliance_log';
+  compliance_template_id?: string | null;
+  compliance_submission_id?: string | null;
 }
 
 // ==================== INSERT TYPES (for creating new records) ====================
@@ -626,6 +632,9 @@ export type ChecklistTemplateInsert = Omit<ChecklistTemplate, 'template_id' | 'c
 export type ChecklistTemplateItemInsert = Omit<ChecklistTemplateItem, 'item_id' | 'created_at' | 'proof_image_required'> & {
   item_id?: string;
   proof_image_required?: boolean;
+  item_type?: 'task' | 'order' | 'compliance_log';
+  compliance_template_id?: string | null;
+  order_category_id?: string | null;
 };
 
 export type ShiftTypeTemplateDefaultInsert = Omit<ShiftTypeTemplateDefault, 'mapping_id' | 'created_at'> & {
@@ -641,7 +650,157 @@ export type ShiftChecklistItemInsert = Omit<ShiftChecklistItem, 'checklist_item_
   source_item_id?: string | null;
   proof_image_url?: string | null;
   proof_image_required?: boolean;
+  item_type?: 'task' | 'order' | 'compliance_log';
+  compliance_template_id?: string | null;
+  compliance_submission_id?: string | null;
 };
+
+// ==================== COMPLIANCE LOG ENGINE TABLES ====================
+
+export interface ComplianceLogTemplate {
+  template_id: string;
+  business_id: string;
+  name: string;
+  description: string | null;
+  department: string | null;
+  category: string | null;
+  is_active: boolean;
+  is_archived: boolean;
+  frequency: string;
+  shift_type: string;
+  days_of_week: string[] | null;
+  effective_date: string;
+  expiry_date: string | null;
+  manager_approval_required: boolean;
+  employee_signature_required: boolean;
+  manager_signature_required: boolean;
+  photo_required: boolean;
+  corrective_action_required: boolean;
+  notification_recipients: string[] | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ComplianceField {
+  field_id: string;
+  template_id: string;
+  label: string;
+  field_type: string;
+  instructions: string | null;
+  is_required: boolean;
+  sort_order: number;
+  grid_columns_json: any | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ComplianceFieldValidation {
+  validation_id: string;
+  field_id: string;
+  min_value: number | null;
+  max_value: number | null;
+  accepted_range_start: number | null;
+  accepted_range_end: number | null;
+  regex_pattern: string | null;
+  duplicate_hours_window: number | null;
+  conditional_field_id: string | null;
+  conditional_value: string | null;
+  created_at: string;
+}
+
+export interface ComplianceSubmission {
+  submission_id: string;
+  template_id: string;
+  shift_id: string | null;
+  user_id: string | null;
+  business_id: string;
+  status: 'completed' | 'pending_approval' | 'approved' | 'rejected';
+  notes: string | null;
+  gps_coordinates: any | null;
+  submitted_at: string;
+  updated_at: string;
+}
+
+export interface ComplianceSubmissionValue {
+  value_id: string;
+  submission_id: string;
+  field_id: string;
+  row_index: number;
+  value_text: string | null;
+  is_valid: boolean;
+  validation_error: string | null;
+  created_at: string;
+}
+
+export interface CorrectiveAction {
+  action_id: string;
+  submission_id: string;
+  user_id: string | null;
+  action_taken: string;
+  created_at: string;
+}
+
+export interface Approval {
+  approval_id: string;
+  submission_id: string;
+  manager_id: string;
+  status: 'approved' | 'rejected';
+  notes: string | null;
+  approved_at: string;
+}
+
+export interface DigitalSignature {
+  signature_id: string;
+  submission_id: string;
+  user_id: string;
+  signer_role: 'employee' | 'manager';
+  signature_url: string;
+  signed_at: string;
+}
+
+export interface AuditHistory {
+  history_id: string;
+  template_id: string;
+  version: number;
+  changed_by: string;
+  changes_json: any;
+  created_at: string;
+}
+
+// ==================== COMPLIANCE LOG INSERT TYPES ====================
+
+export type ComplianceLogTemplateInsert = Omit<ComplianceLogTemplate, 'template_id' | 'created_at' | 'updated_at'> & {
+  template_id?: string;
+};
+
+export type ComplianceFieldInsert = Omit<ComplianceField, 'field_id' | 'created_at' | 'updated_at'> & {
+  field_id?: string;
+};
+
+export type ComplianceFieldValidationInsert = Omit<ComplianceFieldValidation, 'validation_id' | 'created_at'> & {
+  validation_id?: string;
+};
+
+export type ComplianceSubmissionInsert = Omit<ComplianceSubmission, 'submission_id' | 'submitted_at' | 'updated_at'> & {
+  submission_id?: string;
+};
+
+export type ComplianceSubmissionValueInsert = Omit<ComplianceSubmissionValue, 'value_id' | 'created_at'> & {
+  value_id?: string;
+};
+
+export type CorrectiveActionInsert = Omit<CorrectiveAction, 'action_id' | 'created_at'> & {
+  action_id?: string;
+};
+
+export type ApprovalInsert = Omit<Approval, 'approval_id' | 'approved_at'> & {
+  approval_id?: string;
+};
+
+export type DigitalSignatureInsert = Omit<DigitalSignature, 'signature_id' | 'signed_at'> & {
+  signature_id?: string;
+};
+
 
 // ==================== API RESPONSE TYPES ====================
 

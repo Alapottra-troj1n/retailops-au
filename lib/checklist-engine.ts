@@ -13,6 +13,33 @@ import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
  * Copies all active tasks from default templates assigned to a shift type into a specific shift.
  * This is a "snapshot" — editing these tasks later only affects this shift.
  */
+function getWeekNumber(d: Date) {
+    const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+    const dayNum = date.getUTCDay() || 7;
+    date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+    return weekNo;
+}
+
+function isTargetDayOfMonth(date: Date, targetDayStr: string): boolean {
+    const targetDay = parseInt(targetDayStr, 10);
+    const actualDay = date.getUTCDate();
+    const year = date.getUTCFullYear();
+    const month = date.getUTCMonth();
+    const totalDaysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    
+    if (targetDay >= totalDaysInMonth) {
+        return actualDay === totalDaysInMonth;
+    }
+    return actualDay === targetDay;
+}
+
+function getWeekNumberSundayStart(d: Date) {
+    const shifted = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
+    return getWeekNumber(shifted);
+}
+
 export async function copyTemplateTasksToShift(
     shiftId: string,
     shiftType: string,
@@ -50,7 +77,6 @@ export async function copyTemplateTasksToShift(
 
         const orderingTemplates = templates.filter((t: any) => t.category === 'ordering');
         const generalTemplates = templates.filter((t: any) => t.category !== 'ordering');
-        const generalTemplateIds = generalTemplates.map((t: any) => t.template_id);
 
         const newItems: ShiftChecklistItemInsert[] = [];
         let currentSortOrder = 0;
@@ -85,6 +111,32 @@ export async function copyTemplateTasksToShift(
             }
         }
 
+        // Filter general templates based on calendar date frequency
+        const filteredGeneralTemplates = generalTemplates.filter((t: any) => {
+            const dateStr = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
+            const date = new Date(dateStr);
+            const dayOfWeek = date.getUTCDay(); // 0 = Sunday, 1 = Monday, etc.
+            const dayOfMonth = date.getUTCDate(); // 1 - 31
+
+            const scheduleDay = t.selected_categories?.[0] || "1"; // Default to 1 (Monday/1st)
+
+            if (t.category === 'weekly') {
+                return dayOfWeek === parseInt(scheduleDay, 10);
+            }
+            if (t.category === 'fortnightly') {
+                const targetDayOfWeek = parseInt(scheduleDay, 10);
+                const weekNo = (targetDayOfWeek === 0) ? getWeekNumberSundayStart(date) : getWeekNumber(date);
+                const isOddWeek = weekNo % 2 === 1;
+                return dayOfWeek === targetDayOfWeek && isOddWeek;
+            }
+            if (t.category === 'monthly') {
+                return isTargetDayOfMonth(date, scheduleDay);
+            }
+            return true;
+        });
+
+        const generalTemplateIds = filteredGeneralTemplates.map((t: any) => t.template_id);
+
         // 2. Fetch general template items
         if (generalTemplateIds.length > 0) {
             const { data: templateItems, error: itemsError } = await supabase
@@ -118,7 +170,9 @@ export async function copyTemplateTasksToShift(
                     completed_by: null,
                     completed_at: null,
                     source_template_id: item.template_id,
-                    source_item_id: item.item_id
+                    source_item_id: item.item_id,
+                    item_type: item.item_type || 'task',
+                    compliance_template_id: item.compliance_template_id || null
                 })));
             }
         }
@@ -388,7 +442,9 @@ export async function duplicateChecklist(
                     completed_by: null,
                     completed_at: null,
                     source_template_id: item.template_id,
-                    source_item_id: item.item_id
+                    source_item_id: item.item_id,
+                    item_type: item.item_type || 'task',
+                    compliance_template_id: item.compliance_template_id || null
                 });
             });
         });
@@ -476,7 +532,7 @@ export async function syncTemplateItemInsert(
 
         const { data: shifts, error: shiftsError } = await supabase
             .from('Shift')
-            .select('shift_id, shift_status, start_time, end_time, shift_type')
+            .select('shift_id, shift_status, start_time, end_time, shift_type, shift_date')
             .eq('business_id', businessId)
             .or(`shift_status.eq.draft,end_time.gte.${nowBusinessTimestamp}`);
 
@@ -491,6 +547,16 @@ export async function syncTemplateItemInsert(
         if (modifiableShifts.length === 0) return;
 
         const modifiableShiftIds = modifiableShifts.map(s => s.shift_id);
+
+        // Fetch template category to apply frequency scheduling rules
+        const { data: template } = await supabase
+            .from('ChecklistTemplate')
+            .select('category, selected_categories')
+            .eq('template_id', item.template_id)
+            .single();
+
+        const category = template?.category;
+        const scheduleDay = template?.selected_categories?.[0] || "1";
 
         // Fetch default mapping for this template
         const { data: defaultMappings } = await supabase
@@ -511,7 +577,28 @@ export async function syncTemplateItemInsert(
         const shiftsWithTemplate = new Set((manualShifts || []).map(ms => ms.shift_id));
 
         const shiftsToInsert = modifiableShifts.filter(s => {
-            return defaultShiftTypes.has(s.shift_type.toLowerCase()) || shiftsWithTemplate.has(s.shift_id);
+            const hasMapping = defaultShiftTypes.has(s.shift_type.toLowerCase()) || shiftsWithTemplate.has(s.shift_id);
+            if (!hasMapping) return false;
+
+            // Apply category frequency filters
+            const dateStr = s.shift_date.includes('T') ? s.shift_date.split('T')[0] : s.shift_date;
+            const date = new Date(dateStr);
+            const dayOfWeek = date.getUTCDay();
+            const dayOfMonth = date.getUTCDate();
+
+            if (category === 'weekly') {
+                return dayOfWeek === parseInt(scheduleDay, 10);
+            }
+            if (category === 'fortnightly') {
+                const targetDayOfWeek = parseInt(scheduleDay, 10);
+                const weekNo = (targetDayOfWeek === 0) ? getWeekNumberSundayStart(date) : getWeekNumber(date);
+                const isOddWeek = weekNo % 2 === 1;
+                return dayOfWeek === targetDayOfWeek && isOddWeek;
+            }
+            if (category === 'monthly') {
+                return isTargetDayOfMonth(date, scheduleDay);
+            }
+            return true;
         });
 
         if (shiftsToInsert.length > 0) {
@@ -548,7 +635,9 @@ export async function syncTemplateItemInsert(
                         sort_order: newSortOrder,
                         status: 'pending',
                         source_template_id: item.template_id,
-                        source_item_id: item.item_id
+                        source_item_id: item.item_id,
+                        item_type: item.item_type || 'task',
+                        compliance_template_id: item.compliance_template_id || null
                     });
             }
         }
@@ -592,7 +681,7 @@ export async function syncTemplateItemUpdate(
 
         const { data: shifts, error: shiftsError } = await supabase
             .from('Shift')
-            .select('shift_id, shift_status, start_time, end_time, shift_type')
+            .select('shift_id, shift_status, start_time, end_time, shift_type, shift_date')
             .eq('business_id', businessId)
             .or(`shift_status.eq.draft,end_time.gte.${nowBusinessTimestamp}`);
 
@@ -625,6 +714,16 @@ export async function syncTemplateItemUpdate(
                 .neq('status', 'pending')
                 .in('shift_id', modifiableShiftIds);
         } else {
+            // Fetch template category to apply frequency scheduling rules
+            const { data: template } = await supabase
+                .from('ChecklistTemplate')
+                .select('category, selected_categories')
+                .eq('template_id', item.template_id)
+                .single();
+
+            const category = template?.category;
+            const scheduleDay = template?.selected_categories?.[0] || "1";
+
             // Update existing checklist items in modifiable shifts
             await supabase
                 .from('ShiftChecklistItem')
@@ -633,7 +732,9 @@ export async function syncTemplateItemUpdate(
                     instructions: item.instructions,
                     is_required: item.is_required,
                     proof_image_required: item.proof_image_required,
-                    sort_order: item.sort_order
+                    sort_order: item.sort_order,
+                    item_type: item.item_type || 'task',
+                    compliance_template_id: item.compliance_template_id || null
                 })
                 .eq('source_item_id', itemId)
                 .in('shift_id', modifiableShiftIds);
@@ -669,7 +770,28 @@ export async function syncTemplateItemUpdate(
                 const isMappedDefault = defaultShiftTypes.has(s.shift_type.toLowerCase());
                 const isManuallyAttached = shiftsWithTemplate.has(s.shift_id);
                 const hasItemAlready = shiftsWithItem.has(s.shift_id);
-                return (isMappedDefault || isManuallyAttached) && !hasItemAlready;
+                const hasMapping = (isMappedDefault || isManuallyAttached) && !hasItemAlready;
+                if (!hasMapping) return false;
+
+                // Apply category frequency filters
+                const dateStr = s.shift_date.includes('T') ? s.shift_date.split('T')[0] : s.shift_date;
+                const date = new Date(dateStr);
+                const dayOfWeek = date.getUTCDay();
+                const dayOfMonth = date.getUTCDate();
+
+                if (category === 'weekly') {
+                    return dayOfWeek === parseInt(scheduleDay, 10);
+                }
+                if (category === 'fortnightly') {
+                    const targetDayOfWeek = parseInt(scheduleDay, 10);
+                    const weekNo = (targetDayOfWeek === 0) ? getWeekNumberSundayStart(date) : getWeekNumber(date);
+                    const isOddWeek = weekNo % 2 === 1;
+                    return dayOfWeek === targetDayOfWeek && isOddWeek;
+                }
+                if (category === 'monthly') {
+                    return isTargetDayOfMonth(date, scheduleDay);
+                }
+                return true;
             });
 
             if (shiftsToInsert.length > 0) {
@@ -696,7 +818,9 @@ export async function syncTemplateItemUpdate(
                             sort_order: newSortOrder,
                             status: 'pending',
                             source_template_id: item.template_id,
-                            source_item_id: item.item_id
+                            source_item_id: item.item_id,
+                            item_type: item.item_type || 'task',
+                            compliance_template_id: item.compliance_template_id || null
                         });
                 }
             }

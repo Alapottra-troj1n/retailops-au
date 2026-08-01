@@ -24,6 +24,8 @@ import {
     X,
     ClipboardList,
     Package,
+    ClipboardCheck,
+    FileSignature,
 } from "lucide-react";
 
 interface MobileNavProps {
@@ -62,6 +64,9 @@ const moreNav = {
     owner: [
         { label: "Payroll", href: "/owner/payroll", icon: <DollarSign size={20} /> },
         { label: "Checklists", href: "/owner/checklists", icon: <ClipboardList size={20} /> },
+        { label: "Compliance Logs", href: "/owner/compliance-templates", icon: <ClipboardCheck size={20} /> },
+        { label: "Compliance Approvals", href: "/owner/compliance-approvals", icon: <FileSignature size={20} /> },
+        { label: "Compliance Reports", href: "/owner/compliance-reports", icon: <BarChart3 size={20} /> },
         { label: "Order Guide", href: "/owner/order-guide", icon: <Package size={20} /> },
         { label: "Attendance", href: "/owner/attendance", icon: <Clock size={20} /> },
         { label: "Timesheets", href: "/owner/timesheets", icon: <FileText size={20} /> },
@@ -73,6 +78,9 @@ const moreNav = {
     ],
     manager: [
         { label: "Checklists", href: "/manager/checklists", icon: <ClipboardList size={20} /> },
+        { label: "Compliance Logs", href: "/manager/compliance-templates", icon: <ClipboardCheck size={20} /> },
+        { label: "Compliance Approvals", href: "/manager/compliance-approvals", icon: <FileSignature size={20} /> },
+        { label: "Compliance Reports", href: "/manager/compliance-reports", icon: <BarChart3 size={20} /> },
         { label: "Attendance", href: "/manager/attendance", icon: <Clock size={20} /> },
         { label: "Timesheets", href: "/manager/timesheets", icon: <FileText size={20} /> },
         { label: "Leave", href: "/manager/leave", icon: <Palmtree size={20} /> },
@@ -126,7 +134,7 @@ export function MobileNav({ role }: MobileNavProps) {
                                 key={item.label}
                                 href={item.href}
                                 className={cn(
-                                    "flex flex-col items-center justify-center gap-1 py-2 px-3 rounded-xl transition-all duration-200 min-w-[60px]",
+                                    "flex flex-col items-center justify-center gap-1 py-2 px-3 rounded-xl transition-all duration-200 min-w-15",
                                     isActive
                                         ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/50 font-medium"
                                         : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
@@ -151,7 +159,7 @@ export function MobileNav({ role }: MobileNavProps) {
                     <button
                         onClick={() => setMoreOpen(true)}
                         className={cn(
-                            "flex flex-col items-center justify-center gap-1 py-2 px-3 rounded-xl transition-all duration-200 min-w-[60px]",
+                            "flex flex-col items-center justify-center gap-1 py-2 px-3 rounded-xl transition-all duration-200 min-w-15",
                             isMoreActive || moreOpen
                                 ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/50 font-medium"
                                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"

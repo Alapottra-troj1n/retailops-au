@@ -22,6 +22,8 @@ import {
     MonitorSmartphone,
     ClipboardList,
     Package,
+    ClipboardCheck,
+    FileSignature,
 } from "lucide-react";
 
 export interface NavItem {
@@ -43,6 +45,9 @@ const ownerNav: NavItem[] = [
     { label: "Employees", href: "/owner/employees", icon: <Users size={20} /> },
     { label: "Roster", href: "/owner/roster", icon: <CalendarDays size={20} /> },
     { label: "Checklists", href: "/owner/checklists", icon: <ClipboardList size={20} /> },
+    { label: "Compliance Logs", href: "/owner/compliance-templates", icon: <ClipboardCheck size={20} /> },
+    { label: "Compliance Approvals", href: "/owner/compliance-approvals", icon: <FileSignature size={20} /> },
+    { label: "Compliance Reports", href: "/owner/compliance-reports", icon: <BarChart3 size={20} /> },
     { label: "Order Guide", href: "/owner/order-guide", icon: <Package size={20} /> },
     { label: "Attendance", href: "/owner/attendance", icon: <Clock size={20} /> },
     { label: "Approvals", href: "/owner/approvals", icon: <ShieldCheck size={20} /> },
@@ -59,6 +64,9 @@ const managerNav: NavItem[] = [
     { label: "Team", href: "/manager/team", icon: <Users size={20} /> },
     { label: "Roster", href: "/manager/roster", icon: <CalendarDays size={20} /> },
     { label: "Checklists", href: "/manager/checklists", icon: <ClipboardList size={20} /> },
+    { label: "Compliance Logs", href: "/manager/compliance-templates", icon: <ClipboardCheck size={20} /> },
+    { label: "Compliance Approvals", href: "/manager/compliance-approvals", icon: <FileSignature size={20} /> },
+    { label: "Compliance Reports", href: "/manager/compliance-reports", icon: <BarChart3 size={20} /> },
     { label: "My Shifts", href: "/manager/shifts", icon: <CalendarCheck size={20} /> },
     { label: "Attendance", href: "/manager/attendance", icon: <Clock size={20} /> },
     { label: "Timesheets", href: "/manager/timesheets", icon: <FileText size={20} /> },
