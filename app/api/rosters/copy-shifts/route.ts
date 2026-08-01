@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
-import { duplicateChecklist } from '@/lib/checklist-engine';
+import { duplicateChecklistsBulk } from '@/lib/checklist-engine';
 
 /**
  * POST /api/rosters/copy-shifts
@@ -177,10 +177,12 @@ export async function POST(request: NextRequest) {
             if (insertedShifts) {
                 newShiftIds.push(...insertedShifts.map((s: any) => s.shift_id));
                 
-                // AWAIT: Duplicate checklists for each copied shift to prevent serverless context freeze
-                await Promise.all(insertedShifts.map((ns: any, idx: number) => 
-                    duplicateChecklist(sourceIds[idx], ns.shift_id, authUser.business_id, supabase)
-                )).catch(err => console.error('[Checklist] Bulk duplication failed:', err));
+                const mappings = insertedShifts.map((ns: any, idx: number) => ({
+                    sourceShiftId: sourceIds[idx],
+                    targetShiftId: ns.shift_id
+                }));
+                await duplicateChecklistsBulk(mappings, authUser.business_id, supabase)
+                    .catch(err => console.error('[Checklist] Bulk duplication failed:', err));
             }
         }
 

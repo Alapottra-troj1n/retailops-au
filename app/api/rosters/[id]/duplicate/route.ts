@@ -127,10 +127,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
                 // We don't rollback since we want the new roster to stay even if some shifts fail
                 // but let's notify
             } else if (insertedShifts) {
-                const { duplicateChecklist } = await import('@/lib/checklist-engine');
-                await Promise.all(insertedShifts.map((ns: any, idx: number) => 
-                    duplicateChecklist(sourceIds[idx], ns.shift_id, authUser.business_id, supabase)
-                )).catch(err => console.error('[Checklist] Bulk duplication failed:', err));
+                const { duplicateChecklistsBulk } = await import('@/lib/checklist-engine');
+                const mappings = insertedShifts.map((ns: any, idx: number) => ({
+                    sourceShiftId: sourceIds[idx],
+                    targetShiftId: ns.shift_id
+                }));
+                await duplicateChecklistsBulk(mappings, authUser.business_id, supabase)
+                    .catch(err => console.error('[Checklist] Bulk duplication failed:', err));
             }
         }
 
