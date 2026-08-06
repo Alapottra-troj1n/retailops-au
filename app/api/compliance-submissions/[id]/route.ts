@@ -34,14 +34,18 @@ export async function GET(
                 signatures:DigitalSignature(*)
             `)
             .eq('submission_id', id)
+            .eq('business_id', authUser.business_id)
             .single();
 
         if (error || !submission) {
             return errorResponse(error?.message || 'Compliance submission not found', 404);
         }
 
-        // Security check: if employee, check that they own the submission or it belongs to their business
-        if (authUser.role === 'employee' && submission.user_id !== authUser.user_id && submission.business_id !== authUser.business_id) {
+        // Tenant isolation is enforced by the business_id filter above, so a
+        // submission from another business is a 404 rather than a 403.
+        // Employees may only read their own submissions; managers/owners/supervisors
+        // may read any submission within their own business.
+        if (authUser.role === 'employee' && submission.user_id !== authUser.user_id) {
             return errorResponse('Forbidden', 403);
         }
 

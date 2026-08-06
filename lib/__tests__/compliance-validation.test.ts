@@ -1,0 +1,215 @@
+import { describe, it, expect } from 'vitest';
+import { validateValue, FieldValueInput } from '@/lib/compliance-validation';
+import { ComplianceField, ComplianceFieldValidation } from '@/types/database';
+
+/**
+ * Characterisation tests for the compliance form validator.
+ *
+ * Phase 1.3 of REMEDIATION_PLAN.md changes this file: the conditional-mandatory
+ * branch is currently unreachable dead code. Tests that document the CURRENT
+ * broken behaviour are tagged `BUG(1.3)` — when the fix lands, invert them.
+ */
+
+function field(overrides: Partial<ComplianceField> = {}): ComplianceField {
+    return {
+        field_id: 'f1',
+        template_id: 't1',
+        label: 'Fridge Temp',
+        field_type: 'temperature',
+        instructions: null,
+        is_required: false,
+        sort_order: 0,
+        grid_columns_json: null,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        ...overrides,
+    };
+}
+
+function validation(
+    overrides: Partial<ComplianceFieldValidation> = {}
+): ComplianceFieldValidation {
+    return {
+        validation_id: 'v1',
+        field_id: 'f1',
+        min_value: null,
+        max_value: null,
+        accepted_range_start: null,
+        accepted_range_end: null,
+        regex_pattern: null,
+        duplicate_hours_window: null,
+        conditional_field_id: null,
+        conditional_value: null,
+        created_at: '2026-01-01T00:00:00Z',
+        ...overrides,
+    };
+}
+
+describe('validateValue — mandatory', () => {
+    it('rejects an empty value on a required field', () => {
+        expect(validateValue('', field({ is_required: true }), null)).toBe('Fridge Temp is required.');
+    });
+
+    it('treats whitespace-only as empty', () => {
+        expect(validateValue('   ', field({ is_required: true }), null)).toBe('Fridge Temp is required.');
+    });
+
+    it('accepts an empty value on an optional field', () => {
+        expect(validateValue('', field({ is_required: false }), null)).toBeNull();
+    });
+
+    it('tolerates a null value without throwing', () => {
+        expect(validateValue(null as unknown as string, field(), null)).toBeNull();
+    });
+});
+
+describe('validateValue — numeric types', () => {
+    it.each(['number', 'decimal', 'temperature', 'weight', 'currency'])(
+        'rejects non-numeric input for field_type=%s',
+        (fieldType) => {
+            expect(validateValue('abc', field({ field_type: fieldType }), null)).toBe(
+                'Fridge Temp must be a number.'
+            );
+        }
+    );
+
+    it('does not apply numeric rules to a text field', () => {
+        expect(validateValue('abc', field({ field_type: 'text' }), null)).toBeNull();
+    });
+
+    it('enforces min_value', () => {
+        const err = validateValue('1', field(), validation({ min_value: 2 }));
+        expect(err).toBe('Fridge Temp cannot be less than 2.');
+    });
+
+    it('enforces max_value', () => {
+        const err = validateValue('9', field(), validation({ max_value: 5 }));
+        expect(err).toBe('Fridge Temp cannot be greater than 5.');
+    });
+
+    it('accepts a value exactly on the min boundary', () => {
+        expect(validateValue('2', field(), validation({ min_value: 2 }))).toBeNull();
+    });
+
+    it('accepts a value exactly on the max boundary', () => {
+        expect(validateValue('5', field(), validation({ max_value: 5 }))).toBeNull();
+    });
+
+    it('treats min_value of 0 as a real bound, not as absent', () => {
+        // Guards against a `!validation.min_value` style falsy check regressing here.
+        expect(validateValue('-1', field(), validation({ min_value: 0 }))).toBe(
+            'Fridge Temp cannot be less than 0.'
+        );
+    });
+
+    it('flags a reading below the accepted safe range', () => {
+        const err = validateValue('1', field(), validation({ accepted_range_start: 2 }));
+        expect(err).toBe('Fridge Temp is below the safe range of 2.');
+    });
+
+    it('flags a reading above the accepted safe range', () => {
+        const err = validateValue('9', field(), validation({ accepted_range_end: 5 }));
+        expect(err).toBe('Fridge Temp is above the safe range of 5.');
+    });
+
+    it('accepts a reading inside the safe range', () => {
+        const err = validateValue(
+            '3',
+            field(),
+            validation({ accepted_range_start: 2, accepted_range_end: 5 })
+        );
+        expect(err).toBeNull();
+    });
+
+    it('accepts negative readings when within range (freezer temps)', () => {
+        const err = validateValue(
+            '-18',
+            field(),
+            validation({ accepted_range_start: -22, accepted_range_end: -15 })
+        );
+        expect(err).toBeNull();
+    });
+});
+
+describe('validateValue — regex', () => {
+    it('rejects a value that does not match the pattern', () => {
+        const err = validateValue(
+            'abc',
+            field({ field_type: 'text' }),
+            validation({ regex_pattern: '^[0-9]+$' })
+        );
+        expect(err).toBe('Fridge Temp does not match the required pattern.');
+    });
+
+    it('accepts a value that matches the pattern', () => {
+        const err = validateValue(
+            '123',
+            field({ field_type: 'text' }),
+            validation({ regex_pattern: '^[0-9]+$' })
+        );
+        expect(err).toBeNull();
+    });
+
+    it('fails open on an invalid regex rather than throwing', () => {
+        const err = validateValue(
+            'anything',
+            field({ field_type: 'text' }),
+            validation({ regex_pattern: '([unclosed' })
+        );
+        expect(err).toBeNull();
+    });
+});
+
+describe('validateValue — conditional mandatory', () => {
+    const conditional = validation({
+        conditional_field_id: 'trigger',
+        conditional_value: 'yes',
+    });
+    const siblings: FieldValueInput[] = [{ field_id: 'trigger', value_text: 'yes' }];
+
+    it('enforces a conditional requirement on an empty value (fixed in 1.3)', () => {
+        const err = validateValue('', field({ is_required: false }), conditional, siblings);
+        expect(err).toBe('Fridge Temp is required under this condition.');
+    });
+
+    it('treats whitespace-only as empty for the conditional check', () => {
+        const err = validateValue('   ', field({ is_required: false }), conditional, siblings);
+        expect(err).toBe('Fridge Temp is required under this condition.');
+    });
+
+    it('does not flag a conditional field when the condition is not met', () => {
+        const err = validateValue('', field({ is_required: false }), conditional, [
+            { field_id: 'trigger', value_text: 'no' },
+        ]);
+        expect(err).toBeNull();
+    });
+
+    it('does not flag a conditional field when the trigger field is absent entirely', () => {
+        const err = validateValue('', field({ is_required: false }), conditional, []);
+        expect(err).toBeNull();
+    });
+
+    it('reports the unconditional message when a field is both required and conditional', () => {
+        const err = validateValue('', field({ is_required: true }), conditional, siblings);
+        expect(err).toBe('Fridge Temp is required.');
+    });
+
+    it('passes when the condition is met and a value was supplied', () => {
+        const err = validateValue('3', field({ is_required: false }), conditional, siblings);
+        expect(err).toBeNull();
+    });
+
+    it('still applies other rules when a conditional field is filled in', () => {
+        const err = validateValue(
+            '99',
+            field(),
+            validation({
+                conditional_field_id: 'trigger',
+                conditional_value: 'yes',
+                max_value: 5,
+            }),
+            siblings
+        );
+        expect(err).toBe('Fridge Temp cannot be greater than 5.');
+    });
+});

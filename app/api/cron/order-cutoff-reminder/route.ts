@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { notifyOrderStatus } from '@/lib/order-guide-engine';
 import { format } from 'date-fns';
+import { assertCronRequest } from '@/lib/cron-auth';
 
 /**
  * POST /api/cron/order-cutoff-reminder
@@ -16,11 +17,8 @@ import { format } from 'date-fns';
  * Secured by CRON_SECRET header.
  */
 export async function POST(request: NextRequest) {
-    // Validate cron secret
-    const secret = request.headers.get('x-cron-secret');
-    if (secret !== process.env.CRON_SECRET) {
-        return errorResponse('Unauthorized', 401);
-    }
+    const unauthorized = assertCronRequest(request);
+    if (unauthorized) return unauthorized;
 
     try {
         const supabase = createAdminClient();

@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { generateTimesheets } from '@/lib/timesheet-engine';
+import { assertCronRequest } from '@/lib/cron-auth';
 
 /**
  * GET /api/cron/generate-timesheets
@@ -11,11 +12,8 @@ import { generateTimesheets } from '@/lib/timesheet-engine';
  */
 export async function GET(request: NextRequest) {
     try {
-        // 1. Authorization check (Example: check for CRON_SECRET header)
-        const authHeader = request.headers.get('Authorization');
-        if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-            return errorResponse('Unauthorized', 401);
-        }
+        const unauthorized = assertCronRequest(request);
+        if (unauthorized) return unauthorized;
 
         const supabase = await createClient();
 

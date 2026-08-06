@@ -2,6 +2,7 @@ import { errorResponse, successResponse, validateRequiredFields } from '@/lib/ap
 import { requireRole } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
 import { submitComplianceLog } from '@/lib/compliance-engine';
+import { assertAllBelongToBusiness } from '@/lib/tenant';
 import { NextRequest } from 'next/server';
 
 /**
@@ -22,6 +23,17 @@ export async function POST(request: NextRequest) {
         const { template_id, shift_id, values, notes, gps_coordinates, corrective_action, employee_signature_url } = body;
 
         const supabase = await createClient();
+
+        // Tenant isolation: template_id and shift_id arrive from the request body and
+        // are used downstream by an admin (service-role) client, so they must be proven
+        // to belong to this business before the engine touches them.
+        const invalidField = await assertAllBelongToBusiness(supabase, authUser.business_id, [
+            { field: 'template_id', table: 'ComplianceLogTemplate', pkColumn: 'template_id', id: template_id },
+            { field: 'shift_id', table: 'Shift', pkColumn: 'shift_id', id: shift_id },
+        ]);
+        if (invalidField) {
+            return errorResponse(`Invalid ${invalidField} for this business.`, 403);
+        }
 
         const result = await submitComplianceLog({
             template_id,
