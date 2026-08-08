@@ -55,16 +55,30 @@ describe('createBusinessTimestamp', () => {
         );
     });
 
-    it('BUG(6.3): is off by one hour across a DST boundary', () => {
+    it('is correct across a DST boundary (fixed in 6.3)', () => {
         // Sydney DST ends 03:00 AEDT on Sun 5 Apr 2026. A 01:00 local time that day
-        // is still AEDT (UTC+11), so the correct answer is 2026-04-04T14:00:00.000Z.
+        // is still AEDT (UTC+11), so the answer must be 2026-04-04T14:00:00.000Z.
         //
-        // createBusinessTimestamp derives the offset by formatting the *UTC-interpreted*
-        // instant (2026-04-05T01:00Z), which in Sydney lands at 11:00 — after the
-        // transition — so it reads AEST (+10) and produces a result one hour late.
-        //
-        // Expected once 6.3 lands: '2026-04-04T14:00:00.000Z'
-        expect(createBusinessTimestamp('2026-04-05', '01:00', SYD)).toBe('2026-04-04T15:00:00.000Z');
+        // The single-pass implementation measured the offset at the UTC-interpreted
+        // instant (2026-04-05T01:00Z), which in Sydney lands at 11:00 — AFTER the
+        // changeover — so it read AEST (+10) and came out an hour late.
+        expect(createBusinessTimestamp('2026-04-05', '01:00', SYD)).toBe('2026-04-04T14:00:00.000Z');
+    });
+
+    it('is correct on the other side of the same DST boundary', () => {
+        // 05:00 local on 5 Apr 2026 is after the changeover, so AEST (UTC+10).
+        expect(createBusinessTimestamp('2026-04-05', '05:00', SYD)).toBe('2026-04-04T19:00:00.000Z');
+    });
+
+    it('is correct across the spring-forward transition', () => {
+        // DST starts 02:00 AEST on Sun 4 Oct 2026; 05:00 local is AEDT (UTC+11).
+        expect(createBusinessTimestamp('2026-10-04', '05:00', SYD)).toBe('2026-10-03T18:00:00.000Z');
+    });
+
+    it('leaves non-DST zones unaffected by the two-pass logic', () => {
+        expect(createBusinessTimestamp('2026-04-05', '01:00', 'Australia/Brisbane')).toBe(
+            '2026-04-04T15:00:00.000Z'
+        );
     });
 });
 

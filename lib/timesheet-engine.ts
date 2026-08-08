@@ -6,7 +6,7 @@ import {
     RateType,
     TimesheetStatus
 } from '@/types/database';
-import { getDayOfWeekInTimezone, getDateInTimezone } from '@/lib/timezone-utils';
+import { getDayOfWeekInTimezone, getDateInTimezone, getTimeInTimezone, resolveTimezone } from '@/lib/timezone-utils';
 
 /**
  * The core logic for translating Attendance Logs and Rosters into valid Timesheets.
@@ -83,7 +83,17 @@ export async function generateTimesheets(
     const start = new Date(startDate);
     const end = new Date(endDate);
 
-    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    // Resolve the business timezone once. Attendance timestamps are stored in UTC,
+    // but shift_date and every payroll-relevant "day" boundary are business-local.
+    // Deriving the day from the raw UTC string put a 7am Sydney clock-in on the
+    // PREVIOUS day — producing an 'Absent' timesheet for the real shift plus an
+    // 'Unscheduled Work' one the day before.
+    const firstBusiness = Array.isArray(employees[0]?.Business)
+        ? employees[0]?.Business[0]
+        : employees[0]?.Business;
+    const timezone = resolveTimezone((firstBusiness as any)?.timezone);
+
+    for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
         const dateStr = d.toISOString().split('T')[0];
         const nextDateStr = getNextDate(dateStr);
 
@@ -94,16 +104,20 @@ export async function generateTimesheets(
             const empLogs = (logs || []).filter((l: any) => l.employee_id === empId);
             const dayLogs: AttendanceLog[] = [];
 
-            // Primary logs for today
-            const primaryLogs = empLogs.filter((l: any) => l.timestamp.split('T')[0] === dateStr);
+            // Primary logs for today, by BUSINESS-LOCAL date
+            const primaryLogs = empLogs.filter(
+                (l: any) => getDateInTimezone(l.timestamp, timezone) === dateStr
+            );
             dayLogs.push(...primaryLogs);
 
-            // If the last log today is a CLOCK_IN or BREAK_START, we need to collect 
+            // If the last log today is a CLOCK_IN or BREAK_START, we need to collect
             // the 'trailing' logs from tomorrow to complete the session.
             const lastLog = dayLogs[dayLogs.length - 1];
             if (lastLog && (lastLog.event_type === 'CLOCK_IN' || lastLog.event_type === 'BREAK_START' || lastLog.event_type === 'BREAK_END')) {
                 // Find all logs for this employee tomorrow up until and including the first CLOCK_OUT
-                const tomorrowLogs = empLogs.filter((l: any) => l.timestamp.split('T')[0] === nextDateStr);
+                const tomorrowLogs = empLogs.filter(
+                    (l: any) => getDateInTimezone(l.timestamp, timezone) === nextDateStr
+                );
                 for (const tl of tomorrowLogs) {
                     dayLogs.push(tl);
                     if (tl.event_type === 'CLOCK_OUT') break;
@@ -125,7 +139,7 @@ export async function generateTimesheets(
             // Skip if no logs AND no rostered shift AND not on leave
             if (dayLogs.length === 0 && !dayShift && !onLeave) continue;
 
-            const timesheet = processDay(employee, dateStr, dayLogs, dayShift, publicHolidays);
+            const timesheet = processDay(employee, dateStr, dayLogs, dayShift, publicHolidays, timezone);
             if (timesheet) results.push(timesheet);
         }
     }
@@ -138,10 +152,24 @@ function processDay(
     date: string,
     logs: AttendanceLog[],
     shift: Shift | undefined,
-    publicHolidays: string[]
+    publicHolidays: string[],
+    timezone: string
 ): TimeSheetInsert | null {
     const businessId = employee.business_id;
     const empId = employee.employee_id;
+
+    /**
+     * Render an instant as business-local "HH:mm:ss".
+     * Previously `.toTimeString()`, which formats in the SERVER's timezone — on a
+     * UTC host a 7am Sydney start was stored as "21:00:00".
+     */
+    const toLocalTime = (d: Date) => `${getTimeInTimezone(d.toISOString(), timezone)}:00`;
+
+    /** Business-local hour as a decimal, e.g. 17:30 -> 17.5. */
+    const toLocalHourDecimal = (d: Date) => {
+        const [h, m] = getTimeInTimezone(d.toISOString(), timezone).split(':').map(Number);
+        return h + m / 60;
+    };
 
     // --- 1. Identify and Pair All Logs ---
     const sortedLogs = [...logs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
@@ -269,9 +297,6 @@ function processDay(
 
     // --- 6. RATE TYPE & MIDNIGHT SPLITTING ---
     // For now, we calculate based on the START date for the segment
-    const business = Array.isArray(employee.Business) ? employee.Business[0] : employee.Business;
-    const timezone = business?.timezone || 'Australia/Sydney';
-
     const getRateType = (dt: Date) => {
         const dateStr = getDateInTimezone(dt.toISOString(), timezone);
         const dayOfWeek = getDayOfWeekInTimezone(dt, timezone); // 0 = Sunday
@@ -302,8 +327,10 @@ function processDay(
         const evEnd = rates.evening_end_time;
 
         if (finalStart && finalEnd) {
-            const startHour = finalStart.getHours() + finalStart.getMinutes() / 60;
-            const endHour = finalEnd.getHours() + finalEnd.getMinutes() / 60;
+            // Business-local hours — evening loading is defined against the
+            // employee's wall clock, not the server's.
+            const startHour = toLocalHourDecimal(finalStart);
+            const endHour = toLocalHourDecimal(finalEnd);
 
             const overlapStart = Math.max(startHour, evStart as number);
             const overlapEnd = Math.min(endHour, evEnd as number);
@@ -333,8 +360,8 @@ function processDay(
             notes: 'System: Scheduled shift but no attendance logs found.',
             actual_start: null,
             actual_end: null,
-            rostered_start: rosterStart ? rosterStart.toTimeString().split(' ')[0] : null,
-            rostered_end: rosterEnd ? rosterEnd.toTimeString().split(' ')[0] : null,
+            rostered_start: rosterStart ? toLocalTime(rosterStart) : null,
+            rostered_end: rosterEnd ? toLocalTime(rosterEnd) : null,
             rate_type: rateType,
             overtime_hours: 0,
             break_hours: 0
@@ -350,8 +377,8 @@ function processDay(
         gross_pay: Number(finalGrossPay.toFixed(2)),
         hourly_rate: hourlyRate,
         rate_type: rateType,
-        actual_start: finalStart.toTimeString().split(' ')[0],
-        actual_end: finalEnd.toTimeString().split(' ')[0],
+        actual_start: toLocalTime(finalStart),
+        actual_end: toLocalTime(finalEnd),
         actual_hours: Number(actualHours.toFixed(2)),
         rostered_start: rosterStart ? rosterStart.toTimeString().split(' ')[0] : null,
         rostered_end: rosterEnd ? rosterEnd.toTimeString().split(' ')[0] : null,
@@ -377,7 +404,9 @@ function calculateHours(start: Date, end: Date): number {
  */
 function getNextDate(dateStr: string): string {
     const d = new Date(dateStr);
-    d.setDate(d.getDate() + 1);
+    // UTC accessors: these date strings are calendar labels, not instants. Using
+    // local accessors made the iterator drift on a host behind UTC.
+    d.setUTCDate(d.getUTCDate() + 1);
     return d.toISOString().split('T')[0];
 }
 

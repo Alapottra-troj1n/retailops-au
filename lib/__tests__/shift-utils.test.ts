@@ -5,6 +5,7 @@ import {
     formatDurationHours,
     resolveActiveOrClosestShift,
 } from '@/lib/shift-utils';
+import { ShiftType } from '@/types/database';
 
 const SYD = 'Australia/Sydney';
 
@@ -34,15 +35,20 @@ describe('getShiftTypeFromTime — boundaries', () => {
         expect(getShiftTypeFromTime('09')).toBe('day');
     });
 
-    it('DISCREPANCY: returns values outside the ShiftType union', () => {
-        // types/database.ts declares `ShiftType = 'morning' | 'afternoon' | 'evening'`,
-        // but this helper also returns 'day' and 'night'. If Shift.shift_type is a
-        // Postgres enum with only the three declared values, writing a shift that
-        // starts at 08:00 or 21:00 will fail at the database layer.
-        // Tracked as a follow-up: reconcile the union with this helper (or vice versa).
-        const declared = ['morning', 'afternoon', 'evening'];
-        expect(declared).not.toContain(getShiftTypeFromTime('09:00'));
-        expect(declared).not.toContain(getShiftTypeFromTime('22:00'));
+    it('only ever returns values inside the ShiftType union (fixed in 6.4)', () => {
+        // The union in types/database.ts was narrower than this helper's output.
+        // Since the roster module writes these values in production, the type was
+        // wrong — not the runtime. Widened to match.
+        const declared: ShiftType[] = ['morning', 'day', 'afternoon', 'evening', 'night'];
+        const everyHalfHour = Array.from({ length: 48 }, (_, i) => {
+            const h = String(Math.floor(i / 2)).padStart(2, '0');
+            const m = i % 2 === 0 ? '00' : '30';
+            return `${h}:${m}`;
+        });
+
+        for (const t of everyHalfHour) {
+            expect(declared).toContain(getShiftTypeFromTime(t) as ShiftType);
+        }
     });
 });
 
