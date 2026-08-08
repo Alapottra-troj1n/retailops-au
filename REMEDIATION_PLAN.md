@@ -91,8 +91,31 @@ now fails the request with a message stating plainly that nothing was recorded.
 > or exclusion constraint matching the ON CONFLICT specification". STEP 5 replaced them with a single
 > `NULLS NOT DISTINCT` index, which enforces the same thing. Verified present in production.
 
-**Semantics preserved:** a report with `shift_id` NULL still matches no shift. Not loosened.
-**Open question for the user:** should a shift-less confirmation satisfy any shift that day?
+### 📌 Decision — shift-less order confirmations
+
+**A report with `shift_id` NULL satisfies no shift.** Confirmed by the user; keep the strict behaviour.
+An order must be confirmed against the shift it belongs to in order to clear that shift's checklist task.
+
+**Consequence, and it is reachable.** There is exactly one confirmation path,
+`app/employee/orders/[categoryId]/page.tsx`, and it takes the shift from the URL:
+
+```ts
+const shiftIdParam = searchParams.get("shift_id") || "";   // :38
+shiftId: shiftIdParam || undefined,                        // :236
+```
+
+Reach that screen without `?shift_id=` — bookmark, shared link, back-navigation, a deep link that dropped
+the param — and the confirmation is stored with `shift_id: null`. The employee sees success, then at
+clock-out is told *"you still have pending items in Today's Orders"*. True, and baffling from where they
+are standing. Likely the origin of the one shift-less report in the data.
+
+**Recommended follow-up (not yet done — needs a product call):**
+1. Have the ordering screen refuse to confirm when the user is clocked into a shift but no `shift_id` is
+   present, rather than silently recording an unattached report; **or**
+2. Distinguish the clock-out message: "this category was ordered, but not against this shift" reads very
+   differently from "you have not ordered".
+
+Option 2 is the smaller change and removes the confusion without altering the gate.
 
 ---
 
