@@ -64,7 +64,95 @@ on an unresolvable category, and both legacy fallbacks.
 
 ---
 
-## ▶ RESUME HERE (after restarting Claude Code)
+## ✅ Batch 10 — Migration 001 + order-report rewrite (SHIPPED, migration RUN)
+
+`pnpm test` → **162 tests passing.** Typecheck clean. Migration 001 applied to production.
+
+Step 4 verification: `source_reports 24 / migrated 24 / with_shift 23 / without_shift 1 /
+orphaned_skipped 0`. The 28→24 is not loss — 28 raw AuditLog rows deduplicated to 24 distinct
+(business, category, date, shift) tuples; four were repeat confirmations. `DISTINCT ON` kept the latest
+of each, matching the existing "any matching report confirms it" semantics.
+
+| Change | Detail |
+|---|---|
+| `OrderReport` table created | RLS enabled, policy an exact copy of `AuditLog`'s |
+| `fetchOrderReports` reads the real table | Returns `{ category_id, order_date, shift_id }` |
+| JSONB fallback **deleted** | `order_date` / `shift_id` are real indexed columns — no uncertain accessor left to guard |
+| Order confirmation write is **FATAL** | `app/api/order-reports/route.ts` |
+| `logAudit` demoted to a genuine audit trail | Best-effort is correct for that role |
+
+**This is the `lib/audit.ts:45` fix.** The only record previously went through `logAudit`, which logs its
+error and continues. A failed write told the employee "confirmed" while nothing was stored — so the
+checklist task never completed and they were blocked at clock-out with nothing explaining why. The write
+now fails the request with a message stating plainly that nothing was recorded.
+
+> **Self-correction during this batch.** STEP 2 created two *partial* unique indexes. PostgREST cannot use
+> a partial index as an upsert conflict target, so re-confirming an order would have failed with "no unique
+> or exclusion constraint matching the ON CONFLICT specification". STEP 5 replaced them with a single
+> `NULLS NOT DISTINCT` index, which enforces the same thing. Verified present in production.
+
+**Semantics preserved:** a report with `shift_id` NULL still matches no shift. Not loosened.
+**Open question for the user:** should a shift-less confirmation satisfy any shift that day?
+
+---
+
+## ▶ RESUME HERE — remaining work
+
+Everything substantive is done. What is left:
+
+| Item | Notes |
+|---|---|
+| Migration 003 — shift-scoped `DailyOrderTask` | Written, not run. Tidiness only; a redundant second gate. `53` tasks, `3` with a shift |
+| Per-business join codes | Replaces the `EMPLOYEE_JOIN_CODE` stopgap. Needed before self-registration could be re-enabled — currently hard-disabled by the >1 business guard (there are 7) |
+| Timesheet regeneration overwrites approvals | `app/api/timesheets/generate` — deferred with the timesheet module, which is not live |
+| Payroll defects (rate lookup, leave overlap, `taken_hours`, no PAYG/super) | Deferred: module not in production |
+
+---
+
+## ▶ Superseded resume note — migration 001
+
+**Everything through Batch 9 is committed and pushed to `jasmin`** (`1458e9a`).
+`pnpm test` → 161 tests passing. Migration 002 is applied in production.
+
+### Next action (user)
+Run **`migrations/001_RUN.sql`** — steps 1–4, one block at a time, in the Supabase SQL Editor.
+Paste back the Step 4 verification. Expected: `source_reports 28 / migrated 28 / with_shift 27 /
+without_shift 1 / orphaned_skipped 0`.
+
+### Then (agent)
+1. `lib/order-guide-engine.ts :: fetchOrderReports` — read `OrderReport` instead of `AuditLog`.
+   Return a normalised `{ category_id, order_date, shift_id }` and update the three consumers
+   (`validateOrderCompletion`, `verifyOrderingTaskCompleteness`, `autoUpdateChecklistStatus`).
+2. `app/api/order-reports/route.ts` — write to `OrderReport` and make that write **fatal**. Keep the
+   `logAudit` call as a genuine audit trail (best-effort is fine for that).
+   This is what fixes `lib/audit.ts:45`: today a failed confirmation reports success to the UI while no
+   record exists, so the checklist never completes and the employee is blocked with no visible cause.
+3. Preserve the shift matching semantics exactly — a report with `shift_id` NULL currently matches no
+   shift. **Open question for the user:** should a shift-less confirmation satisfy any shift that day?
+   Do not change this silently.
+4. Tests, typecheck, commit.
+
+### 0.5 RLS — ANSWERED
+RLS is **enabled and enforcing** on every table checked. The anon key sees 0 rows across 12 tables
+(including `Business`, which has 7). Policy shape, identical on `AuditLog` / `DailyOrderTask` /
+`OrderCategory`:
+
+```sql
+FOR ALL TO authenticated
+USING (business_id = get_user_business_id())
+WITH CHECK (business_id = get_user_business_id())
+```
+
+> **Severity correction.** This lowers the severity of the compliance **read** IDOR (1.1) reported in
+> Batch 1 — that route used the user-scoped client, so RLS would have filtered a cross-business read
+> anyway. The fix remains correct as defence in depth, but it was overstated.
+> The **write** IDOR (1.2) stands exactly as reported: it ran through `createAdminClient()`, which
+> bypasses RLS. **Admin-client paths are where the real risk lives**; RLS backstops the rest.
+> This also means the ~130 hand-written tenant checks are less urgent than previously implied.
+
+---
+
+## ▶ Earlier resume note (superseded)
 
 The Supabase MCP server is connected in **read-only** mode
 (`project-ref=hihvehilmlloienmnxqh`). Restarting registers its tools.

@@ -1176,7 +1176,11 @@ export async function verifyOrderingTaskCompleteness(
     }
 
     // 5. Query if there is a finalized report for this category and shift date
-    const auditReports = await fetchOrderReports(
+    // The query already filters business, date and category, so only the shift
+    // still has to match. Semantics preserved exactly: a report with no shift_id
+    // matches no shift, so a confirmation made outside a shift does not clear a
+    // shift's task.
+    const reports = await fetchOrderReports(
         supabase,
         checklistitem.business_id,
         shift.shift_date,
@@ -1184,10 +1188,7 @@ export async function verifyOrderingTaskCompleteness(
     );
 
     const targetShiftId = checklistitem.shift_id || null;
-    const hasReport = (auditReports || []).some((r: any) => 
-        r.after_value?.date === shift.shift_date && 
-        (r.after_value?.shiftId || null) === targetShiftId
-    );
+    const hasReport = reports.some(r => (r.shift_id || null) === targetShiftId);
 
     if (!hasReport) {
         return {
@@ -1240,7 +1241,7 @@ export async function autoUpdateChecklistStatus(
         if (!shift) return { ok: true, changed: false };
 
         // 3. Query if there is a finalized report for this category and shift date
-        const auditReports = await fetchOrderReports(
+        const reports = await fetchOrderReports(
             supabase,
             shift.business_id,
             shift.shift_date,
@@ -1248,11 +1249,7 @@ export async function autoUpdateChecklistStatus(
         );
 
         const targetShiftId = shiftId || null;
-        const hasReport = (auditReports || []).some((r: any) => 
-            r.after_value?.date === shift.shift_date && 
-            (r.after_value?.shiftId || null) === targetShiftId
-        );
-        const allCompleted = hasReport;
+        const allCompleted = reports.some(r => (r.shift_id || null) === targetShiftId);
 
         // 4. Find the matching ShiftChecklistItem.
         //

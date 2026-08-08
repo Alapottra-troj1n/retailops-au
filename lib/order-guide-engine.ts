@@ -202,52 +202,46 @@ export async function generateDailyOrderTasks(
 // 3b. Order report lookup (shared)
 // ─────────────────────────────────────────────────────────────
 
+export interface OrderReportRow {
+    category_id: string;
+    order_date: string;
+    /** Null when the order was confirmed outside any shift context. */
+    shift_id: string | null;
+}
+
 /**
  * Fetch confirmed order reports for a business on a given date.
  *
- * Order confirmations are currently stored as AuditLog rows with
- * table_name = 'OrderReport' (see app/api/order-reports/route.ts:104).
- * TODO(3.1/3.2): replace with a real OrderReport table.
+ * Reads the OrderReport table (migration 001). Previously these lived as
+ * AuditLog rows with table_name = 'OrderReport' — the audit log doubling as a
+ * primary data store, which routine log pruning would have silently erased,
+ * un-completing historical orders and re-blocking staff at clock-out.
  *
- * Filters the date in SQL via the JSONB accessor, which avoids loading a
- * business's entire order history on every clock-out. If the database rejects
- * that accessor — `after_value` not being jsonb, for instance — it falls back
- * to fetching and filtering in memory rather than failing.
+ * That also removes the JSONB-accessor fallback this function used to carry:
+ * order_date and shift_id are real indexed columns now, so there is no
+ * uncertain filter to guard against.
  *
- * That fallback matters: these results feed a FAIL-CLOSED clock-out gate. An
- * unsupported filter would otherwise block every employee in the business.
+ * Errors propagate. Callers feed a FAIL-CLOSED gate and must not mistake a
+ * failed lookup for "no orders outstanding".
  */
 export async function fetchOrderReports(
     supabase: SupabaseClient,
     businessId: string,
     date: string,
     categoryId?: string
-): Promise<Array<{ record_id: string; after_value: any }>> {
-    const base = () => {
-        let q = supabase
-            .from('AuditLog')
-            .select('record_id, after_value')
-            .eq('business_id', businessId)
-            .eq('table_name', 'OrderReport');
-        if (categoryId) q = q.eq('record_id', categoryId);
-        return q;
-    };
+): Promise<OrderReportRow[]> {
+    let query = supabase
+        .from('OrderReport')
+        .select('category_id, order_date, shift_id')
+        .eq('business_id', businessId)
+        .eq('order_date', String(date).slice(0, 10));
 
-    // Fast path — date filtered in SQL.
-    const fast = await base().eq('after_value->>date', date);
-    if (!fast.error) return (fast.data as any[]) ?? [];
+    if (categoryId) query = query.eq('category_id', categoryId);
 
-    console.warn(
-        '[OrderGuideEngine] JSONB date filter unavailable, falling back to in-memory filtering. ' +
-        'Check whether AuditLog.after_value is jsonb (preflight section A). Error:',
-        fast.error.message
-    );
+    const { data, error } = await query;
+    if (error) throw error;
 
-    // Slow path — correct, just unbounded. Any error here is genuine.
-    const slow = await base();
-    if (slow.error) throw slow.error;
-
-    return ((slow.data as any[]) ?? []).filter(r => r?.after_value?.date === date);
+    return (data as OrderReportRow[]) ?? [];
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -306,8 +300,8 @@ export async function validateOrderCompletion(
         }
 
         // Which categories already have a confirmed order report for this date.
-        const auditReports = await fetchOrderReports(supabase, businessId, date);
-        const confirmedCategoryIds = new Set<string>(auditReports.map(r => r.record_id));
+        const reports = await fetchOrderReports(supabase, businessId, date);
+        const confirmedCategoryIds = new Set<string>(reports.map(r => r.category_id));
 
         const pendingTasks = tasks.filter(t => {
             // If the category for this task has already been confirmed/reported today, it does not block clock-out

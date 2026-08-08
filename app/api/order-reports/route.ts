@@ -100,27 +100,65 @@ export async function POST(request: NextRequest) {
             return errorResponse('Order contains items with invalid or zero quantities.', 400);
         }
 
-        // 1. Save Report in AuditLog (acts as the permanent reports table)
+        const supabase = createAdminClient();
+
+        const payload = {
+            date,
+            categoryName,
+            totalQuantity,
+            progress,
+            items, // [{ id, name, quantity, completed }]
+            shiftId: shiftId || null,
+            proofImageUrl: proofImageUrl || null
+        };
+
+        // 1. Save the report. This is the record the clock-out gate reads, so the
+        //    write is FATAL — it previously went only to AuditLog through logAudit,
+        //    which logs its error and carries on (lib/audit.ts:45). A failed write
+        //    therefore reported success to the employee while no record existed, so
+        //    the checklist task never completed and they were blocked at clock-out
+        //    with nothing to explain why.
+        //
+        //    Re-confirming the same category/date/shift updates the existing row
+        //    rather than erroring on the unique index.
+        const { error: reportError } = await supabase
+            .from('OrderReport')
+            .upsert(
+                {
+                    business_id: authUser.business_id,
+                    category_id: categoryId,
+                    order_date: String(date).slice(0, 10),
+                    shift_id: shiftId || null,
+                    confirmed_by: authUser.user_id,
+                    total_quantity: totalQuantity ?? null,
+                    proof_image_url: proofImageUrl || null,
+                    payload,
+                    confirmed_at: new Date().toISOString()
+                },
+                { onConflict: 'business_id,category_id,order_date,shift_id' }
+            );
+
+        if (reportError) {
+            console.error('[order-reports POST] Failed to save order report:', reportError.message);
+            return errorResponse(
+                'Could not save the order confirmation. Nothing has been recorded — please try again.',
+                500
+            );
+        }
+
+        // 2. Audit trail. Best-effort by design: this is now a genuine audit record
+        //    rather than the primary store, so losing one must not fail the request.
         await logAudit({
             businessId: authUser.business_id,
             tableName: 'OrderReport',
             recordId: categoryId,
             action: 'INSERT',
             changedBy: authUser.user_id,
-            afterValue: {
-                date,
-                categoryName,
-                totalQuantity,
-                progress,
-                items, // [{ id, name, quantity, completed }]
-                shiftId: shiftId || null,
-                proofImageUrl: proofImageUrl || null
-            },
+            afterValue: payload,
             reason: categoryName
         });
 
-        // 2. Delete temporary category daily tasks in DailyOrderTask table (Clean up drafts)
-        const supabase = createAdminClient();
+        // 3. Delete temporary category daily tasks in DailyOrderTask table (Clean up drafts)
         let deleteQuery = supabase
             .from('DailyOrderTask')
             .delete()

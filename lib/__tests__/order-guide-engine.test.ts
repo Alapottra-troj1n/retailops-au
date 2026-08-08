@@ -81,7 +81,7 @@ describe('validateOrderCompletion', () => {
         const client = makeClient({
             ...ORDERING_SHIFT,
             DailyOrderTask: { data: [task('pending')], error: null },
-            AuditLog: { data: [], error: null },
+            OrderReport: { data: [], error: null },
         });
 
         const result = await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);
@@ -95,7 +95,7 @@ describe('validateOrderCompletion', () => {
         const client = makeClient({
             ...ORDERING_SHIFT,
             DailyOrderTask: { data: [task('issue', '   ')], error: null },
-            AuditLog: { data: [], error: null },
+            OrderReport: { data: [], error: null },
         });
 
         const result = await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);
@@ -106,7 +106,7 @@ describe('validateOrderCompletion', () => {
         const client = makeClient({
             ...ORDERING_SHIFT,
             DailyOrderTask: { data: [task('issue', 'Supplier out of stock')], error: null },
-            AuditLog: { data: [], error: null },
+            OrderReport: { data: [], error: null },
         });
 
         const result = await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);
@@ -117,7 +117,7 @@ describe('validateOrderCompletion', () => {
         const client = makeClient({
             ...ORDERING_SHIFT,
             DailyOrderTask: { data: [task('pending')], error: null },
-            AuditLog: { data: [{ record_id: 'cat-1' }], error: null },
+            OrderReport: { data: [{ category_id: 'cat-1', order_date: '2026-08-06', shift_id: 'shift-1' }], error: null },
         });
 
         const result = await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);
@@ -142,7 +142,7 @@ describe('validateOrderCompletion', () => {
         const client = makeClient({
             ...ORDERING_SHIFT,
             DailyOrderTask: { data: [task('pending')], error: null },
-            AuditLog: { data: null, error: { message: 'connection reset' } },
+            OrderReport: { data: null, error: { message: 'connection reset' } },
         });
 
         const result = await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);
@@ -151,45 +151,51 @@ describe('validateOrderCompletion', () => {
     });
 });
 
-describe('fetchOrderReports — JSONB filter fallback', () => {
-    // The date filter uses `after_value->>date`, which is only valid if the column
-    // is jsonb. That is unverified against the live schema, and the result feeds a
-    // FAIL-CLOSED gate — so an unsupported filter must degrade, not block everyone.
-    it('falls back to in-memory filtering when the SQL date filter is rejected', async () => {
+describe('fetchOrderReports — reads the OrderReport table (3.1/3.2)', () => {
+    // Was: AuditLog rows with table_name = 'OrderReport', with the date dug out
+    // of a jsonb payload. The audit log doubling as a primary store meant routine
+    // log pruning would silently un-complete historical orders. Migration 001
+    // moved this to a real table with indexed order_date and shift_id columns —
+    // which also removed the jsonb-accessor fallback this used to need.
+
+    it('queries OrderReport, not AuditLog', async () => {
+        const seen: string[] = [];
+        const base = makeClient({
+            ...ORDERING_SHIFT,
+            DailyOrderTask: { data: [task('pending')], error: null },
+            OrderReport: { data: [], error: null },
+        });
+        const client = { from: (t: string) => { seen.push(t); return base.from(t); } } as any;
+
+        await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);
+
+        expect(seen).toContain('OrderReport');
+        expect(seen).not.toContain('AuditLog');
+    });
+
+    it('treats a confirmed category as satisfied', async () => {
         const client = makeClient({
             ...ORDERING_SHIFT,
             DailyOrderTask: { data: [task('pending')], error: null },
-            AuditLog: [
-                // 1st call: the JSONB accessor is rejected by the database
-                { data: null, error: { message: 'operator does not exist: text ->> unknown' } },
-                // 2nd call: unfiltered fetch succeeds, filtered in memory afterwards
-                {
-                    data: [
-                        { record_id: 'cat-1', after_value: { date: '2026-08-06' } },
-                        { record_id: 'cat-9', after_value: { date: '2020-01-01' } },
-                    ],
-                    error: null,
-                },
-            ],
+            OrderReport: {
+                data: [{ category_id: 'cat-1', order_date: '2026-08-06', shift_id: 'shift-1' }],
+                error: null,
+            },
         });
 
         const result = await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);
-
-        // cat-1 was reported for this date, so the pending task no longer blocks —
-        // the same answer the fast path would have produced.
         expect(result.blocked).toBe(false);
         expect(result.systemError).toBeFalsy();
     });
 
-    it('does not let stale-dated reports through the in-memory filter', async () => {
+    it('does not treat another category as satisfying this one', async () => {
         const client = makeClient({
             ...ORDERING_SHIFT,
             DailyOrderTask: { data: [task('pending')], error: null },
-            AuditLog: [
-                { data: null, error: { message: 'operator does not exist' } },
-                // Only an old report exists — must not satisfy today's requirement.
-                { data: [{ record_id: 'cat-1', after_value: { date: '2020-01-01' } }], error: null },
-            ],
+            OrderReport: {
+                data: [{ category_id: 'cat-9', order_date: '2026-08-06', shift_id: 'shift-1' }],
+                error: null,
+            },
         });
 
         const result = await validateOrderCompletion('biz-1', '2026-08-06', 'shift-1', client);

@@ -63,9 +63,9 @@ import { autoUpdateChecklistStatus, verifyOrderingTaskCompleteness } from '@/lib
 const CATEGORY = { category_name: 'Fruit & Veg' };
 const SHIFT = { shift_date: '2026-08-06', business_id: 'biz-1' };
 
-/** An AuditLog row that marks the category as ordered for this shift+date. */
+/** An OrderReport row marking the category ordered for this shift+date. */
 const REPORT = {
-    data: [{ after_value: { date: '2026-08-06', shiftId: 'shift-1' } }],
+    data: [{ category_id: 'cat-1', order_date: '2026-08-06', shift_id: 'shift-1' }],
     error: null,
 };
 const NO_REPORT = { data: [], error: null };
@@ -80,7 +80,7 @@ function run(opts: {
         {
             OrderCategory: { data: CATEGORY, error: null },
             Shift: { data: SHIFT, error: null },
-            AuditLog: opts.report ?? REPORT,
+            OrderReport: opts.report ?? REPORT,
             // First ShiftChecklistItem call is the lookup; second is the update.
             ShiftChecklistItem: [
                 opts.item ?? { data: { checklist_item_id: 'ci-1', status: 'pending', completed_by: null }, error: null },
@@ -134,7 +134,7 @@ describe('2.1 — the query actually runs', () => {
             {
                 OrderCategory: { data: CATEGORY, error: null },
                 Shift: { data: SHIFT, error: null },
-                AuditLog: REPORT,
+                OrderReport: REPORT,
                 ShiftChecklistItem: [
                     { data: null, error: null },                       // FK lookup misses
                     { data: { checklist_item_id: 'ci-1', status: 'pending', completed_by: null }, error: null },
@@ -234,7 +234,7 @@ describe('3.3 — verifyOrderingTaskCompleteness resolves by foreign key', () =>
             item({ order_category_id: 'cat-1' }),
             client({
                 Shift: { data: SHIFT, error: null },
-                AuditLog: REPORT,
+                OrderReport: REPORT,
             })
         );
         expect(res.allowed).toBe(true);
@@ -245,7 +245,7 @@ describe('3.3 — verifyOrderingTaskCompleteness resolves by foreign key', () =>
             item({ order_category_id: 'cat-1' }),
             client({
                 Shift: { data: SHIFT, error: null },
-                AuditLog: NO_REPORT,
+                OrderReport: NO_REPORT,
             })
         );
         expect(res.allowed).toBe(false);
@@ -260,7 +260,7 @@ describe('3.3 — verifyOrderingTaskCompleteness resolves by foreign key', () =>
             item({ task_text: 'Produce order — morning', order_category_id: 'cat-1' }),
             client({
                 Shift: { data: SHIFT, error: null },
-                AuditLog: NO_REPORT,
+                OrderReport: NO_REPORT,
             })
         );
         expect(res.allowed).toBe(false);
@@ -273,7 +273,7 @@ describe('3.3 — verifyOrderingTaskCompleteness resolves by foreign key', () =>
             client({
                 OrderCategory: { data: null, error: null },
                 Shift: { data: SHIFT, error: null },
-                AuditLog: NO_REPORT,
+                OrderReport: NO_REPORT,
             })
         );
         expect(res.allowed).toBe(false);
@@ -302,7 +302,7 @@ describe('3.3 — verifyOrderingTaskCompleteness resolves by foreign key', () =>
             client({
                 OrderCategory: { data: { category_id: 'cat-1' }, error: null },
                 Shift: { data: SHIFT, error: null },
-                AuditLog: REPORT,
+                OrderReport: REPORT,
             })
         );
         expect(res.allowed).toBe(true);
