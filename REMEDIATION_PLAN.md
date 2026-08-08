@@ -133,6 +133,42 @@ The failure mode this closes: an employee or manager reaching the ordering scree
 recorded an unattached report, saw success, and was then told at clock-out that the order was still
 pending. They now get a clear error at confirmation time instead.
 
+### ✅ Amended — resolve the shift rather than refuse outright
+
+The rule is unchanged and was reconfirmed by the user: **employees and managers must order against a
+shift; only an owner may order without one.** What changed is the handling of a missing `?shift_id=`.
+
+Refusing on a missing URL parameter conflated two different situations. Three live entry points reach
+the ordering screen without the parameter even when the person *is* on shift:
+
+| Entry point | Link |
+|---|---|
+| Order-cutoff push notification | `lib/order-guide-engine.ts:380` → `/employee/orders` |
+| Notification route helper | `lib/notification-routes.ts:94` → `/employee/orders` |
+| "Open Checklist" tile | `app/manager/order-guide/page.tsx:190` → `/manager/orders` |
+
+`app/employee/orders/page.tsx:302` forwards `shift_id` only when its own URL already carries one, so
+from any of these the parameter is absent all the way to the confirm button. Staff would count a full
+order and be rejected at the last step — daily, since the cutoff notification is the main prompt to order.
+
+`resolveShiftForOrder()` now looks the shift up server-side using the same
+`resolveActiveOrClosestShift` the attendance routes use (`attendance/me:160-167`), so the shift chosen
+at confirmation is the shift the clock-out gate will search for. Refusal is now reserved for its actual
+meaning — **no published shift on that date**.
+
+Two defects surfaced while making the change:
+
+1. **The report and the checklist tick disagreed.** The route already re-derived a shift further down, at
+   step 3, taking `shifts[0]` of an unordered query with no `shift_status` filter — while the report
+   itself had been written with `shift_id NULL`. The task was ticked on a guessed shift no report
+   matched. Both now use the one resolved id.
+2. **Drafts could be stranded.** With a shift now always present for non-owners, the `DailyOrderTask`
+   cleanup would have matched only shift-scoped rows and left the unscoped ones behind (migration 003
+   is still deferred, so most rows have `shift_id NULL`). The delete now covers both.
+
+The checklist lookup also moved from `task_text = 'Order ' + categoryName` to the `order_category_id`
+foreign key, with the name match kept only as the legacy fallback — consistent with batch 3.3.
+
 ---
 
 ## ▶ RESUME HERE — remaining work

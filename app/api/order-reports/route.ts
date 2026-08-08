@@ -70,6 +70,48 @@ export async function GET(request: NextRequest) {
 }
 
 /**
+ * Finds the shift an employee's or manager's order belongs to, for the case
+ * where the confirmation screen was reached without a shift in the URL.
+ *
+ * An order that is not bound to a shift clears no shift's checklist task, so
+ * every other employee rostered that day still sees the category as pending and
+ * is held at clock-out for work that was already done. Binding the report to the
+ * right shift is what makes the confirmation visible to them.
+ *
+ * Uses the same resolution the attendance routes use (attendance/me:160-167) so
+ * the shift chosen here is the shift the clock-out gate will look for.
+ *
+ * Returns null when there genuinely is no published shift — the caller refuses.
+ */
+async function resolveShiftForOrder(
+    supabase: ReturnType<typeof createAdminClient>,
+    authUser: { business_id: string; employee_id?: string },
+    date: string
+): Promise<string | null> {
+    if (!authUser.employee_id) return null;
+
+    const { data: shifts, error } = await supabase
+        .from('Shift')
+        .select('shift_id, start_time, end_time')
+        .eq('business_id', authUser.business_id)
+        .eq('employee_id', authUser.employee_id)
+        .eq('shift_status', 'published')
+        .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
+
+    if (error) {
+        console.error('[order-reports POST] Shift lookup failed:', error.message);
+        return null;
+    }
+    if (!shifts || shifts.length === 0) return null;
+
+    const { getBusinessTimezone } = await import('@/lib/auth');
+    const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
+    const timezone = (await getBusinessTimezone(authUser.business_id)) || 'Australia/Sydney';
+
+    return resolveActiveOrClosestShift(shifts, timezone)?.shift_id ?? null;
+}
+
+/**
  * POST /api/order-reports
  * Saves a category order report and resets the checklist tasks for that category.
  * Access: Owner, Manager, Employee
@@ -100,27 +142,38 @@ export async function POST(request: NextRequest) {
             return errorResponse('Order contains items with invalid or zero quantities.', 400);
         }
 
+        const supabase = createAdminClient();
+
         // Shift linkage.
         //
-        // A report only clears the checklist task of the shift it is linked to, so
-        // an unattached report from someone working a shift is a trap: they see
-        // "confirmed", then get told at clock-out that the order is still pending.
-        // The single confirmation screen takes the shift from the URL
-        // (app/employee/orders/[categoryId]/page.tsx:38), so a bookmark, a shared
-        // link or a deep link that dropped the param produced exactly that.
+        // THE RULE: every order placed by an employee or manager belongs to a
+        // shift. Only an owner may confirm an order without one — they do not
+        // clock in or out, and the categories they are responsible for never
+        // reach an employee's checklist (checklist-engine.ts:216-225 filters
+        // them at creation), so an owner's shift-less order strands nobody.
         //
-        // Owners are exempt by design: they do not clock in or out, and the
-        // categories they are responsible for never appear on an employee's
-        // checklist (checklist-engine.ts:216-225 filters them at creation), so an
-        // owner's shift-less order cannot strand anyone.
-        if (authUser.role !== 'owner' && !shiftId) {
-            return errorResponse(
-                'This order must be confirmed against your shift. Please reopen it from your shift checklist.',
-                400
-            );
-        }
+        // The shift normally arrives in the URL
+        // (app/employee/orders/[categoryId]/page.tsx:38). It is missing whenever
+        // the screen was reached any other way — the order-cutoff push
+        // notification (order-guide-engine.ts:380), the "Open Checklist" tile
+        // (manager/order-guide/page.tsx:190), a bookmark, a shared link.
+        //
+        // Missing from the URL does NOT mean the person has no shift, so this
+        // resolves it rather than refusing. Refusal is reserved for the case
+        // where they genuinely have none, which is what the rule is about.
+        let resolvedShiftId: string | null = shiftId || null;
 
-        const supabase = createAdminClient();
+        if (authUser.role !== 'owner' && !resolvedShiftId) {
+            resolvedShiftId = await resolveShiftForOrder(supabase, authUser, String(date).slice(0, 10));
+
+            if (!resolvedShiftId) {
+                return errorResponse(
+                    'This order must be confirmed against your shift, and you have no published shift on this date. ' +
+                    'Open the order from your shift checklist, or ask a manager to roster the shift first.',
+                    400
+                );
+            }
+        }
 
         const payload = {
             date,
@@ -128,7 +181,7 @@ export async function POST(request: NextRequest) {
             totalQuantity,
             progress,
             items, // [{ id, name, quantity, completed }]
-            shiftId: shiftId || null,
+            shiftId: resolvedShiftId,
             proofImageUrl: proofImageUrl || null
         };
 
@@ -148,7 +201,7 @@ export async function POST(request: NextRequest) {
                     business_id: authUser.business_id,
                     category_id: categoryId,
                     order_date: String(date).slice(0, 10),
-                    shift_id: shiftId || null,
+                    shift_id: resolvedShiftId,
                     confirmed_by: authUser.user_id,
                     total_quantity: totalQuantity ?? null,
                     proof_image_url: proofImageUrl || null,
@@ -186,8 +239,12 @@ export async function POST(request: NextRequest) {
             .eq('category_id', categoryId)
             .eq('order_date', date);
 
-        if (shiftId) {
-            deleteQuery = deleteQuery.eq('shift_id', shiftId);
+        // Drafts predating the shift-scoping work carry no shift_id (migration 003
+        // is still deferred), so a shift-linked confirmation must clear both its
+        // own rows and the unscoped ones — otherwise stale drafts survive the
+        // confirmation and reappear on the next visit.
+        if (resolvedShiftId) {
+            deleteQuery = deleteQuery.or(`shift_id.eq.${resolvedShiftId},shift_id.is.null`);
         } else {
             deleteQuery = deleteQuery.is('shift_id', null);
         }
@@ -199,33 +256,35 @@ export async function POST(request: NextRequest) {
             return errorResponse(`Failed to clean up checklist: ${deleteError.message}`, 400);
         }
 
-        // 3. Mark the corresponding shift checklist item as 'done'
-        let targetShiftId = shiftId;
-        if (!targetShiftId && authUser.role !== 'owner') {
-            let shiftQuery = supabase
-                .from('Shift')
-                .select('shift_id')
-                .eq('business_id', authUser.business_id)
-                .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
-
-            if ((authUser.role === 'employee' || authUser.role === 'manager') && authUser.employee_id) {
-                shiftQuery = shiftQuery.eq('employee_id', authUser.employee_id);
-            }
-
-            const { data: shifts } = await shiftQuery;
-            if (shifts && shifts.length > 0) {
-                targetShiftId = shifts[0].shift_id;
-            }
-        }
-
-        if (targetShiftId) {
-            const targetTaskText = `Order ${categoryName}`;
-            const { data: checklistItem } = await supabase
+        // 3. Mark the corresponding shift checklist item as 'done'.
+        //
+        //    Uses the SAME shift the report was written against. It previously
+        //    re-derived one here — taking shifts[0] of an unfiltered, unordered
+        //    query, with no shift_status filter — while the report itself was
+        //    saved with shift_id NULL. The two therefore disagreed: the task was
+        //    ticked on a guessed shift that the clock-out gate then could not
+        //    match to any report, which is the mismatch this whole area is about.
+        if (resolvedShiftId) {
+            // Resolve by the category foreign key (migration 002); fall back to
+            // the task name only for rows created before it.
+            const { data: linkedItem } = await supabase
                 .from('ShiftChecklistItem')
                 .select('checklist_item_id, status, proof_image_required, proof_image_url')
-                .eq('shift_id', targetShiftId)
-                .eq('task_text', targetTaskText)
+                .eq('shift_id', resolvedShiftId)
+                .eq('order_category_id', categoryId)
                 .maybeSingle();
+
+            let checklistItem = linkedItem;
+
+            if (!checklistItem) {
+                const { data: legacyItem } = await supabase
+                    .from('ShiftChecklistItem')
+                    .select('checklist_item_id, status, proof_image_required, proof_image_url')
+                    .eq('shift_id', resolvedShiftId)
+                    .eq('task_text', `Order ${categoryName}`)
+                    .maybeSingle();
+                checklistItem = legacyItem;
+            }
 
             if (checklistItem) {
                 if (checklistItem.proof_image_required && !proofImageUrl && !checklistItem.proof_image_url) {
