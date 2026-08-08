@@ -199,6 +199,58 @@ export async function generateDailyOrderTasks(
 }
 
 // ─────────────────────────────────────────────────────────────
+// 3b. Order report lookup (shared)
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * Fetch confirmed order reports for a business on a given date.
+ *
+ * Order confirmations are currently stored as AuditLog rows with
+ * table_name = 'OrderReport' (see app/api/order-reports/route.ts:104).
+ * TODO(3.1/3.2): replace with a real OrderReport table.
+ *
+ * Filters the date in SQL via the JSONB accessor, which avoids loading a
+ * business's entire order history on every clock-out. If the database rejects
+ * that accessor — `after_value` not being jsonb, for instance — it falls back
+ * to fetching and filtering in memory rather than failing.
+ *
+ * That fallback matters: these results feed a FAIL-CLOSED clock-out gate. An
+ * unsupported filter would otherwise block every employee in the business.
+ */
+export async function fetchOrderReports(
+    supabase: SupabaseClient,
+    businessId: string,
+    date: string,
+    categoryId?: string
+): Promise<Array<{ record_id: string; after_value: any }>> {
+    const base = () => {
+        let q = supabase
+            .from('AuditLog')
+            .select('record_id, after_value')
+            .eq('business_id', businessId)
+            .eq('table_name', 'OrderReport');
+        if (categoryId) q = q.eq('record_id', categoryId);
+        return q;
+    };
+
+    // Fast path — date filtered in SQL.
+    const fast = await base().eq('after_value->>date', date);
+    if (!fast.error) return (fast.data as any[]) ?? [];
+
+    console.warn(
+        '[OrderGuideEngine] JSONB date filter unavailable, falling back to in-memory filtering. ' +
+        'Check whether AuditLog.after_value is jsonb (preflight section A). Error:',
+        fast.error.message
+    );
+
+    // Slow path — correct, just unbounded. Any error here is genuine.
+    const slow = await base();
+    if (slow.error) throw slow.error;
+
+    return ((slow.data as any[]) ?? []).filter(r => r?.after_value?.date === date);
+}
+
+// ─────────────────────────────────────────────────────────────
 // 4. Validate order completion before clock-out
 // ─────────────────────────────────────────────────────────────
 
@@ -207,6 +259,13 @@ export interface OrderCompletionResult {
     blocked: boolean;           // True if required tasks are still pending
     pendingCount: number;
     pendingCategories: string[];
+    /**
+     * True when `blocked` is the result of a failed check rather than genuinely
+     * outstanding work. Callers must phrase this differently to the employee — it
+     * is a system fault, not something they can resolve by completing tasks — and
+     * it is the signal to escalate to a manager override.
+     */
+    systemError?: boolean;
 }
 
 /**
@@ -246,21 +305,9 @@ export async function validateOrderCompletion(
             return { hasOrderingTasks: true, blocked: false, pendingCount: 0, pendingCategories: [] };
         }
 
-        // Check if there are confirmed order reports for categories today
-        const { data: auditReports } = await supabase
-            .from('AuditLog')
-            .select('record_id, after_value')
-            .eq('business_id', businessId)
-            .eq('table_name', 'OrderReport');
-
-        const confirmedCategoryIds = new Set<string>();
-        if (auditReports) {
-            for (const r of auditReports) {
-                if (r.after_value?.date === date) {
-                    confirmedCategoryIds.add(r.record_id);
-                }
-            }
-        }
+        // Which categories already have a confirmed order report for this date.
+        const auditReports = await fetchOrderReports(supabase, businessId, date);
+        const confirmedCategoryIds = new Set<string>(auditReports.map(r => r.record_id));
 
         const pendingTasks = tasks.filter(t => {
             // If the category for this task has already been confirmed/reported today, it does not block clock-out
@@ -285,8 +332,17 @@ export async function validateOrderCompletion(
             pendingCategories,
         };
     } catch (err) {
-        console.error('[OrderGuideEngine] validateOrderCompletion error:', err);
-        return { hasOrderingTasks: false, blocked: false, pendingCount: 0, pendingCategories: [] };
+        // FAIL CLOSED. This gate stands between an employee and clocking out with
+        // unfinished ordering tasks. Previously any transient database error
+        // returned `blocked: false` and waved them through silently.
+        console.error('[OrderGuideEngine] validateOrderCompletion error — failing closed:', err);
+        return {
+            hasOrderingTasks: true,
+            blocked: true,
+            pendingCount: 0,
+            pendingCategories: [],
+            systemError: true,
+        };
     }
 }
 

@@ -159,8 +159,20 @@ export async function POST(request: NextRequest) {
                 }
 
                 // 2. Ordering checklist
-                const { blocked: orderBlocked, pendingCount: orderPendingCount, pendingCategories } = await validateClockOutOrdering(shift.shift_id, employee.business_id, targetDate, supabase);
+                const { blocked: orderBlocked, pendingCount: orderPendingCount, pendingCategories, systemError } = await validateClockOutOrdering(shift.shift_id, employee.business_id, targetDate, supabase);
                 if (orderBlocked) {
+                    // A system fault is not something the employee can resolve by
+                    // finishing tasks — say so plainly and point them at a manager,
+                    // rather than reporting phantom outstanding work.
+                    if (systemError) {
+                        return errorResponse(
+                            'Could not verify your ordering tasks right now, so clock-out is on hold. ' +
+                            'Please ask a manager to record your clock-out manually.',
+                            503,
+                            { blocked: true, system_error: true }
+                        );
+                    }
+
                     if (employee.user_id) {
                         notifyOrderStatus(
                             employee.user_id,

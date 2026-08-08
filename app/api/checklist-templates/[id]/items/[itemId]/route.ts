@@ -42,10 +42,17 @@ export async function PUT(
         if (error) return errorResponse(error.message, 400);
         if (!item) return errorResponse('Item not found', 404);
 
-        // Sync to active/modifiable shifts
-        await syncTemplateItemUpdate(itemId, authUser.business_id, supabase, item);
+        // Sync to open shifts. The template row is already committed, so a sync
+        // failure must not fail the request — but it must not be silent either.
+        let syncWarning: string | null = null;
+        try {
+            await syncTemplateItemUpdate(itemId, authUser.business_id, supabase, item);
+        } catch (syncErr: any) {
+            console.error('[checklist-templates] Sync after item update failed:', syncErr?.message ?? syncErr);
+            syncWarning = 'Item updated, but the change could not be applied to already-open shifts. Their checklists may be out of date.';
+        }
 
-        return successResponse(item, 'Item updated successfully');
+        return successResponse(item, syncWarning ?? 'Item updated successfully');
     } catch (err) {
         console.error('Update item error:', err);
         return errorResponse('Internal server error', 500);

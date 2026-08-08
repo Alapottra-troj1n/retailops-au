@@ -84,7 +84,8 @@ export async function PATCH(
                                 source_template_id: currentItem.source_template_id,
                                 business_id: currentItem.business_id,
                                 shift_id: currentItem.shift_id,
-                                current_status: currentItem.status
+                                current_status: currentItem.status,
+                                order_category_id: currentItem.order_category_id ?? null
                             },
                             supabase
                         );
@@ -112,7 +113,8 @@ export async function PATCH(
                             source_template_id: currentItem.source_template_id,
                             business_id: currentItem.business_id,
                             shift_id: currentItem.shift_id,
-                            current_status: currentItem.status
+                            current_status: currentItem.status,
+                            order_category_id: currentItem.order_category_id ?? null
                         },
                         supabase
                     );

@@ -702,7 +702,10 @@ export async function PUT(request: NextRequest) {
         if (shifts && shifts.length > 0) {
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
             for (const s of shifts) {
-                await autoUpdateChecklistStatus(s.shift_id, categoryId, supabase);
+                const sync = await autoUpdateChecklistStatus(s.shift_id, categoryId, supabase);
+                if (!sync.ok) {
+                    console.error(`[daily-orders PUT] Checklist sync failed for shift ${s.shift_id}:`, sync.error);
+                }
             }
         }
 
