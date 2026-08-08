@@ -100,6 +100,26 @@ export async function POST(request: NextRequest) {
             return errorResponse('Order contains items with invalid or zero quantities.', 400);
         }
 
+        // Shift linkage.
+        //
+        // A report only clears the checklist task of the shift it is linked to, so
+        // an unattached report from someone working a shift is a trap: they see
+        // "confirmed", then get told at clock-out that the order is still pending.
+        // The single confirmation screen takes the shift from the URL
+        // (app/employee/orders/[categoryId]/page.tsx:38), so a bookmark, a shared
+        // link or a deep link that dropped the param produced exactly that.
+        //
+        // Owners are exempt by design: they do not clock in or out, and the
+        // categories they are responsible for never appear on an employee's
+        // checklist (checklist-engine.ts:216-225 filters them at creation), so an
+        // owner's shift-less order cannot strand anyone.
+        if (authUser.role !== 'owner' && !shiftId) {
+            return errorResponse(
+                'This order must be confirmed against your shift. Please reopen it from your shift checklist.',
+                400
+            );
+        }
+
         const supabase = createAdminClient();
 
         const payload = {

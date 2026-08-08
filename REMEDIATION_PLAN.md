@@ -109,13 +109,29 @@ the param — and the confirmation is stored with `shift_id: null`. The employee
 clock-out is told *"you still have pending items in Today's Orders"*. True, and baffling from where they
 are standing. Likely the origin of the one shift-less report in the data.
 
-**Recommended follow-up (not yet done — needs a product call):**
-1. Have the ordering screen refuse to confirm when the user is clocked into a shift but no `shift_id` is
-   present, rather than silently recording an unattached report; **or**
-2. Distinguish the clock-out message: "this category was ordered, but not against this shift" reads very
-   differently from "you have not ordered".
+### ✅ Resolved — shift linkage is now enforced by role
 
-Option 2 is the smaller change and removes the confusion without altering the gate.
+Business rule, per the user: **an order must be linked to a shift, except when placed by an owner —
+owners do not clock in or out.**
+
+`app/api/order-reports/route.ts` now rejects a confirmation with no `shift_id` from any non-owner.
+
+**Why an owner exemption cannot strand anyone.** Categories with `responsible_role = 'owner'` never reach
+an employee's checklist — `copyTemplateTasksToShift` filters them at creation
+(`checklist-engine.ts:216-225`):
+
+```ts
+if (respRole === 'owner'   && empRole !== 'owner') continue;
+if (respRole === 'manager' && empRole !== 'owner' && empRole !== 'manager') continue;
+```
+
+So there is no employee task for an owner's shift-less order to fail to satisfy. The strict "NULL satisfies
+no shift" rule and the owner exemption are consistent, not in tension — which is why no change to the gate
+itself was needed.
+
+The failure mode this closes: an employee or manager reaching the ordering screen without `?shift_id=`
+recorded an unattached report, saw success, and was then told at clock-out that the order was still
+pending. They now get a clear error at confirmation time instead.
 
 ---
 
