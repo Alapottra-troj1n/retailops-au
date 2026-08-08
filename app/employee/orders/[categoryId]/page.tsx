@@ -692,7 +692,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 </CardTitle>
                             </CardHeader>
                             <CardContent className="p-0">
-                                <div className="divide-y divide-slate-100 max-h-[320px] overflow-y-auto pr-1">
+                                <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto pr-1">
                                     {orderedItems.map((task: any) => (
                                         <div key={task.order_task_id} className="flex justify-between items-center p-3.5 hover:bg-slate-50/50">
                                             <div className="space-y-0.5">
@@ -793,7 +793,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                 </div>
                             </CardHeader>
                             <CardContent className="px-5 pb-5 pt-0 pl-16">
-                                <div className="text-xs font-semibold text-red-700/90 dark:text-red-400/90 space-y-1.5 max-h-[120px] overflow-y-auto pr-1">
+                                <div className="text-xs font-semibold text-red-700/90 dark:text-red-400/90 space-y-1.5 max-h-30 overflow-y-auto pr-1">
                                     {overstockedTasks.map((t: any) => {
                                         const finalQ = t.final_qty !== null ? t.final_qty : t.suggested_qty;
                                         const q = finalQ !== null ? Number(finalQ) : (t.item?.default_order_qty !== null ? Number(t.item.default_order_qty) : 0);
@@ -818,7 +818,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     {/* Selected items review table */}
                     {selectedTasks.length > 0 ? (
                         <Card className="border border-slate-150 shadow-md rounded-2xl overflow-hidden">
-                            <div className="overflow-auto max-h-[400px]">
+                            <div className="overflow-auto max-h-100">
                                 <table className="w-full border-collapse text-left text-xs">
                                     <thead>
                                         <tr className="bg-slate-50 border-b border-slate-100 text-slate-600 font-bold uppercase tracking-wider sticky top-0 z-10">
@@ -1083,7 +1083,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 )}
 
                 {/* Sticky Header Panel on Mobile (Back Button + Filters + Select All) */}
-                <div className="sticky top-[-13px] -mx-6 px-6 bg-[hsl(var(--background))] z-30 pb-3.5 pt-0 space-y-4 md:mt-0 md:pt-0 md:relative md:top-auto md:bg-transparent md:z-0 md:p-0 md:space-y-0 md:mb-4 md:mx-0 md:px-0">
+                <div className="sticky -top-3.25 -mx-6 px-6 bg-[hsl(var(--background))] z-30 pb-3.5 pt-0 space-y-4 md:mt-0 md:pt-0 md:relative md:top-auto md:bg-transparent md:z-0 md:p-0 md:space-y-0 md:mb-4 md:mx-0 md:px-0">
                     {/* Back Button */}
                     <Button
                         variant="ghost"

@@ -169,6 +169,53 @@ Two defects surfaced while making the change:
 The checklist lookup also moved from `task_text = 'Order ' + categoryName` to the `order_category_id`
 foreign key, with the name match kept only as the legacy fallback — consistent with batch 3.3.
 
+### ✅ Resolved — the reads left behind by the OrderReport move
+
+`d7a49ef` moved the order-confirmation **write** to the `OrderReport` table and demoted `logAudit` to a
+best-effort audit trail. Two **reads** were not moved with it, so the screens were being fed by the write
+that is allowed to fail while the clock-out gate read the authoritative one. A dropped audit row would have
+shown "not finalized" for an order the gate already counted as done — the same split-brain the migration
+existed to end.
+
+| Read | Was | Now |
+|---|---|---|
+| `app/api/daily-orders/route.ts:293` — the finalized badge on the ordering screens | `AuditLog` scan, filtered in memory | `OrderReport`, filtered by the database |
+| `app/api/order-reports/route.ts:20` — the owner's Reports history | `AuditLog` scan | `OrderReport`, category name joined live |
+
+Shift semantics are unchanged — a report matches only the exact shift it was confirmed against. The unique
+index on `(business_id, category_id, order_date, shift_id)` means at most one row per category, so the
+sort-and-take-latest the AuditLog version needed is gone. History is continuous because migration 001
+backfilled the 24 pre-existing reports.
+
+### ✅ Resolved — ordering notifications pointed at a route that does not exist
+
+`notifyOrderStatus` built `/orders?shift_id=…` whenever it knew the shift. There is no `/orders` route —
+the screen is mounted per role at `/employee/orders`, `/manager/orders`, `/owner/orders`. Every ordering
+notification that carried a shift was a 404, and that is **every ordering notification an employee ever
+receives**: the clock-in reminder and the blocked-clock-out reminder both pass one.
+
+The role-only fallbacks below it were correct but unreachable whenever a shift was known. The role now
+picks the base path and the shift rides as a query parameter on it.
+
+Not cosmetic: the shift in that link is what the confirmation binds the `OrderReport` to, which is what
+clears the employee's checklist task at clock-out.
+
+---
+
+## ⚠ Unverified — cron scheduling lives outside this repository
+
+There is no `vercel.json` and no cron configuration anywhere in the tree. The route comments say
+"external cron trigger or Supabase pg_cron". So whether the five cron jobs actually run — and where their
+`CRON_SECRET` is configured — cannot be established from the codebase. **Confirm before deploying**, since
+`lib/cron-auth.ts` now fails closed: a missing secret turns every job into a 503.
+
+| Job | Route |
+|---|---|
+| Timesheet generation | `app/api/cron/generate-timesheets` |
+| Order cut-off reminder | `app/api/cron/order-cutoff-reminder` |
+| Holiday sync | `app/api/cron/sync-holidays` |
+| Proof cleanup (deletes files) | `app/api/cron/cleanup-proofs` |
+
 ---
 
 ## ▶ RESUME HERE — remaining work

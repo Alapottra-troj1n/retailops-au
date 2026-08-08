@@ -377,6 +377,18 @@ export async function notifyOrderStatus(
 
     const { notifType, title, message } = configs[type];
 
+    // The link has to be BOTH role-correct and shift-carrying.
+    //
+    // It previously chose between the two: with a shiftId it produced
+    // `/orders?shift_id=…`, and there is no `/orders` route — only
+    // /employee/orders, /manager/orders and /owner/orders. So every
+    // notification that knew the shift, which is every clock-in and blocked
+    // clock-out reminder an employee receives, was a 404. The role-only
+    // branches were correct but unreachable whenever a shift was known.
+    //
+    // Carrying the shift matters beyond deep-linking: the ordering screen
+    // passes it to the confirmation, which binds the OrderReport to that shift,
+    // which is what clears the employee's checklist task at clock-out.
     let linkUrl = '/employee/orders';
     try {
         const supabaseAdmin = createAdminClient();
@@ -386,15 +398,14 @@ export async function notifyOrderStatus(
             .eq('user_id', userId)
             .maybeSingle();
 
-        if (userRec) {
-            if (context?.shiftId) {
-                linkUrl = `/orders?shift_id=${context.shiftId}`;
-            } else if (userRec.role === 'owner') {
-                linkUrl = '/owner/orders';
-            } else if (userRec.role === 'manager' || userRec.role === 'supervisor') {
-                linkUrl = '/manager/orders';
-            }
-        }
+        const base =
+            userRec?.role === 'owner' ? '/owner/orders'
+            : (userRec?.role === 'manager' || userRec?.role === 'supervisor') ? '/manager/orders'
+            : '/employee/orders';
+
+        linkUrl = context?.shiftId
+            ? `${base}?shift_id=${encodeURIComponent(context.shiftId)}`
+            : base;
     } catch (err) {
         console.error('[notifyOrderStatus] Failed to resolve role for linkUrl:', err);
     }

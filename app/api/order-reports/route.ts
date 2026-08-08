@@ -17,16 +17,36 @@ export async function GET(request: NextRequest) {
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const supabase = createAdminClient();
+
+        // Reads the OrderReport table (migration 001), not AuditLog. The write
+        // moved there in d7a49ef, leaving the audit write best-effort; a history
+        // page built on a write that is allowed to fail silently loses records.
+        // The 24 pre-existing reports were backfilled by that migration, so the
+        // history this returns is continuous across the change.
+        //
+        // Category name comes from OrderCategory so a rename is reflected here,
+        // with the name captured in the payload as the fallback for a category
+        // that has since been deleted.
         const { data, error } = await supabase
-            .from('AuditLog')
-            .select('*')
+            .from('OrderReport')
+            .select(`
+                report_id,
+                category_id,
+                order_date,
+                shift_id,
+                confirmed_by,
+                confirmed_at,
+                total_quantity,
+                proof_image_url,
+                payload,
+                category:OrderCategory(category_name)
+            `)
             .eq('business_id', authUser.business_id)
-            .eq('table_name', 'OrderReport')
-            .order('changed_at', { ascending: false });
+            .order('confirmed_at', { ascending: false });
 
         if (error) return errorResponse(error.message, 400);
 
-        const userIds = [...new Set((data ?? []).map((log: any) => log.changed_by).filter(Boolean))];
+        const userIds = [...new Set((data ?? []).map((r: any) => r.confirmed_by).filter(Boolean))];
         const usersMap: Record<string, { first_name: string; last_name: string; role: string }> = {};
         if (userIds.length > 0) {
             const { data: users } = await supabase
@@ -45,18 +65,18 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        const reports = (data ?? []).map((log: any) => {
-            const payload = log.after_value || {};
-            const userInfo = log.changed_by ? usersMap[log.changed_by] : null;
+        const reports = (data ?? []).map((report: any) => {
+            const payload = report.payload || {};
+            const userInfo = report.confirmed_by ? usersMap[report.confirmed_by] : null;
             return {
-                id: log.audit_id,
-                date: payload.date || log.changed_at.split('T')[0],
-                categoryName: log.reason || payload.categoryName || 'Unknown Category',
-                totalQuantity: payload.totalQuantity || 0,
+                id: report.report_id,
+                date: report.order_date,
+                categoryName: report.category?.category_name || payload.categoryName || 'Unknown Category',
+                totalQuantity: report.total_quantity ?? payload.totalQuantity ?? 0,
                 progress: payload.progress || 0,
                 items: payload.items || [],
-                confirmedAt: log.changed_at,
-                confirmedBy: log.changed_by,
+                confirmedAt: report.confirmed_at,
+                confirmedBy: report.confirmed_by,
                 confirmedByUserName: userInfo ? `${userInfo.first_name} ${userInfo.last_name}` : 'System',
                 confirmedByUserRole: userInfo ? userInfo.role : ''
             };
