@@ -8,6 +8,97 @@ deployable, verifiable state.
 
 ---
 
+## ✅ Batch 9 — Migration 002 + task 3.3 (SHIPPED, migration RUN)
+
+`pnpm test` → **161 tests, 10 files, all passing.** Typecheck clean.
+
+**Migration 002 was run against production.** Verification returned exactly the predicted numbers:
+
+```
+ordering_tasks           97
+now_linked               76
+still_unlinked           21     <- known historical residue
+unlinked_on_live_shifts   0     <- the deciding number
+```
+
+### Preflight results (measured, no longer assumed)
+
+| Check | Result |
+|---|---|
+| `AuditLog.after_value` | **jsonb** — 001 works as written; fast path live |
+| All key ids | **uuid** — no type changes needed in any migration |
+| Businesses | **7** — genuinely multi-tenant |
+| Custom-named ordering tasks | **0** — no hidden blind spot |
+| Duplicate active category names | **0** |
+| Employees via the open join endpoint | **0** — hole was never exploited |
+| `ChecklistTemplateItem.order_category_id` | **0 of 63** populated — 002's pass 1 is a no-op |
+| `DailyOrderTask` with `shift_id` | **3 of 53** — confirms 3.4 |
+
+> **7 businesses reframes earlier findings.** The compliance cross-tenant IDORs were exploitable across
+> seven real tenants, not a hypothetical future. The old join route's `Business … limit(1)` sent every
+> self-registration to whichever business sorted first. And the `>1 business` guard means
+> **self-registration is already hard-disabled** regardless of `EMPLOYEE_JOIN_CODE`.
+
+### 3.3 — code now resolves by foreign key
+
+| Change | File |
+|---|---|
+| `order_category_id` stamped on new ordering tasks | `copyTemplateTasksToShift` |
+| Carried through roster copies (both template and ad-hoc paths) | `duplicateChecklistsBulk` |
+| Category resolved by FK, name matching only as legacy fallback | `verifyOrderingTaskCompleteness` |
+| Item found by FK, name lookup only as legacy fallback | `autoUpdateChecklistStatus` |
+| `order_category_id` added to the type + Insert type | `types/database.ts` |
+| Field passed through at all 4 call sites | `shift/[id]/checklist/[itemId]`, `checklist-items/[id]` |
+
+**The fail-open returns are now closed.** An ordering task whose category cannot be resolved returns
+`allowed: false` with an actionable message, where it previously returned `allowed: true` — the silent
+bypass. Same for an unloadable shift.
+
+> **Deliberate trade-off:** the FK is `ON DELETE SET NULL`, so deleting a category nulls it on live
+> checklist items, which now blocks those staff. That is the correct direction for a food-safety-adjacent
+> gate, the message names the real cause, and managers can always record clock-out manually. Watch for it
+> if a category is ever deleted mid-roster.
+
+9 new tests cover FK resolution, the custom-named case that used to bypass the gate entirely, fail-closed
+on an unresolvable category, and both legacy fallbacks.
+
+---
+
+## ▶ RESUME HERE (after restarting Claude Code)
+
+The Supabase MCP server is connected in **read-only** mode
+(`project-ref=hihvehilmlloienmnxqh`). Restarting registers its tools.
+
+**Say: _"run the preflight"_** and the next session should:
+
+1. Run Q1–Q6 from `migrations/000b_run_this_one_block.sql` directly against the database.
+2. Adjust `migrations/001`, `002`, `003` to the real schema — every type in them is an **assumption**
+   (`uuid` throughout, `after_value` = `jsonb`) that has never been verified.
+3. Report `live_exposure` from Q5 — **the deciding number**:
+   - `0` → no manual data fixing. Run `002`, then the code change.
+   - `> 0` → those tasks need a category assigned by hand *first*.
+
+**Recommended migration order — 002 → 001 → 003**, which differs from `migrations/README.md`:
+
+| | Migration | Value |
+|---|---|---|
+| 1st | **002** — category foreign key | Closes the real bypass. 21 of 96 ordering tasks unguarded today |
+| 2nd | **001** — `OrderReport` table | Durability + speed. Nothing broken now, but log pruning would break it |
+| 3rd | **003** — shift scoping | Tidiness only. Redundant second gate. Skippable |
+
+**Read-only is deliberate.** `Employee` holds TFNs, bank BSB/account numbers and DOBs — never `SELECT *`
+from it, and never select those columns. The preflight queries touch none of them. Migrations `001`–`003`
+should still be executed by the user, not the agent: each wraps in a transaction and ends with a
+verification `SELECT` before `COMMIT` so the numbers can be checked and rolled back.
+
+### Open user actions
+- Leave `EMPLOYEE_JOIN_CODE` **unset** — self-registration stays off (decided; the invite-by-email path is
+  unaffected and safer).
+- Audit `Employee` for `role_title = 'New Member'` — the signature of accounts created through the
+  previously-open join endpoint.
+
+---
+
 ## Status
 
 ### ✅ Batch 1 — shipped (no test harness required)
@@ -92,9 +183,190 @@ block code work.
 > durable fix is a Postgres RPC wrapping header + children in one statement. Rollback is best-effort: if the
 > cleanup itself fails it is logged loudly but cannot be retried automatically.
 
-### ⏭️ Next: Phase 2 (Checklist)
+### ✅ Batch 4 — Phase 2 complete (shipped)
 
-2.1 `is_active` + demotion guard · 2.2 stop swallowing errors · 2.3 sync-function tests.
+`pnpm test` → **127 tests, 7 files, all passing.** Typecheck clean.
+
+| Task | Change |
+|---|---|
+| 2.1 | Removed `.eq('is_active', true)` from `autoUpdateChecklistStatus`. **The feature now runs for the first time.** Added a one-directional demotion guard: promotes to `done` freely, but never demotes an item with a non-null `completed_by`. |
+| 2.2 | `autoUpdateChecklistStatus` returns `ChecklistStatusResult` instead of swallowing. The four sync functions (`duplicateChecklist`, `syncTemplateItem{Insert,Update,Delete}`) now rethrow. |
+| 2.3 | New `lib/__tests__/checklist-engine.test.ts` (10 tests) covering the query shape, both promotion paths, both demotion paths, and both failure paths. |
+
+**Why `completed_by` is the auto-vs-manual marker:** manual completion always stamps it
+(`app/api/shift/[id]/checklist/[itemId]/route.ts:93,122`) and clearing a task back to `pending` nulls it,
+so a non-null value means a person marked the task done and only a person should undo it.
+`autoUpdateChecklistStatus` deliberately leaves `completed_by` null when it completes a task.
+
+**Call-site handling — the sync functions now throw, so callers were updated:**
+
+| Call site | Handling | Why |
+|---|---|---|
+| `checklist-templates/[id]/items` POST + PUT | catch → success **with warning message** | Template row already committed; a 500 would misreport a successful write |
+| `checklist-templates/[id]/items/[itemId]` PATCH | catch → success with warning | Same |
+| `checklist-templates/[id]/items/[itemId]` DELETE | **allowed to throw** | Sync runs *before* the delete, so failing is correct fail-closed ordering |
+| 4 × `daily-orders*` | check `.ok`, log; draft route also warns the user | Primary write already committed |
+
+**Incidental finding:** `duplicateChecklist` (`lib/checklist-engine.ts:374`) has **no callers** —
+`duplicateChecklistsBulk` has its own implementation. Dead code; candidate for deletion.
+
+### ✅ Batch 5 — Phase 3, code-only half (shipped)
+
+`pnpm test` → **134 tests, 8 files, all passing.** Typecheck clean.
+
+| Task | Change |
+|---|---|
+| 3.6 | Filter injection closed. `item_id`s are UUID-validated on entry and the DELETE filter no longer hand-builds a quoted string. `date` is format-validated too. |
+| 3.5 | `validateOrderCompletion` **fails closed**. New `systemError` flag distinguishes "check failed" from "work outstanding"; the kiosk route returns 503 with a manager-escalation message instead of reporting phantom pending tasks. |
+| 3.2 *(partial)* | Date filtering pushed into SQL at all three `AuditLog` call sites via `after_value->>date`. The clock-out path no longer loads a business's entire order history into memory on every clock-out. |
+
+New `lib/__tests__/order-guide-engine.test.ts` (7 tests) covering the gate's pass/block paths and both
+fail-closed paths.
+
+> **⚠️ VERIFY BEFORE DEPLOY — `after_value->>date`**
+> This JSONB accessor is untested against the live schema, and it now sits behind a **fail-closed** gate.
+> If `AuditLog.after_value` is not `jsonb` (or the accessor is rejected), the query errors → the gate blocks
+> → **every employee is stopped from clocking out.**
+> Run this against production before shipping:
+> ```sql
+> SELECT record_id FROM "AuditLog"
+> WHERE table_name = 'OrderReport' AND after_value->>'date' = '2026-08-06' LIMIT 1;
+> ```
+> If `after_value` is `text` rather than `jsonb`, revert the three `.eq('after_value->>date', …)` filters
+> and keep the in-memory filtering until 3.1 lands.
+> Also consider: `CREATE INDEX ON "AuditLog" ((after_value->>'date')) WHERE table_name = 'OrderReport';`
+
+**Deliberately deferred — the fail-open early returns in `verifyOrderingTaskCompleteness`**
+(`checklist-engine.ts:1093,1101,1113`) still return `{ allowed: true }` when the shift, the parsed category
+name, or the category lookup comes back empty. These are **blocked on 3.3**: until the checklist item carries
+a real `order_category_id`, tightening them would block legitimate tasks whose text does not start with
+`"Order "`. Fix them in the same change as 3.3.
+
+### ✅ Batch 6 — deploy-risk removal + Phase 4 (shipped)
+
+`pnpm test` → **141 tests, 9 files, all passing.** Typecheck clean.
+
+| Task | Change |
+|---|---|
+| **Deploy blocker removed** | New `fetchOrderReports()` in `order-guide-engine.ts`. Tries the SQL JSONB date filter; if the database rejects it, falls back to fetching and filtering in memory. All three call sites use it. **Batch 5 is now safe to deploy without verifying preflight section A.** |
+| 4.2 | Timesheet day boundaries now use `getDateInTimezone`; times written via `getTimeInTimezone` instead of `.toTimeString()`; evening-rate overlap uses business-local hours; date iterators use UTC accessors so they cannot drift on a non-UTC host. |
+| 4.3 | `getShiftChecklistProgress` no longer produces `NaN` from an unexpected status value. |
+
+New `lib/__tests__/timesheet-engine.test.ts` (5 tests). Each is a genuine regression test — all five fail
+against the pre-fix code. Plus 2 new fallback tests in `order-guide-engine.test.ts`.
+
+**Why the fallback rather than the manual check:** the JSONB accessor was unverified and sat behind a
+FAIL-CLOSED gate — if `after_value` were not `jsonb`, every employee in the business would have been blocked
+from clocking out. With migrations deferred, relying on a deferred manual check was the wrong dependency.
+The code now degrades to the slower-but-correct path and logs a warning instead.
+
+> Preflight section A is still worth running — the fast path is materially cheaper — but it is **no longer
+> a deploy blocker**.
+
+### ✅ Batch 7 — Phase 5 (shipped)
+
+`pnpm test` → **141 tests, 9 files, all passing.** Typecheck clean.
+
+#### 🚨 5.2 — CRITICAL: unauthenticated self-registration into a live business
+
+`POST /api/employees/join` accepted **any** non-empty `join_code` and created an **active** employee account.
+
+- The code carried a `// 1. Validate Join Code` comment above a query that **never referenced `join_code`** —
+  it just did `Business … .limit(1).single()`.
+- Codes from `/api/employees/invite` were never persisted either
+  (*"Real implementation would save this to the DB"*, `invite/route.ts:40`), so there was nothing to check against.
+- **No auth guard.** `proxy.ts`/middleware only protects the `/owner` `/manager` `/supervisor` `/employee`
+  **page** routes — `/api/employees/join` is not covered.
+- Records were created `status: 'active'` immediately.
+
+**Impact:** any anonymous caller could POST arbitrary JSON and receive a working login with employee access
+to rosters, attendance, colleagues' shift data, ordering and compliance records. In a multi-tenant
+deployment every self-registration also landed in whichever business sorted first — the wrong tenant.
+
+**Fix (stopgap, no migration):**
+- `join_code` validated against `EMPLOYEE_JOIN_CODE`, constant-time compared, **failing closed when unset**
+- refuses to guess the tenant when more than one `Business` row exists
+- `/api/employees/invite` now returns the *configured* code instead of an unstored `Math.random()` value
+
+> **⚠️ ACTION REQUIRED:** self-registration now returns **503 until `EMPLOYEE_JOIN_CODE` is set**. Either set
+> it (and share that code with staff) or leave it unset and invite staff by email. Rotating the env var
+> revokes the old code.
+>
+> **Proper fix, still owed:** a per-business `join_code` column with an expiry. Deployment-wide secrets do
+> not work once you have more than one tenant — which is why the multi-business case refuses outright
+> rather than degrading quietly.
+
+#### 5.1 — cached privilege invalidation
+
+`getAuthUser()` serves `role` / `business_id` / `can_order_liquor` from auth metadata to avoid a DB
+round-trip, and that cache had no invalidation path. Existing `updateUserById` calls only synced **email**.
+
+- New `syncUserMetadata(userId)` in `lib/auth.ts` — re-reads authoritative rows via the admin client and
+  merges them into auth metadata. Handles demotion out of the `User` table back to plain employee.
+- Wired into `PATCH /api/employees/[id]` whenever `role` or `can_order_liquor` changes.
+- Failure is surfaced in the response message rather than swallowed: the privilege change is already
+  committed, so the operator needs to know the user keeps old access until it is rewritten.
+
+#### Audit sweep
+
+Checked every mutating API route for a missing auth guard. `employees/join` was the only real gap;
+`profile`, `checkout`, `stripe/*`, `kiosk/authorize` and `onboarding/complete` all authenticate via
+`supabase.auth.getUser()` directly rather than `requireRole`.
+
+### ✅ Batch 8 — Phase 6 (shipped) — **all code-only work is now complete**
+
+`pnpm test` → **152 tests, 10 files, all passing.** Typecheck clean.
+
+| Task | Change |
+|---|---|
+| 6.3 | **DST bug fixed.** `createBusinessTimestamp` now measures the UTC offset twice — once at the naive instant, then again at the candidate — and corrects when they differ. That is exactly the DST-boundary case. `BUG(6.3)` test inverted; 3 further boundary tests added. |
+| 6.4 | `ShiftType` widened to `'morning' \| 'day' \| 'afternoon' \| 'evening' \| 'night'`. `getShiftTypeFromTime` returns `'day'`/`'night'` and the live roster pages write them, so the **type** was wrong, not the runtime. The test now asserts every half-hour of the day maps inside the union. |
+| 6.1 | New `lib/__tests__/checklist-copy.test.ts` (8 tests) for `copyTemplateTasksToShift` — the origin of every ordering task. |
+| 6.2 | Reference pattern recorded below. |
+
+**Why 6.1 targets `copyTemplateTasksToShift`:** it is the head of the ordering enforcement chain.
+
+```
+copyTemplateTasksToShift  → task created is_required: true, status: 'pending'
+validateClockOutChecklist → blocks clock-out while any required task is pending
+verifyOrderingTaskCompleteness → gates marking it done without an order report
+```
+
+If the `is_required` / `pending` defaults ever regress, ordering enforcement stops silently — no error,
+no alert, just staff clocking out with nothing ordered. Those two properties are now pinned by test, along
+with the role restrictions (owner/manager-only categories) and the `[category_id:…]` marker that
+migration 002's backfill depends on.
+
+#### 6.2 — reference pattern for tenant scoping
+
+`app/api/rosters/copy-shifts/route.ts` is the canonical example: every query carries
+`.eq('business_id', authUser.business_id)`. Measure new routes against it. Where an id arrives from the
+request body or params, use `assertBelongsToBusiness` / `assertAllBelongToBusiness` from `lib/tenant.ts`
+**before** it reaches an admin client. The compliance IDORs in Batch 1 are what happens otherwise.
+
+---
+
+## Remaining work
+
+Everything that can be done without touching the database is **complete**. What is left:
+
+| Item | Blocker |
+|---|---|
+| 3.1 / 3.2 — `OrderReport` table + rewrite reads | migration `001` |
+| 3.3 — `order_category_id` FK + tighten fail-open returns | migration `002` |
+| 3.4 — shift-scoped order tasks | migration `003` |
+| Per-business join codes (replaces the `EMPLOYEE_JOIN_CODE` stopgap) | new migration |
+| 0.5 — document RLS posture per table | needs database access |
+| `lib/audit.ts:45` swallows its error — order confirmations can silently fail to record | best fixed alongside `001` |
+
+### ⏭️ Remaining Phase 3 — DEFERRED TO LAST (needs database migrations)
+
+| | Task | Migration |
+|---|---|---|
+| 3.1 | Create `OrderReport` table + backfill from `AuditLog` | new table |
+| 3.2 | Rewrite the 3 call sites against it | — |
+| 3.3 | Add `order_category_id` to `ShiftChecklistItem`, populate in `copyTemplateTasksToShift`, join on it (+ tighten the fail-open returns above) | new column |
+| 3.4 | Stamp real `shift_id` in `generateDailyOrderTasks`; backfill existing `shift_id IS NULL` rows; revisit the `(business_id, item_id, order_date)` unique constraint, which will collide once two shifts a day cover one item | data + constraint |
 
 ---
 
@@ -326,7 +598,17 @@ Depends on Phase 2. Contains the one genuine schema change in this plan.
   `if (!categoryName) return { allowed: true }` and bypasses the gate entirely.
 - **Verify:** rename a category → the checklist gate still works.
 
-### 3.4 Fix the inconsistent clock-out gate — **DECIDED: shift-scoped**
+### 3.4 Fix the inconsistent clock-out gate — **DECIDED: shift-scoped** · ⬇️ PRIORITY LOWERED
+> **Correction.** An earlier reading of this called `validateOrderCompletion` the ordering gate and
+> concluded enforcement was absent. It is not. Ordering tasks are created as `is_required: true` /
+> `pending` (`checklist-engine.ts:250`), so `validateClockOutChecklist` blocks clock-out until the task is
+> ticked, and ticking it runs `verifyOrderingTaskCompleteness`, which demands an OrderReport.
+> **Employees who have not ordered are already blocked today.**
+>
+> `validateOrderCompletion` is a redundant second gate. Fixing it is consistency work, not a safety fix —
+> and it will NOT produce a wave of newly-blocked staff. The real bypass is the task-text matching that
+> **3.3** fixes; see the correction section in `migrations/README.md`.
+
 - **Where:** `lib/order-guide-engine.ts:242` vs `:157`
 - **What:** `validateOrderCompletion` matches `.eq('shift_id', shiftId)`, but `generateDailyOrderTasks`
   always inserts `shift_id: null`, so only tasks created via `app/api/daily-orders/draft/route.ts:102` are
