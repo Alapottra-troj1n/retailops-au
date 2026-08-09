@@ -1,16 +1,24 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
+import { assertCronRequest } from '@/lib/cron-auth';
 
 /**
- * POST or GET /api/cron/cleanup-proofs
- * 
- * Scheduled task to clean up old checklist task proof images
- * Access: Cron trigger only (Authorization: Bearer CRON_SECRET)
+ * POST /api/cron/cleanup-proofs
+ *
+ * Scheduled task to clean up old checklist task proof images.
+ * Access: Cron trigger only (Authorization: Bearer CRON_SECRET, or x-cron-secret).
+ *
+ * POST-only by design. This job permanently deletes files from Supabase Storage,
+ * so it must not be reachable by a browser navigation, crawler, or link prefetch.
+ *
+ * This job intentionally spans every business — it is a system-wide retention
+ * sweep, not a tenant-scoped operation. MAX_ITEMS_PER_RUN caps the blast radius
+ * of any single invocation.
  */
-export async function GET(request: NextRequest) {
-    return handleCleanup(request);
-}
+
+/** Upper bound on items purged per invocation, so one bad run cannot wipe everything. */
+const MAX_ITEMS_PER_RUN = 500;
 
 export async function POST(request: NextRequest) {
     return handleCleanup(request);
@@ -18,14 +26,8 @@ export async function POST(request: NextRequest) {
 
 async function handleCleanup(request: NextRequest) {
     try {
-        // Validate Cron Secret Token
-        const authHeader = request.headers.get('Authorization');
-        const expectedSecret = process.env.CRON_SECRET;
-
-        // Skip auth check if running locally without CRON_SECRET defined for dev testing
-        if (expectedSecret && authHeader !== `Bearer ${expectedSecret}`) {
-            return errorResponse('Unauthorized', 401);
-        }
+        const unauthorized = assertCronRequest(request);
+        if (unauthorized) return unauthorized;
 
         const supabase = createAdminClient();
 
@@ -41,7 +43,9 @@ async function handleCleanup(request: NextRequest) {
             .from('ShiftChecklistItem')
             .select('checklist_item_id, proof_image_url')
             .not('proof_image_url', 'is', null)
-            .lt('updated_at', cutoffIso);
+            .lt('updated_at', cutoffIso)
+            .order('updated_at', { ascending: true })
+            .limit(MAX_ITEMS_PER_RUN);
 
         if (fetchError) {
             console.error('[Cron] Fetch checklist items error:', fetchError.message);

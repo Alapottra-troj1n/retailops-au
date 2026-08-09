@@ -1,15 +1,50 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { createNotification } from './notifications';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { 
-    ComplianceLogTemplate, 
-    ComplianceField, 
-    ComplianceFieldValidation, 
-    ComplianceSubmission,
-    ComplianceSubmissionValueInsert,
-    ShiftChecklistItemStatus
+import {
+    ComplianceFieldValidation,
+    ComplianceSubmissionValueInsert
 } from '@/types/database';
 import { validateValue, FieldValueInput } from './compliance-validation';
+
+/**
+ * Compensating rollback for a partially-written compliance submission.
+ *
+ * Supabase's JS client has no multi-statement transaction, so the header is
+ * already committed by the time a child insert can fail. This deletes the child
+ * rows and then the header, so a half-written submission never becomes visible
+ * to reports or approvals.
+ *
+ * Best-effort: failures are logged, never thrown, so they cannot mask the
+ * original error that triggered the rollback.
+ *
+ * NOTE: the durable fix is a Postgres RPC that wraps the whole write in one
+ * transaction (plan 1.7). This is the in-application stand-in until that lands.
+ */
+async function rollbackSubmission(supabase: SupabaseClient, submissionId: string): Promise<void> {
+    const children = ['ComplianceSubmissionValue', 'CorrectiveAction', 'DigitalSignature'];
+
+    for (const table of children) {
+        const { error } = await supabase.from(table).delete().eq('submission_id', submissionId);
+        if (error) {
+            console.error(`[ComplianceEngine] Rollback: failed clearing ${table} for ${submissionId}:`, error.message);
+        }
+    }
+
+    const { error } = await supabase
+        .from('ComplianceSubmission')
+        .delete()
+        .eq('submission_id', submissionId);
+
+    if (error) {
+        console.error(
+            `[ComplianceEngine] Rollback: FAILED to remove orphaned submission ${submissionId}:`,
+            error.message
+        );
+    } else {
+        console.warn(`[ComplianceEngine] Rolled back incomplete submission ${submissionId}`);
+    }
+}
 
 export interface ValidationResult {
     isValid: boolean;
@@ -66,9 +101,12 @@ export async function validateSubmission(
             const windowHours = valConfig.duplicate_hours_window;
             const checkTime = new Date(Date.now() - windowHours * 60 * 60 * 1000).toISOString();
             
+            // `!inner` is required: without it PostgREST applies the embedded
+            // filters to the joined payload only, NOT to the parent row selection,
+            // so the duplicate window would match values from every other tenant.
             const { data: duplicateCheck } = await supabase
                 .from('ComplianceSubmissionValue')
-                .select('value_id, ComplianceSubmission(submitted_at)')
+                .select('value_id, ComplianceSubmission!inner(submitted_at)')
                 .eq('field_id', input.field_id)
                 .eq('value_text', input.value_text)
                 .eq('row_index', input.row_index ?? 0)
@@ -129,6 +167,7 @@ export async function submitComplianceLog(
         .from('ComplianceLogTemplate')
         .select('*')
         .eq('template_id', template_id)
+        .eq('business_id', business_id)
         .single();
 
     if (tempError || !template) {
@@ -183,7 +222,13 @@ export async function submitComplianceLog(
         .from('ComplianceSubmissionValue')
         .insert(valInserts);
 
-    if (valsError) throw valsError;
+    if (valsError) {
+        // The header is already committed. Without a rollback it would remain as an
+        // orphaned submission carrying a status but no readings — which reads as a
+        // completed compliance log in every report.
+        await rollbackSubmission(supabase, submission.submission_id);
+        throw valsError;
+    }
 
     // 6. Save Corrective Action if validation failed
     if (isOutofRange && corrective_action) {
@@ -194,7 +239,15 @@ export async function submitComplianceLog(
                 user_id: user_id || null,
                 action_taken: corrective_action
             });
-        if (caError) console.error('[ComplianceEngine] Failed to save corrective action:', caError);
+
+        if (caError) {
+            // Fatal when out of range: the corrective action is what permits the
+            // checklist item to complete (step 8). Recording completion without the
+            // action that justified it would be a false compliance record.
+            console.error('[ComplianceEngine] Failed to save corrective action:', caError);
+            await rollbackSubmission(supabase, submission.submission_id);
+            throw caError;
+        }
     }
 
     // 7. Save Signature if provided
@@ -203,7 +256,7 @@ export async function submitComplianceLog(
             .from('DigitalSignature')
             .insert({
                 submission_id: submission.submission_id,
-                user_id: user_id || template.business_id, // fallback if anonymous
+                user_id: user_id || null, // anonymous submissions store no signer
                 signer_role: 'employee',
                 signature_url: employee_signature_url
             });
@@ -211,25 +264,34 @@ export async function submitComplianceLog(
     }
 
     // 8. Update checklist item status if linked to a shift checklist
+    //
+    // A reading that fell outside safe bounds only completes the task when the
+    // employee also recorded a corrective action. Otherwise the item stays
+    // 'pending' so the clock-out gate continues to hold — an out-of-range log is
+    // not a completed one. The submission is still linked either way, so the UI
+    // can show what was entered.
+    const completesTask = !isOutofRange || !!corrective_action;
+
     if (shift_id) {
         const adminSupabase = createAdminClient();
         const { data: checklistItems } = await adminSupabase
             .from('ShiftChecklistItem')
             .select('checklist_item_id')
             .eq('shift_id', shift_id)
+            .eq('business_id', business_id)
             .eq('compliance_template_id', template_id);
 
         if (checklistItems && checklistItems.length > 0) {
-            // Update the checklist item to indicate completion
             const { error: chUpdateError } = await adminSupabase
                 .from('ShiftChecklistItem')
                 .update({
-                    status: 'done',
-                    completed_by: user_id || null,
-                    completed_at: new Date().toISOString(),
+                    status: completesTask ? 'done' : 'pending',
+                    completed_by: completesTask ? (user_id || null) : null,
+                    completed_at: completesTask ? new Date().toISOString() : null,
                     compliance_submission_id: submission.submission_id
                 })
                 .eq('shift_id', shift_id)
+                .eq('business_id', business_id)
                 .eq('compliance_template_id', template_id);
 
             if (chUpdateError) {
@@ -253,7 +315,9 @@ export async function submitComplianceLog(
                 ? `⚠️ Compliance Failure: ${template.name}`
                 : `📋 Review Required: ${template.name}`;
             const message = isOutofRange
-                ? `A value fell outside safe bounds. Corrective Action logged. Review is pending.`
+                ? corrective_action
+                    ? `A value fell outside safe bounds. Corrective Action logged. Review is pending.`
+                    : `A value fell outside safe bounds and NO corrective action was recorded. The task remains incomplete.`
                 : `A new compliance entry requires manager sign-off.`;
 
             await createNotification({
@@ -276,6 +340,9 @@ export async function submitComplianceLog(
         submission_id: submission.submission_id,
         status: finalStatus,
         isValid: valResult.isValid,
-        errors: valResult.errors
+        errors: valResult.errors,
+        /** False when an out-of-range reading was logged without a corrective action,
+         *  meaning the linked checklist item is still 'pending'. */
+        completesTask
     };
 }

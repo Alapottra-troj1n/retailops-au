@@ -31,14 +31,30 @@ export async function POST(request: NextRequest) {
 
         const body = await request.json();
 
-        // 1. Support for recurring Join Code generation
+        // 1. Recurring join code.
+        //
+        // This previously returned a fresh Math.random() code on every call and
+        // stored it nowhere ("Real implementation would save this to the DB"),
+        // while /api/employees/join accepted ANY non-empty string. Handing out a
+        // code implied a control that did not exist.
+        //
+        // Until per-business join codes are persisted (needs a migration), the
+        // code is the deployment-wide EMPLOYEE_JOIN_CODE — so what is displayed
+        // is the value that will actually be checked.
         if (body.action === 'generate_join_code') {
-            const supabase = await createClient();
-            const joinCode = Math.random().toString(36).substring(2, 10).toUpperCase();
-            
-            // For now, let's just return a code that the owner can share. 
-            // Real implementation would save this to the DB.
-            return successResponse({ join_code: joinCode }, 'Business join code generated');
+            const configured = process.env.EMPLOYEE_JOIN_CODE;
+
+            if (!configured) {
+                return errorResponse(
+                    'Self-registration is not enabled. Set EMPLOYEE_JOIN_CODE to enable it, or invite staff by email below.',
+                    503
+                );
+            }
+
+            return successResponse(
+                { join_code: configured.trim().toUpperCase() },
+                'Share this code with new staff. It does not expire — rotate EMPLOYEE_JOIN_CODE to revoke it.'
+            );
         }
 
         // 2. Handle Bulk vs Single Invite

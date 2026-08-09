@@ -1,7 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { ChecklistTemplateItem, ShiftChecklistItemInsert, ShiftChecklistItemStatus } from '@/types/database';
 import { createNotification } from '@/lib/notifications';
-import { validateOrderCompletion } from './order-guide-engine';
+import { validateOrderCompletion, fetchOrderReports } from './order-guide-engine';
 import { getBusinessTimezone } from '@/lib/auth';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
 
@@ -255,7 +255,11 @@ export async function copyTemplateTasksToShift(
                             completed_by: null,
                             completed_at: null,
                             source_template_id: t.template_id,
-                            source_item_id: customItem ? customItem.item_id : null
+                            source_item_id: customItem ? customItem.item_id : null,
+                            // The durable task -> category link (migration 002).
+                            // Survives category renames and free-form task names,
+                            // both of which silently broke the old text matching.
+                            order_category_id: cat.category_id
                         });
                     }
                 }
@@ -298,12 +302,21 @@ export async function getShiftChecklistProgress(shiftId: string, supabase: Supab
 
     const stats = items.reduce((acc, item) => {
         acc.total++;
-        acc[item.status as ShiftChecklistItemStatus]++;
+        // Guarded: an unexpected status value used to increment a non-existent
+        // key, turning that counter into NaN and poisoning the whole response.
+        const COUNTED: ShiftChecklistItemStatus[] = ['done', 'pending', 'not_done', 'not_applicable'];
+        const status = item.status as ShiftChecklistItemStatus;
+        if (COUNTED.includes(status)) {
+            acc[status]++;
+        } else {
+            console.warn(`[ChecklistEngine] Unknown checklist status "${item.status}" on shift ${shiftId}; counting as pending.`);
+            acc.pending++;
+        }
         if (item.is_required && item.status === 'pending') {
             acc.required_pending++;
         }
         return acc;
-    }, { total: 0, done: 0, pending: 0, not_done: 0, not_applicable: 0, required_pending: 0 });
+    }, { total: 0, done: 0, pending: 0, not_done: 0, not_applicable: 0, required_pending: 0 } as Record<string, number>);
 
     return stats;
 }
@@ -480,6 +493,8 @@ export async function duplicateChecklist(
         }
     } catch (err) {
         console.error(`[ChecklistEngine] Failed to duplicate checklist from ${sourceShiftId} to ${targetShiftId}:`, err);
+        // Rethrown so a roster copy cannot silently produce shifts with no checklist.
+        throw err;
     }
 }
 
@@ -587,7 +602,9 @@ export async function duplicateChecklistsBulk(
                         source_template_id: item.template_id,
                         source_item_id: item.item_id,
                         item_type: item.item_type || 'task',
-                        compliance_template_id: item.compliance_template_id || null
+                        compliance_template_id: item.compliance_template_id || null,
+                        // Carry the category link through roster copies (migration 002).
+                        order_category_id: item.order_category_id ?? null
                     });
                 });
             });
@@ -610,7 +627,8 @@ export async function duplicateChecklistsBulk(
                     completed_by: null,
                     completed_at: null,
                     source_template_id: null,
-                    source_item_id: null
+                    source_item_id: null,
+                    order_category_id: item.order_category_id ?? null
                 });
             });
         });
@@ -789,6 +807,7 @@ export async function syncTemplateItemInsert(
         }
     } catch (err) {
         console.error('[ChecklistEngine] Error syncing template item insert:', err);
+        throw err;
     }
 }
 
@@ -973,6 +992,7 @@ export async function syncTemplateItemUpdate(
         }
     } catch (err) {
         console.error('[ChecklistEngine] Error syncing template item update:', err);
+        throw err;
     }
 }
 
@@ -1036,6 +1056,7 @@ export async function syncTemplateItemDelete(
             .eq('source_item_id', itemId);
     } catch (err) {
         console.error('[ChecklistEngine] Error syncing template item delete:', err);
+        throw err;
     }
 }
 
@@ -1058,78 +1079,121 @@ export async function syncTemplateItemsBulk(
  * Returns { allowed: true } or { allowed: false, message: string }.
  */
 export async function verifyOrderingTaskCompleteness(
-    checklistitem: { task_text: string; source_template_id: string | null; business_id: string; shift_id: string; current_status?: string },
+    checklistitem: {
+        task_text: string;
+        source_template_id: string | null;
+        business_id: string;
+        shift_id: string;
+        current_status?: string;
+        /** Migration 002. Null only on rows created before it. */
+        order_category_id?: string | null;
+    },
     supabase: SupabaseClient
 ): Promise<{ allowed: boolean; message?: string }> {
-    // 1. Check if the task is ordering-related
-    let isOrdering = checklistitem.task_text?.toLowerCase().includes('ordering') ||
-        checklistitem.task_text?.toLowerCase().includes('order guide');
-
-    if (!isOrdering && checklistitem.source_template_id) {
-        const { data: template } = await supabase
-            .from('ChecklistTemplate')
-            .select('category')
-            .eq('template_id', checklistitem.source_template_id)
-            .maybeSingle();
-        if (template?.category?.toLowerCase() === 'ordering') {
-            isOrdering = true;
-        }
-    }
-
-    if (!isOrdering) return { allowed: true };
-
-    // 2. If the task is already confirmed as 'done', allow it.
+    // 1. Already confirmed done — nothing to re-check.
     if (checklistitem.current_status === 'done') {
         return { allowed: true };
     }
 
-    // 3. Fetch the shift details to get the date
+    // 2. Resolve the category.
+    //
+    //    Preferred: the foreign key (migration 002). Its presence also proves
+    //    this IS an ordering task, so no text sniffing is needed.
+    let categoryId: string | null = checklistitem.order_category_id ?? null;
+
+    if (!categoryId) {
+        // Legacy path for rows predating migration 002. Measured at 21 rows,
+        // all on shifts that have already ended.
+        let isOrdering =
+            checklistitem.task_text?.toLowerCase().includes('ordering') ||
+            checklistitem.task_text?.toLowerCase().includes('order guide') ||
+            checklistitem.task_text?.startsWith('Order ');
+
+        if (!isOrdering && checklistitem.source_template_id) {
+            const { data: template } = await supabase
+                .from('ChecklistTemplate')
+                .select('category')
+                .eq('template_id', checklistitem.source_template_id)
+                .maybeSingle();
+            if (template?.category?.toLowerCase() === 'ordering') {
+                isOrdering = true;
+            }
+        }
+
+        // Genuinely not an ordering task — nothing for this gate to say.
+        if (!isOrdering) return { allowed: true };
+
+        const categoryName = checklistitem.task_text?.startsWith('Order ')
+            ? checklistitem.task_text.substring(6).trim()
+            : '';
+
+        if (categoryName) {
+            const { data: category } = await supabase
+                .from('OrderCategory')
+                .select('category_id')
+                .eq('business_id', checklistitem.business_id)
+                .eq('category_name', categoryName)
+                .eq('is_active', true)
+                .eq('is_archived', false)
+                .maybeSingle();
+            categoryId = category?.category_id ?? null;
+        }
+    }
+
+    // 3. An ordering task whose category cannot be resolved.
+    //
+    //    FAIL CLOSED. This used to `return { allowed: true }`, which is how a
+    //    renamed category or a freely-named task silently switched the gate off.
+    //    The message names the real problem so it is actionable — a manager can
+    //    reassign the category, mark the task N/A, or record clock-out manually.
+    if (!categoryId) {
+        console.warn(
+            `[verifyOrderingTaskCompleteness] Unresolvable category for task "${checklistitem.task_text}" ` +
+            `on shift ${checklistitem.shift_id} — blocking.`
+        );
+        return {
+            allowed: false,
+            message:
+                `This ordering task is not linked to an order category, so its orders cannot be verified. ` +
+                `Ask a manager to relink or clear the task.`,
+        };
+    }
+
+    // 4. Fetch the shift to get its date.
     const { data: shift } = await supabase
         .from('Shift')
         .select('shift_date')
         .eq('shift_id', checklistitem.shift_id)
         .single();
 
-    if (!shift) return { allowed: true };
-
-    // Extract the category name from task_text (e.g. "Order Fruit & Veg" -> "Fruit & Veg")
-    let categoryName = '';
-    if (checklistitem.task_text.startsWith('Order ')) {
-        categoryName = checklistitem.task_text.substring(6).trim();
+    if (!shift) {
+        // Also fail closed: a task cannot be verified against a shift that will
+        // not load. Previously waved through.
+        return {
+            allowed: false,
+            message: 'Could not load this shift to verify its orders. Please try again or ask a manager.',
+        };
     }
 
-    if (!categoryName) return { allowed: true };
-
-    // 4. Resolve the category ID
-    const { data: category } = await supabase
-        .from('OrderCategory')
-        .select('category_id')
-        .eq('business_id', checklistitem.business_id)
-        .eq('category_name', categoryName)
-        .eq('is_active', true)
-        .eq('is_archived', false)
-        .maybeSingle();
-
-    if (!category) return { allowed: true };
-
     // 5. Query if there is a finalized report for this category and shift date
-    const { data: auditReports } = await supabase
-        .from('AuditLog')
-        .select('after_value')
-        .eq('business_id', checklistitem.business_id)
-        .eq('table_name', 'OrderReport')
-        .eq('record_id', category.category_id);
+    // The query already filters business, date and category, so only the shift
+    // still has to match. Semantics preserved exactly: a report with no shift_id
+    // matches no shift, so a confirmation made outside a shift does not clear a
+    // shift's task.
+    const reports = await fetchOrderReports(
+        supabase,
+        checklistitem.business_id,
+        shift.shift_date,
+        categoryId
+    );
 
     const targetShiftId = checklistitem.shift_id || null;
-    const hasReport = (auditReports || []).some((r: any) => 
-        r.after_value?.date === shift.shift_date && 
-        (r.after_value?.shiftId || null) === targetShiftId
-    );
+    const hasReport = reports.some(r => (r.shift_id || null) === targetShiftId);
 
     if (!hasReport) {
         return {
             allowed: false,
-            message: `Cannot mark ordering checklist task as done. You still have pending items in Today's Orders for "${categoryName}". Please confirm the order on the ordering page.`
+            message: `Cannot mark ordering checklist task as done. You still have pending items in Today's Orders for "${checklistitem.task_text.replace(/^Order /, '')}". Please confirm the order on the ordering page.`
         };
     }
 
@@ -1141,11 +1205,22 @@ export async function verifyOrderingTaskCompleteness(
  * are completed, and if so, marks the corresponding checklist task as 'done'.
  * If they are not all completed, sets the status back to 'pending'.
  */
+export interface ChecklistStatusResult {
+    /** False when the sync failed. Callers should surface this, not ignore it. */
+    ok: boolean;
+    /** True when the checklist item's status actually changed. */
+    changed: boolean;
+    status?: string;
+    /** True when a demotion was deliberately skipped because a person completed the task. */
+    skippedManualDemotion?: boolean;
+    error?: string;
+}
+
 export async function autoUpdateChecklistStatus(
     shiftId: string,
     categoryId: string,
     supabase: SupabaseClient
-) {
+): Promise<ChecklistStatusResult> {
     try {
         // 1. Get the category name
         const { data: category } = await supabase
@@ -1154,7 +1229,7 @@ export async function autoUpdateChecklistStatus(
             .eq('category_id', categoryId)
             .single();
 
-        if (!category) return;
+        if (!category) return { ok: true, changed: false };
 
         // 2. Fetch the shift details to get the date
         const { data: shift } = await supabase
@@ -1163,45 +1238,96 @@ export async function autoUpdateChecklistStatus(
             .eq('shift_id', shiftId)
             .single();
 
-        if (!shift) return;
+        if (!shift) return { ok: true, changed: false };
 
         // 3. Query if there is a finalized report for this category and shift date
-        const { data: auditReports } = await supabase
-            .from('AuditLog')
-            .select('after_value')
-            .eq('business_id', shift.business_id)
-            .eq('table_name', 'OrderReport')
-            .eq('record_id', categoryId);
+        const reports = await fetchOrderReports(
+            supabase,
+            shift.business_id,
+            shift.shift_date,
+            categoryId
+        );
 
         const targetShiftId = shiftId || null;
-        const hasReport = (auditReports || []).some((r: any) => 
-            r.after_value?.date === shift.shift_date && 
-            (r.after_value?.shiftId || null) === targetShiftId
-        );
-        const allCompleted = hasReport;
+        const allCompleted = reports.some(r => (r.shift_id || null) === targetShiftId);
 
-        // 4. Find the matching ShiftChecklistItem
-        const targetTaskText = `Order ${category.category_name}`;
-
-        const { data: checklistItem } = await supabase
+        // 4. Find the matching ShiftChecklistItem.
+        //
+        // Preferred: the order_category_id foreign key (migration 002). The old
+        // approach rebuilt `Order ${category_name}` and matched on text, which
+        // broke the moment a category was renamed or a task was named freely.
+        //
+        // NOTE: no `is_active` filter — ShiftChecklistItem has no such column
+        // (it belongs to ChecklistTemplateItem). Filtering on it made this query
+        // error on every call, and the catch below swallowed it, so this function
+        // never once updated a checklist item.
+        let { data: checklistItem, error: itemError } = await supabase
             .from('ShiftChecklistItem')
-            .select('*')
+            .select('checklist_item_id, status, completed_by')
             .eq('shift_id', shiftId)
-            .eq('task_text', targetTaskText)
-            .eq('is_active', true)
+            .eq('order_category_id', categoryId)
             .maybeSingle();
 
-        if (checklistItem) {
-            const newStatus = allCompleted ? 'done' : 'pending';
-            if (checklistItem.status !== newStatus) {
-                await supabase
-                    .from('ShiftChecklistItem')
-                    .update({ status: newStatus })
-                    .eq('checklist_item_id', checklistItem.checklist_item_id);
-            }
+        if (itemError) throw itemError;
+
+        // Legacy fallback for rows predating migration 002.
+        if (!checklistItem) {
+            const legacy = await supabase
+                .from('ShiftChecklistItem')
+                .select('checklist_item_id, status, completed_by')
+                .eq('shift_id', shiftId)
+                .eq('task_text', `Order ${category.category_name}`)
+                .maybeSingle();
+
+            if (legacy.error) throw legacy.error;
+            checklistItem = legacy.data;
         }
-    } catch (err) {
-        console.error('[autoUpdateChecklistStatus] Error:', err);
+
+        if (!checklistItem) return { ok: true, changed: false };
+
+        const desired = allCompleted ? 'done' : 'pending';
+
+        if (checklistItem.status === desired) {
+            return { ok: true, changed: false, status: desired };
+        }
+
+        // Never demote a task a person completed by hand. Manual completion always
+        // stamps `completed_by` (see app/api/shift/[id]/checklist/[itemId]/route.ts),
+        // and clearing a task back to pending nulls it — so a non-null value means
+        // a human marked this done and only a human should undo it.
+        if (desired === 'pending' && checklistItem.completed_by !== null) {
+            console.warn(
+                `[autoUpdateChecklistStatus] Skipping demotion of manually-completed item ` +
+                `${checklistItem.checklist_item_id} (shift=${shiftId}, category=${categoryId}).`
+            );
+            return {
+                ok: true,
+                changed: false,
+                status: checklistItem.status,
+                skippedManualDemotion: true,
+            };
+        }
+
+        const { error: updateError } = await supabase
+            .from('ShiftChecklistItem')
+            .update(
+                desired === 'done'
+                    ? { status: 'done', completed_at: new Date().toISOString() }
+                    : { status: 'pending', completed_at: null }
+            )
+            .eq('checklist_item_id', checklistItem.checklist_item_id);
+
+        if (updateError) throw updateError;
+
+        return { ok: true, changed: true, status: desired };
+    } catch (err: any) {
+        // Returned rather than swallowed: callers must surface this. A silent
+        // failure here is what hid the bug above for the lifetime of the feature.
+        console.error(
+            `[autoUpdateChecklistStatus] Failed for shift=${shiftId} category=${categoryId}:`,
+            err?.message ?? err
+        );
+        return { ok: false, changed: false, error: err?.message ?? String(err) };
     }
 }
 

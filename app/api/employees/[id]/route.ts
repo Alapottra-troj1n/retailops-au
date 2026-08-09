@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole } from '@/lib/auth';
+import { requireRole, syncUserMetadata } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 
@@ -237,6 +237,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         }
 
         // --- SYSTEM ROLE SYNCHRONIZATION ---
+        // Tracks whether this request changed anything that getAuthUser() caches in
+        // auth metadata. If it did, the cache must be refreshed before the response
+        // returns, or the user keeps their previous privileges.
+        const privilegesChanged = body.role !== undefined || body.can_order_liquor !== undefined;
+
         // If 'role' was provided or can_order_liquor was changed, update it in the User table (restricted to employee/manager only)
         if (body.role !== undefined && targetUserId) {
             // Validation: only allow employee, manager or supervisor roles via this endpoint
@@ -348,6 +353,22 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 if (permUpdateError) {
                     console.error('System permission update failed:', permUpdateError.message);
                 }
+            }
+        }
+
+        // --- CACHED PRIVILEGE INVALIDATION ---
+        // getAuthUser() serves role / business_id / can_order_liquor straight from
+        // auth metadata. Without this refresh, a demotion or a revoked liquor
+        // permission would not take effect until something else rewrote it.
+        let privilegeSyncFailed = false;
+        if (privilegesChanged && targetUserId) {
+            const synced = await syncUserMetadata(targetUserId);
+            if (!synced) {
+                privilegeSyncFailed = true;
+                console.error(
+                    `[employees/${id}] Privilege change saved but metadata refresh FAILED for user ${targetUserId}. ` +
+                    'They retain their previous access until it is rewritten.'
+                );
             }
         }
 
@@ -463,7 +484,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             reason: 'Employee details updated'
         });
 
-        return successResponse(updatedEmployee, 'Employee updated successfully');
+        return successResponse(
+            updatedEmployee,
+            privilegeSyncFailed
+                ? 'Employee updated, but their cached access level could not be refreshed. They may retain their previous permissions until they sign in again.'
+                : 'Employee updated successfully'
+        );
     } catch (error) {
         console.error('Update employee error:', error);
         return errorResponse('Internal server error', 500);

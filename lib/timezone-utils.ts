@@ -47,13 +47,6 @@ export function createBusinessTimestamp(
 ): string {
   const tz = resolveTimezone(timezone);
 
-  // Construct a local datetime string (no timezone suffix — we treat it as tz-local)
-  const localDateTimeStr = `${dateStr}T${timeStr}:00Z`;
-
-  // Parse as if it were UTC first (a neutral starting point)
-  const date = new Date(localDateTimeStr);
-
-  // Use Intl to see what the formatter reads this UTC date as in the target timezone
   const formatter = new Intl.DateTimeFormat('en-AU', {
     year: 'numeric',
     month: '2-digit',
@@ -65,24 +58,40 @@ export function createBusinessTimestamp(
     timeZone: tz,
   });
 
-  const parts = formatter.formatToParts(date);
-  const tzHour = parseInt(parts.find(p => p.type === 'hour')?.value || '0');
-  const tzMinute = parseInt(parts.find(p => p.type === 'minute')?.value || '0');
+  /** UTC offset (minutes) that `tz` is actually observing AT the given instant. */
+  const offsetAt = (instant: Date): number => {
+    const parts = formatter.formatToParts(instant);
+    const tzHour = parseInt(parts.find(p => p.type === 'hour')?.value || '0');
+    const tzMinute = parseInt(parts.find(p => p.type === 'minute')?.value || '0');
 
-  // Calculate offset: (business timezone time - UTC time) in minutes
-  const utcHour = date.getUTCHours();
-  const utcMinute = date.getUTCMinutes();
+    let offset =
+      (tzHour - instant.getUTCHours()) * 60 + (tzMinute - instant.getUTCMinutes());
 
-  let offset = (tzHour - utcHour) * 60 + (tzMinute - utcMinute);
+    // Handle day-boundary crossings in offset calculation (e.g. +14 or -12)
+    if (offset > 14 * 60) offset -= 24 * 60;
+    if (offset < -12 * 60) offset += 24 * 60;
 
-  // Handle day-boundary crossings in offset calculation (e.g. +14 or -12)
-  if (offset > 14 * 60) offset -= 24 * 60;
-  if (offset < -12 * 60) offset += 24 * 60;
+    return offset;
+  };
 
-  // Subtract the offset to convert business local → UTC
-  const adjustedDate = new Date(date.getTime() - offset * 60 * 1000);
+  // Treat the supplied wall time as UTC to get a starting point.
+  const naiveUtc = new Date(`${dateStr}T${timeStr}:00Z`);
 
-  return adjustedDate.toISOString();
+  // Pass 1 — offset at the naive instant. This is what the previous
+  // implementation used on its own, and it is wrong near a DST transition:
+  // the naive instant can land on the OTHER side of the changeover from the
+  // wall time the caller meant, yielding an answer an hour out.
+  const firstGuess = offsetAt(naiveUtc);
+  let result = new Date(naiveUtc.getTime() - firstGuess * 60 * 1000);
+
+  // Pass 2 — re-measure at the candidate instant and correct if the offset
+  // differs, which is exactly the DST-boundary case.
+  const refined = offsetAt(result);
+  if (refined !== firstGuess) {
+    result = new Date(naiveUtc.getTime() - refined * 60 * 1000);
+  }
+
+  return result.toISOString();
 }
 
 /**

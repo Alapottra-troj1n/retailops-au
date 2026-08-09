@@ -285,34 +285,47 @@ export async function GET(request: NextRequest) {
 
         if (draftsError) return errorResponse(draftsError.message, 400);
 
-        // 7. Fetch finalized reports from AuditLog
-        const { data: auditReports, error: reportsError } = await supabase
-            .from('AuditLog')
-            .select('*')
+        // 7. Fetch finalized reports.
+        //
+        //    Reads the OrderReport table (migration 001). This used to scan
+        //    AuditLog rows with table_name = 'OrderReport', from when the audit
+        //    log doubled as the store of record. The write moved to OrderReport
+        //    in d7a49ef and the audit write became best-effort — so continuing to
+        //    read AuditLog here fed this screen from the write that is allowed to
+        //    fail, while the clock-out gate read the authoritative table. A lost
+        //    audit row would have shown "not finalized" for an order the gate
+        //    already counted as done.
+        //
+        //    Filtering is now done by the database rather than in memory, and the
+        //    unique index (business_id, category_id, order_date, shift_id) means
+        //    at most one row per category — no sort-and-take-latest needed.
+        //
+        //    Shift semantics are unchanged: a report matches only the exact shift
+        //    it was confirmed against, and an unscoped view matches only unscoped
+        //    reports.
+        let reportsQuery = supabase
+            .from('OrderReport')
+            .select('report_id, category_id, shift_id, confirmed_by, confirmed_at, payload')
             .eq('business_id', authUser.business_id)
-            .eq('table_name', 'OrderReport')
-            .in('record_id', categoryIds);
+            .eq('order_date', targetDate)
+            .in('category_id', categoryIds);
+
+        reportsQuery = shiftIdParam
+            ? reportsQuery.eq('shift_id', shiftIdParam)
+            : reportsQuery.is('shift_id', null);
+
+        const { data: orderReports, error: reportsError } = await reportsQuery;
 
         if (reportsError) return errorResponse(reportsError.message, 400);
 
         const reportsMap: Record<string, any> = {};
-        if (auditReports) {
-            const sortedReports = [...auditReports].sort((a, b) => 
-                new Date(a.changed_at).getTime() - new Date(b.changed_at).getTime()
-            );
-            for (const log of sortedReports) {
-                const payload = log.after_value || {};
-                const reportShiftId = payload.shiftId || null;
-                const filterShiftId = shiftIdParam || null;
-                if (payload.date === targetDate && reportShiftId === filterShiftId) {
-                    reportsMap[log.record_id] = {
-                        logId: log.audit_id,
-                        confirmedAt: log.changed_at,
-                        confirmedBy: log.changed_by,
-                        payload
-                    };
-                }
-            }
+        for (const report of orderReports ?? []) {
+            reportsMap[report.category_id] = {
+                logId: report.report_id,
+                confirmedAt: report.confirmed_at,
+                confirmedBy: report.confirmed_by,
+                payload: report.payload || {}
+            };
         }
 
         const draftUserIds = (drafts ?? []).map((d: any) => d.ordered_by).filter(Boolean);
@@ -702,7 +715,10 @@ export async function PUT(request: NextRequest) {
         if (shifts && shifts.length > 0) {
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
             for (const s of shifts) {
-                await autoUpdateChecklistStatus(s.shift_id, categoryId, supabase);
+                const sync = await autoUpdateChecklistStatus(s.shift_id, categoryId, supabase);
+                if (!sync.ok) {
+                    console.error(`[daily-orders PUT] Checklist sync failed for shift ${s.shift_id}:`, sync.error);
+                }
             }
         }
 

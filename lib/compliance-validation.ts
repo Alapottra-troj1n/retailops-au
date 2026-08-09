@@ -22,18 +22,22 @@ export function validateValue(
         return `${field.label} is required.`;
     }
 
-    // If empty and not required, pass
-    if (trimmed === '') {
-        return null;
-    }
-
     // 2. Conditional Mandatory Check
-    if (validation?.conditional_field_id) {
+    //
+    // This MUST run before the empty-value early return below. It only ever fires
+    // for an empty value, so placing it after that return made it unreachable —
+    // conditional requirements were silently never enforced.
+    if (trimmed === '' && validation?.conditional_field_id) {
         const sibling = siblingValues.find(v => v.field_id === validation.conditional_field_id);
-        const conditionMet = sibling && sibling.value_text === validation.conditional_value;
-        if (conditionMet && trimmed === '') {
+        const conditionMet = !!sibling && sibling.value_text === validation.conditional_value;
+        if (conditionMet) {
             return `${field.label} is required under this condition.`;
         }
+    }
+
+    // If empty — and neither unconditionally nor conditionally required — pass
+    if (trimmed === '') {
+        return null;
     }
 
     // 3. Type-Specific Validation

@@ -20,6 +20,18 @@ export async function POST(request: NextRequest) {
             return errorResponse('Missing required fields: date, category_id, items', 400);
         }
 
+        // `item_id` values reach a PostgREST filter further down. Validate their shape
+        // here so nothing caller-controlled can widen or escape that filter.
+        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const malformed = items.find((it: any) => typeof it?.item_id !== 'string' || !UUID_RE.test(it.item_id));
+        if (malformed) {
+            return errorResponse('Invalid item_id: expected a UUID.', 400);
+        }
+
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return errorResponse('Invalid date: expected YYYY-MM-DD.', 400);
+        }
+
         const supabase = await createClient();
 
         // Employee checks
@@ -146,7 +158,11 @@ export async function POST(request: NextRequest) {
         }
 
         if (itemIdsInDraft.length > 0) {
-            deleteQuery = deleteQuery.not('item_id', 'in', `(${itemIdsInDraft.map(id => `'${id}'`).join(',')})`);
+            // Pass the array through, rather than hand-building a filter string.
+            // The previous form interpolated caller-supplied ids straight into the
+            // PostgREST filter of a DELETE. The ids are UUID-validated above as well,
+            // so this is belt and braces.
+            deleteQuery = deleteQuery.not('item_id', 'in', `(${itemIdsInDraft.join(',')})`);
         }
 
         const { error: deleteError } = await deleteQuery;
@@ -155,12 +171,16 @@ export async function POST(request: NextRequest) {
             // Non-blocking, return success anyway
         }
 
+        let syncWarning: string | null = null;
         if (shift_id) {
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
-            await autoUpdateChecklistStatus(shift_id, category_id, supabase);
+            const sync = await autoUpdateChecklistStatus(shift_id, category_id, supabase);
+            if (!sync.ok) {
+                syncWarning = 'Draft saved, but the shift checklist could not be updated. Refresh before clocking out.';
+            }
         }
 
-        return successResponse(null, 'Draft saved successfully');
+        return successResponse(null, syncWarning ?? 'Draft saved successfully');
     } catch (err) {
         console.error('[daily-orders/draft POST]', err);
         return errorResponse('Internal server error', 500);

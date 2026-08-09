@@ -199,6 +199,52 @@ export async function generateDailyOrderTasks(
 }
 
 // ─────────────────────────────────────────────────────────────
+// 3b. Order report lookup (shared)
+// ─────────────────────────────────────────────────────────────
+
+export interface OrderReportRow {
+    category_id: string;
+    order_date: string;
+    /** Null when the order was confirmed outside any shift context. */
+    shift_id: string | null;
+}
+
+/**
+ * Fetch confirmed order reports for a business on a given date.
+ *
+ * Reads the OrderReport table (migration 001). Previously these lived as
+ * AuditLog rows with table_name = 'OrderReport' — the audit log doubling as a
+ * primary data store, which routine log pruning would have silently erased,
+ * un-completing historical orders and re-blocking staff at clock-out.
+ *
+ * That also removes the JSONB-accessor fallback this function used to carry:
+ * order_date and shift_id are real indexed columns now, so there is no
+ * uncertain filter to guard against.
+ *
+ * Errors propagate. Callers feed a FAIL-CLOSED gate and must not mistake a
+ * failed lookup for "no orders outstanding".
+ */
+export async function fetchOrderReports(
+    supabase: SupabaseClient,
+    businessId: string,
+    date: string,
+    categoryId?: string
+): Promise<OrderReportRow[]> {
+    let query = supabase
+        .from('OrderReport')
+        .select('category_id, order_date, shift_id')
+        .eq('business_id', businessId)
+        .eq('order_date', String(date).slice(0, 10));
+
+    if (categoryId) query = query.eq('category_id', categoryId);
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    return (data as OrderReportRow[]) ?? [];
+}
+
+// ─────────────────────────────────────────────────────────────
 // 4. Validate order completion before clock-out
 // ─────────────────────────────────────────────────────────────
 
@@ -207,6 +253,13 @@ export interface OrderCompletionResult {
     blocked: boolean;           // True if required tasks are still pending
     pendingCount: number;
     pendingCategories: string[];
+    /**
+     * True when `blocked` is the result of a failed check rather than genuinely
+     * outstanding work. Callers must phrase this differently to the employee — it
+     * is a system fault, not something they can resolve by completing tasks — and
+     * it is the signal to escalate to a manager override.
+     */
+    systemError?: boolean;
 }
 
 /**
@@ -246,21 +299,9 @@ export async function validateOrderCompletion(
             return { hasOrderingTasks: true, blocked: false, pendingCount: 0, pendingCategories: [] };
         }
 
-        // Check if there are confirmed order reports for categories today
-        const { data: auditReports } = await supabase
-            .from('AuditLog')
-            .select('record_id, after_value')
-            .eq('business_id', businessId)
-            .eq('table_name', 'OrderReport');
-
-        const confirmedCategoryIds = new Set<string>();
-        if (auditReports) {
-            for (const r of auditReports) {
-                if (r.after_value?.date === date) {
-                    confirmedCategoryIds.add(r.record_id);
-                }
-            }
-        }
+        // Which categories already have a confirmed order report for this date.
+        const reports = await fetchOrderReports(supabase, businessId, date);
+        const confirmedCategoryIds = new Set<string>(reports.map(r => r.category_id));
 
         const pendingTasks = tasks.filter(t => {
             // If the category for this task has already been confirmed/reported today, it does not block clock-out
@@ -285,8 +326,17 @@ export async function validateOrderCompletion(
             pendingCategories,
         };
     } catch (err) {
-        console.error('[OrderGuideEngine] validateOrderCompletion error:', err);
-        return { hasOrderingTasks: false, blocked: false, pendingCount: 0, pendingCategories: [] };
+        // FAIL CLOSED. This gate stands between an employee and clocking out with
+        // unfinished ordering tasks. Previously any transient database error
+        // returned `blocked: false` and waved them through silently.
+        console.error('[OrderGuideEngine] validateOrderCompletion error — failing closed:', err);
+        return {
+            hasOrderingTasks: true,
+            blocked: true,
+            pendingCount: 0,
+            pendingCategories: [],
+            systemError: true,
+        };
     }
 }
 
@@ -327,6 +377,18 @@ export async function notifyOrderStatus(
 
     const { notifType, title, message } = configs[type];
 
+    // The link has to be BOTH role-correct and shift-carrying.
+    //
+    // It previously chose between the two: with a shiftId it produced
+    // `/orders?shift_id=…`, and there is no `/orders` route — only
+    // /employee/orders, /manager/orders and /owner/orders. So every
+    // notification that knew the shift, which is every clock-in and blocked
+    // clock-out reminder an employee receives, was a 404. The role-only
+    // branches were correct but unreachable whenever a shift was known.
+    //
+    // Carrying the shift matters beyond deep-linking: the ordering screen
+    // passes it to the confirmation, which binds the OrderReport to that shift,
+    // which is what clears the employee's checklist task at clock-out.
     let linkUrl = '/employee/orders';
     try {
         const supabaseAdmin = createAdminClient();
@@ -336,15 +398,14 @@ export async function notifyOrderStatus(
             .eq('user_id', userId)
             .maybeSingle();
 
-        if (userRec) {
-            if (context?.shiftId) {
-                linkUrl = `/orders?shift_id=${context.shiftId}`;
-            } else if (userRec.role === 'owner') {
-                linkUrl = '/owner/orders';
-            } else if (userRec.role === 'manager' || userRec.role === 'supervisor') {
-                linkUrl = '/manager/orders';
-            }
-        }
+        const base =
+            userRec?.role === 'owner' ? '/owner/orders'
+            : (userRec?.role === 'manager' || userRec?.role === 'supervisor') ? '/manager/orders'
+            : '/employee/orders';
+
+        linkUrl = context?.shiftId
+            ? `${base}?shift_id=${encodeURIComponent(context.shiftId)}`
+            : base;
     } catch (err) {
         console.error('[notifyOrderStatus] Failed to resolve role for linkUrl:', err);
     }

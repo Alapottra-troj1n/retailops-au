@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin'; // Use admin to bypass RLS for all businesses
 import { successResponse, errorResponse } from '@/lib/api-helpers';
+import { assertCronRequest } from '@/lib/cron-auth';
 
 /**
  * GET /api/cron/sync-holidays
@@ -11,10 +12,8 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
 export async function GET(request: NextRequest) {
     try {
         // 1. Authorization check
-        const authHeader = request.headers.get('Authorization');
-        if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-            return errorResponse('Unauthorized', 401);
-        }
+        const unauthorized = assertCronRequest(request);
+        if (unauthorized) return unauthorized;
 
         const years = [new Date().getFullYear(), new Date().getFullYear() + 1];
         const supabase = createAdminClient();

@@ -15,7 +15,16 @@ export type CertificateType = 'RSA' | 'food_safety' | 'first_aid' | 'other';
 
 export type RosterStatus = 'draft' | 'published';
 
-export type ShiftType = 'morning' | 'afternoon' | 'evening';
+/**
+ * Shift type as produced by `getShiftTypeFromTime()` (lib/shift-utils.ts) and
+ * written by the roster pages.
+ *
+ * This union previously listed only morning/afternoon/evening, but the auto-detect
+ * helper also returns 'day' (08:00–11:59) and 'night' (21:00–04:59), and the roster
+ * module writes those in production — so the narrower type was simply wrong.
+ * Widened to match reality rather than changing runtime behaviour that works.
+ */
+export type ShiftType = 'morning' | 'day' | 'afternoon' | 'evening' | 'night';
 
 export type EventType = 'CLOCK_IN' | 'CLOCK_OUT' | 'BREAK_START' | 'BREAK_END';
 export type TimesheetStatus = 'pending' | 'approved' | 'rejected';
@@ -514,6 +523,13 @@ export interface ShiftChecklistItem {
   item_type?: 'task' | 'order' | 'compliance_log';
   compliance_template_id?: string | null;
   compliance_submission_id?: string | null;
+  /**
+   * Order category this task belongs to (migration 002).
+   * Replaces parsing the category name out of `task_text`, which broke silently
+   * whenever a category was renamed or a task was named freely.
+   * Null on rows created before the migration — all on shifts that have ended.
+   */
+  order_category_id?: string | null;
 }
 
 // ==================== INSERT TYPES (for creating new records) ====================
@@ -653,6 +669,7 @@ export type ShiftChecklistItemInsert = Omit<ShiftChecklistItem, 'checklist_item_
   item_type?: 'task' | 'order' | 'compliance_log';
   compliance_template_id?: string | null;
   compliance_submission_id?: string | null;
+  order_category_id?: string | null;
 };
 
 // ==================== COMPLIANCE LOG ENGINE TABLES ====================

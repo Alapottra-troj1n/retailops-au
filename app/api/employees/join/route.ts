@@ -4,11 +4,36 @@ import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
 
+/** Constant-time comparison so the join code cannot be recovered by timing. */
+function secretsMatch(a: string, b: string): boolean {
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+}
+
 /**
  * POST /api/employees/join
- * 
- * Allows an employee to join a business using a reusable join code.
- * Creates an auth user and a complete employee record in 'active' status.
+ *
+ * Public self-registration into a business using a shared join code.
+ * Creates an auth user and an ACTIVE employee record.
+ *
+ * ⚠️ SECURITY HISTORY — this endpoint previously validated nothing.
+ *   The `join_code` was required to be non-empty and then never used: the
+ *   query below carried a "Validate Join Code" comment but simply selected
+ *   `Business … limit(1)`. Combined with no auth guard (middleware only covers
+ *   the /owner /manager /supervisor /employee PAGE routes, not /api), any
+ *   anonymous caller could POST any random string and receive an active
+ *   employee account — a working login with access to rosters, attendance,
+ *   colleagues' shift data, ordering and compliance records.
+ *
+ *   Codes issued by /api/employees/invite were never persisted either
+ *   ("Real implementation would save this to the DB", invite/route.ts:40),
+ *   so there was nothing to validate against.
+ *
+ * CURRENT CONTROL — a deployment-wide shared secret in EMPLOYEE_JOIN_CODE.
+ *   Fails closed when unset. This is a STOPGAP: the proper fix is a per-business
+ *   join_code column with an expiry, which needs a migration (deferred).
  */
 export async function POST(request: NextRequest) {
     try {
@@ -23,18 +48,51 @@ export async function POST(request: NextRequest) {
             return errorResponse('Missing required fields', 400);
         }
 
+        // 1. Validate the join code — FAIL CLOSED when none is configured.
+        const expectedCode = process.env.EMPLOYEE_JOIN_CODE;
+        if (!expectedCode) {
+            console.error(
+                '[employees/join] EMPLOYEE_JOIN_CODE is not configured — refusing self-registration. ' +
+                'Set it to enable this endpoint, or have a manager invite staff instead.'
+            );
+            return errorResponse('Self-registration is not enabled. Please ask your manager for an invite.', 503);
+        }
+
+        if (typeof join_code !== 'string' || !secretsMatch(join_code.trim().toUpperCase(), expectedCode.trim().toUpperCase())) {
+            console.warn(`[employees/join] Rejected join attempt for ${email} — invalid code.`);
+            return errorResponse('Invalid join code.', 403);
+        }
+
         const adminClient = createAdminClient();
 
-        // 1. Validate Join Code
-        const { data: business } = await adminClient
+        // 2. Resolve the business to join.
+        //    A single shared secret cannot identify WHICH tenant the caller meant,
+        //    so this refuses to guess once more than one business exists. Without
+        //    that guard, every self-registration landed in whichever business
+        //    happened to sort first — silently joining the wrong tenant.
+        const { data: businesses, error: bizError } = await adminClient
             .from('Business')
             .select('business_id, business_name')
-            .limit(1)
-            .single();
+            .limit(2);
 
-        if (!business) {
+        if (bizError) {
+            console.error('[employees/join] Business lookup failed:', bizError.message);
+            return errorResponse('Could not complete registration.', 500);
+        }
+
+        if (!businesses || businesses.length === 0) {
             return errorResponse('No business found to join', 404);
         }
+
+        if (businesses.length > 1) {
+            console.error(
+                '[employees/join] Multiple businesses exist but the join code is deployment-wide — refusing to guess. ' +
+                'Implement per-business join codes before enabling self-registration in a multi-tenant deployment.'
+            );
+            return errorResponse('Self-registration is unavailable. Please ask your manager for an invite.', 503);
+        }
+
+        const business = businesses[0];
 
         // 2. Create Auth User
         const { data: signUpData, error: signUpError } = await adminClient.auth.admin.createUser({

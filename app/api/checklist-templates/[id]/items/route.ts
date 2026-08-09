@@ -125,10 +125,17 @@ export async function POST(
 
         if (error) return errorResponse(error.message, 400);
 
-        // Sync to active/modifiable shifts
-        await syncTemplateItemInsert(item.item_id, authUser.business_id, supabase, item);
+        // Sync to open shifts. The template row is already committed, so a sync
+        // failure must not fail the request — but it must not be silent either.
+        let syncWarning: string | null = null;
+        try {
+            await syncTemplateItemInsert(item.item_id, authUser.business_id, supabase, item);
+        } catch (syncErr: any) {
+            console.error('[checklist-templates] Sync after item insert failed:', syncErr?.message ?? syncErr);
+            syncWarning = 'Item saved, but it could not be added to already-open shifts. Their checklists may be out of date.';
+        }
 
-        return successResponse(item, 'Item added successfully', 201);
+        return successResponse(item, syncWarning ?? 'Item added successfully', 201);
     } catch (err) {
         console.error('Add template item error:', err);
         return errorResponse('Internal server error', 500);
@@ -176,12 +183,18 @@ export async function PUT(
 
         if (error) return errorResponse(error.message, 400);
 
-        // Sync to active/modifiable shifts
+        // Sync to open shifts — already-committed write, so warn rather than fail.
+        let syncWarning: string | null = null;
         if (updatedItems && updatedItems.length > 0) {
-            await syncTemplateItemsBulk(updatedItems, authUser.business_id, supabase);
+            try {
+                await syncTemplateItemsBulk(updatedItems, authUser.business_id, supabase);
+            } catch (syncErr: any) {
+                console.error('[checklist-templates] Bulk sync failed:', syncErr?.message ?? syncErr);
+                syncWarning = `Updated ${updatedItems.length} items, but syncing them to already-open shifts failed. Their checklists may be out of date.`;
+            }
         }
 
-        return successResponse(updatedItems, `Updated ${updatedItems.length} items`);
+        return successResponse(updatedItems, syncWarning ?? `Updated ${updatedItems.length} items`);
     } catch (err) {
         console.error('Bulk update items error:', err);
         return errorResponse('Internal server error', 500);

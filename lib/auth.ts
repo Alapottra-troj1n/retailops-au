@@ -205,6 +205,105 @@ export async function getAuthUser(): Promise<AuthUser | null> {
 }
 
 /**
+ * Re-sync a user's cached auth metadata from the authoritative database rows.
+ *
+ * WHY THIS EXISTS
+ *   getAuthUser() short-circuits on `user.user_metadata` (step 1 above) to avoid
+ *   a database round-trip per request. That cache had no invalidation path, so
+ *   changing someone's role — or revoking `can_order_liquor` — left the OLD
+ *   privileges in force until something else happened to rewrite the metadata.
+ *
+ * CALL THIS after any write that changes:
+ *   - User.role
+ *   - User.can_order_liquor
+ *   - User.business_id / Employee.business_id
+ *   - the Employee ↔ auth user link
+ *
+ * Reads through the admin client so it is unaffected by the caller's own
+ * privileges. Best-effort: it logs and returns false rather than throwing, so a
+ * sync failure cannot roll back an already-committed privilege change — but the
+ * caller should surface that, because a false return means the user keeps their
+ * old access until their metadata is next rewritten.
+ */
+export async function syncUserMetadata(userId: string): Promise<boolean> {
+    try {
+        const admin = createAdminClient();
+
+        const { data: existing, error: getErr } = await admin.auth.admin.getUserById(userId);
+        if (getErr || !existing?.user) {
+            console.error(`[Auth] syncUserMetadata: no auth user ${userId}:`, getErr?.message);
+            return false;
+        }
+
+        let userRes = await admin
+            .from('User')
+            .select('role, business_id, first_name, last_name, can_order_liquor')
+            .eq('user_id', userId)
+            .maybeSingle();
+
+        // Fallback if can_order_liquor column is missing in database
+        if (userRes.error && userRes.error.message.includes('can_order_liquor')) {
+            userRes = await admin
+                .from('User')
+                .select('role, business_id, first_name, last_name')
+                .eq('user_id', userId)
+                .maybeSingle();
+        }
+
+        const { data: employeeRecord } = await admin
+            .from('Employee')
+            .select('employee_id, business_id, first_name, last_name')
+            .eq('user_id', userId)
+            .maybeSingle();
+
+        const userRecord: any = userRes.data;
+
+        let next: Record<string, any> | null = null;
+        if (userRecord) {
+            next = {
+                role: userRecord.role,
+                business_id: userRecord.business_id,
+                first_name: userRecord.first_name,
+                last_name: userRecord.last_name,
+                employee_id: employeeRecord?.employee_id || 'none',
+                can_order_liquor: userRecord.can_order_liquor ?? false,
+            };
+        } else if (employeeRecord) {
+            // Demoted out of the User table — they are a plain employee again.
+            next = {
+                role: 'employee',
+                business_id: employeeRecord.business_id,
+                first_name: employeeRecord.first_name ?? '',
+                last_name: employeeRecord.last_name ?? '',
+                employee_id: employeeRecord.employee_id,
+                can_order_liquor: false,
+            };
+        }
+
+        if (!next) {
+            console.warn(`[Auth] syncUserMetadata: ${userId} has neither a User nor an Employee row.`);
+            return false;
+        }
+
+        // Merge explicitly rather than trusting the provider's merge semantics —
+        // dropping an unrelated metadata key here would be a silent regression.
+        const { error: updErr } = await admin.auth.admin.updateUserById(userId, {
+            user_metadata: { ...(existing.user.user_metadata || {}), ...next },
+        });
+
+        if (updErr) {
+            console.error(`[Auth] syncUserMetadata: failed writing metadata for ${userId}:`, updErr.message);
+            return false;
+        }
+
+        return true;
+    } catch (err: any) {
+        console.error(`[Auth] syncUserMetadata: unexpected failure for ${userId}:`, err?.message ?? err);
+        return false;
+    }
+}
+
+/**
  * Check if the authenticated user has one of the required roles.
  * Returns the AuthUser if authorized, null otherwise.
  */

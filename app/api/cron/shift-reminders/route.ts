@@ -3,16 +3,11 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createNotification } from '@/lib/notifications';
 import { getDateInTimezone, getTimeInTimezone, createBusinessTimestamp } from '@/lib/timezone-utils';
+import { assertCronRequest } from '@/lib/cron-auth';
 
 async function handleReminders(request: NextRequest) {
-    // Validate cron secret
-    const authHeader = request.headers.get('Authorization');
-    const xCronSecret = request.headers.get('x-cron-secret');
-    const secret = xCronSecret || (authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : authHeader);
-    
-    if (process.env.CRON_SECRET && secret !== process.env.CRON_SECRET) {
-        return errorResponse('Unauthorized', 401);
-    }
+    const unauthorized = assertCronRequest(request);
+    if (unauthorized) return unauthorized;
 
     try {
         const supabase = createAdminClient();
