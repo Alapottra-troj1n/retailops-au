@@ -15,7 +15,7 @@ import {
     Palmtree,
     DollarSign,
     BarChart3,
-    Settings,
+    ScrollText,
     ShieldCheck,
     ChevronLeft,
     ChevronRight,
@@ -23,7 +23,7 @@ import {
     ClipboardList,
     Package,
     ClipboardCheck,
-    FileSignature,
+    UserCheck,
 } from "lucide-react";
 
 export interface NavItem {
@@ -40,14 +40,22 @@ interface SidebarProps {
     onToggleCollapse?: () => void;
 }
 
+/**
+ * Every item within a nav list carries a DISTINCT icon — the icon is the only
+ * thing visible when the sidebar is collapsed, so two entries sharing one are
+ * indistinguishable. Previously Approvals and Audit Log were both ShieldCheck,
+ * and Compliance Reports and Analytics were both BarChart3.
+ *
+ * Settings is deliberately absent: it lives in the profile dropdown
+ * (components/layout/topnav.tsx) instead.
+ */
 const ownerNav: NavItem[] = [
     { label: "Dashboard", href: "/owner/dashboard", icon: <LayoutDashboard size={20} /> },
     { label: "Employees", href: "/owner/employees", icon: <Users size={20} /> },
     { label: "Roster", href: "/owner/roster", icon: <CalendarDays size={20} /> },
     { label: "Checklists", href: "/owner/checklists", icon: <ClipboardList size={20} /> },
-    { label: "Compliance Logs", href: "/owner/compliance-templates", icon: <ClipboardCheck size={20} /> },
-    { label: "Compliance Approvals", href: "/owner/compliance-approvals", icon: <FileSignature size={20} /> },
-    { label: "Compliance Reports", href: "/owner/compliance-reports", icon: <BarChart3 size={20} /> },
+    { label: "Compliance", href: "/owner/compliance", icon: <ClipboardCheck size={20} /> },
+    { label: "Visitor Log", href: "/owner/visitor-log", icon: <UserCheck size={20} /> },
     { label: "Order Guide", href: "/owner/order-guide", icon: <Package size={20} /> },
     { label: "Attendance", href: "/owner/attendance", icon: <Clock size={20} /> },
     { label: "Approvals", href: "/owner/approvals", icon: <ShieldCheck size={20} /> },
@@ -55,8 +63,7 @@ const ownerNav: NavItem[] = [
     { label: "Leave", href: "/owner/leave", icon: <Palmtree size={20} /> },
     { label: "Payroll", href: "/owner/payroll", icon: <DollarSign size={20} /> },
     { label: "Analytics", href: "/owner/analytics", icon: <BarChart3 size={20} /> },
-    { label: "Audit Log", href: "/owner/audit", icon: <ShieldCheck size={20} /> },
-    { label: "Settings", href: "/owner/settings", icon: <Settings size={20} /> },
+    { label: "Audit Log", href: "/owner/audit", icon: <ScrollText size={20} /> },
 ];
 
 const managerNav: NavItem[] = [
@@ -64,15 +71,13 @@ const managerNav: NavItem[] = [
     { label: "Team", href: "/manager/team", icon: <Users size={20} /> },
     { label: "Roster", href: "/manager/roster", icon: <CalendarDays size={20} /> },
     { label: "Checklists", href: "/manager/checklists", icon: <ClipboardList size={20} /> },
-    { label: "Compliance Logs", href: "/manager/compliance-templates", icon: <ClipboardCheck size={20} /> },
-    { label: "Compliance Approvals", href: "/manager/compliance-approvals", icon: <FileSignature size={20} /> },
-    { label: "Compliance Reports", href: "/manager/compliance-reports", icon: <BarChart3 size={20} /> },
+    { label: "Compliance", href: "/manager/compliance", icon: <ClipboardCheck size={20} /> },
+    { label: "Visitor Log", href: "/manager/visitor-log", icon: <UserCheck size={20} /> },
     { label: "My Shifts", href: "/manager/shifts", icon: <CalendarCheck size={20} /> },
     { label: "Attendance", href: "/manager/attendance", icon: <Clock size={20} /> },
     { label: "Timesheets", href: "/manager/timesheets", icon: <FileText size={20} /> },
     { label: "Leave", href: "/manager/leave", icon: <Palmtree size={20} /> },
     { label: "Approvals", href: "/manager/approvals", icon: <ShieldCheck size={20} /> },
-    { label: "Settings", href: "/manager/settings", icon: <Settings size={20} /> },
 ];
 
 const employeeNav: NavItem[] = [
@@ -80,6 +85,7 @@ const employeeNav: NavItem[] = [
     { label: "Attendance", href: "/employee/attendance", icon: <Clock size={20} /> },
     { label: "My Shifts", href: "/employee/shifts", icon: <CalendarCheck size={20} /> },
     { label: "Availability", href: "/employee/availability", icon: <CalendarDays size={20} /> },
+    { label: "Visitor Log", href: "/employee/visitor-log", icon: <UserCheck size={20} /> },
     { label: "Timesheets", href: "/employee/timesheets", icon: <FileText size={20} /> },
     { label: "Leave", href: "/employee/leave", icon: <Palmtree size={20} /> },
 ];

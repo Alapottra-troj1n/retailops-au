@@ -7,15 +7,19 @@ export { PasswordInput } from './password-input';
 export { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter, MetricCard } from './card';
 export { Badge, StatusBadge, badgeVariants } from './badge';
 export {
-    Dialog, DialogTrigger, DialogContent, DialogHeader,
-    DialogFooter, DialogTitle, DialogDescription, DialogClose,
+    Dialog, DialogTrigger, DialogContent, DialogBody, DialogHeader,
+    DialogFooter, DialogTitle, DialogDescription, DialogClose, sheetHeaderClass,
 } from './dialog';
 export {
     Select, SelectGroup, SelectValue, SelectTrigger,
     SelectContent, SelectItem, SelectLabel, SelectSeparator,
 } from './select';
+export { NativeSelect } from './native-select';
 export { DataTable } from './data-table';
 export type { Column } from './data-table';
 export { Switch } from './switch';
 export { Label } from './label';
 export { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs';
+export { RequiredMark } from './required-mark';
+export { SignaturePad } from './signature-pad';
+export type { SignaturePadHandle } from './signature-pad';

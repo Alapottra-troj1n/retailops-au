@@ -3,6 +3,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Plus, Trash2, Settings2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
@@ -247,13 +248,13 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                         </div>
                     </div>
 
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 gap-4 min-[420px]:grid-cols-2 md:grid-cols-4">
                         <div className="space-y-2">
                             <Label className="text-slate-700 font-medium">Department</Label>
-                            <select
+                            <NativeSelect
                                 value={department}
                                 onChange={(e) => setDepartment(e.target.value)}
-                                className="w-full rounded-md bg-white border border-slate-200 text-sm text-slate-800 px-3 py-2 focus:ring-1 focus:ring-[hsl(var(--brand))]/50 focus:border-[hsl(var(--brand))]/50 focus:outline-none"
+                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
                             >
                                 <option value="Bakery">Bakery</option>
                                 <option value="Deli">Deli</option>
@@ -262,28 +263,28 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                 <option value="Meat">Meat</option>
                                 <option value="Front End">Front End</option>
                                 <option value="Back of House">Back of House</option>
-                            </select>
+                            </NativeSelect>
                         </div>
                         <div className="space-y-2">
                             <Label className="text-slate-700 font-medium">Category</Label>
-                            <select
+                            <NativeSelect
                                 value={category}
                                 onChange={(e) => setCategory(e.target.value)}
-                                className="w-full rounded-md bg-white border border-slate-200 text-sm text-slate-800 px-3 py-2 focus:ring-1 focus:ring-[hsl(var(--brand))]/50 focus:border-[hsl(var(--brand))]/50 focus:outline-none"
+                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
                             >
                                 <option value="Food Safety">Food Safety</option>
                                 <option value="Work Health & Safety">WHS (Safety)</option>
                                 <option value="Quality Checks">Quality Checks</option>
                                 <option value="Scale & Calibration">Calibration</option>
                                 <option value="Cleaning Log">Cleaning Log</option>
-                            </select>
+                            </NativeSelect>
                         </div>
                         <div className="space-y-2">
                             <Label className="text-slate-700 font-medium">Frequency</Label>
-                            <select
+                            <NativeSelect
                                 value={frequency}
                                 onChange={(e) => setFrequency(e.target.value)}
-                                className="w-full rounded-md bg-white border border-slate-200 text-sm text-slate-800 px-3 py-2 focus:ring-1 focus:ring-[hsl(var(--brand))]/50 focus:border-[hsl(var(--brand))]/50 focus:outline-none"
+                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
                             >
                                 <option value="daily">Daily</option>
                                 <option value="twice_daily">Twice Daily</option>
@@ -291,20 +292,20 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                 <option value="fortnightly">Fortnightly</option>
                                 <option value="monthly">Monthly</option>
                                 <option value="custom">Custom (On demand)</option>
-                            </select>
+                            </NativeSelect>
                         </div>
                         <div className="space-y-2">
                             <Label className="text-slate-700 font-medium">Shift Assignment</Label>
-                            <select
+                            <NativeSelect
                                 value={shiftType}
                                 onChange={(e) => setShiftType(e.target.value)}
-                                className="w-full rounded-md bg-white border border-slate-200 text-sm text-slate-800 px-3 py-2 focus:ring-1 focus:ring-[hsl(var(--brand))]/50 focus:border-[hsl(var(--brand))]/50 focus:outline-none"
+                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
                             >
                                 <option value="any">Any Shift</option>
                                 <option value="morning">Morning Shift</option>
                                 <option value="afternoon">Afternoon Shift</option>
                                 <option value="evening">Evening Shift</option>
-                            </select>
+                            </NativeSelect>
                         </div>
                     </div>
 
@@ -377,12 +378,12 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
             </Card>
 
             <div className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <h3 className="text-lg font-bold text-slate-800">Form Fields</h3>
                     <Button
                         type="button"
                         onClick={addField}
-                        className="bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white flex items-center space-x-2 shadow-sm font-semibold"
+                        className="flex h-11 w-full items-center justify-center gap-2 bg-[hsl(var(--brand))] font-semibold text-white shadow-sm hover:bg-[hsl(var(--brand))]/90 sm:h-10 sm:w-auto"
                     >
                         <Plus className="h-4 w-4" />
                         <span>Add Field</span>
@@ -398,8 +399,45 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                         {fields.map((field, idx) => (
                             <Card key={field.id} className="border border-[hsl(var(--border))] bg-white text-slate-800 relative shadow-sm hover:border-[hsl(var(--brand))]/30 transition-all">
                                 <CardContent className="pt-6 space-y-4">
-                                    <div className="flex items-start justify-between">
-                                        <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-4">
+                                    {/*
+                                      The settings and delete controls sit in
+                                      their own row above the inputs on a phone,
+                                      and beside them from md up. Kept inline,
+                                      the two icon buttons and their pl-4 gutter
+                                      took a fixed ~88px out of a 320px content
+                                      width, squeezing every field input in the
+                                      card for the whole of its height.
+                                    */}
+                                    <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                                        <div className="flex items-center justify-between gap-2 md:order-2 md:justify-end md:pl-4">
+                                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 md:hidden">
+                                                Field {idx + 1}
+                                            </span>
+                                            <div className="flex items-center gap-1">
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    aria-label="Field settings"
+                                                    onClick={() => setActiveSettingsFieldId(activeSettingsFieldId === field.id ? null : field.id)}
+                                                    className="rounded-lg text-slate-400 hover:bg-slate-50 hover:text-slate-700"
+                                                >
+                                                    <Settings2 className="h-4 w-4" />
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    aria-label="Remove field"
+                                                    onClick={() => removeField(field.id)}
+                                                    className="rounded-lg text-red-500 hover:bg-red-50 hover:text-red-600"
+                                                >
+                                                    <Trash2 className="h-4 w-4" />
+                                                </Button>
+                                            </div>
+                                        </div>
+
+                                        <div className="grid flex-1 grid-cols-1 gap-4 md:order-1 md:grid-cols-3">
                                             <div className="space-y-1">
                                                 <Label className="text-slate-600 font-medium">
                                                     Field Label{' '}
@@ -416,10 +454,10 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                             </div>
                                             <div className="space-y-1">
                                                 <Label className="text-slate-600 font-medium">Field Type</Label>
-                                                <select
+                                                <NativeSelect
                                                     value={field.field_type}
                                                     onChange={(e) => updateField(field.id, "field_type", e.target.value)}
-                                                    className="w-full rounded-md bg-white border border-slate-200 text-sm text-slate-800 px-3 py-2 focus:ring-1 focus:ring-[hsl(var(--brand))]/30 focus:border-[hsl(var(--brand))]/30 focus:outline-none"
+                                                    className="rounded-md border-slate-200 text-slate-800 sm:h-10"
                                                 >
                                                     <option value="text">Single Line Text</option>
                                                     <option value="textarea">Multi Line Text</option>
@@ -437,7 +475,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                     <option value="photo">Photo Upload</option>
                                                     <option value="grid">Grid / Table Builder</option>
                                                     <option value="header">Section Header</option>
-                                                </select>
+                                                </NativeSelect>
                                             </div>
                                             <div className="space-y-1">
                                                 <Label className="text-slate-600 font-medium">Instructions / Placeholder</Label>
@@ -448,27 +486,6 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                     className="bg-white border-slate-200 text-slate-800 focus:ring-1 focus:ring-[hsl(var(--brand))]/30 focus:border-[hsl(var(--brand))]/30"
                                                 />
                                             </div>
-                                        </div>
-
-                                        <div className="flex items-center space-x-2 pl-4">
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="icon"
-                                                onClick={() => setActiveSettingsFieldId(activeSettingsFieldId === field.id ? null : field.id)}
-                                                className="text-slate-400 hover:text-slate-700 hover:bg-slate-50 rounded-lg"
-                                            >
-                                                <Settings2 className="h-4 w-4" />
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="icon"
-                                                onClick={() => removeField(field.id)}
-                                                className="text-red-500 hover:text-red-600 hover:bg-red-50 rounded-lg"
-                                            >
-                                                <Trash2 className="h-4 w-4" />
-                                            </Button>
                                         </div>
                                     </div>
 
@@ -491,34 +508,43 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                 <div className="text-center text-xs text-slate-400 py-4 italic">No columns. Click Add Column.</div>
                                             ) : (
                                                 <div className="space-y-2">
+                                                    {/* Name above type on a phone: side by side, the
+                                                        header-name input was narrower than the word
+                                                        it holds. */}
                                                     {(field.grid_columns_json || []).map((col: any) => (
-                                                        <div key={col.id} className="flex items-center space-x-2">
+                                                        <div
+                                                            key={col.id}
+                                                            className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-2 sm:flex-row sm:items-center sm:border-0 sm:bg-transparent sm:p-0"
+                                                        >
                                                             <Input
                                                                 value={col.name}
                                                                 onChange={(e) => handleUpdateFieldGridColumn(field.id, col.id, "name", e.target.value)}
                                                                 placeholder="Column Header Name"
-                                                                className="bg-white border-slate-200 text-xs text-slate-800 flex-1"
+                                                                className="flex-1 border-slate-200 bg-white text-slate-800 sm:text-xs"
                                                             />
-                                                            <select
-                                                                value={col.type}
-                                                                onChange={(e) => handleUpdateFieldGridColumn(field.id, col.id, "type", e.target.value)}
-                                                                className="rounded-md bg-white border border-slate-200 text-xs text-slate-800 px-2 py-1.5 focus:outline-none"
-                                                            >
-                                                                <option value="text">Text</option>
-                                                                <option value="number">Number</option>
-                                                                <option value="decimal">Decimal</option>
-                                                                <option value="checkbox">Checkbox</option>
-                                                                <option value="yesno">Yes/No</option>
-                                                            </select>
-                                                            <Button
-                                                                type="button"
-                                                                variant="ghost"
-                                                                size="icon"
-                                                                onClick={() => handleRemoveFieldGridColumn(field.id, col.id)}
-                                                                className="text-red-500 hover:text-red-600 hover:bg-red-50 rounded-lg"
-                                                            >
-                                                                <Trash2 className="h-3 w-3" />
-                                                            </Button>
+                                                            <div className="flex items-center gap-2">
+                                                                <NativeSelect
+                                                                    value={col.type}
+                                                                    onChange={(e) => handleUpdateFieldGridColumn(field.id, col.id, "type", e.target.value)}
+                                                                    className="rounded-md border-slate-200 text-slate-800 sm:w-32 sm:text-xs"
+                                                                >
+                                                                    <option value="text">Text</option>
+                                                                    <option value="number">Number</option>
+                                                                    <option value="decimal">Decimal</option>
+                                                                    <option value="checkbox">Checkbox</option>
+                                                                    <option value="yesno">Yes/No</option>
+                                                                </NativeSelect>
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="ghost"
+                                                                    size="icon"
+                                                                    aria-label="Remove column"
+                                                                    onClick={() => handleRemoveFieldGridColumn(field.id, col.id)}
+                                                                    className="shrink-0 rounded-lg text-red-500 hover:bg-red-50 hover:text-red-600"
+                                                                >
+                                                                    <Trash2 className="h-4 w-4" />
+                                                                </Button>
+                                                            </div>
                                                         </div>
                                                     ))}
                                                 </div>
@@ -592,7 +618,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                     <div className="space-y-3">
                                                         <div>
                                                             <Label className="text-xs text-slate-500">Input Validation Format</Label>
-                                                            <select
+                                                            <NativeSelect
                                                                 value={(() => {
                                                                     const matched = [
                                                                         { name: "Numbers Only", regex: "^\\d+$" },
@@ -613,7 +639,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                                         updateValidation(field.id, "regex_pattern", val);
                                                                     }
                                                                 }}
-                                                                className="w-full rounded-md bg-white border border-slate-200 text-xs text-slate-800 px-2 py-1.5 focus:outline-none"
+                                                                className="rounded-md border-slate-200 text-slate-800 sm:h-8 sm:text-xs"
                                                             >
                                                                 <option value="">No restriction (Any text)</option>
                                                                 <option value="^\d+$">Numbers Only</option>
@@ -623,7 +649,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                                 <option value="^\d{11}$">ABN (11 digits)</option>
                                                                 <option value="^(?:[01]\d|2[0-3]):[0-5]\d$">Time (24hr e.g. 14:30)</option>
                                                                 <option value="custom">Custom Format Pattern (Regex)</option>
-                                                            </select>
+                                                            </NativeSelect>
                                                         </div>
                                                         {(![
                                                             "",
@@ -652,16 +678,16 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                 <Label className="text-[hsl(var(--brand))] text-xs font-bold uppercase">Conditional Rules</Label>
                                                 <div>
                                                     <Label className="text-xs text-slate-500">Require this field only if another field...</Label>
-                                                    <select
+                                                    <NativeSelect
                                                         value={field.validation.conditional_field_id}
                                                         onChange={(e) => updateValidation(field.id, "conditional_field_id", e.target.value)}
-                                                        className="w-full rounded-md bg-white border border-slate-200 text-xs text-slate-800 px-2 py-1.5 focus:outline-none"
+                                                        className="rounded-md border-slate-200 text-slate-800 sm:h-8 sm:text-xs"
                                                     >
                                                         <option value="">(Select dependent field)</option>
                                                         {fields.filter(f => f.id !== field.id).map(f => (
                                                             <option key={f.id} value={f.id}>{f.label || "Unnamed field"}</option>
                                                         ))}
-                                                    </select>
+                                                    </NativeSelect>
                                                 </div>
                                                 <div>
                                                     <Label className="text-xs text-slate-500">Matches this value:</Label>
@@ -698,7 +724,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                 <Button
                     type="submit"
                     disabled={isSaving}
-                    className="bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white font-bold px-6 shadow-md"
+                    className="h-12 w-full bg-[hsl(var(--brand))] px-6 font-bold text-white shadow-md hover:bg-[hsl(var(--brand))]/90 sm:h-10 sm:w-auto"
                 >
                     {isSaving ? "Saving..." : "Save Template"}
                 </Button>

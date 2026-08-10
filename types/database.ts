@@ -819,6 +819,58 @@ export type DigitalSignatureInsert = Omit<DigitalSignature, 'signature_id' | 'si
 };
 
 
+// ==================== VISITOR LOG ENUMS ====================
+
+export type VisitorType = 'contractor' | 'delivery' | 'auditor' | 'rep' | 'guest' | 'other';
+
+/** Soft void only — rows are never deleted. */
+export type VisitorRecordStatus = 'active' | 'voided';
+
+// ==================== VISITOR LOG TABLES ====================
+
+export interface VisitorLog {
+  visit_id: string;
+  business_id: string;
+
+  visitor_name: string;
+  visitor_company: string | null;
+  visitor_phone: string | null;
+  visitor_type: VisitorType;
+  visit_purpose: string | null;
+
+  /** UTC ISO instant of arrival. */
+  arrived_at: string;
+  /** Business-local calendar day (YYYY-MM-DD) of arrived_at. Written by the engine. */
+  visit_date: string;
+  /** Business-local time of day (HH:mm) of arrived_at. Derived; powers time search. */
+  arrived_time: string | null;
+  /** RESERVED for a future sign-out feature. Nothing reads or writes it in v1. */
+  departed_at: string | null;
+
+  /** Null when the visitor did not sign. url and signed_at travel together. */
+  visitor_signature_url: string | null;
+  visitor_signature_path: string | null;
+  visitor_signed_at: string | null;
+
+  recorded_by: string | null;
+  notes: string | null;
+
+  record_status: VisitorRecordStatus;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+
+  created_at: string;
+  updated_at: string | null;
+}
+
+// ==================== VISITOR LOG INSERT TYPES ====================
+
+export type VisitorLogInsert = Omit<VisitorLog, 'visit_id' | 'created_at' | 'updated_at'> & {
+  visit_id?: string;
+};
+
+
 // ==================== API RESPONSE TYPES ====================
 
 export interface ApiResponse<T = unknown> {

@@ -586,6 +586,54 @@ Upload a leave request supporting document (medical certificate, etc.)Access: A
 
 ---
 
+## `POST` /api/upload/visitor-signature
+
+```text
+Upload a visitor's drawn signatureAccess: Owner, Manager, EmployeeForm Data:  file: File (PNG only, max 2MB)Stored in the compliance-signature bucket under visitor/{business_id}/Returns: { url, path }
+```
+
+---
+
+## `GET` /api/visitor-logs
+
+```text
+List the venue visitor registerAccess: Owner, Manager, EmployeeQuery params: paginate, page, limit, search, date_from, date_to, visitor_type, company, record_status (active|voided|all — owner only for non-active), sortBy, sortDirDates are business-local YYYY-MM-DD and match visit_date
+```
+
+---
+
+## `POST` /api/visitor-logs
+
+```text
+Record a visitor entering the venueAccess: Owner, Manager, EmployeeBody:{  "visitor_name": "string" (required),  "visitor_type": "contractor|delivery|auditor|rep|guest|other" (required),  "visitor_company": "string",  "visitor_phone": "string",  "visit_purpose": "string",  "arrived_at": "ISO 8601 UTC",  "visitor_signature_url": "string" (optional),  "visitor_signature_path": "string" (optional),  "notes": "string"}The signature is optional — a visitor who could not sign is still recorded, without one.
+```
+
+---
+
+## `GET` /api/visitor-logs/[id]
+
+```text
+Retrieve one visitor record including the signatureAccess: Owner, Manager, Employee
+```
+
+---
+
+## `PATCH` /api/visitor-logs/[id]
+
+```text
+Correct a mis-keyed visitor recordAccess: Owner, ManagerEditable: visitor_name, visitor_company, visitor_phone, visitor_type, visit_purpose, notes, arrived_atRejected with 400: any signature field, record_status — those are evidence, not fields
+```
+
+---
+
+## `DELETE` /api/visitor-logs/[id]
+
+```text
+Void a visitor record (SOFT — the row is marked, never deleted)Access: OwnerQuery params: reason (required)
+```
+
+---
+
 ## `GET` /api/xero/auth
 
 ```text

@@ -73,6 +73,17 @@ function StatusBadge({ status, label, className, ghost }: { status: string; labe
         override: { variant: "warning", label: "Override" },
         auto: { variant: "secondary", label: "Auto" },
         manual: { variant: "warning", label: "Manual" },
+        // Visitor log — types
+        contractor: { variant: "default", label: "Contractor" },
+        delivery: { variant: "secondary", label: "Delivery" },
+        auditor: { variant: "warning", label: "Auditor" },
+        rep: { variant: "secondary", label: "Sales Rep" },
+        guest: { variant: "secondary", label: "Guest" },
+        other: { variant: "secondary", label: "Other" },
+        // Visitor log — signature + lifecycle
+        signed: { variant: "success", label: "Signed" },
+        unsigned: { variant: "secondary", label: "Not signed" },
+        voided: { variant: "danger", label: "Voided" },
     };
 
     const config = statusMap[status?.toLowerCase()] || { variant: "secondary" as const, label: status };

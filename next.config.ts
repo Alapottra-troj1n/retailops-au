@@ -19,6 +19,44 @@ const nextConfig: NextConfig = {
       ? { exclude: ['error', 'warn'] }
       : false,
   },
+
+  /**
+   * The three compliance pages were merged into one tabbed route at
+   * /{role}/compliance. These redirects are NOT optional cleanup:
+   *
+   *   lib/compliance-engine.ts writes `link_url: '/manager/compliance-approvals'`
+   *   into the Notification table, so rows ALREADY IN THE DATABASE point at the
+   *   old path. components/ui/notification-bell.tsx and lib/notifications.ts
+   *   rewrite only the role prefix at click time, leaving the rest of the path
+   *   intact — so without these, every historic compliance notification 404s.
+   *
+   * permanent: false (307) deliberately. A 308 is cached by the browser
+   * indefinitely, which makes it painful to undo if these paths are ever
+   * reinstated.
+   */
+  async redirects() {
+    const roles = ['owner', 'manager'];
+    const moved: Record<string, string> = {
+      'compliance-templates': 'logs',
+      'compliance-approvals': 'approvals',
+      'compliance-reports': 'reports',
+    };
+
+    return roles.flatMap((role) => [
+      ...Object.entries(moved).map(([oldSegment, tab]) => ({
+        source: `/${role}/${oldSegment}`,
+        destination: `/${role}/compliance?tab=${tab}`,
+        permanent: false,
+      })),
+      // Only compliance-templates had children (/create, /:id/edit); the other
+      // two were leaf routes, so they get no wildcard rule.
+      {
+        source: `/${role}/compliance-templates/:path+`,
+        destination: `/${role}/compliance/templates/:path+`,
+        permanent: false,
+      },
+    ]);
+  },
 };
 
 export default nextConfig;

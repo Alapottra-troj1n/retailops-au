@@ -8,6 +8,282 @@ deployable, verifiable state.
 
 ---
 
+## ✅ Batch 13 — Visitor + compliance UI refinements (SHIPPED, ⚠ migration 006 pending)
+
+`pnpm test` → **227 tests, 12 files, all passing.** Typecheck clean, production build clean.
+
+### 🐛 Stacked-dialog bug — Void opened two dialogs at once
+
+Clicking **Void** on a visitor row opened the *detail* dialog on top of the void prompt, which
+is why the void prompt appeared blurred out behind an unwanted view modal.
+
+`DataTable` puts its `onClick` on the `<tr>` (`components/ui/data-table.tsx:371`), so a click
+on any button inside a cell bubbles to the row handler and fires `onRowClick` as well. Fixed
+with `e.stopPropagation()` on the row action buttons, commented as load-bearing so it is not
+removed later. The same guard was applied pre-emptively to the compliance reports **Delete**
+button, which acquired the identical hazard the moment its row became clickable.
+
+### Visitor log
+
+- **Recorded by now shows the role** (Owner / Manager / Supervisor / Employee).
+  `hydrateUserNames` returns `{ name, role }` and resolves role exactly as `getAuthUser()`
+  does: a `"User"` row's own role wins, and an account with no `"User"` row is an `employee`.
+  Anything looser would display a role in the register different from the one the app enforced.
+- **24-hour clock everywhere** (`hour12: false`) in the list and detail views.
+- **The arrival time INPUT is now `components/ui/time-field.tsx`, not `<input type="time">`.**
+  First pass only changed the display formats and missed this, so the form still showed an
+  AM/PM picker. That control renders in the **browser's** locale — an en-US machine gets AM/PM
+  regardless of the app, and it cannot be forced from HTML, CSS or `lang` (Chrome ignores
+  `lang` here). `TimeField` is a masked text input: digits in, colon inserted automatically,
+  always `HH:mm`. Typing is positional the way people abbreviate — `9`→09:00, `14`→14:00,
+  `143`→14:30, `1430`→14:30 — normalised on blur so it never fights mid-keystroke, and clamped
+  (`25`→23:00, `:75`→:59). Seven tests, because a wrong rule here files a visit at the wrong
+  time silently instead of failing loudly.
+- **Phone is digits-only** — `type="tel"` + `inputMode="numeric"`, with non-digits stripped on
+  input. Deliberately **not** `type="number"`: that renders the spinner stepper, accepts
+  `e`/`+`/`-`, and drops the leading zero, turning `0412 345 678` into `412345678`.
+- **Arrival time is searchable.** One box now covers name, company, time and date.
+
+### Compliance
+
+- **Print Report removed** from the reports panel. The `print:hidden` classes stay — browser
+  Ctrl+P still produces a sensible page, and removing them would only degrade it.
+- **Rows open a detail dialog** (`components/compliance/compliance-report-detail-dialog.tsx`):
+  readings with out-of-range rows flagged, corrective action, manager sign-off and signatures.
+  No extra fetch — `GET /compliance-reports` already embeds all of it.
+
+### 📌 Migration 006 — `arrived_time`
+
+Searching by arrival time needs the business-local time to exist as data. `arrived_at` is UTC
+and Postgres does not know a business's timezone, so it cannot convert in a `WHERE` clause —
+the same constraint that put `visit_date` on this table, resolved the same way.
+
+`arrived_time text` (`HH:mm`, business-local) is written by the engine via
+`getTimeInTimezone()` and kept in step with `arrived_at` on update. The search matches it with
+a prefix `like`, never `arrived_at` — a local-time term against a UTC column finds the wrong
+visits for every business outside UTC, which is all of them. `parseTimeSearch` normalises
+`14:30`, `9:05` and a bare `14` (whole hour), and rejects impossible clock values so ordinary
+words still fall through to the name/company search.
+
+The search **branches** rather than OR-ing everything into one expression: time → `.like()` on
+`arrived_time`, date → `.eq()` on `visit_date`, otherwise → `.or()` on name/company. The first
+attempt built a single `.or()` string containing the time, which puts a bare `:` inside an
+expression PostgREST parses structurally. Branching keeps the colon in a normal filter where
+the client escapes it, and is better behaviour anyway — a time term is never also a company
+name, so OR-ing them only adds noise.
+
+The backfill computes the same value in SQL by joining `"Business".timezone`, with
+`COALESCE(..., 'Australia/Sydney')` mirroring `FALLBACK_TIMEZONE`.
+
+**⚠️ Action required: run `migrations/006_RUN.sql`.** Additive and idempotent, and safe to run
+before deploying. Until it runs, saving a visitor fails — the engine writes a column that does
+not yet exist.
+
+---
+
+## ✅ Batch 12 — Compliance route merge + navigation cleanup (SHIPPED)
+
+`pnpm test` → **212 tests, 12 files, all passing.** Typecheck clean, production build clean.
+Redirects verified against a running production server (see below).
+
+UI consolidation, no schema change.
+
+### What moved
+
+Ten page files became four. `/{role}/compliance-templates`, `/{role}/compliance-approvals` and
+`/{role}/compliance-reports` are now one tabbed route at **`/{role}/compliance`**
+(`?tab=logs|approvals|reports`), following the `ApprovalsHub` pattern already in the repo.
+
+| New | Replaces |
+|---|---|
+| `components/compliance/compliance-hub.tsx` | — (tabs + URL sync) |
+| `components/compliance/panels/{templates,approvals,reports}-panel.tsx` | the six role-duplicated pages |
+| `components/compliance/template-editor.tsx` | four create/edit pages |
+| `app/{owner,manager}/compliance/**` | `app/{owner,manager}/compliance-{templates,approvals,reports}/**` |
+
+### 📌 Decisions taken
+
+1. **The old URLs redirect; they are not simply deleted.** `lib/compliance-engine.ts` writes
+   `link_url` into the Notification table, so rows **already in the database** point at
+   `/manager/compliance-approvals`. `notification-bell.tsx` and `resolvePushUrl()` rewrite only
+   the leading role segment at click time, so without redirects every historic compliance
+   notification would 404. Rules live in `next.config.ts`; verified live:
+   ```
+   /owner/compliance-approvals            -> 307 /owner/compliance?tab=approvals
+   /owner/compliance-templates            -> 307 /owner/compliance?tab=logs
+   /owner/compliance-reports              -> 307 /owner/compliance?tab=reports
+   /manager/compliance-approvals          -> 307 /manager/compliance?tab=approvals
+   /owner/compliance-templates/create     -> 307 /owner/compliance/templates/create
+   /owner/compliance-templates/:id/edit   -> 307 /owner/compliance/templates/:id/edit
+   ```
+   `permanent: false` (307) on purpose — a 308 is cached indefinitely by browsers and is
+   painful to undo.
+2. **New `link_url` keeps the `/manager/` prefix** (`/manager/compliance?tab=approvals`). The
+   click-time rewrite swaps only the role segment and leaves the query string alone, so the
+   path must stay valid under both `/owner` and `/manager`.
+3. **The reports Signatures column divergence is preserved, not resolved.** The owner page had
+   a Signatures column the manager page lacked — a real behavioural difference, not just
+   drift. `ReportsPanel` gates it on `showSignatures = role === "owner"`. Turning it on for
+   managers would newly expose signature images to a role that could not see them before;
+   turning it off would remove a column owners use. **Worth a product decision.**
+4. **The approvals panel now uses the shared `<SignaturePad>`** instead of its own inline
+   canvas, which also fixes the missing `devicePixelRatio` scaling (blurry, offset strokes on
+   tablets). Two hand-rolled signature canvases remain: `components/compliance/form-runner.tsx`
+   is still on its own copy.
+5. The manager approvals page carried three typo'd Tailwind classes (`slate-355`, `slate-455`)
+   that silently no-opped. The merge takes the owner copy, so both roles get the intended
+   styling.
+
+### Navigation
+
+- **Settings removed from the sidebar and mobile "More" drawer** — it lives in the profile
+  dropdown. ⚠️ That dropdown entry was **owner-only** (`topnav.tsx:191`) and its handler only
+  navigated for owners, so removing the sidebar entry as-is would have left managers with no
+  route to `/manager/settings`. `canOpenSettings` now covers owner + manager.
+- **Every nav item has a distinct icon within its list.** The icon is the only thing visible
+  when the sidebar is collapsed, so duplicates were indistinguishable. Fixed: Audit Log
+  `ShieldCheck` → `ScrollText` (was identical to Approvals); Compliance Reports/Analytics both
+  `BarChart3` resolved by the merge.
+- **Employees can now reach the visitor log.** New `app/employee/visitor-log/page.tsx` plus nav
+  entries; `GET`/`POST /api/visitor-logs`, `GET /api/visitor-logs/[id]` and
+  `POST /api/upload/visitor-signature` accept `employee`. PATCH stays Owner/Manager and DELETE
+  stays Owner — employees sign visitors in, they do not correct or retract records. Note
+  employees see the **whole** business register, not only rows they created.
+
+### 🐛 Follow-up fix — employees could not save a visitor at all
+
+Opening the route to employees exposed two defects in the visitor log, both introduced above.
+
+1. **`VisitorLog.recorded_by` had a foreign key to `"User"(user_id)`.** A plain employee has
+   **no `"User"` row** — `lib/auth.ts:174-186` resolves such accounts to role `'employee'` via
+   `"Employee".user_id`, and `authUser.user_id` is the Supabase auth uid. So every
+   employee-recorded visit failed the FK with `23503`, surfacing as the deliberately generic
+   *"Could not save the visitor record."* No single table contains every actor, which is
+   exactly why `ComplianceSubmission.user_id` carries no FK either. **The column is now plain
+   `uuid NULL`.** `voided_by` keeps its FK — voiding is owner-only and owners always have a
+   `"User"` row; the column comment records that this holds only while that stays true.
+2. **`hydrateUserNames` queried only `"User"`,** so even once the insert succeeded every
+   employee-recorded visit would show a dash. It now queries `"User"` **and** `"Employee"` and
+   merges, mirroring `app/api/compliance-reports/route.ts:72-84`. Five regression tests added
+   (212 → 217).
+
+Also: `recordVisit`'s failure log now includes the Postgres `code`/`details`/`hint`. The
+user-facing message stays generic, but diagnosing this took a stack trace paste because the
+log carried only `error.message` — `23503` in the log would have named the cause immediately.
+
+### 🐛 Follow-up fix 2 — saving WITH a signature failed
+
+A second report: saving a visitor **with** a signature failed while saving without one worked.
+
+**Root cause was process, not code.** Migration 004 was **edited in place** when the induction
+feature was cut, rather than superseded. Any database built from the first draft still carries
+that draft's constraints — including:
+
+```sql
+visitor_log_signature_ack_chk CHECK (
+    induction_acknowledged
+    OR (visitor_signature_url IS NULL AND induction_method = 'staff_attested'))
+```
+
+The application no longer sends `induction_acknowledged`, so it defaults to `false`. Attach a
+signature and neither branch holds → `23514`. Without a signature the second branch passes,
+which is exactly why the failure looked signature-specific.
+
+**`migrations/005_visitor_log_reconcile.sql` / `005_RUN.sql`** reconciles any 004-variant:
+drops the cut feature's seven columns, four constraints, index and the two `"Business"`
+columns; drops the `recorded_by` FK; restores `visitor_log_signature_chk` in its final form.
+Fully idempotent — a no-op against a database built from the corrected 004. STEP 6 is a
+self-rolling-back smoke test proving a signed visit inserts.
+
+**📌 Lesson: never edit a migration in place once it may have been run.** Both of these bug
+reports trace back to that single decision. The correction belongs in a new numbered file, so
+the file on disk and the deployed schema can never silently disagree.
+
+**✅ 005 RUN against production.** STEP 5 verification returned exactly the expected row:
+
+```json
+{ "induction_columns": 0, "business_induction_cols": 0, "recorded_by_fk": 0,
+  "voided_by_fk": 1, "signature_chk": 1, "stale_checks": 0 }
+```
+
+`stale_checks: 0` confirms `visitor_log_signature_ack_chk` is gone — that was the constraint
+rejecting every signed visit. `recorded_by_fk: 0` confirms the employee-save fix landed in the
+same pass, and `voided_by_fk: 1` confirms the owner-only FK was correctly left alone.
+
+STEP 6's smoke test then inserted a **signed** visit successfully —
+`{ "visitor_name": "MIGRATION SMOKE TEST", "has_signature": true }` — the exact statement that
+failed with `23514` beforehand. The block's `ROLLBACK` discarded the test row.
+
+---
+
+## ✅ Batch 11 — Visitor Log (SHIPPED, migrations 004 + 005 RUN)
+
+`pnpm test` → **212 tests, 12 files, all passing** (162 → 212, +50). Typecheck clean, production build clean.
+
+New feature, not a remediation: a venue sign-in register for non-employees — contractors,
+delivery drivers, auditors, reps, guests — with the visitor's signature attached to each
+visit. Nothing in the system recorded this before; there was no visitor entity at all.
+
+| What | Where |
+|---|---|
+| `"VisitorLog"` table | `migrations/004_visitor_log.sql`, `migrations/004_RUN.sql` |
+| Types, enums, Insert type | `types/database.ts` |
+| Engine (client injected, errors propagate) | `lib/visitor-engine.ts` |
+| Pure helpers shared by route + form | `lib/visitor-utils.ts` |
+| List / create / read / correct / void | `app/api/visitor-logs/**` |
+| Signature upload | `app/api/upload/visitor-signature/route.ts` |
+| Reusable canvas signature pad | `components/ui/signature-pad.tsx` |
+| Required-field marker | `components/ui/required-mark.tsx` |
+| UI | `components/visitor/*`, `app/{owner,manager}/visitor-log/page.tsx` |
+| Tests | `lib/__tests__/visitor-{engine,utils}.test.ts` |
+
+### 📌 Decisions taken
+
+1. **Its own table, not `AuditLog`.** Batch 10 established that rule the hard way. `logAudit`
+   is still called alongside, best-effort, which is what it is designed for.
+2. **The signature is the only evidence this register carries.** An earlier iteration stored a
+   WHS induction acknowledgement with a hashed snapshot of the rules text; that was cut on the
+   product owner's instruction. Whatever a venue shows or reads to a visitor now happens
+   outside this system — which is the honest position, since a stored tick-box would have
+   asserted something the software could not observe.
+3. **Signature is optional.** Staff still record a visitor who could not or would not sign. An
+   unsigned row is an honest record; a forced signature is not. The list and detail views show
+   signed/not signed plainly, and `visitor_log_signature_chk` enforces that a signature URL and
+   the time it was given travel together.
+4. **Signature upload is fatal, unlike the compliance form's.** `form-runner.tsx` warns and
+   continues when a signature upload fails; here that would save a record claiming a signature
+   it does not have, so the save aborts instead.
+5. **Soft void, owner-only, reason mandatory.** A register that can be silently erased is not a
+   register. Managers create records; only an owner retracts one.
+6. **`visit_date` is a denormalised business-local `date`.** The server is UTC and Australia is
+   +8..+11, so a 22:00 Brisbane arrival is the next UTC day. Tests pin this under `TZ=UTC`.
+7. **`departed_at` reserved, unread and unwritten.** Sign-out is out of scope for v1; the
+   column means adding it later is a UI change, not another production migration.
+8. **No new storage bucket.** Visitor signatures reuse `compliance-signature` under a
+   `visitor/{business_id}/` prefix — no Supabase-dashboard step blocks the deploy, and the
+   prefix keeps non-employee personal data separately deletable.
+9. **The required-field `*` turns from red to normal once the field has a value**
+   (`components/ui/required-mark.tsx`). An asterisk that stays red after you have answered
+   trains people to ignore it, which is exactly when you need them to spot the one they
+   missed. New shared component — worth adopting in the other forms.
+
+### ▶ Remaining for this batch
+
+- **Run `migrations/004_RUN.sql`.** Nothing reads the table until it exists; the app deploys
+  safely either way, but the feature is inert until then. Its STEP 4 is *supposed* to fail —
+  see `migrations/README.md`.
+- **Follow-up, not done here:** `components/compliance/form-runner.tsx` still carries its own
+  inline signature canvas. It should move to `components/ui/signature-pad.tsx` (which also
+  fixes a real defect the inline version has — the canvas was not scaled by
+  `devicePixelRatio`, so strokes render blurry and offset on the tablets people actually sign
+  on). Left alone deliberately: it is a working compliance flow with no component test
+  coverage, and rewiring it is unrelated risk in this change.
+- **Pre-existing issue noticed, not fixed:** `app/api/employees/route.ts:77` interpolates raw
+  user input into a PostgREST `.or()` filter string. The visitor log avoids this via
+  `sanitiseSearchTerm`; the employees route deserves the same treatment.
+
+---
+
 ## ✅ Batch 9 — Migration 002 + task 3.3 (SHIPPED, migration RUN)
 
 `pnpm test` → **161 tests, 10 files, all passing.** Typecheck clean.

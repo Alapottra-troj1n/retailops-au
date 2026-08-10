@@ -115,10 +115,20 @@ export function TopNav() {
         router.push("/profile");
     };
 
+    /**
+     * Settings was removed from the sidebar, so this dropdown is now the only
+     * way in. It previously navigated for owners only, which would have left
+     * managers with no route to /manager/settings at all.
+     *
+     * Only owner and manager have a settings page — supervisors and employees
+     * do not, which is why the entry is hidden for them below.
+     */
+    const canOpenSettings = user?.role === "owner" || user?.role === "manager";
+
     const handleSettingsClick = () => {
         setProfileOpen(false);
-        if (user?.role === "owner") {
-            router.push("/owner/settings");
+        if (canOpenSettings) {
+            router.push(`/${user!.role}/settings`);
         }
     };
 
@@ -188,7 +198,7 @@ export function TopNav() {
                                         <span>My Profile</span>
                                     </button>
 
-                                    {user?.role === "owner" && (
+                                    {canOpenSettings && (
                                         <button
                                             onClick={handleSettingsClick}
                                             className="flex w-full items-center gap-3 px-4 py-2.5 text-sm text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition-colors"
