@@ -329,7 +329,11 @@ export async function submitComplianceLog(
                 message,
                 entity_id: submission.submission_id,
                 entity_type: 'compliance_submission',
-                link_url: `/manager/compliance-approvals`,
+                // Kept under /manager/ on purpose: notification-bell.tsx and
+                // resolvePushUrl() swap only the leading role segment at click
+                // time, so this must stay a valid path under both /manager and
+                // /owner. The ?tab= survives that rewrite untouched.
+                link_url: `/manager/compliance?tab=approvals`,
                 supabaseClient: supabase
             });
         }

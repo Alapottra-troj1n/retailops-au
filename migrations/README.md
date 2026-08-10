@@ -50,6 +50,58 @@ Bypassed tasks return `allowed: true`, so staff tick them without ordering and c
 | `001_order_report.sql` | 3.1 | Creates `OrderReport`, backfills from `AuditLog` | Yes — additive, nothing reads it yet |
 | `002_shift_checklist_order_category.sql` | 3.3 | Adds `ShiftChecklistItem.order_category_id`, backfills | Yes — additive |
 | `003_daily_order_task_shift_scope.sql` | 3.4 | Widens the `DailyOrderTask` unique constraint | **No — see below** |
+| `004_visitor_log.sql` / `004_RUN.sql` | Visitor Log | Creates `"VisitorLog"` | Yes — additive, **no backfill source**, no ordering constraint against 001-003 |
+| `005_visitor_log_reconcile.sql` / `005_RUN.sql` | Visitor Log | Brings a `"VisitorLog"` created by the **first draft** of 004 up to date | Yes — fully idempotent, no-op on a fresh 004 |
+| `006_visitor_arrived_time.sql` / `006_RUN.sql` | Visitor Log | Adds `arrived_time` (business-local `HH24:MI`) + backfill + index | Yes — additive and idempotent; safe to run before deploying the matching code |
+
+### A note on 006
+
+`arrived_at` is UTC, and Postgres does not know which timezone a given business keeps, so it
+cannot convert to local time in a `WHERE` clause. `arrived_time` stores the business-local
+`HH:mm` at write time so the register can be searched by arrival time — the same
+denormalisation, for the same reason, as `visit_date`.
+
+The backfill computes the identical value in SQL by joining `"Business".timezone`, with
+`COALESCE(..., 'Australia/Sydney')` mirroring `FALLBACK_TIMEZONE` in `lib/timezone-utils.ts`,
+so backfilled rows and app-written rows agree. It only touches `NULL`s, so re-running never
+overwrites a value the application wrote.
+
+### ⚠️ Did you run 004 before the induction feature was cut? Run 005.
+
+004 was **edited in place** when the WHS induction acknowledgement was dropped from the visitor
+log, instead of being superseded by a new migration. That was a mistake: any database built
+from the first draft is out of step with the file on disk.
+
+The symptom is specific and easy to recognise — **saving a visitor with a signature fails while
+saving without one works**, with `23514` naming `visitor_log_signature_ack_chk`. That
+constraint required `induction_acknowledged`, which the application no longer sends, so it
+defaults to `false` and any attached signature violates it.
+
+005 drops the cut feature's columns, constraints and index, removes the bad `recorded_by`
+foreign key, and restores the signature constraint in its final form. Every statement is
+`IF EXISTS`, so it is a complete no-op against a database created from the corrected 004 and
+harmless to run twice. Its STEP 6 is a self-rolling-back smoke test that proves a signed visit
+now inserts.
+
+### A note on 004
+
+004 is unrelated to the order-guide work above and can be run before or after any of
+001-003. It is a brand-new table with nothing to migrate into it, so its verification step
+checks *structure* and expects **0 rows** — do not read that as a failed backfill.
+
+**⚠️ If you ran 004 before this correction, run STEP 1b.** The first draft gave
+`recorded_by` a foreign key to `"User"(user_id)`, which rejects every visit recorded by a plain
+employee — employees have no `"User"` row, so the insert fails with `23503`. STEP 1b drops that
+constraint and is idempotent, so it is a harmless no-op on a fresh run.
+
+Its STEP 4 is **supposed to fail**. It attempts an insert carrying a signature URL with no
+`visitor_signed_at`, violating `visitor_log_signature_chk`. Confirm you see that error. A
+constraint nobody has watched reject anything is a constraint nobody should rely on, and the
+signature is the only evidence this register carries.
+
+**No new storage bucket is required.** Visitor signatures reuse the existing
+`compliance-signature` bucket under a `visitor/{business_id}/` prefix, so there is no
+Supabase-dashboard step to perform before deploying.
 
 ## Order of operations
 

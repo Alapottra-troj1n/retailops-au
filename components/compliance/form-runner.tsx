@@ -1,13 +1,22 @@
+"use client";
+
 import React, { useState, useRef, useEffect } from "react";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import {
+    Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogFooter,
+    sheetHeaderClass,
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { SignaturePad, SignaturePadHandle } from "@/components/ui/signature-pad";
 import { apiGet, apiPost, apiUpload } from "@/lib/api-client";
 import { validateValue } from "@/lib/compliance-validation";
-import { AlertCircle, FileWarning, Pen, RotateCcw, Check, Sparkles } from "lucide-react";
+import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { cn } from "@/lib/utils";
 
 interface FormRunnerProps {
     template: any;
@@ -26,10 +35,26 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
     const [showCorrectiveActionInput, setShowCorrectiveActionInput] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Signature drawing state
+    const isMobile = useIsMobile();
+
+    /*
+     * Signature capture now goes through the shared <SignaturePad> rather than
+     * the canvas that used to be hand-rolled in this file — the follow-up that
+     * components/ui/signature-pad.tsx was extracted for.
+     *
+     * It is not only deduplication. The old canvas was a fixed 400x150 backing
+     * store displayed under `max-w-full`, so on any screen narrower than about
+     * 450px CSS shrank the element while the drawing surface stayed 400 wide,
+     * and getCoordinates — which measures in CSS pixels off getBoundingClientRect
+     * — fed those numbers straight to the 400-wide context. The stroke landed
+     * progressively further right than the finger, worst at the right-hand edge.
+     * On the phones this form is actually filled in on, the signature did not
+     * follow the finger. The shared pad sizes its backing store from the real
+     * rect and scales by devicePixelRatio, so the stroke tracks the finger and
+     * is sharp on a high-DPI screen.
+     */
     const [hasSigned, setHasSigned] = useState(false);
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const isDrawingRef = useRef(false);
+    const padRef = useRef<SignaturePadHandle>(null);
 
     // Fetch submission details if it's already completed (view mode)
     const { data: submissionData } = useQuery({
@@ -94,6 +119,9 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
         setCorrectiveAction("");
         setShowCorrectiveActionInput(false);
         setHasSigned(false);
+        // Wipe the canvas too, or a previous template's signature stays drawn
+        // on the pad while hasSigned reads false.
+        padRef.current?.clear();
     }, [template]);
 
     // Check if field is filled up
@@ -170,96 +198,22 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
         });
     };
 
-    // Signature drawing canvas functions
-    const getCoordinates = (e: React.MouseEvent | React.TouchEvent) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return { x: 0, y: 0 };
-        const rect = canvas.getBoundingClientRect();
-
-        let clientX = 0;
-        let clientY = 0;
-
-        if ('touches' in e) {
-            if (e.touches.length === 0) return { x: 0, y: 0 };
-            clientX = e.touches[0].clientX;
-            clientY = e.touches[0].clientY;
-        } else {
-            clientX = e.clientX;
-            clientY = e.clientY;
-        }
-
-        return {
-            x: clientX - rect.left,
-            y: clientY - rect.top
-        };
-    };
-
-    const startDrawing = (e: React.MouseEvent | React.TouchEvent) => {
-        e.preventDefault();
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-
-        const { x, y } = getCoordinates(e);
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        isDrawingRef.current = true;
-    };
-
-    const draw = (e: React.MouseEvent | React.TouchEvent) => {
-        if (!isDrawingRef.current) return;
-        e.preventDefault();
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-
-        const { x, y } = getCoordinates(e);
-        ctx.lineTo(x, y);
-        ctx.strokeStyle = "#0f172a";
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        setHasSigned(true);
-    };
-
-    const stopDrawing = () => {
-        isDrawingRef.current = false;
-    };
-
-    const clearSignature = () => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        setHasSigned(false);
-    };
-
     const uploadSignature = async (): Promise<string | null> => {
-        const canvas = canvasRef.current;
-        if (!canvas || !hasSigned) return null;
+        const blob = await padRef.current?.toBlob();
+        if (!blob) return null;
 
-        return new Promise((resolve) => {
-            canvas.toBlob(async (blob) => {
-                if (!blob) {
-                    resolve(null);
-                    return;
-                }
-                const file = new File([blob], "signature.png", { type: "image/png" });
-                const formData = new FormData();
-                formData.append("file", file);
+        const file = new File([blob], "signature.png", { type: "image/png" });
+        const formData = new FormData();
+        formData.append("file", file);
 
-                try {
-                    const res = await apiUpload<any>("/upload/compliance-signature", formData);
-                    resolve(res.url);
-                } catch (err) {
-                    console.error("Signature upload failed:", err);
-                    toast.error("Failed to upload signature. Continuing anyway.");
-                    resolve(null);
-                }
-            }, "image/png");
-        });
+        try {
+            const res = await apiUpload<any>("/upload/compliance-signature", formData);
+            return res.url;
+        } catch (err) {
+            console.error("Signature upload failed:", err);
+            toast.error("Failed to upload signature. Continuing anyway.");
+            return null;
+        }
     };
 
     // Submission handler
@@ -347,18 +301,24 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
 
     return (
         <Dialog open={open} onOpenChange={onClose}>
-            <DialogContent className="max-w-2xl bg-white text-slate-800 border border-slate-100 shadow-2xl overflow-y-auto max-h-[90vh] rounded-2xl p-6">
-                <DialogHeader>
-                    <DialogTitle className="text-lg font-black text-slate-950 flex items-center space-x-2">
-                        <Sparkles className="h-5 w-5 text-[hsl(var(--brand))]" />
-                        <span>{template.name}</span>
+            <DialogContent
+                variant="sheet"
+                className="bg-white text-slate-800 border-slate-100 shadow-2xl sm:max-w-2xl sm:max-h-[90vh]"
+            >
+                <DialogHeader className={sheetHeaderClass}>
+                    <DialogTitle className="flex items-center gap-2 text-base font-black text-slate-950 sm:text-lg">
+                        <Sparkles className="h-5 w-5 shrink-0 text-[hsl(var(--brand))]" />
+                        <span className="min-w-0">{template.name}</span>
                     </DialogTitle>
                     {template.description && (
-                        <p className="text-xs text-slate-500 mt-1">{template.description}</p>
+                        <p className="text-xs text-slate-500">{template.description}</p>
                     )}
                 </DialogHeader>
 
-                <div className="space-y-5 py-4 border-t border-slate-100">
+                {/* The panel has a bounded height and this is the only part that
+                    scrolls, so Submit stays reachable without scrolling to the
+                    bottom of a long checklist. */}
+                <DialogBody className="space-y-5 border-t border-slate-100 py-4">
                     {/* Render Fields */}
                     {template.fields?.map((field: any) => {
                         if (field.field_type === "header") {
@@ -389,8 +349,9 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
                                                 type="button"
                                                 size="sm"
                                                 onClick={() => addGridRow(field.field_id)}
-                                                className="bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs shadow-sm h-7"
+                                                className="h-9 shrink-0 gap-1 border border-slate-200 bg-slate-50 text-xs text-slate-700 shadow-sm hover:bg-slate-100 sm:h-7"
                                             >
+                                                <Plus className="h-3.5 w-3.5" />
                                                 Add Item Row
                                             </Button>
                                         )}
@@ -399,10 +360,90 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
                                         <p className="text-[10px] text-slate-500">{field.instructions}</p>
                                     )}
 
-                                    {/* Grid Table */}
+                                    {/* Grid rows */}
                                     {(gridValues[field.field_id] || []).length === 0 ? (
                                         <div className="py-4 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
-                                            No rows added. {!submissionId && "Click 'Add Item Row'."}
+                                            No rows added. {!submissionId && "Tap 'Add Item Row'."}
+                                        </div>
+                                    ) : isMobile ? (
+                                        /*
+                                         * One card per row on a phone instead of the
+                                         * table. A five-column grid inside a dialog
+                                         * meant the entry fields sat off-screen behind
+                                         * a horizontal scroll, with the header that
+                                         * says which column is which scrolling away
+                                         * from the input it labels. Cards put the label
+                                         * beside its own field and let the thumb move
+                                         * straight down the row.
+                                         */
+                                        <div className="space-y-2.5">
+                                            {(gridValues[field.field_id] || []).map((row, rIdx) => (
+                                                <div
+                                                    key={rIdx}
+                                                    className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
+                                                >
+                                                    <div className="mb-2 flex items-center justify-between">
+                                                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                                                            Item {rIdx + 1}
+                                                        </span>
+                                                        {!submissionId && (
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="sm"
+                                                                onClick={() => removeGridRow(field.field_id, rIdx)}
+                                                                className="-mr-1 h-9 gap-1 px-2 text-xs text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                                            >
+                                                                <Trash2 className="h-3.5 w-3.5" />
+                                                                Remove
+                                                            </Button>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="space-y-2.5">
+                                                        {field.grid_columns_json?.map((col: any) => (
+                                                            <div
+                                                                key={col.id}
+                                                                className="flex items-center justify-between gap-3"
+                                                            >
+                                                                <span className="min-w-0 flex-1 text-xs font-semibold text-slate-600">
+                                                                    {col.name}
+                                                                </span>
+                                                                <div className="w-36 shrink-0">
+                                                                    {col.type === "checkbox" ? (
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={row[col.name] === "true"}
+                                                                            disabled={!!submissionId}
+                                                                            onChange={(e) => handleGridCellChange(field.field_id, rIdx, col.name, e.target.checked ? "true" : "false")}
+                                                                            className="h-6 w-6 rounded border-slate-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
+                                                                        />
+                                                                    ) : col.type === "yesno" ? (
+                                                                        <NativeSelect
+                                                                            value={row[col.name]}
+                                                                            disabled={!!submissionId}
+                                                                            onChange={(e) => handleGridCellChange(field.field_id, rIdx, col.name, e.target.value)}
+                                                                        >
+                                                                            <option value="">-</option>
+                                                                            <option value="Yes">Yes</option>
+                                                                            <option value="No">No</option>
+                                                                        </NativeSelect>
+                                                                    ) : (
+                                                                        <Input
+                                                                            type={col.type === "number" || col.type === "decimal" ? "number" : "text"}
+                                                                            inputMode={col.type === "number" ? "numeric" : col.type === "decimal" ? "decimal" : undefined}
+                                                                            value={row[col.name]}
+                                                                            disabled={!!submissionId}
+                                                                            onChange={(e) => handleGridCellChange(field.field_id, rIdx, col.name, e.target.value)}
+                                                                            className="h-11 border-slate-200 bg-white text-right text-slate-800 focus:border-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
+                                                                        />
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
                                     ) : (
                                         <div className="overflow-x-auto border border-slate-200 rounded-lg">
@@ -459,7 +500,7 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
                                                                         onClick={() => removeGridRow(field.field_id, rIdx)}
                                                                         className="h-6 w-6 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded"
                                                                     >
-                                                                        <RotateCcw className="h-3 w-3" />
+                                                                        <Trash2 className="h-3 w-3" />
                                                                     </Button>
                                                                 </td>
                                                             )}
@@ -500,51 +541,79 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
                                         value={values[field.field_id] || ""}
                                         disabled={!!submissionId}
                                         onChange={(e) => handleFieldChange(field.field_id, e.target.value)}
-                                        className="w-full h-16 bg-white border border-slate-200 text-slate-800 rounded px-3 py-2 text-sm focus:outline-none focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))]"
+                                        className="w-full h-20 bg-white border border-slate-200 text-slate-800 rounded-lg px-3 py-2 text-base sm:text-sm sm:h-16 focus:outline-none focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))]"
                                     />
                                 ) : field.field_type === "checkbox" ? (
-                                    <div className="flex items-center space-x-2">
+                                    /* The whole row is the label, so the tap
+                                       target is the full width rather than a
+                                       16px box. */
+                                    <label
+                                        className={cn(
+                                            "flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 sm:min-h-0 sm:border-0 sm:bg-transparent sm:px-0 sm:py-0",
+                                            submissionId && "cursor-default opacity-70"
+                                        )}
+                                    >
                                         <input
                                             type="checkbox"
                                             checked={values[field.field_id] === "true"}
                                             disabled={!!submissionId}
                                             onChange={(e) => handleFieldChange(field.field_id, e.target.checked ? "true" : "false")}
-                                            className="rounded border-slate-350 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))] h-4 w-4"
+                                            className="h-5 w-5 rounded border-slate-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))] sm:h-4 sm:w-4"
                                         />
-                                        <span className="text-xs text-slate-500">Yes / Enabled</span>
-                                    </div>
+                                        <span className="text-sm text-slate-600 sm:text-xs sm:text-slate-500">
+                                            Yes / Enabled
+                                        </span>
+                                    </label>
                                 ) : field.field_type === "yesno" ? (
-                                    <div className="flex space-x-4">
-                                        <label className="flex items-center space-x-1 cursor-pointer text-xs text-slate-700">
-                                            <input
-                                                type="radio"
-                                                name={field.field_id}
-                                                checked={values[field.field_id] === "Yes"}
-                                                disabled={!!submissionId}
-                                                onChange={() => handleFieldChange(field.field_id, "Yes")}
-                                                className="border-slate-350 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
-                                            />
-                                            <span>Yes</span>
-                                        </label>
-                                        <label className="flex items-center space-x-1 cursor-pointer text-xs text-slate-700">
-                                            <input
-                                                type="radio"
-                                                name={field.field_id}
-                                                checked={values[field.field_id] === "No"}
-                                                disabled={!!submissionId}
-                                                onChange={() => handleFieldChange(field.field_id, "No")}
-                                                className="border-slate-350 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
-                                            />
-                                            <span>No</span>
-                                        </label>
+                                    /*
+                                     * A two-button segmented control rather than a
+                                     * pair of radios. Radio dots are roughly a 16px
+                                     * target sitting next to each other — a miss
+                                     * records the opposite answer on a compliance
+                                     * log, and these are read back as evidence.
+                                     * Each half here is a full-height button.
+                                     */
+                                    <div className="grid grid-cols-2 gap-2 sm:max-w-56">
+                                        {["Yes", "No"].map((choice) => {
+                                            const selected = values[field.field_id] === choice;
+                                            return (
+                                                <button
+                                                    key={choice}
+                                                    type="button"
+                                                    disabled={!!submissionId}
+                                                    aria-pressed={selected}
+                                                    onClick={() => handleFieldChange(field.field_id, choice)}
+                                                    className={cn(
+                                                        "h-11 rounded-xl border text-sm font-bold transition-all sm:h-9",
+                                                        selected
+                                                            ? choice === "Yes"
+                                                                ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                                                                : "border-rose-300 bg-rose-50 text-rose-700"
+                                                            : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50",
+                                                        submissionId && "cursor-default opacity-70"
+                                                    )}
+                                                >
+                                                    {choice}
+                                                </button>
+                                            );
+                                        })}
                                     </div>
                                 ) : (
                                     <Input
                                         type={["number", "decimal", "temperature", "weight", "currency"].includes(field.field_type) ? "number" : "text"}
+                                        // Brings up the numeric keypad instead of the
+                                        // full QWERTY for a temperature or a weight.
+                                        inputMode={
+                                            ["decimal", "temperature", "weight", "currency"].includes(field.field_type)
+                                                ? "decimal"
+                                                : field.field_type === "number"
+                                                    ? "numeric"
+                                                    : undefined
+                                        }
                                         value={values[field.field_id] || ""}
                                         disabled={!!submissionId}
                                         onChange={(e) => handleFieldChange(field.field_id, e.target.value)}
-                                        className="bg-white border border-slate-200 text-slate-800 h-9 focus:border-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
+                                        className="h-11 border border-slate-200 bg-white text-slate-800 focus:border-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))] sm:h-9"
                                     />
                                 )}
 
@@ -572,7 +641,7 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
                                     disabled={!!submissionId}
                                     onChange={(e) => setCorrectiveAction(e.target.value)}
                                     placeholder="e.g. Moved milk cases to backup chiller room. Reported door seal leak to Deli Manager."
-                                    className="w-full h-16 bg-white border border-amber-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-500 focus:border-amber-500"
+                                    className="w-full h-20 bg-white border border-amber-200 rounded-lg px-3 py-2 text-base sm:text-xs sm:h-16 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-500 focus:border-amber-500"
                                 />
                             </div>
                         </div>
@@ -598,45 +667,25 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
                                     )}
                                 </div>
                             ) : (
-                                <div className="border border-slate-200 bg-slate-50 rounded-xl p-3 flex flex-col items-center shadow-sm">
-                                    <canvas
-                                        ref={canvasRef}
-                                        width={400}
-                                        height={150}
-                                        onMouseDown={startDrawing}
-                                        onMouseMove={draw}
-                                        onMouseUp={stopDrawing}
-                                        onMouseLeave={stopDrawing}
-                                        onTouchStart={startDrawing}
-                                        onTouchMove={draw}
-                                        onTouchEnd={stopDrawing}
-                                        className="bg-white max-w-full cursor-crosshair border border-slate-200 rounded-lg shadow-inner"
-                                    />
-                                    <div className="flex items-center justify-between w-full mt-2.5 text-[10px] text-slate-500">
-                                        <span>Draw your signature above inside the canvas</span>
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="outline"
-                                            onClick={clearSignature}
-                                            className="h-6 text-[10px] border-slate-200 hover:bg-slate-100 text-slate-600 bg-white"
-                                        >
-                                            Clear Signature
-                                        </Button>
-                                    </div>
-                                </div>
+                                <SignaturePad
+                                    ref={padRef}
+                                    onChange={setHasSigned}
+                                    disabled={isSubmitting}
+                                    height={isMobile ? 140 : 150}
+                                    label="Sign inside the box above"
+                                />
                             )}
                         </div>
                     )}
-                </div>
+                </DialogBody>
 
-                <DialogFooter className="border-t border-slate-100 pt-4 flex gap-2">
+                <DialogFooter className="gap-2 border-t border-slate-100 pt-3 sm:pt-4">
                     <Button
                         type="button"
                         variant="outline"
                         onClick={onClose}
                         disabled={isSubmitting}
-                        className="border-slate-200 text-slate-600 hover:bg-slate-50 bg-white"
+                        className="h-11 border-slate-200 bg-white text-slate-600 hover:bg-slate-50 sm:h-9"
                     >
                         {submissionId ? "Close" : "Cancel"}
                     </Button>
@@ -645,7 +694,7 @@ export function FormRunner({ template, shiftId, submissionId, open, onClose, onC
                             type="button"
                             onClick={handleSubmit}
                             disabled={isSubmitting}
-                            className="bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white font-semibold flex items-center gap-1.5 h-9"
+                            className="flex h-11 items-center justify-center gap-1.5 bg-[hsl(var(--brand))] font-semibold text-white hover:bg-[hsl(var(--brand))]/90 sm:h-9"
                         >
                             {isSubmitting ? (
                                 <>Saving...</>

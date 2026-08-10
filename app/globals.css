@@ -174,6 +174,46 @@ body {
   animation: scale-in var(--transition-slow) ease-out;
 }
 
+/*
+ * Dialogs opened with variant="sheet" rise from the bottom edge on a phone and
+ * scale in from the centre on a larger screen. The two need different keyframes
+ * because the centred layout carries -translate-x-1/2/-translate-y-1/2 in its
+ * class list: a translateY keyframe would fight that transform and land the
+ * panel off-centre. Switching the animation at the same 640px breakpoint the
+ * layout switches at keeps each one paired with the positioning it assumes.
+ */
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-in {
+  animation: sheet-up var(--transition-slow) cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (min-width: 640px) {
+  .animate-sheet-in {
+    animation: scale-in var(--transition-slow) ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .animate-sheet-in,
+  .animate-scale-in,
+  .animate-slide-up,
+  .animate-slide-down {
+    animation: fade-in var(--transition-base) ease-out;
+  }
+}
+
 /* Skeleton loading shimmer */
 .skeleton {
   background: linear-gradient(90deg, hsl(var(--muted)) 25%, hsl(var(--muted) / 0.5) 50%, hsl(var(--muted)) 75%);
