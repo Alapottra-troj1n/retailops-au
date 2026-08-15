@@ -96,6 +96,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             updateData.approved_by = authUser.user_id;
             updateData.approved_at = new Date().toISOString();
         } else if (status === 'paid') {
+            // Marks that payment was made OUTSIDE this system. PAYG withholding
+            // and superannuation are deliberately out of scope here, so the
+            // figures this module carries are GROSS — tax and super are handled by
+            // whoever runs the actual pay run.
             if (current.status !== 'approved') return errorResponse('Payroll must be approved before marking as paid.', 400);
             updateData.status = 'paid';
         }

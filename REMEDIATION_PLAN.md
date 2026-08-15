@@ -8,7 +8,437 @@ deployable, verifiable state.
 
 ---
 
-## ✅ Batch 13 — Visitor + compliance UI refinements (SHIPPED, ⚠ migration 006 pending)
+## ✅ Batch 17 — Phase 9: finish the timesheet MODULE (NOT COMMITTED)
+
+`pnpm test` → **313 tests, 15 files, all passing** (294 → 313). Typecheck clean.
+No migration — every column needed already existed.
+
+Batches 14–16 fixed the timesheet **engine**. This one fixes the module around it: who may change
+what, and whether the record a person reads is complete. Reviewed purely as a *timesheet* — a
+record of hours — with pay set aside.
+
+### 🚨 9.1 — the edit route wrote whatever the client sent
+
+`app/api/timesheets/[id]/route.ts` did `const updates = { ...body }`. Every field in the request
+body was written, so an owner or manager could set:
+
+| Field | Effect |
+|---|---|
+| `employee_id` | **Reassign someone's hours to a different person** |
+| `business_id` | **Move the record to another tenant** |
+| `approved_by` / `approved_at` | Forge who signed it off |
+| `gross_pay` / `hourly_rate` | Rewrite pay directly, bypassing the engine |
+
+The `.update()` was also filtered on `timesheet_id` alone — ownership was checked on the preceding
+fetch, making it check-then-act.
+
+Now an **allowlist**: `actual_start`, `actual_end`, `actual_hours`, `break_hours`,
+`overtime_hours`, `status`, `notes`. Everything else is dropped. `business_id` is on the write
+itself. Correcting a mis-clock is why the route exists; changing whose hours they are is not.
+
+### 🚨 9.2 — approval did not lock anything
+
+The route carried `// TODO: If attached to an approved Payroll, prevent edits (Locked state)` and
+never implemented it, so an approved timesheet could be edited freely afterwards.
+
+Phase 7 stopped **regeneration** overwriting an approved timesheet, which left the front door
+locked and the side door open.
+
+- Editing an approved timesheet → **409**
+- Returning it to `pending` → **owner only**, and clears `approved_by` / `approved_at` rather than
+  leaving a stale approver on an editable record
+- Editing then works normally
+
+### 9.3 — an approved leave day was a blank row
+
+`onLeave` was computed purely to stop the day being skipped, then ignored — `processDay` returned
+`null`. Anyone on approved leave had **nothing at all** on the one record they check to see the
+week is accounted for.
+
+Leave days now emit a row: `flags: 'On Leave'`, notes naming the leave type.
+
+> **Zero hours and zero pay, deliberately.** Leave is paid by the payroll engine from
+> `LeaveRequest`, never from a timesheet. Giving this row hours would pay the same leave twice.
+> Pinned by test, along with the rule that a day actually worked overrides the leave row.
+
+### 9.4 — the list silently truncated
+
+`app/api/timesheets/route.ts` was unpaginated. The 90-day default across 14 staff is ~1,260 rows
+against PostgREST's 1000-row cap, so the oldest records vanished while the list looked complete.
+Now uses `fetchAllRows` from `lib/supabase-paginate.ts`, and a read failure surfaces instead of
+returning an empty list.
+
+### 9.5 — "Overtime" renamed to "Over Rostered Hours"
+
+`overtime_hours` is `actual − rostered` — variance from what the manager planned, **not** hours
+beyond an ordinary-hours threshold, and it is paid at ordinary rates. Calling it overtime invites
+reading it as an award entitlement it is not. Column name unchanged; only the flag wording.
+
+### 📌 Tests were verified against the pre-fix code
+
+The route tests were written *after* the fix, inverting this codebase's test-first rule, so they
+were run against `HEAD`'s version of both routes to confirm they were not vacuously passing:
+**11 of 16 failed**. Every defect above is therefore real and reproduced, not inferred.
+
+That check exists because Batch 6's timezone tests passed against broken code — their fixtures
+used a trailing `Z` that production never writes.
+
+---
+
+## ✅ Batch 16 — Close-out: live schema check, migrations 007 + 008 (RUN)
+
+`pnpm test` → **294 tests, 14 files, all passing** (285 → 294). Typecheck clean.
+Production build not verified here — `next build` fails fetching Inter from Google Fonts with no
+network. **Re-run before deploying.**
+
+The Supabase MCP server was reconnected, project-scoped to `hihvehilmlloienmnxqh`, and the live
+schema checked. Two defects surfaced that **could not be found by reading the application code**,
+because they exist only in the database.
+
+### 🚨 16.1 — payroll could only ever run ONCE per employee
+
+```
+payrollline_employee_id_key  UNIQUE (employee_id)
+```
+
+On `employee_id` **alone**, not `(payroll_id, employee_id)`. An employee could appear in exactly
+one payroll line for all time; the second pay run for the same person failed with a unique
+violation.
+
+**It had already fired.** Production held a payroll for **10–23 June 2026**, `status: 'paid'`,
+`total_gross: 0`, with **zero lines** — a pay run marked paid containing nobody, unnoticed for two
+months. That is the orphan-payroll failure 8B.5 fixed in code, with its cause in the schema.
+
+**Migration 007 applied**, verified: old constraint gone, `payrollline_payroll_employee_unique`
+present. `PayrollLine` held 0 rows, so nothing to back-fill.
+
+### 16.2 — leave payment is now idempotent
+
+**Migration 008 applied.** `LeaveRequest.paid_in_payroll_id`, `ON DELETE SET NULL`, indexed.
+
+The engine filters `.is('paid_in_payroll_id', null)` and stamps settled requests **after** the
+lines commit. Deleting a payroll now *releases* its leave for repayment rather than leaving it
+payable twice — correct in both directions. Four tests, including one pinning the ordering:
+stamping before the lines land would strand leave against a payroll that then rolled back.
+
+> **📌 `Payroll.payroll_id` is `character varying`, not uuid.** The first draft of 008 used uuid
+> and was rejected with `42804: incompatible types`. It failed atomically — no column, no index —
+> so the file was corrected in place; the "never edit a migration once it may have been run" rule
+> from 004 applies to migrations that **ran**, and this one did not.
+>
+> Several id columns here are varchar despite `types/database.ts` declaring `string`:
+> `employee_id` throughout, `payroll_id`. **Check the live type before writing any foreign key.**
+
+### 16.3 — a missing pay rate is flagged, not silently paid as $0
+
+`resolveRateForDate` flagged `Rate Outside Effective Range` when rate history existed but did not
+cover the date, and said **nothing** when there was no rate at all — the timesheet simply read
+$0.00, indistinguishable from a genuinely unpaid day. My gap from Phase 7.
+
+Not hypothetical. Measured in production:
+
+| | |
+|---|---|
+| Active employees | **14** |
+| With a pay rate on file | **2** |
+| Timesheets with `hourly_rate = 0` | **50 of 55** |
+
+`ResolvedRate` gained a third state, `missing`. Both engines surface it — the timesheet flags
+`No Pay Rate Set`, the payroll breakdown carries `rate_missing`. Kept distinct from
+`Rate Outside Effective Range`: one means "set this person's pay", the other "extend the effective
+range".
+
+### 📌 Live data confirming Phase 7 and 8
+
+| Flag | Count of 55 |
+|---|---|
+| `Absent` | **29** |
+| `Early Clock-in` | **17** |
+| `Forgot Clock-out` | **0** |
+
+17 `Early Clock-in` out of 26 non-absent timesheets — the roster-timezone bug in the data. And
+**zero** `Forgot Clock-out` across 55 records is the strongest confirmation of 7.2: that branch was
+unreachable, so those shifts were filed as `Absent` instead. Much of the 29 is that bug, not
+absence.
+
+---
+
+## ✅ Batch 15 — Phase 8: Timesheet pricing + Payroll engine (NOT COMMITTED)
+
+`pnpm test` → **279 tests, 14 files, all passing** (266 → 279). Typecheck clean.
+
+**Held uncommitted at the user's request** — Phases 7 and 8 will be committed and pushed
+together once all fixes are done.
+
+New shared modules, so the two engines cannot drift apart on the things that decide pay:
+
+| Module | Why shared |
+|---|---|
+| `lib/supabase-paginate.ts` | The 1000-row cap bites in both engines, and truncation is an underpayment in both |
+| `lib/rate-history.ts` | Two copies of pay-rate resolution drift, and the drift shows up as a wrong payslip |
+
+### Part A — the timesheet engine priced a day as one block
+
+`actualHours * rate * multiplier`, with the multiplier taken from the day the shift
+**started**. Three consequences, all of which under-pay the employee.
+
+| # | Defect | Effect |
+|---|---|---|
+| 8.1 | **No midnight splitting** | Sat 22:00 → Sun 06:00 paid entirely at Saturday rates: **$300 instead of $345** on an 8-hour shift |
+| 8.2 | **Evening window could not wrap past midnight** | `min(endHour, evEnd) - max(startHour, evStart)` on a 22:00→02:00 window gives a negative overlap, clamped to 0. Evening loading was lost on exactly the shifts that earn it: **$180 instead of $220** |
+| 8.3 | **Unworked gaps were paid** | Pay was `finalEnd - finalStart`. Clock out at noon, back at 15:00 without logging a break, and those three hours were paid |
+
+Pay is now computed from **paid intervals**: the sessions actually worked, with logged breaks
+cut out of them rather than subtracted as a lump. Each interval is split at every business-local
+midnight it crosses, and each portion is priced by its own day's rate type and its own share of
+the evening window.
+
+### 8.4 — the evening rate was a pay CUT on penalty days
+
+Decided and implemented. The evening rate replaced the day-multiplied rate outright. With a
+$30 base and a $40 evening rate:
+
+| Shift | Ordinary | Evening | Was paid |
+|---|---|---|---|
+| Weekday evening | $30 | $40 | **$40** ✅ |
+| Sunday evening | $45 | $40 | **$40** ❌ |
+| Public holiday evening | $75 | $40 | **$40** ❌ |
+
+Working a public holiday **evening** paid 47% less than working that same public holiday in
+the afternoon. The premium rate penalised precisely the least desirable shifts, which cannot
+have been the intent — so this is treated as a defect, not a policy change.
+
+Now `max(evening_rate, hourly_rate x day_multiplier)`. Nobody is worse off than before, and
+the perverse case is gone. This also matches how modern awards handle competing penalties: the
+higher applies, they do not stack.
+
+> **Rejected alternative:** multiplying them (`$40 x 1.5 = $60`) compounds two loadings, which
+> awards generally do not do, and materially raises the employer's cost. That *would* be
+> inventing pay policy.
+
+### Part B — the payroll engine
+
+13 characterisation tests, **12 of which failed** against the previous code.
+
+| # | Defect | Effect |
+|---|---|---|
+| 8B.1 | Read `Employee.weekday_rate` — **a column that does not exist** (it lives on `EmployeeRateHistory`). Query errored, error never checked, rate fell back to 0 | **Every paid leave hour was worth $0** |
+| 8B.2 | Leave filtered by **containment**: `.gte('start_date', periodStart).lte('end_date', periodEnd)` | Leave crossing a fortnight boundary was dropped from **both** periods and never paid |
+| 8B.3 | `taken_hours` never incremented — the comment said *"in Part 7 we update the taken_hours"* and Part 7 accrues instead | The same leave was payable **every period, forever** |
+| 8B.4 | `if (remaining >= total_hours)` — all or nothing | 30 hours requested against 25 accrued paid **$0**, with no line, no flag, no message. Now pays the available balance and records `unpaid_hours` |
+| 8B.5 | Header inserted first; failed line insert only `console.error`'d | A payroll showing a dollar total with **zero employees in it**. Now a compensating rollback deletes the header and throws |
+| 8B.6 | Timesheet and leave reads unpaginated | Whole employees dropped from the pay run past row 1000 |
+| 8B.7 | Accrual not idempotent; `last_accrual_at` existed and was unused | Delete a payroll and regenerate → **accrued twice**. Now stamped with the period end and skipped on re-run |
+| 8B.8 | Accrual year came from `new Date().getFullYear()` | December's payroll generated in January accrued into the wrong year, where the next lookup would never find it. Now the period's year |
+| 8B.9 | Balance year via `new Date(start_date).getFullYear()` | Shifts the year for a 1 January date on a host behind UTC. Now parsed off the string |
+| 8B.10 | Route's `if (!result) return 404` | Unreachable — the engine returns or throws. Replaced with an explicit empty-payroll message, `409` on duplicate period, and date validation |
+
+### 📌 SCOPE DECIDED — tax is permanently out of scope, and there is no Phase 9
+
+Confirmed by the user. **None of the following will be built**, now or later:
+
+> PAYG withholding · superannuation · YTD accumulators · allowances · leave loading ·
+> payslips · STP Phase 2 · ATO reporting · annual tax-table maintenance
+
+The payroll module records **GROSS** figures against a period. Tax, super and reporting are
+handled by whoever runs the actual pay run. The architecture stays as it is; this batch is
+**bug fixes only**.
+
+#### Two changes were reverted for exceeding that scope
+
+Both were made on the assumption a Phase 9 was coming. It is not, so the justification is gone
+and the original behaviour is restored:
+
+| Reverted | Why it was wrong to keep |
+|---|---|
+| `net_pay: null` | Net equals gross **by design** — there is nothing to subtract. Pinned by test so the equality reads as a decision, not an oversight |
+| `PUT /api/payroll/[id]` blocking `status: 'paid'` | Marking a payroll paid records a payment made **outside** this system. That is a legitimate bookkeeping action and blocking it obstructs the existing workflow |
+
+#### 8B.11 — the payroll screen claimed tax had been deducted
+
+`app/owner/payroll/page.tsx` displayed **"Net"** alongside **"Gross"** in four places, both
+reading the same number, because `total_net` always equals `total_gross`. A reader seeing
+"Gross: $12,450 · Net: $12,450" concludes tax was calculated and came to zero.
+
+The duplicate is **removed** rather than relabelled — two identical figures under different
+headings is noise even once the wrong one is corrected. The list, card and table views now show
+gross only, and the "Net" table column is gone.
+
+### 8B.12 — N+1 queries in the accrual and balance loops
+
+Leave balances were fetched one at a time inside the per-employee loop, and **again** inside
+the accrual loop — up to two sequential round trips per employee per leave type. At 100
+employees and 3 leave types that is ~600 queries in series.
+
+The accrual half is the dangerous one: it runs **after** the payroll lines are committed, so a
+serverless timeout leaves a finished payroll with accrual half applied.
+
+| | Before | After |
+|---|---|---|
+| Balance reads | 1 per employee per leave type, twice over | **1 paginated read** |
+| Accrual writes | 1 per balance | **1 insert + 1 upsert** |
+
+Pinned by a test asserting the query count does not scale with employees × leave types.
+
+### 📌 Rollback: compensating, deliberately — an RPC was considered and rejected
+
+PostgREST offers no transaction, so a failed line insert deletes the header afterwards.
+
+**Why not a Postgres RPC:**
+1. **The orphan is now cosmetic.** The header is written with `total_gross = 0`, lines are
+   inserted, and only then is the total set — so a failure leaves a **$0 draft**, visibly
+   incomplete rather than a plausible payroll. That is materially different from the original
+   defect.
+2. **It needs two consecutive failures** (insert fails, then cleanup fails), which in practice
+   means the database is unreachable — where an RPC call would also have failed.
+3. **It would cost the test harness.** All 284 tests mock the Supabase client. Moving payroll
+   assembly into plpgsql puts it beyond everything we have, which is a bad trade on a module
+   that just had ten defects found by tests.
+
+Revisit only if an orphan is actually observed in production.
+
+### ⚠️ Leave payment is NOT yet idempotent — the real residual risk
+
+Deductions are applied after the lines commit, and a failed deduction leaves the pay correct
+but the balance untouched. More importantly, **deleting a payroll and regenerating it pays the
+same leave again** — structurally the same hole as the double-accrual bug fixed in 8B.7.
+
+Done now: `leave_request_id` is recorded in the breakdown, so every leave payment is traceable
+to its request.
+
+**Owed:** a paid-marker on `LeaveRequest` (or a `LeavePayment` link table), making leave
+payment idempotent the way accrual now is. **Bundle with the end-of-phase migrations.**
+Deleting a payroll should also reverse its deductions.
+
+### 📌 Open scope question — award interpretation
+
+These fixes make the engine calculate **its own model** correctly. That model is
+`hours x rate x day multiplier` with an evening overlay. It is **not an award interpreter**:
+no overtime premium (overtime is measured as variance from the roster and paid at ordinary
+rates), no casual loading, no minimum engagement, no allowances, no break-compliance rules.
+
+Recorded because "the payroll module works" must not be read as "the payroll module is
+award-compliant". See the conversation for the recommendation to keep timesheets in-house and
+integrate PAYG/super/STP rather than build them.
+
+---
+
+## ✅ Batch 14 — Phase 7: Timesheets (NOT COMMITTED)
+
+`pnpm test` → **260 tests, 13 files, all passing** (245 → 260). Typecheck clean.
+Production build not verified in this environment — `next build` fails fetching Inter from
+Google Fonts with no network. Unrelated to the change; re-run before deploying.
+
+**Scope decision:** Timesheets and Payroll move into scope. PAYG withholding and
+superannuation will be built **in-house** (user's decision) — that is Phase 9, and it is a
+separate body of work from these correctness fixes.
+
+### 🚨 7.1 — roster times were read in the server's timezone
+
+The one that pays people wrong. `app/owner/roster/page.tsx:2233` writes shift times as a
+**naive business-local string** with no offset:
+
+```ts
+start_time: `${selectedDate}T${formattedStart}:00`      // "2026-08-06T07:00:00"
+```
+
+`parseFullTime` fed that to `new Date()`, which reads a naive string in the **server's**
+zone. On a UTC host an 07:00 Sydney roster start became `07:00Z` — ten hours from the
+`21:00Z` instant the employee actually clocked in. Everything that compared the two broke:
+
+| Consequence | Detail |
+|---|---|
+| Grace period never fired | The ±5 min snap-to-roster was always ~600 min out |
+| Every shift mis-flagged | An on-time shift and a 30-min-late one both produced `Early Clock-in, Early Clock-out`. The flags carried no information at all |
+| Auto-filled clock-out ten hours wrong | `finalEnd = rosterEnd` on a forgotten clock-out |
+
+`parseRosterTime` now routes naive values through `createBusinessTimestamp`. Values carrying
+an explicit offset or `Z` are already absolute and are passed through untouched — the roster
+copy routes rebuild `start_time` from stored values, so such rows exist.
+
+> **Why Batch 6 missed this.** The Phase 4 timezone pass fixed the *attendance* side and its
+> tests used `start_time: '2026-08-05T21:00:00Z'`. Production never writes a `Z`. The fixture
+> was wrong, so the tests passed against broken code. The Phase 7 tests use the real format.
+
+### 🚨 7.2 — forgetting to clock out recorded ABSENT and $0
+
+`firstIn` was derived from **completed** in/out segments only:
+
+```ts
+const firstIn = segments.length > 0 ? segments[0].in : null;
+```
+
+A dangling `CLOCK_IN` produced no segment, so `firstIn` stayed null and the day fell through
+to the `!firstIn && shift` branch — an **Absent** timesheet on zero hours. The
+`'Forgot Clock-out'` and `'Auto-filled Clock-out'` handling below it was **unreachable
+whenever a shift existed**. `firstIn` now falls back to the unpaired clock-in.
+
+### 7.3 — `rostered_start` / `rostered_end` disagreed between branches
+
+My own error from Batch 6: I converted the ABSENT branch to business-local and left the
+worked branch on `.toTimeString()`. Same column, two formats, depending on whether the
+employee turned up. Both now use `toLocalTime`.
+
+### 7.4 — every read was capped at 1000 rows
+
+Same PostgREST cap found during the order-guide preflight, but here it costs money. Two weeks
+× 30 staff × 4 events/day ≈ 1,680 attendance events — the last 680 vanished, taking clock-outs
+with them. A missing clock-out reads as an unfinished shift, so the failure mode is
+**underpayment that nothing reports**. New `fetchAllRows()` paginates all five fetches.
+
+The same fix was needed in the route's own approved-timesheet guard: 92 days across a full
+roster exceeds 1000 rows, and a truncated list leaves the approvals it omitted unprotected.
+
+### 7.5 — read failures were indistinguishable from "no data"
+
+None of the five fetches checked `error`. A failed read produced a **short but entirely
+plausible payroll**. `fetchAllRows` throws; the route surfaces the message rather than a bare
+500.
+
+### 7.6 — leave days
+
+`onLeave` is computed and keeps the day from being skipped, but `processDay` has no leave
+branch and returns null. Pinned by test as **current behaviour**: leave is paid by the payroll
+engine from `LeaveRequest`, not via a timesheet row. If a leave branch is ever added here,
+that test must be revisited or leave will be paid twice.
+
+### 7.7 — the pay rate was arbitrary after any pay rise
+
+`employee.EmployeeRateHistory?.[0]` with no ordering clause. The rate is now resolved by
+`effective_from` / `effective_to` against the day being generated, so backdated regeneration
+pays the historic rate. A date no row covers falls back to the earliest rate and flags
+`Rate Outside Effective Range` rather than paying zero.
+
+### 🚨 7.8 — regenerating timesheets destroyed manager approvals
+
+`app/api/timesheets/generate` upserted every column including `status`, `approved_by` and
+`approved_at`, which the engine emits as `'pending'`/null. Any re-run silently discarded
+approvals and the record showed as awaiting approval again, with no trace of who had signed
+it off. The original code raised this exact question in a comment and then did it anyway:
+
+```ts
+// Logic: if it's already approved, maybe we don't overwrite?
+```
+
+Approved timesheets are a payroll input and an employment record. They are now excluded from
+the upsert and **reported back in the response**, so a manager who genuinely needs one rebuilt
+can unapprove it deliberately.
+
+Also added: `YYYY-MM-DD` validation, a start ≤ end check, and a 92-day span cap.
+
+### 7.9 — employee filter
+
+`.filter('employee_id', 'neq', 'null')` compared a uuid column against the literal string
+`'null'`. Replaced with a conditional `.eq()` applied only when an employee was actually
+requested.
+
+> **⚠️ Not verified — `TimeSheet` unique index.** The upsert targets
+> `onConflict: 'employee_id,date'`, which requires a matching unique index. Pre-existing and
+> unchanged by this batch, but confirm it exists before relying on regeneration.
+
+---
+
+## ✅ Batch 13 — Visitor + compliance UI refinements (SHIPPED, migrations 004–006 RUN)
 
 `pnpm test` → **227 tests, 12 files, all passing.** Typecheck clean, production build clean.
 
@@ -75,9 +505,13 @@ name, so OR-ing them only adds noise.
 The backfill computes the same value in SQL by joining `"Business".timezone`, with
 `COALESCE(..., 'Australia/Sydney')` mirroring `FALLBACK_TIMEZONE`.
 
-**⚠️ Action required: run `migrations/006_RUN.sql`.** Additive and idempotent, and safe to run
-before deploying. Until it runs, saving a visitor fails — the engine writes a column that does
-not yet exist.
+**✅ 006 RUN against production.** `arrived_time` and its index exist, and the backfill has run,
+so arrival-time search is live and saving a visitor works again — the engine was writing a
+column that did not yet exist, which failed every save until this landed.
+
+Worth re-reading STEP 4's output if it was not checked at the time: `missing_time` should be
+`0`. A non-zero count means rows the backfill could not resolve a timezone for, and those rows
+will never match a time search — they are not broken, just invisible to that one filter.
 
 ---
 

@@ -1,0 +1,523 @@
+"use client";
+
+import * as React from "react";
+import { cn, formatDecimalHours } from "@/lib/utils";
+import { ChevronLeft, ChevronRight, RefreshCcw, CalendarDays, X, Search, ArrowUpDown, Check } from "lucide-react";
+import {
+    DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+    type CalendarPeriod, generateDateRange, getRangeLabel, isWeekend, isToday, shiftAnchor,
+} from "@/lib/calendar-period";
+import { hasWarning } from "./timesheet-flags";
+import type { TimesheetRecord } from "./timesheet-table";
+
+/* ============================================
+   TimesheetCalendar — employees down, days across
+
+   Same shell and period controls as components/attendance/attendance-calendar,
+   sharing lib/calendar-period so the two views can never disagree about which
+   fortnight it is. The cells differ: a timesheet cell shows the hours and their
+   approval state, not clock-in/out sessions.
+   ============================================ */
+
+interface CalendarEmployee {
+    employee_id: string;
+    first_name: string;
+    last_name: string;
+    role_title?: string;
+}
+
+interface TimesheetCalendarProps {
+    records: TimesheetRecord[];
+    employees: CalendarEmployee[];
+    loading?: boolean;
+    onCellClick?: (ts: TimesheetRecord) => void;
+    /** Controlled so the period survives switching back to the list view. */
+    period: CalendarPeriod;
+    onPeriodChange: (p: CalendarPeriod) => void;
+    anchor: Date;
+    onAnchorChange: (d: Date) => void;
+    /** Told the visible span so the page can fetch it. */
+    onRangeChange?: (from: string, to: string) => void;
+    /**
+     * Filters currently narrowing `records`, so they can be seen and undone.
+     *
+     * The status and employee filters live inside the DataTable's toolbar, which
+     * this view replaces — so filtering the list to Rejected and switching to
+     * Calendar left the filter applied with no control anywhere on screen
+     * showing it. An empty month then read as "nobody worked", when it meant
+     * "nothing rejected".
+     */
+    activeFilters?: Array<{ label: string; onClear: () => void }>;
+    /**
+     * The page's own filter controls (status, employee), rendered in this view's
+     * toolbar. They are the SAME nodes the list view puts in its DataTable
+     * toolbar, so the two views cannot drift apart — and it means the filters
+     * can be changed here, not just seen and cleared.
+     */
+    filters?: React.ReactNode;
+}
+
+/**
+ * Colour carries the status, but never alone — the cell always states the hours,
+ * the legend below names each colour, and every cell's tooltip spells the status
+ * out in words.
+ *
+ * These are tinted from the ACCENT tokens, not the `-light` ones. The `-light`
+ * tokens are already at 95–97% lightness — near white — and these were then
+ * knocked back to 30–40% opacity on top of that, so approved, pending and
+ * rejected all resolved to very nearly the same white cell with a hairline
+ * border. The status was, in practice, invisible.
+ *
+ * Text uses the `-fg` tokens for the same reason it does on the badges: the raw
+ * accent on a pale tint of itself does not reach 4.5:1.
+ *
+ * The borders carry a trailing `!`. app/globals.css declares
+ *   * { border-color: hsl(var(--border)); }
+ * OUTSIDE any cascade layer, and unlayered rules beat layered ones — so it wins
+ * against every Tailwind border-color utility in the app, and these three
+ * borders were all rendering as the same grey. Fixing that globally (moving the
+ * rule into `@layer base`) would switch on ~324 dormant coloured borders across
+ * every page at once, which is a much bigger change than this one; the override
+ * is scoped here until that is done deliberately.
+ */
+/**
+ * Collapse whitespace before comparing or matching.
+ *
+ * The stored names carry stray spaces — "JASMIN  ckz" is a real row — and a
+ * space sorts BEFORE any letter, so a plain localeCompare put "JASMIN  ckz"
+ * ahead of "jasmin bank" and the A–Z sort looked broken. Searching has the same
+ * problem: typing "jasmin b" would never match "jasmin  bank".
+ */
+type SortKey = "name" | "hours-desc" | "hours-asc";
+
+/** Declared once so the trigger's aria-label and the menu cannot disagree. */
+const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
+    { key: "name", label: "Name (A–Z)" },
+    { key: "hours-desc", label: "Most hours" },
+    { key: "hours-asc", label: "Fewest hours" },
+];
+
+const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+const fullName = (e: { first_name: string; last_name: string }) =>
+    `${e.first_name ?? ""} ${e.last_name ?? ""}`.replace(/\s+/g, " ").trim();
+
+const STATUS_CELL: Record<string, string> = {
+    approved: "bg-[hsl(var(--success))]/15 text-[hsl(var(--success-fg))] border-[hsl(var(--success))]/60!",
+    pending: "bg-[hsl(var(--warning))]/20 text-[hsl(var(--warning-fg))] border-[hsl(var(--warning))]/70!",
+    rejected: "bg-[hsl(var(--danger))]/15 text-[hsl(var(--danger-fg))] border-[hsl(var(--danger))]/60!",
+};
+
+export function TimesheetCalendar({
+    records,
+    employees,
+    loading,
+    onCellClick,
+    period,
+    onPeriodChange,
+    anchor,
+    onAnchorChange,
+    onRangeChange,
+    activeFilters,
+    filters,
+}: TimesheetCalendarProps) {
+    const dates = React.useMemo(() => generateDateRange(anchor, period), [anchor, period]);
+
+    /**
+     * Search and sort are the calendar's own, not the list's.
+     *
+     * The list gets these from DataTable, which this view replaces — so in
+     * calendar mode there was no way to find one person in a long roster or to
+     * bring the biggest weeks to the top. They operate on the employee ROWS,
+     * which is the only axis a grid of employees-by-days can meaningfully sort.
+     */
+    const [search, setSearch] = React.useState("");
+    const [sortKey, setSortKey] = React.useState<SortKey>("name");
+    /** Collapsed to an icon until asked for, exactly as the list view's does. */
+    const [showSearch, setShowSearch] = React.useState(false);
+
+    React.useEffect(() => {
+        if (dates.length > 0) onRangeChange?.(dates[0], dates[dates.length - 1]);
+    }, [dates, onRangeChange]);
+
+    /** One lookup per employee+date rather than scanning the list per cell. */
+    const byCell = React.useMemo(() => {
+        const map = new Map<string, TimesheetRecord>();
+        for (const ts of records) {
+            map.set(`${ts.employee_id}|${String(ts.date).slice(0, 10)}`, ts);
+        }
+        return map;
+    }, [records]);
+
+    /**
+     * Only employees with something IN VIEW — an empty grid of names is noise.
+     *
+     * This used to test membership in `records` as a whole, which is the list
+     * the page already has for every date. Land on a week with no timesheets and
+     * you got a full grid of names and dots instead of the empty state, looking
+     * exactly like a week where everyone was rostered off.
+     */
+    const employeeTotal = React.useCallback(
+        (employeeId: string) =>
+            dates.reduce((sum, d) => sum + (byCell.get(`${employeeId}|${d}`)?.actual_hours ?? 0), 0),
+        [dates, byCell]
+    );
+
+    const visibleEmployees = React.useMemo(() => {
+        const inRange = new Set<string>();
+        for (const d of dates) {
+            for (const e of employees) {
+                if (byCell.has(`${e.employee_id}|${d}`)) inRange.add(e.employee_id);
+            }
+        }
+
+        const term = norm(search);
+        const rows = employees.filter(e => {
+            if (!inRange.has(e.employee_id)) return false;
+            if (!term) return true;
+            // Role title too, so "chef" finds the kitchen without knowing names.
+            return norm(`${e.first_name} ${e.last_name} ${e.role_title ?? ""}`).includes(term);
+        });
+
+        // Sorted copy — never sort the `employees` prop in place.
+        return [...rows].sort((a, b) => {
+            if (sortKey === "name") {
+                return fullName(a).localeCompare(fullName(b));
+            }
+            const diff = employeeTotal(a.employee_id) - employeeTotal(b.employee_id);
+            return sortKey === "hours-desc" ? -diff : diff;
+        });
+    }, [employees, byCell, dates, search, sortKey, employeeTotal]);
+
+    /** How many rows the search hid, so a short grid is never a silent filter. */
+    const hiddenBySearch = React.useMemo(() => {
+        if (!search.trim()) return 0;
+        const inRange = new Set<string>();
+        for (const d of dates) {
+            for (const e of employees) {
+                if (byCell.has(`${e.employee_id}|${d}`)) inRange.add(e.employee_id);
+            }
+        }
+        return inRange.size - visibleEmployees.length;
+    }, [search, employees, byCell, dates, visibleEmployees.length]);
+
+    const compact = period !== "week";
+    const rangeLabel = getRangeLabel(dates);
+
+    return (
+        <div className="space-y-4">
+            {/* Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5">
+                    {(["week", "fortnight", "month"] as const).map(p => (
+                        <button
+                            key={p}
+                            onClick={() => onPeriodChange(p)}
+                            aria-pressed={period === p}
+                            className={cn(
+                                "rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition-all",
+                                period === p
+                                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                            )}
+                        >
+                            {p}
+                        </button>
+                    ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                    <button
+                        onClick={() => onAnchorChange(shiftAnchor(anchor, period, -1))}
+                        aria-label={`Previous ${period}`}
+                        className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                    >
+                        <ChevronLeft size={18} aria-hidden="true" />
+                    </button>
+                    <span className="min-w-45 text-center text-sm font-semibold text-[hsl(var(--foreground))]">
+                        {rangeLabel}
+                    </span>
+                    <button
+                        onClick={() => onAnchorChange(shiftAnchor(anchor, period, 1))}
+                        aria-label={`Next ${period}`}
+                        className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                    >
+                        <ChevronRight size={18} aria-hidden="true" />
+                    </button>
+                    <button
+                        onClick={() => onAnchorChange(new Date())}
+                        className="rounded-lg bg-[hsl(var(--brand))] px-3 py-1.5 text-xs font-medium text-white shadow-sm transition-colors hover:bg-[hsl(var(--brand))]/90"
+                    >
+                        Today
+                    </button>
+                </div>
+            </div>
+
+            {/* Toolbar — search, sort and the page's filters, all icon-first.
+                The search collapses to an icon and expands over the row on tap,
+                the same interaction the list view uses, so the two views behave
+                identically. Sort is a menu rather than a select so the trigger
+                can be an icon while the options keep full labels. */}
+            <div className="flex items-center gap-2">
+                {showSearch ? (
+                    <div className="flex w-full items-center gap-2">
+                        <div className="relative flex-1">
+                            <Search
+                                size={16}
+                                aria-hidden="true"
+                                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
+                            />
+                            <input
+                                type="text"
+                                value={search}
+                                onChange={e => setSearch(e.target.value)}
+                                placeholder="Search employee or role…"
+                                aria-label="Search employees in this calendar"
+                                autoFocus
+                                className="flex h-11 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent py-2 pl-9 pr-3 text-sm transition-all placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--brand))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20"
+                            />
+                        </div>
+                        <button
+                            onClick={() => { setShowSearch(false); setSearch(""); }}
+                            aria-label="Close search"
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                        >
+                            <X size={18} aria-hidden="true" />
+                        </button>
+                    </div>
+                ) : (
+                    <>
+                        <button
+                            onClick={() => setShowSearch(true)}
+                            aria-label="Search employees"
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[hsl(var(--border))] bg-transparent text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                        >
+                            <Search size={18} aria-hidden="true" />
+                        </button>
+
+                        <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                                <button
+                                    aria-label={`Sort employees: ${SORT_OPTIONS.find(o => o.key === sortKey)!.label}`}
+                                    className={cn(
+                                        "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                                        // Non-default sort is marked, so a reordered
+                                        // grid is never unexplained.
+                                        sortKey === "name"
+                                            ? "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                                            : "border-[hsl(var(--brand))]/40 bg-[hsl(var(--brand-light))]/40 text-[hsl(var(--brand))]"
+                                    )}
+                                >
+                                    <ArrowUpDown size={18} aria-hidden="true" />
+                                </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="start" className="w-48 rounded-xl shadow-xl">
+                                {SORT_OPTIONS.map(opt => (
+                                    <DropdownMenuItem
+                                        key={opt.key}
+                                        onClick={() => setSortKey(opt.key)}
+                                        className={cn(
+                                            "flex cursor-pointer items-center justify-between rounded-lg py-2 transition-all",
+                                            sortKey === opt.key && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]"
+                                        )}
+                                    >
+                                        <span className="font-medium">{opt.label}</span>
+                                        {sortKey === opt.key && <Check size={14} aria-hidden="true" />}
+                                    </DropdownMenuItem>
+                                ))}
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+
+                        {filters && <div className="flex items-center gap-1.5">{filters}</div>}
+                    </>
+                )}
+            </div>
+
+            {/* Truncation is never silent — say what the search removed. */}
+            {hiddenBySearch > 0 && (
+                <span role="status" className="block text-xs text-[hsl(var(--muted-foreground))]">
+                    {visibleEmployees.length} shown · {hiddenBySearch} hidden by search
+                </span>
+            )}
+
+            {/* Only when the real controls are not here — otherwise the status
+                button already shows what it is set to and chips just repeat it. */}
+            {!filters && activeFilters && activeFilters.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-[hsl(var(--muted-foreground))]">Filtered by</span>
+                    {activeFilters.map(f => (
+                        <button
+                            key={f.label}
+                            onClick={f.onClear}
+                            aria-label={`Clear filter: ${f.label}`}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[hsl(var(--brand))]/40 bg-[hsl(var(--brand-light))]/50 px-3 text-xs font-semibold text-[hsl(var(--brand))] transition-colors hover:bg-[hsl(var(--brand-light))]"
+                        >
+                            {f.label}
+                            <X size={12} aria-hidden="true" />
+                        </button>
+                    ))}
+                </div>
+            )}
+
+            {/* Grid */}
+            <div className="relative overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm">
+                {loading && (
+                    <div className="absolute inset-0 z-20 flex items-center justify-center bg-[hsl(var(--card))]/60 backdrop-blur-[1px]">
+                        <RefreshCcw className="h-8 w-8 animate-spin text-[hsl(var(--brand))]" aria-hidden="true" />
+                    </div>
+                )}
+
+                {visibleEmployees.length === 0 && !loading ? (
+                    <div className="p-12 text-center">
+                        <CalendarDays size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                        {/* Names the period rather than saying "this period": the
+                            operator has just paged somewhere, and which week they
+                            landed on is the thing they need told back. */}
+                        <p className="font-medium text-[hsl(var(--foreground))]">
+                            {activeFilters && activeFilters.length > 0
+                                ? `No timesheets match your filters for ${rangeLabel}`
+                                : `No timesheets for ${rangeLabel}`}
+                        </p>
+                        <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+                            {activeFilters && activeFilters.length > 0
+                                ? "Clear a filter above, or look at another period."
+                                : `Use the arrows to look at another ${period}, or Today to come back.`}
+                        </p>
+                    </div>
+                ) : (
+                    // Horizontal scroll rather than a squeezed grid — a month is 31
+                    // columns and will never fit a phone.
+                    <div className="overflow-x-auto">
+                        <table className={cn("w-full border-collapse", compact ? "min-w-275" : "min-w-160")}>
+                            <thead>
+                                <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30">
+                                    {/* Constrained so the slack goes to the day cells.
+                                        Left to size themselves, Employee and Total took
+                                        746px of a 1318px week — 57% of the grid for two
+                                        labels, with the actual data squeezed into what
+                                        was left. */}
+                                    <th
+                                        scope="col"
+                                        className="sticky left-0 z-10 w-12 min-w-12 bg-[hsl(var(--muted))]/30 px-2 py-2 text-left text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))] backdrop-blur sm:w-40 sm:min-w-40 sm:px-3"
+                                    >
+                                        <span className="sr-only sm:not-sr-only">Employee</span>
+                                    </th>
+                                    {dates.map(d => {
+                                        const [, , dd] = d.split("-");
+                                        const dow = new Date(
+                                            Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(dd)
+                                        ).toLocaleDateString("en-AU", { weekday: "narrow" });
+                                        return (
+                                            <th
+                                                key={d}
+                                                scope="col"
+                                                className={cn(
+                                                    "px-1 py-2 text-center text-[10px] font-bold",
+                                                    isWeekend(d) && "bg-[hsl(var(--muted))]/50",
+                                                    isToday(d) && "text-[hsl(var(--brand))]"
+                                                )}
+                                            >
+                                                <span className="block text-[hsl(var(--muted-foreground))]">{dow}</span>
+                                                <span className={cn("block", isToday(d) && "font-black")}>{Number(dd)}</span>
+                                            </th>
+                                        );
+                                    })}
+                                    <th scope="col" className="w-16 min-w-16 px-2 py-2 text-right text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+                                        Total
+                                    </th>
+                                </tr>
+                            </thead>
+
+                            <tbody>
+                                {visibleEmployees.map(emp => (
+                                    <tr key={emp.employee_id} className="border-b border-[hsl(var(--border))] last:border-0">
+                                        {/* Phone: the avatar IS the row label. A month is
+                                            31 columns, and 160px of name left the day cells
+                                            fighting over what was left. The full name stays
+                                            in the accessibility tree and in the tooltip, so
+                                            nothing is lost — only the pixels. */}
+                                        <th
+                                            scope="row"
+                                            title={`${emp.first_name} ${emp.last_name}${emp.role_title ? ` · ${emp.role_title}` : ""}`}
+                                            className="sticky left-0 z-10 w-12 max-w-12 bg-[hsl(var(--card))] px-2 py-2 text-left text-xs font-semibold sm:w-40 sm:max-w-40 sm:px-3"
+                                        >
+                                            <span className="flex items-center gap-2">
+                                                <span
+                                                    aria-hidden="true"
+                                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[10px] font-bold text-[hsl(var(--brand))]"
+                                                >
+                                                    {`${emp.first_name?.[0] ?? ""}${emp.last_name?.[0] ?? ""}`.toUpperCase() || "??"}
+                                                </span>
+                                                <span className="sr-only truncate sm:not-sr-only">
+                                                    {emp.first_name} {emp.last_name}
+                                                </span>
+                                            </span>
+                                        </th>
+
+                                        {dates.map(d => {
+                                            const ts = byCell.get(`${emp.employee_id}|${d}`);
+
+                                            if (!ts) {
+                                                return (
+                                                    <td
+                                                        key={d}
+                                                        className={cn("px-1 py-1.5", isWeekend(d) && "bg-[hsl(var(--muted))]/30")}
+                                                    >
+                                                        <span className="block text-center text-[10px] text-[hsl(var(--muted-foreground))]/40">·</span>
+                                                    </td>
+                                                );
+                                            }
+
+                                            const warn = hasWarning(ts.flags);
+
+                                            return (
+                                                <td
+                                                    key={d}
+                                                    className={cn("px-1 py-1.5", isWeekend(d) && "bg-[hsl(var(--muted))]/30")}
+                                                >
+                                                    <button
+                                                        onClick={() => onCellClick?.(ts)}
+                                                        title={`${formatDecimalHours(ts.actual_hours)} · ${ts.status ?? "pending"}${ts.flags ? ` · ${ts.flags}` : ""}`}
+                                                        className={cn(
+                                                            "w-full rounded-md border px-0.5 py-1 text-center text-[10px] font-bold tabular-nums transition-transform active:scale-95",
+                                                            STATUS_CELL[ts.status ?? "pending"] ?? STATUS_CELL.pending,
+                                                            // Warnings are marked with a ring as well as colour, so
+                                                            // the signal survives a colour-blind reader.
+                                                            warn && "ring-1 ring-inset ring-[hsl(var(--warning))]"
+                                                        )}
+                                                    >
+                                                        {formatDecimalHours(ts.actual_hours)}
+                                                        {warn && <span className="ml-0.5" aria-label="has a warning">!</span>}
+                                                    </button>
+                                                </td>
+                                            );
+                                        })}
+
+                                        <td className="px-2 py-2 text-right text-xs font-black tabular-nums text-[hsl(var(--brand))]">
+                                            {formatDecimalHours(employeeTotal(emp.employee_id))}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            {/* Colour is not the only carrier of meaning, so the key is stated. */}
+            <div className="flex flex-wrap items-center gap-3 text-[10px] text-[hsl(var(--muted-foreground))]">
+                {(["approved", "pending", "rejected"] as const).map(s => (
+                    <span key={s} className="flex items-center gap-1.5">
+                        <span className={cn("h-3 w-3 rounded border", STATUS_CELL[s])} aria-hidden="true" />
+                        <span className="capitalize">{s}</span>
+                    </span>
+                ))}
+                <span className="flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded border ring-1 ring-inset ring-[hsl(var(--warning))]" aria-hidden="true" />
+                    <span>! has a warning</span>
+                </span>
+            </div>
+        </div>
+    );
+}

@@ -6,7 +6,38 @@ import {
     RateType,
     TimesheetStatus
 } from '@/types/database';
-import { getDayOfWeekInTimezone, getDateInTimezone, getTimeInTimezone, resolveTimezone } from '@/lib/timezone-utils';
+import { getDayOfWeekInTimezone, getDateInTimezone, getTimeInTimezone, resolveTimezone, createBusinessTimestamp } from '@/lib/timezone-utils';
+
+import { fetchAllRows as fetchAllPages } from '@/lib/supabase-paginate';
+import { resolveRateForDate } from '@/lib/rate-history';
+import { formatDecimalHours } from '@/lib/utils';
+
+/**
+ * Rows come back from PostgREST as loose JSON — `select('*')` plus embeds — so
+ * these name the handful of fields the engine actually reads rather than
+ * pretending to a full row type.
+ */
+type Row = Record<string, unknown>;
+type EmployeeRow = {
+    employee_id: string;
+    business_id: string;
+    Business?: { timezone: string | null } | { timezone: string | null }[];
+    EmployeeRateHistory?: Array<{
+        weekday_rate: number; saturday_multiplier?: number; sunday_multiplier?: number;
+        public_holiday_multiplier?: number; evening_rate?: number;
+        evening_start_time?: number | null; evening_end_time?: number | null;
+    }>;
+};
+type LeaveRow = {
+    employee_id: string;
+    start_date: string;
+    end_date: string;
+    LeaveType?: { name: string | null } | null;
+};
+
+/** Shared with the payroll engine — see lib/supabase-paginate.ts for why. */
+const fetchAllRows = <T = Row>(buildQuery: () => unknown, label: string) =>
+    fetchAllPages<T>(buildQuery, label, 'Timesheet generation failed reading');
 
 /**
  * The core logic for translating Attendance Logs and Rosters into valid Timesheets.
@@ -20,17 +51,27 @@ export async function generateTimesheets(
     const supabase = await createClient();
 
     // 1. Fetch Data — select only columns used by processDay()
-    const { data: employees } = await supabase
-        .from('Employee')
-        .select(`
-            employee_id,
-            business_id,
-            Business:business_id(timezone),
-            EmployeeRateHistory(weekday_rate, saturday_multiplier, sunday_multiplier, public_holiday_multiplier, evening_rate, evening_start_time, evening_end_time)
-        `)
-        .eq('business_id', businessId)
-        .eq('status', 'active')
-        .filter('employee_id', targetEmployeeId ? 'eq' : 'neq', targetEmployeeId || 'null');
+    //
+    // `effective_from` / `effective_to` come along so processDay can pick the rate
+    // that applied on the day being generated. Without them it took whichever row
+    // the database happened to return first, which after any pay rise is arbitrary.
+    const employees = await fetchAllRows<EmployeeRow>(() => {
+        const q = supabase
+            .from('Employee')
+            .select(`
+                employee_id,
+                business_id,
+                Business:business_id(timezone),
+                EmployeeRateHistory(weekday_rate, saturday_multiplier, sunday_multiplier, public_holiday_multiplier, evening_rate, evening_start_time, evening_end_time, effective_from, effective_to)
+            `)
+            .eq('business_id', businessId)
+            .eq('status', 'active');
+
+        // Only narrow to one employee when one was asked for. The previous form
+        // ran `neq 'null'` otherwise — comparing a uuid column against the literal
+        // string 'null', which happens to work but is not a filter anyone intended.
+        return targetEmployeeId ? q.eq('employee_id', targetEmployeeId) : q;
+    }, 'employees');
 
     const extendedStart = new Date(startDate);
     extendedStart.setDate(extendedStart.getDate() - 1);
@@ -40,44 +81,47 @@ export async function generateTimesheets(
     extendedEnd.setDate(extendedEnd.getDate() + 1);
     const extendedEndDate = extendedEnd.toISOString().split('T')[0];
 
-    const { data: logs } = await supabase
+    const logs = await fetchAllRows<AttendanceLog>(() => supabase
         .from('AttendanceLog')
         .select('*')
         .eq('business_id', businessId)
         .gte('timestamp', `${extendedStartDate}T00:00:00Z`)
         .lte('timestamp', `${extendedEndDate}T23:59:59Z`)
-        .order('timestamp', { ascending: true });
+        .order('timestamp', { ascending: true }), 'attendance logs');
 
-    const { data: rosterShifts } = await supabase
+    const rosterShifts = await fetchAllRows<Shift>(() => supabase
         .from('Shift')
         .select('*')
         .eq('business_id', businessId)
         .gte('shift_date', startDate)
-        .lte('shift_date', endDate);
+        .lte('shift_date', endDate), 'roster shifts');
 
     // 2. Fetch Public Holidays
     // We match by date and state
-    const { data: holidays } = await supabase
+    const holidays = await fetchAllRows<{ date: string }>(() => supabase
         .from('PublicHoliday')
         .select('date')
         .eq('business_id', businessId)
         .gte('date', startDate)
-        .lte('date', endDate);
+        .lte('date', endDate), 'public holidays');
 
-    const publicHolidays = (holidays || []).map((h: any) => h.date);
+    const publicHolidays = holidays.map((h: { date: string }) => h.date);
 
     // 3. Fetch Approved Leave
-    const { data: approvedLeave } = await supabase
+    //
+    // `LeaveType(name)` is embedded so the leave-day row can name the type —
+    // "Approved Annual Leave" rather than a bare "On Leave".
+    const approvedLeave = await fetchAllRows<LeaveRow>(() => supabase
         .from('LeaveRequest')
-        .select('*')
+        .select('*, LeaveType(name)')
         .eq('business_id', businessId)
         .eq('status', 'approved')
         .lte('start_date', endDate)
-        .gte('end_date', startDate);
+        .gte('end_date', startDate), 'approved leave');
 
     const results: TimeSheetInsert[] = [];
 
-    if (!employees) return [];
+    if (employees.length === 0) return [];
 
     // 2. Iterate through each day in range
     const start = new Date(startDate);
@@ -91,7 +135,7 @@ export async function generateTimesheets(
     const firstBusiness = Array.isArray(employees[0]?.Business)
         ? employees[0]?.Business[0]
         : employees[0]?.Business;
-    const timezone = resolveTimezone((firstBusiness as any)?.timezone);
+    const timezone = resolveTimezone((firstBusiness as { timezone?: string | null } | undefined)?.timezone);
 
     for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
         const dateStr = d.toISOString().split('T')[0];
@@ -101,12 +145,12 @@ export async function generateTimesheets(
             const empId = employee.employee_id;
 
             // --- IMPROVED CROSS-MIDNIGHT & STRAY EVENT FILTERING ---
-            const empLogs = (logs || []).filter((l: any) => l.employee_id === empId);
+            const empLogs = logs.filter((l: AttendanceLog) => l.employee_id === empId);
             const dayLogs: AttendanceLog[] = [];
 
             // Primary logs for today, by BUSINESS-LOCAL date
             const primaryLogs = empLogs.filter(
-                (l: any) => getDateInTimezone(l.timestamp, timezone) === dateStr
+                (l: AttendanceLog) => getDateInTimezone(l.timestamp, timezone) === dateStr
             );
             dayLogs.push(...primaryLogs);
 
@@ -116,7 +160,7 @@ export async function generateTimesheets(
             if (lastLog && (lastLog.event_type === 'CLOCK_IN' || lastLog.event_type === 'BREAK_START' || lastLog.event_type === 'BREAK_END')) {
                 // Find all logs for this employee tomorrow up until and including the first CLOCK_OUT
                 const tomorrowLogs = empLogs.filter(
-                    (l: any) => getDateInTimezone(l.timestamp, timezone) === nextDateStr
+                    (l: AttendanceLog) => getDateInTimezone(l.timestamp, timezone) === nextDateStr
                 );
                 for (const tl of tomorrowLogs) {
                     dayLogs.push(tl);
@@ -124,22 +168,31 @@ export async function generateTimesheets(
                 }
             }
 
-            const dayShift = (rosterShifts || []).find((s: any) =>
+            const dayShift = rosterShifts.find((s: Shift) =>
                 s.employee_id === empId &&
                 (s.shift_date.split('T')[0]) === dateStr
             );
 
-            // Check if employee is on leave this day
-            const onLeave = (approvedLeave || []).some((l: any) =>
+            // Check if employee is on leave this day. The record itself is kept,
+            // not just the boolean — processDay names the leave type on the row.
+            const dayLeave = approvedLeave.find((l: LeaveRow) =>
                 l.employee_id === empId &&
-                dateStr >= l.start_date &&
-                dateStr <= l.end_date
+                dateStr >= String(l.start_date).slice(0, 10) &&
+                dateStr <= String(l.end_date).slice(0, 10)
             );
 
             // Skip if no logs AND no rostered shift AND not on leave
-            if (dayLogs.length === 0 && !dayShift && !onLeave) continue;
+            if (dayLogs.length === 0 && !dayShift && !dayLeave) continue;
 
-            const timesheet = processDay(employee, dateStr, dayLogs, dayShift, publicHolidays, timezone);
+            const timesheet = processDay(
+                employee,
+                dateStr,
+                dayLogs,
+                dayShift,
+                publicHolidays,
+                timezone,
+                dayLeave ? { name: dayLeave.LeaveType?.name ?? null } : null
+            );
             if (timesheet) results.push(timesheet);
         }
     }
@@ -148,12 +201,14 @@ export async function generateTimesheets(
 }
 
 function processDay(
-    employee: { employee_id: string; business_id: string; Business?: { timezone: string | null } | { timezone: string | null }[] | any; EmployeeRateHistory?: Array<{ weekday_rate: number; saturday_multiplier?: number; sunday_multiplier?: number; public_holiday_multiplier?: number; evening_rate?: number; evening_start_time?: number | null; evening_end_time?: number | null }> | any },
+    employee: { employee_id: string; business_id: string; Business?: { timezone: string | null } | { timezone: string | null }[]; EmployeeRateHistory?: Array<{ weekday_rate: number; saturday_multiplier?: number; sunday_multiplier?: number; public_holiday_multiplier?: number; evening_rate?: number; evening_start_time?: number | null; evening_end_time?: number | null }> },
     date: string,
     logs: AttendanceLog[],
     shift: Shift | undefined,
     publicHolidays: string[],
-    timezone: string
+    timezone: string,
+    /** Approved leave covering this day, if any. Used only for the record row. */
+    leave?: { name?: string | null } | null
 ): TimeSheetInsert | null {
     const businessId = employee.business_id;
     const empId = employee.employee_id;
@@ -194,26 +249,46 @@ function processDay(
         }
     }
 
-    const firstIn = segments.length > 0 ? segments[0].in : null;
+    // A clock-in with no matching clock-out leaves `currentIn` dangling. It still
+    // counts as the start of the day: `firstIn` used to be derived from completed
+    // segments only, so anyone who forgot to clock out fell through to the "no
+    // logs at all" branch and was recorded ABSENT on $0 — and the
+    // 'Auto-filled Clock-out' / 'Forgot Clock-out' handling below was unreachable.
+    const firstIn = segments.length > 0 ? segments[0].in : currentIn;
     const lastOut = segments.length > 0 ? segments[segments.length - 1].out : null;
 
-    const parseFullTime = (dateStr: string, timeStr: string | null) => {
+    /**
+     * Roster times are stored as NAIVE business-local wall-clock strings —
+     * `app/owner/roster/page.tsx:2233` writes `${date}T${HH:mm}:00` with no offset.
+     * `new Date()` reads those in the SERVER's zone, so on a UTC host an 07:00
+     * Sydney start became 07:00Z: ten hours from the instant the employee actually
+     * clocked in. That silently broke everything comparing the two —
+     * the 5-minute grace snap never fired, every shift was flagged
+     * 'Early Clock-in', and an auto-filled clock-out landed ten hours out.
+     *
+     * Values that carry an explicit offset (or `Z`) are already absolute — the
+     * roster copy routes rebuild start_time from stored values, so such rows
+     * exist — and must not be re-interpreted.
+     */
+    const parseRosterTime = (dateStr: string, timeStr: string | null) => {
         if (!timeStr) return null;
-        // If it's a full ISO string already, parse it directly
-        if (timeStr.includes('T')) return new Date(timeStr);
-        // If it's just HH:mm or HH:mm:ss, combine with the date
-        // Use 'T' separator to ensure ISO-like parsing
-        return new Date(`${dateStr}T${timeStr.split('+')[0].split('Z')[0]}`);
+        if (/([Zz]|[+-]\d{2}:?\d{2})$/.test(timeStr)) return new Date(timeStr);
+
+        const [datePart, timePart] = timeStr.includes('T')
+            ? [timeStr.slice(0, timeStr.indexOf('T')), timeStr.slice(timeStr.indexOf('T') + 1)]
+            : [dateStr, timeStr];
+
+        return new Date(createBusinessTimestamp(datePart || dateStr, timePart.slice(0, 5), timezone));
     };
 
-    const rosterStart: Date | null = shift ? parseFullTime(date, shift.start_time) : null;
-    const rosterEnd: Date | null = shift ? parseFullTime(date, shift.end_time) : null;
+    const rosterStart: Date | null = shift ? parseRosterTime(date, shift.start_time) : null;
+    const rosterEnd: Date | null = shift ? parseRosterTime(date, shift.end_time) : null;
 
     // --- 2. GRACE PERIOD (5m Snap to Roster) ---
     let finalStart: Date | null = firstIn;
     let finalEnd: Date | null = lastOut;
-    let flags: string[] = [];
-    let status: TimesheetStatus = 'pending';
+    const flags: string[] = [];
+    const status: TimesheetStatus = 'pending';
 
     if (firstIn && rosterStart) {
         const diffMins = (firstIn.getTime() - rosterStart.getTime()) / (1000 * 60);
@@ -262,16 +337,35 @@ function processDay(
     }
     */
 
-    // Calculate total hours
-    let workTimeHours = (finalStart && finalEnd) ? calculateHours(finalStart, finalEnd) : 0;
+    // --- 3. PAID INTERVALS ---
+    //
+    // Pay follows the intervals actually WORKED, not the span containing them.
+    // This was `finalEnd - finalStart`, so someone who clocked out at noon and
+    // back in at 15:00 without logging a break was paid for those three hours.
+    //
+    // The grace-period snap applies to the outer edges only: finalStart replaces
+    // the first session's start and finalEnd the last session's end.
+    let paidIntervals: Interval[] = [];
 
-    // Deduct manual breaks
+    if (finalStart && finalEnd) {
+        paidIntervals = segments.length > 0
+            ? segments.map((s, i) => ({
+                start: i === 0 ? finalStart! : s.in,
+                end: i === segments.length - 1 ? finalEnd! : s.out,
+            }))
+            // A dangling clock-in, auto-filled to the roster end.
+            : [{ start: finalStart, end: finalEnd }];
+    }
+
+    paidIntervals = subtractIntervals(paidIntervals, breaks);
+
+    const actualHours = paidIntervals.reduce((sum, iv) => sum + calculateHours(iv.start, iv.end), 0);
+
+    // Reported as logged, independently of how much of it overlapped work.
     let breakTimeHours = 0;
     for (const brk of breaks) {
         breakTimeHours += calculateHours(brk.start, brk.end);
     }
-
-    let actualHours = Math.max(0, workTimeHours - breakTimeHours);
 
     // --- 4. AUTO-BREAK DEDUCTION (REMOVED) ---
     // User requested to rely only on manual BREAK_START/END logs.
@@ -287,8 +381,16 @@ function processDay(
     const overtimeHours = Math.max(0, actualHours - rosteredHours);
 
     if (overtimeHours > 0) {
-        flags.push('Did Overtime');
-        if (shift) flags.push(`${overtimeHours.toFixed(2)}h Overtime`);
+        // "Over Rostered Hours", not "Overtime". This figure is
+        // `actual - rostered` — variance from what the manager planned, NOT hours
+        // beyond an ordinary-hours threshold, and it is paid at ordinary rates.
+        // Calling it overtime invites someone to read it as an award entitlement
+        // it is not. The column name stays; only the wording changes.
+        flags.push('Over Rostered Hours');
+        // Written as hours and minutes, not a decimal. "0.62h" is a number
+        // someone has to convert in their head before it means anything; "37m"
+        // is the thing itself.
+        if (shift) flags.push(`${formatDecimalHours(overtimeHours)} Over Roster`);
     }
 
     if (overtimeHours > 0 && !shift) {
@@ -309,41 +411,130 @@ function processDay(
     const rateType = getRateType(finalStart || new Date(date));
 
     // --- 7. GROSS PAY CALCULATION ---
-    const rates = employee.EmployeeRateHistory?.[0];
+    //
+    // Pick the rate that applied on the DAY BEING GENERATED. This used to be
+    // `EmployeeRateHistory?.[0]` — whichever row the database returned first, with
+    // no ordering clause to make that deterministic. For anyone who has ever had a
+    // pay rise that is an arbitrary choice between their old and current rate, and
+    // regenerating the same period could produce a different figure each time.
+    //
+    // Ties break towards the later `effective_from`. If nothing covers the date —
+    // a timesheet predating the employee's first recorded rate — fall back to the
+    // earliest row rather than paying zero, and flag it so someone looks.
+    const resolved = resolveRateForDate(employee.EmployeeRateHistory, date);
+    const rates = resolved.rate;
+
+    if (resolved.outsideEffectiveRange) flags.push('Rate Outside Effective Range');
+
+    // No rate on file at all. Without this the timesheet reads $0.00 with nothing
+    // to distinguish it from a genuinely unpaid day — which is how 50 of 55 live
+    // timesheets came to be worth nothing without anyone noticing. The flag does
+    // not invent a rate; it makes the absence impossible to miss.
+    if (resolved.missing) flags.push('No Pay Rate Set');
     const hourlyRate = rates?.weekday_rate || 0;
-    let multiplier = 1.0;
 
-    if (rateType === 'saturday') multiplier = rates?.saturday_multiplier || 1.25;
-    if (rateType === 'sunday') multiplier = rates?.sunday_multiplier || 1.5;
-    if (rateType === 'public_holiday') multiplier = rates?.public_holiday_multiplier || 2.5;
+    const multiplierFor = (rt: string) => {
+        if (rt === 'saturday') return rates?.saturday_multiplier || 1.25;
+        if (rt === 'sunday') return rates?.sunday_multiplier || 1.5;
+        if (rt === 'public_holiday') return rates?.public_holiday_multiplier || 2.5;
+        return 1.0;
+    };
 
-    const baseGrossPay = actualHours * hourlyRate * multiplier;
-    let finalGrossPay = baseGrossPay;
+    /**
+     * Cut an interval at each business-local midnight it crosses, so every piece
+     * sits inside exactly one local day and can be priced by that day's rate.
+     *
+     * Without this, a Saturday 22:00 -> Sunday 06:00 shift was priced entirely at
+     * Saturday rates, because the multiplier came from the day the shift started.
+     */
+    const splitAtLocalMidnight = (iv: Interval): Interval[] => {
+        const out: Interval[] = [];
+        let cursor = iv.start;
 
-    // Evening rate overlay (if applicable)
-    if (rates?.evening_rate && rates.evening_start_time !== null && rates.evening_end_time !== null) {
-        // Simple evening overlap logic (hours between evening_start and evening_end)
-        const evStart = rates.evening_start_time;
-        const evEnd = rates.evening_end_time;
+        // A single shift cannot legitimately span weeks; the bound stops a
+        // pathological timestamp from looping forever.
+        for (let guard = 0; cursor < iv.end && guard < 40; guard++) {
+            const localDate = getDateInTimezone(cursor.toISOString(), timezone);
+            const nextMidnight = new Date(
+                createBusinessTimestamp(getNextDate(localDate), '00:00', timezone)
+            );
+            const end = nextMidnight > cursor && nextMidnight < iv.end ? nextMidnight : iv.end;
 
-        if (finalStart && finalEnd) {
-            // Business-local hours — evening loading is defined against the
-            // employee's wall clock, not the server's.
-            const startHour = toLocalHourDecimal(finalStart);
-            const endHour = toLocalHourDecimal(finalEnd);
-
-            const overlapStart = Math.max(startHour, evStart as number);
-            const overlapEnd = Math.min(endHour, evEnd as number);
-            const evHours = Math.max(0, overlapEnd - overlapStart);
-
-            if (evHours > 0) {
-                const baseForEv = evHours * hourlyRate * multiplier;
-                const evTotal = evHours * rates.evening_rate;
-                finalGrossPay = (finalGrossPay - baseForEv) + evTotal;
-                flags.push(`${evHours.toFixed(2)}h Evening Rate`);
-            }
+            out.push({ start: cursor, end });
+            cursor = end;
         }
+
+        return out;
+    };
+
+    /**
+     * Hours of a single-day portion that fall inside the evening window.
+     *
+     * A window whose start is later than its end wraps past midnight (22:00 ->
+     * 02:00) and is two windows within any one local day. The previous form took
+     * `min(endHour, evEnd) - max(startHour, evStart)` across the whole shift, so a
+     * wrapping window produced a negative overlap that clamped to zero — evening
+     * loading was silently lost on exactly the shifts that earn it.
+     */
+    const eveningHoursIn = (iv: Interval): number => {
+        const evStart = rates?.evening_start_time;
+        const evEnd = rates?.evening_end_time;
+
+        if (!rates?.evening_rate || evStart === null || evStart === undefined
+            || evEnd === null || evEnd === undefined) return 0;
+
+        const startHour = toLocalHourDecimal(iv.start);
+        // A portion ending exactly at local midnight reads back as hour 0.
+        let endHour = toLocalHourDecimal(iv.end);
+        if (endHour <= startHour) endHour = 24;
+
+        const windows: Array<[number, number]> = evStart < evEnd
+            ? [[evStart, evEnd]]
+            : [[evStart, 24], [0, evEnd]];
+
+        let hours = 0;
+        for (const [ws, we] of windows) {
+            hours += Math.max(0, Math.min(endHour, we) - Math.max(startHour, ws));
+        }
+
+        return hours;
+    };
+
+    let finalGrossPay = 0;
+    let eveningHoursTotal = 0;
+    const daysPaid = new Set<string>();
+
+    for (const portion of paidIntervals.flatMap(splitAtLocalMidnight)) {
+        const portionHours = calculateHours(portion.start, portion.end);
+        if (portionHours <= 0) continue;
+
+        daysPaid.add(getDateInTimezone(portion.start.toISOString(), timezone));
+
+        const evHours = Math.min(eveningHoursIn(portion), portionHours);
+        eveningHoursTotal += evHours;
+
+        const dayRate = hourlyRate * multiplierFor(getRateType(portion.start));
+
+        // The evening rate COMPETES with the day rate; it does not replace it.
+        //
+        // It used to replace it outright. With a $30 base and a $40 evening rate
+        // that is a loading on a weekday ($30 -> $40) but a PAY CUT on a Sunday
+        // ($45 -> $40) and a rout on a public holiday ($75 -> $40) — the premium
+        // rate penalised precisely the least desirable shifts, which cannot have
+        // been the intent.
+        //
+        // Taking the higher of the two also matches how modern awards handle
+        // competing penalties: the better one applies, they do not stack.
+        // Multiplying them instead would compound two loadings and raise the
+        // employer's cost, which is a policy change rather than a defect fix.
+        const eveningRate = Math.max(rates?.evening_rate ?? 0, dayRate);
+
+        finalGrossPay += (portionHours - evHours) * dayRate;
+        finalGrossPay += evHours * eveningRate;
     }
+
+    if (daysPaid.size > 1) flags.push('Split Across Days');
+    if (eveningHoursTotal > 0) flags.push(`${formatDecimalHours(eveningHoursTotal)} Evening Rate`);
 
     // If it's a "No Show" (Shift exists but no logs)
     if (!firstIn && shift) {
@@ -368,6 +559,39 @@ function processDay(
         } as TimeSheetInsert;
     }
 
+    // Approved leave, nothing worked. `onLeave` was computed to stop the day
+    // being skipped and then never used, so anyone on leave had a BLANK DAY on
+    // their timesheet — the one place a person looks to check the week is
+    // accounted for.
+    //
+    // ZERO HOURS AND ZERO PAY, deliberately. Leave is paid by the payroll engine
+    // from LeaveRequest, never from a timesheet; this row is a RECORD that the
+    // day is accounted for, not a payable line. Giving it hours would pay the
+    // same leave twice.
+    if (leave && !finalStart && !shift) {
+        const leaveName = leave.name?.trim() || 'Leave';
+
+        return {
+            business_id: businessId,
+            employee_id: empId,
+            date,
+            gross_pay: 0,
+            hourly_rate: hourlyRate,
+            actual_hours: 0,
+            rostered_hours: 0,
+            status: 'pending',
+            flags: 'On Leave',
+            notes: `System: Approved ${leaveName}. Paid through payroll, not from this timesheet.`,
+            actual_start: null,
+            actual_end: null,
+            rostered_start: null,
+            rostered_end: null,
+            rate_type: rateType,
+            overtime_hours: 0,
+            break_hours: 0
+        } as TimeSheetInsert;
+    }
+
     if (!finalStart || !finalEnd) return null;
 
     return {
@@ -380,8 +604,11 @@ function processDay(
         actual_start: toLocalTime(finalStart),
         actual_end: toLocalTime(finalEnd),
         actual_hours: Number(actualHours.toFixed(2)),
-        rostered_start: rosterStart ? rosterStart.toTimeString().split(' ')[0] : null,
-        rostered_end: rosterEnd ? rosterEnd.toTimeString().split(' ')[0] : null,
+        // Business-local, matching the ABSENT branch above. These two disagreed:
+        // the same column was written in the server's zone here and the business's
+        // zone there, so the format depended on whether the employee turned up.
+        rostered_start: rosterStart ? toLocalTime(rosterStart) : null,
+        rostered_end: rosterEnd ? toLocalTime(rosterEnd) : null,
         rostered_hours: Number(rosteredHours.toFixed(2)),
         overtime_hours: Number(overtimeHours.toFixed(2)),
         break_hours: Number(breakTimeHours.toFixed(2)),
@@ -398,6 +625,38 @@ function calculateHours(start: Date, end: Date): number {
     return Math.max(0, diff / (1000 * 60 * 60));
 }
 
+/** A half-open span of real time. */
+type Interval = { start: Date; end: Date };
+
+/**
+ * Remove `cuts` from `base`, splitting an interval in two where a cut lands in
+ * the middle of it.
+ *
+ * Breaks are removed this way rather than subtracted as a lump of hours, so a
+ * break logged outside the worked span cannot reduce paid time, and a break
+ * spanning two sessions is only deducted where it actually overlaps work.
+ */
+function subtractIntervals(base: Interval[], cuts: Interval[]): Interval[] {
+    let result = base;
+
+    for (const cut of cuts) {
+        const next: Interval[] = [];
+
+        for (const iv of result) {
+            if (cut.end <= iv.start || cut.start >= iv.end) {
+                next.push(iv);
+                continue;
+            }
+            if (cut.start > iv.start) next.push({ start: iv.start, end: cut.start });
+            if (cut.end < iv.end) next.push({ start: cut.end, end: iv.end });
+        }
+
+        result = next;
+    }
+
+    return result;
+}
+
 /**
  * Helper: Get next date string (YYYY-MM-DD)
  * Used for cross-midnight work session logic
@@ -410,12 +669,10 @@ function getNextDate(dateStr: string): string {
     return d.toISOString().split('T')[0];
 }
 
-/**
- * Helper: Calculate regular vs overtime hours
- * Compares actual work hours against rostered hours
+/*
+ * `calculateOvertimeHours` lived here and was never called. processDay computes
+ * the same thing inline — `Math.max(0, actualHours - rosteredHours)` — so this
+ * was a second copy of the overtime formula in a payroll engine, free to drift
+ * from the one that actually runs. Removed rather than wired up: the live path
+ * is correct and does not need a helper.
  */
-function calculateOvertimeHours(actualHours: number, rosteredHours: number): { regular: number; overtime: number } {
-    const regular = Math.min(actualHours, rosteredHours);
-    const overtime = Math.max(0, actualHours - rosteredHours);
-    return { regular, overtime };
-}

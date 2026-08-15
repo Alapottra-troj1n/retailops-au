@@ -9,14 +9,20 @@ const badgeVariants = cva(
             variant: {
                 default:
                     "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]",
+                // Text uses the -fg tokens, not the raw accent: the accent is an
+                // icon/border colour and drops to ~2:1 as label text on its own
+                // -light background. See the note in app/globals.css.
                 success:
-                    "bg-[hsl(var(--success-light))] text-[hsl(var(--success))]",
+                    "bg-[hsl(var(--success-light))] text-[hsl(var(--success-fg))]",
                 warning:
-                    "bg-[hsl(var(--warning-light))] text-[hsl(var(--warning))]",
+                    "bg-[hsl(var(--warning-light))] text-[hsl(var(--warning-fg))]",
                 danger:
-                    "bg-[hsl(var(--danger-light))] text-[hsl(var(--danger))]",
+                    "bg-[hsl(var(--danger-light))] text-[hsl(var(--danger-fg))]",
+                // A shade darker than --muted-foreground, which lands at 4.3:1 on
+                // the muted chip — a near miss on 4.5:1, and this variant carries
+                // the neutral timesheet flags and the "+n more" overflow.
                 secondary:
-                    "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+                    "bg-[hsl(var(--muted))] text-[hsl(215_20%_40%)]",
                 outline:
                     "border border-[hsl(var(--border))] text-[hsl(var(--foreground))]",
                 ghost:
@@ -88,10 +94,12 @@ function StatusBadge({ status, label, className, ghost }: { status: string; labe
 
     const config = statusMap[status?.toLowerCase()] || { variant: "secondary" as const, label: status };
 
+    // Ghost drops the tinted pill and puts the label straight on the card, where
+    // the raw accent is worse still — amber on white is 2.1:1.
     const colorMap: Record<string, string> = {
-        success: "text-[hsl(var(--success))]",
-        warning: "text-[hsl(var(--warning))]",
-        danger: "text-[hsl(var(--danger))]",
+        success: "text-[hsl(var(--success-fg))]",
+        warning: "text-[hsl(var(--warning-fg))]",
+        danger: "text-[hsl(var(--danger-fg))]",
         default: "text-[hsl(var(--brand))]",
         secondary: "text-[hsl(var(--muted-foreground))]",
     };

@@ -1,5 +1,32 @@
 import type { NextConfig } from "next";
 
+/**
+ * BUILDS RUN ON WEBPACK, NOT TURBOPACK — see `build` in package.json.
+ *
+ * `next build` (Turbopack, the Next 16 default) fails intermittently during
+ * static generation with:
+ *
+ *   Invariant: Expected workUnitAsyncStorage to have a store.
+ *   This is a bug in Next.js.
+ *   Export encountered an error on /owner/order-guide/import/page
+ *
+ * Measured on 16.1.6: roughly two runs in three failed, the same command with
+ * no code change in between. Building the implicated page on its own with
+ * `--debug-build-paths` passed every time, so it is not that page — it is a
+ * race in parallel prerendering (static generation runs 11 workers).
+ *
+ * Next.js reports it as its own bug (error 696), and it is filed against
+ * Turbopack builds specifically:
+ *   https://github.com/vercel/next.js/discussions/86978
+ *   https://github.com/vercel/next.js/issues/87719
+ *
+ * `--webpack` avoids that code path entirely. Dev still uses Turbopack, so the
+ * fast refresh loop is unaffected.
+ *
+ * TO REVERT: drop `--webpack` once this is fixed upstream (installed 16.1.6,
+ * latest at time of writing 16.3.1) and confirm several consecutive green
+ * builds — a single pass proves nothing against a ~1-in-3 flake.
+ */
 const nextConfig: NextConfig = {
   // Compress all HTTP responses (gzip/brotli) — reduces payload size significantly
   compress: true,

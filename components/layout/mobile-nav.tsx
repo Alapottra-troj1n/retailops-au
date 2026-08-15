@@ -124,9 +124,20 @@ export function MobileNav({ role }: MobileNavProps) {
 
     return (
         <>
-            {/* Bottom App Bar */}
-            <nav className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 lg:hidden w-[calc(100%-2rem)] max-w-sm">
-                <div className="rounded-2xl bg-[hsl(var(--card))]/90 backdrop-blur-lg border border-[hsl(var(--border))] shadow-2xl shadow-black/20 flex items-center justify-around p-1">
+            {/*
+              Bottom App Bar — docked, not floating.
+
+              This used to be an inset pill (`bottom-4`, `max-w-sm`, centred).
+              Docking it edge to edge gives the tabs the full width to sit in,
+              removes the strip of page that showed underneath it, and puts the
+              targets against the screen edge where a thumb already rests.
+              The safe-area inset keeps the row clear of the iOS home indicator.
+            */}
+            <nav className="fixed inset-x-0 bottom-0 z-50 lg:hidden">
+                <div
+                    className="flex items-center justify-around border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 px-1 pt-1 backdrop-blur-lg"
+                    style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
+                >
                     {/* Primary nav items */}
                     {primary.map((item) => {
                         const isActive =
@@ -136,7 +147,9 @@ export function MobileNav({ role }: MobileNavProps) {
                                 key={item.label}
                                 href={item.href}
                                 className={cn(
-                                    "flex flex-col items-center justify-center gap-1 py-2 px-3 rounded-xl transition-all duration-200 min-w-15",
+                                    // flex-1 so the tabs divide the full width evenly
+                                    // now that the bar spans the screen.
+                                    "flex flex-1 flex-col items-center justify-center gap-1 min-h-11 py-1.5 px-1 rounded-xl transition-all duration-200",
                                     isActive
                                         ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/50 font-medium"
                                         : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
@@ -161,7 +174,7 @@ export function MobileNav({ role }: MobileNavProps) {
                     <button
                         onClick={() => setMoreOpen(true)}
                         className={cn(
-                            "flex flex-col items-center justify-center gap-1 py-2 px-3 rounded-xl transition-all duration-200 min-w-15",
+                            "flex flex-1 flex-col items-center justify-center gap-1 min-h-11 py-1.5 px-1 rounded-xl transition-all duration-200",
                             isMoreActive || moreOpen
                                 ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/50 font-medium"
                                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"

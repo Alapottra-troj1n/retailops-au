@@ -52,14 +52,38 @@ export async function POST(request: NextRequest) {
 
         const { period_start, period_end } = body;
 
+        const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+        if (!DATE_RE.test(period_start) || !DATE_RE.test(period_end)) {
+            return errorResponse('period_start and period_end must be YYYY-MM-DD.', 400);
+        }
+        if (period_start > period_end) {
+            return errorResponse('period_start must not be after period_end.', 400);
+        }
+
         const result = await generatePayroll(authUser.business_id, period_start, period_end);
 
-        if (!result) {
-            return errorResponse('No approved timesheets found for this period.', 404);
+        // `generatePayroll` either returns a payroll or throws, so the previous
+        // `if (!result) return 404` branch was unreachable.
+        if (result.lines_count === 0) {
+            return successResponse(
+                result,
+                'Payroll draft created, but it has no lines — no approved timesheets or approved leave fell in this period.',
+                201
+            );
         }
 
         return successResponse(result, 'Payroll draft generated successfully', 201);
     } catch (err: any) {
-        return errorResponse(err.message, 500);
+        const message = err?.message ?? 'Internal server error';
+
+        // A repeat request for an existing period is a conflict, not a fault.
+        if (/already exists/i.test(message)) return errorResponse(message, 409);
+
+        // Read failures name the table they failed on, which the operator needs.
+        // Anything else stays generic rather than leaking internals.
+        if (/^Payroll generation failed reading/.test(message)) return errorResponse(message, 500);
+
+        console.error('[payroll POST]', err);
+        return errorResponse('Could not generate payroll. Nothing has been saved.', 500);
     }
 }

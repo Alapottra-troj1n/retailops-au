@@ -47,6 +47,25 @@
   --info: 220 90% 56%;
   --info-light: 220 90% 96%;
 
+  /* Semantic — Status TEXT on the matching -light surface.
+     The accent colours above are tuned for icons, rings and borders, where the
+     3:1 non-text threshold applies. Used as label text on their own -light
+     background they fail badly — amber-on-amber measured 2.0:1 against the
+     4.5:1 minimum, in the status column operators scan most. These are the same
+     hues darkened until they pass:
+       warning 6.8:1 · success 5.7:1 · danger 7.2:1 · info 7.0:1 */
+  --success-fg: 153 76% 26%;
+  --warning-fg: 26 90% 31%;
+  --danger-fg: 0 74% 36%;
+  --info-fg: 220 80% 36%;
+
+  /* Semantic — Status FILL behind white text.
+     A third job the other two greens cannot do: --success (36%) is too light
+     to carry a white label (3.3:1) and --success-fg (26%) is tuned for text on
+     a light surface, so as a fill it reads dark and muddy rather than green.
+     This sits between them — white label ~4.8:1, still recognisably green. */
+  --success-solid: 152 78% 29%;
+
   /* Radius */
   --radius: 0.75rem;
 
