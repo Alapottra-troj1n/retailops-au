@@ -36,7 +36,7 @@ export function DashboardLayout({
 
     // Check if we're on a roster route
     const isRosterRoute = pathname?.includes('/roster');
-    
+
     // Use localStorage to persist the user's preference
     const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed || isRosterRoute);
 
@@ -78,10 +78,10 @@ export function DashboardLayout({
 
 
             {/* Main Content Area — dynamically offset by sidebar width */}
-            <div 
+            <div
                 className={cn(
                     "flex flex-1 flex-col min-w-0 overflow-hidden transition-[margin] duration-200 ease-[0.4,0,0.2,1]",
-                    isCollapsed ? "lg:ml-[72px]" : "lg:ml-[260px]"
+                    isCollapsed ? "lg:ml-18" : "lg:ml-65"
                 )}
             >
                 <ImpersonationBanner />

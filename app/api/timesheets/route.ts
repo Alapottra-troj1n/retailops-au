@@ -2,6 +2,16 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getAuthUser } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
+import { fetchAllRows } from '@/lib/supabase-paginate';
+
+/**
+ * Loose by design: `select('*')` plus an embedded Employee, so the row carries
+ * whatever columns the table has. Named rather than `any` so the redaction below
+ * is at least known to be operating on rows with these two fields.
+ */
+type TimesheetRow = Record<string, unknown> & {
+    employee_id?: string | null;
+};
 
 /**
  * GET /api/timesheets
@@ -34,42 +44,56 @@ export async function GET(request: NextRequest) {
 
         const supabase = await createClient();
 
-        let query = supabase
-            .from('TimeSheet')
-            .select(`
-                *,
-                Employee:employee_id(first_name, last_name, role_title)
-            `)
-            .eq('business_id', authUser.business_id)
-            .order('date', { ascending: false });
+        // Built fresh per page — Supabase query builders are single-use, so
+        // reusing one across pages returns the first page repeatedly.
+        const buildQuery = () => {
+            let query = supabase
+                .from('TimeSheet')
+                .select(`
+                    *,
+                    Employee:employee_id(first_name, last_name, role_title)
+                `)
+                .eq('business_id', authUser.business_id)
+                .order('date', { ascending: false });
 
-        // Employees can only see their own timesheets
-        if (authUser.role === 'employee') {
-            query = query.eq('employee_id', authUser.employee_id!);
-        } else if (employee_id) {
-            // Owner/Manager can filter by any employee
-            query = query.eq('employee_id', employee_id);
+            // Employees can only see their own timesheets
+            if (authUser.role === 'employee') {
+                query = query.eq('employee_id', authUser.employee_id!);
+            } else if (employee_id) {
+                // Owner/Manager can filter by any employee
+                query = query.eq('employee_id', employee_id);
+            }
+
+            if (status) query = query.eq('status', status);
+
+            // Apply date filters — default to last 90 days if no range provided to prevent large payloads
+            if (from) {
+                query = query.gte('date', from);
+            } else if (!to) {
+                // No explicit range: default to last 90 days so we don't fetch all-time records
+                const defaultFrom = new Date();
+                defaultFrom.setDate(defaultFrom.getDate() - 90);
+                query = query.gte('date', defaultFrom.toISOString().split('T')[0]);
+            }
+            if (to) query = query.lte('date', to);
+
+            return query;
+        };
+
+        // Paginated: the 90-day default across a full roster exceeds PostgREST's
+        // 1000-row cap (14 staff x 90 days is ~1,260), and the overflow was
+        // dropped with no indication — the oldest timesheets simply vanished from
+        // the screen while looking like a complete list.
+        let timesheets: TimesheetRow[];
+        try {
+            timesheets = await fetchAllRows(buildQuery, 'timesheets', 'Could not load');
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Could not load timesheets';
+            return errorResponse(message, 400);
         }
-
-        if (status) query = query.eq('status', status);
-
-        // Apply date filters — default to last 90 days if no range provided to prevent large payloads
-        if (from) {
-            query = query.gte('date', from);
-        } else if (!to) {
-            // No explicit range: default to last 90 days so we don't fetch all-time records
-            const defaultFrom = new Date();
-            defaultFrom.setDate(defaultFrom.getDate() - 90);
-            query = query.gte('date', defaultFrom.toISOString().split('T')[0]);
-        }
-        if (to) query = query.lte('date', to);
-
-        const { data: timesheets, error } = await query;
-
-        if (error) return errorResponse(error.message, 400);
 
         // Security: Remove sensitive data if requester is a manager (and not viewing their own profile)
-        const redactedTimesheets = timesheets?.map((ts: any) => {
+        const redactedTimesheets = timesheets?.map((ts: TimesheetRow) => {
             if (authUser.role === 'manager' && ts.employee_id !== authUser.employee_id) {
                 return { ...ts, hourly_rate: null, gross_pay: null, rate_type: null };
             }

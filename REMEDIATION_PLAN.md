@@ -8,6 +8,83 @@ deployable, verifiable state.
 
 ---
 
+## ✅ Batch 17 — Phase 9: finish the timesheet MODULE (NOT COMMITTED)
+
+`pnpm test` → **313 tests, 15 files, all passing** (294 → 313). Typecheck clean.
+No migration — every column needed already existed.
+
+Batches 14–16 fixed the timesheet **engine**. This one fixes the module around it: who may change
+what, and whether the record a person reads is complete. Reviewed purely as a *timesheet* — a
+record of hours — with pay set aside.
+
+### 🚨 9.1 — the edit route wrote whatever the client sent
+
+`app/api/timesheets/[id]/route.ts` did `const updates = { ...body }`. Every field in the request
+body was written, so an owner or manager could set:
+
+| Field | Effect |
+|---|---|
+| `employee_id` | **Reassign someone's hours to a different person** |
+| `business_id` | **Move the record to another tenant** |
+| `approved_by` / `approved_at` | Forge who signed it off |
+| `gross_pay` / `hourly_rate` | Rewrite pay directly, bypassing the engine |
+
+The `.update()` was also filtered on `timesheet_id` alone — ownership was checked on the preceding
+fetch, making it check-then-act.
+
+Now an **allowlist**: `actual_start`, `actual_end`, `actual_hours`, `break_hours`,
+`overtime_hours`, `status`, `notes`. Everything else is dropped. `business_id` is on the write
+itself. Correcting a mis-clock is why the route exists; changing whose hours they are is not.
+
+### 🚨 9.2 — approval did not lock anything
+
+The route carried `// TODO: If attached to an approved Payroll, prevent edits (Locked state)` and
+never implemented it, so an approved timesheet could be edited freely afterwards.
+
+Phase 7 stopped **regeneration** overwriting an approved timesheet, which left the front door
+locked and the side door open.
+
+- Editing an approved timesheet → **409**
+- Returning it to `pending` → **owner only**, and clears `approved_by` / `approved_at` rather than
+  leaving a stale approver on an editable record
+- Editing then works normally
+
+### 9.3 — an approved leave day was a blank row
+
+`onLeave` was computed purely to stop the day being skipped, then ignored — `processDay` returned
+`null`. Anyone on approved leave had **nothing at all** on the one record they check to see the
+week is accounted for.
+
+Leave days now emit a row: `flags: 'On Leave'`, notes naming the leave type.
+
+> **Zero hours and zero pay, deliberately.** Leave is paid by the payroll engine from
+> `LeaveRequest`, never from a timesheet. Giving this row hours would pay the same leave twice.
+> Pinned by test, along with the rule that a day actually worked overrides the leave row.
+
+### 9.4 — the list silently truncated
+
+`app/api/timesheets/route.ts` was unpaginated. The 90-day default across 14 staff is ~1,260 rows
+against PostgREST's 1000-row cap, so the oldest records vanished while the list looked complete.
+Now uses `fetchAllRows` from `lib/supabase-paginate.ts`, and a read failure surfaces instead of
+returning an empty list.
+
+### 9.5 — "Overtime" renamed to "Over Rostered Hours"
+
+`overtime_hours` is `actual − rostered` — variance from what the manager planned, **not** hours
+beyond an ordinary-hours threshold, and it is paid at ordinary rates. Calling it overtime invites
+reading it as an award entitlement it is not. Column name unchanged; only the flag wording.
+
+### 📌 Tests were verified against the pre-fix code
+
+The route tests were written *after* the fix, inverting this codebase's test-first rule, so they
+were run against `HEAD`'s version of both routes to confirm they were not vacuously passing:
+**11 of 16 failed**. Every defect above is therefore real and reproduced, not inferred.
+
+That check exists because Batch 6's timezone tests passed against broken code — their fixtures
+used a trailing `Z` that production never writes.
+
+---
+
 ## ✅ Batch 16 — Close-out: live schema check, migrations 007 + 008 (RUN)
 
 `pnpm test` → **294 tests, 14 files, all passing** (285 → 294). Typecheck clean.

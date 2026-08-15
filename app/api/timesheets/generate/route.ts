@@ -4,6 +4,9 @@ import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { generateTimesheets } from '@/lib/timesheet-engine';
 
+/** The two fields the approved-lock key is built from. */
+type DatedRow = { employee_id: string; date: string | Date };
+
 /**
  * POST /api/timesheets/generate
  * 
@@ -89,7 +92,7 @@ export async function POST(request: NextRequest) {
             }
 
             const rows = page ?? [];
-            for (const t of rows as any[]) {
+            for (const t of rows as DatedRow[]) {
                 locked.add(`${t.employee_id}|${String(t.date).slice(0, 10)}`);
             }
             if (rows.length < PAGE) break;
@@ -104,7 +107,7 @@ export async function POST(request: NextRequest) {
         );
 
         const timesheets = generated.filter(
-            (t: any) => !locked.has(`${t.employee_id}|${String(t.date).slice(0, 10)}`)
+            (t: DatedRow) => !locked.has(`${t.employee_id}|${String(t.date).slice(0, 10)}`)
         );
         const skippedApproved = generated.length - timesheets.length;
 

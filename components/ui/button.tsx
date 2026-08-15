@@ -22,8 +22,13 @@ const buttonVariants = cva(
                     "border border-[hsl(var(--border))] bg-transparent hover:bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]",
                 link:
                     "text-[hsl(var(--brand))] underline-offset-4 hover:underline p-0 h-auto",
+                // Filled from --success-solid, not the raw accent: white on
+                // --success measures 3.3:1, under the 4.5:1 a button label
+                // needs. Approve is the most consequential control in the
+                // timesheet queue and has to be legible — but it also has to
+                // still look green, which --success-fg (a text tone) does not.
                 success:
-                    "bg-[hsl(var(--success))] text-white shadow-sm hover:bg-[hsl(var(--success))]/90",
+                    "bg-[hsl(var(--success-solid))] text-white hover:bg-[hsl(var(--success-solid))]/90",
             },
             size: {
                 default: "h-10 px-4 py-2",

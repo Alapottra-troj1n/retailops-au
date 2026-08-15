@@ -9,7 +9,7 @@ import {
     DialogDescription,
     DialogFooter,
 } from "./dialog";
-import { AlertTriangle, Trash2, X } from "lucide-react";
+import { AlertTriangle, Trash2, CheckCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface ConfirmationModalProps {
@@ -17,10 +17,15 @@ interface ConfirmationModalProps {
     onClose: () => void;
     onConfirm: () => void;
     title?: string;
-    description?: string;
+    description?: React.ReactNode;
     confirmLabel?: string;
     cancelLabel?: string;
-    variant?: "danger" | "warning" | "info";
+    /**
+     * `success` exists for confirmations that commit something rather than
+     * destroy it — approving a timesheet locks it for payroll, which deserves a
+     * confirm step but would be miscoloured as a red delete warning.
+     */
+    variant?: "danger" | "warning" | "info" | "success";
     isLoading?: boolean;
 }
 
@@ -37,17 +42,18 @@ export function ConfirmationModal({
 }: ConfirmationModalProps) {
     return (
         <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-            <DialogContent className="sm:max-w-[400px]">
+            <DialogContent className="sm:max-w-100">
                 <DialogHeader className="flex flex-col items-center text-center space-y-4">
                     <div className={cn(
                         "flex h-12 w-12 items-center justify-center rounded-full",
-                        variant === "danger" ? "bg-red-50 text-red-600" : 
-                        variant === "warning" ? "bg-amber-50 text-amber-600" : 
-                        "bg-blue-50 text-blue-600"
-                    )}>
-                        {variant === "danger" ? <Trash2 size={24} /> : 
-                         variant === "warning" ? <AlertTriangle size={24} /> : 
-                         <AlertTriangle size={24} />}
+                        variant === "danger" ? "bg-red-50 text-red-600" :
+                            variant === "warning" ? "bg-amber-50 text-amber-700" :
+                                variant === "success" ? "bg-[hsl(var(--success-light))] text-[hsl(var(--success-fg))]" :
+                                    "bg-blue-50 text-blue-600"
+                    )} aria-hidden="true">
+                        {variant === "danger" ? <Trash2 size={24} /> :
+                            variant === "success" ? <CheckCircle size={24} /> :
+                                <AlertTriangle size={24} />}
                     </div>
                     <div className="space-y-1">
                         <DialogTitle className="text-xl font-bold">{title}</DialogTitle>
@@ -69,11 +75,17 @@ export function ConfirmationModal({
                         type="button"
                         onClick={onConfirm}
                         disabled={isLoading}
+                        // No drop shadow: it added weight without meaning, and a
+                        // coloured glow under a confirm button reads as urgency
+                        // the copy is already carrying. amber-600 also moved to
+                        // amber-700 — white on amber-600 measures 3.2:1, under
+                        // the 4.5:1 a label needs.
                         className={cn(
-                            "flex-1 h-11 rounded-xl font-semibold text-sm text-white shadow-lg transition-all active:scale-95 disabled:opacity-50",
-                            variant === "danger" ? "bg-red-600 hover:bg-red-700 shadow-red-500/20" : 
-                            variant === "warning" ? "bg-amber-600 hover:bg-amber-700 shadow-amber-500/20" : 
-                            "bg-blue-600 hover:bg-blue-700 shadow-blue-500/20"
+                            "flex-1 h-11 rounded-xl font-semibold text-sm text-white transition-all active:scale-95 disabled:opacity-50",
+                            variant === "danger" ? "bg-red-600 hover:bg-red-700" :
+                                variant === "warning" ? "bg-amber-700 hover:bg-amber-800" :
+                                    variant === "success" ? "bg-[hsl(var(--success-solid))] hover:bg-[hsl(var(--success-solid))]/90" :
+                                        "bg-blue-600 hover:bg-blue-700"
                         )}
                     >
                         {isLoading ? "Processing..." : confirmLabel}

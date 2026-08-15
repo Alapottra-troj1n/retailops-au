@@ -335,12 +335,70 @@ describe('7.1 — roster times are read in the business timezone', () => {
         expect(results[0].rostered_end).toBe('15:00:00');
     });
 
-    it('7.6 — no leave-day timesheet is emitted for someone with no shift and no logs', async () => {
-        // `onLeave` keeps the day from being skipped, but processDay has no leave
-        // branch, so it returns null. Pinning the current behaviour: leave is paid
-        // by the payroll engine from LeaveRequest, not via a timesheet row. If a
-        // leave branch is ever added here, this test must be revisited or leave
-        // will be paid twice.
+    it('7.6 — an approved leave day appears on the timesheet, at ZERO hours', async () => {
+        // Superseded deliberately. `onLeave` used to be computed and then ignored,
+        // so processDay returned null and anyone on leave had a BLANK DAY on the
+        // one record they check to see the week is accounted for.
+        //
+        // The row must stay at zero hours and zero pay: leave is paid by the
+        // payroll engine from LeaveRequest, never from a timesheet. Hours here
+        // would pay the same leave twice.
+        tables.LeaveRequest = {
+            data: [{
+                employee_id: 'EMP001',
+                business_id: 'biz-1',
+                status: 'approved',
+                start_date: '2026-08-06',
+                end_date: '2026-08-06',
+                total_hours: 8,
+                LeaveType: { name: 'Annual Leave' },
+            }],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results).toHaveLength(1);
+        expect(results[0].date).toBe('2026-08-06');
+        expect(results[0].flags).toBe('On Leave');
+        expect(results[0].actual_hours).toBe(0);
+        expect(results[0].gross_pay).toBe(0);
+        expect(results[0].overtime_hours).toBe(0);
+        expect(results[0].notes).toContain('Annual Leave');
+    });
+
+    it('7.6 — leave does not override a day that was actually worked', async () => {
+        // Someone recalled from leave, or leave logged over a day they came in.
+        // The worked record wins; the leave row is only for days with nothing on
+        // them.
+        tables.LeaveRequest = {
+            data: [{
+                employee_id: 'EMP001',
+                business_id: 'biz-1',
+                status: 'approved',
+                start_date: '2026-08-06',
+                end_date: '2026-08-06',
+                total_hours: 8,
+                LeaveType: { name: 'Annual Leave' },
+            }],
+            error: null,
+        };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results).toHaveLength(1);
+        expect(results[0].actual_hours).toBe(8);
+        expect(results[0].flags).not.toContain('On Leave');
+    });
+
+    it('7.6 — falls back to a generic label when the leave type has no name', async () => {
         tables.LeaveRequest = {
             data: [{
                 employee_id: 'EMP001',
@@ -355,7 +413,40 @@ describe('7.1 — roster times are read in the business timezone', () => {
 
         const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
 
-        expect(results).toHaveLength(0);
+        expect(results).toHaveLength(1);
+        expect(results[0].flags).toBe('On Leave');
+        expect(results[0].actual_hours).toBe(0);
+    });
+
+    it('9.2 — variance from the roster is not called "overtime"', async () => {
+        // `overtime_hours` is `actual - rostered` and is paid at ordinary rates.
+        // Labelling it Overtime invites reading it as an award entitlement.
+        tables.Shift = {
+            data: [{
+                shift_id: 's1',
+                employee_id: 'EMP001',
+                business_id: 'biz-1',
+                shift_date: '2026-08-06',
+                start_time: '2026-08-06T07:00:00',
+                end_time: '2026-08-06T13:00:00',   // rostered 6h
+                shift_type: 'morning',
+            }],
+            error: null,
+        };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),   // 07:00
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),  // 15:00 — worked 8h
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].overtime_hours).toBe(2);
+        expect(results[0].flags).toContain('Over Rostered Hours');
+        expect(results[0].flags).toContain('2h Over Roster');
+        expect(results[0].flags).not.toContain('Overtime');
     });
 
     it('still reads a legacy offset-bearing roster time correctly', async () => {
@@ -620,7 +711,7 @@ describe('8.2 — an evening window that wraps past midnight', () => {
         // Was: overlapStart = max(21, 22) = 22, overlapEnd = min(3, 2) = 2,
         // giving -20 hours, clamped to 0. No evening loading at all: 6 x 30 = 180.
         expect(results[0].gross_pay).toBe(220);
-        expect(results[0].flags).toContain('4.00h Evening Rate');
+        expect(results[0].flags).toContain('4h Evening Rate');
     });
 
     it('still handles a same-day evening window', async () => {
@@ -753,7 +844,7 @@ describe('8.4 — evening rate competes with the day rate, it does not undercut 
         const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
 
         expect(results[0].gross_pay).toBe(140);       // 2x30 + 2x40
-        expect(results[0].flags).toContain('2.00h Evening Rate');
+        expect(results[0].flags).toContain('2h Evening Rate');
     });
 
     it('never pays below the public holiday rate', async () => {
@@ -846,5 +937,68 @@ describe('9.1 — a missing pay rate is flagged, not silently paid as zero', () 
 
         expect(results[0].flags).not.toContain('No Pay Rate Set');
         expect(results[0].flags).not.toContain('Rate Outside Effective Range');
+    });
+});
+
+/**
+ * 9.3 — durations are written as hours and minutes, never as a decimal.
+ *
+ * The flags carried `${x.toFixed(2)}h`, so a 37-minute overrun read "0.62h
+ * Overtime" — a number the reader has to convert in their head before it means
+ * anything, and one that invites being misread as 62 minutes.
+ */
+describe('9.3 — durations read as hours and minutes', () => {
+    it('writes a part-hour overrun in minutes, not as a decimal', async () => {
+        tables.Shift = {
+            data: [{
+                shift_id: 's1',
+                employee_id: 'EMP001',
+                business_id: 'biz-1',
+                shift_date: '2026-08-06',
+                start_time: '2026-08-06T07:00:00',
+                end_time: '2026-08-06T15:00:00',    // rostered 8h
+                shift_type: 'morning',
+            }],
+            error: null,
+        };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),   // 07:00
+                log('CLOCK_OUT', '2026-08-06T05:37:00Z'),  // 15:37 — 37 minutes over
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).toContain('37m Over Roster');
+        // The shape being guarded against, in case anyone reverts to toFixed.
+        expect(results[0].flags).not.toMatch(/\d\.\d\dh/);
+    });
+
+    it('writes a mixed duration as hours AND minutes', async () => {
+        tables.Shift = {
+            data: [{
+                shift_id: 's1',
+                employee_id: 'EMP001',
+                business_id: 'biz-1',
+                shift_date: '2026-08-06',
+                start_time: '2026-08-06T07:00:00',
+                end_time: '2026-08-06T13:00:00',    // rostered 6h
+                shift_type: 'morning',
+            }],
+            error: null,
+        };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),   // 07:00
+                log('CLOCK_OUT', '2026-08-06T04:30:00Z'),  // 14:30 — worked 7h30m, 1h30m over
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).toContain('1h30m Over Roster');
     });
 });
