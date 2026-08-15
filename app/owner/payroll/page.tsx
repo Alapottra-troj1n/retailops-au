@@ -132,8 +132,11 @@ export default function OwnerPayrollPage() {
                                                     {new Date(p.period_start).toLocaleDateString("en-AU")} – {new Date(p.period_end).toLocaleDateString("en-AU")}
                                                 </p>
                                                 <div className="flex items-center gap-4 text-sm text-[hsl(var(--muted-foreground))]">
+                                                    {/* Gross only. This module does not calculate PAYG or
+                                                        super, so `total_net` always equals `total_gross` —
+                                                        showing it as "Net" told the reader tax had been
+                                                        taken out when nothing had. */}
                                                     <span>Gross: <strong>${p.total_gross?.toLocaleString()}</strong></span>
-                                                    <span>Net: <strong>${p.total_net?.toLocaleString()}</strong></span>
                                                 </div>
                                             </div>
                                         </div>
@@ -183,7 +186,6 @@ export default function OwnerPayrollPage() {
                                                 </p>
                                                 <div className="flex items-center gap-4 text-sm text-[hsl(var(--muted-foreground))]">
                                                     <span>Gross: <strong>${p.total_gross?.toLocaleString()}</strong></span>
-                                                    <span>Net: <strong>${p.total_net?.toLocaleString()}</strong></span>
                                                     {p.approved_at && <span>Approved: {new Date(p.approved_at).toLocaleDateString("en-AU")}</span>}
                                                 </div>
                                             </div>
@@ -239,8 +241,7 @@ export default function OwnerPayrollPage() {
                                             {new Date(p.period_start).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })} – {new Date(p.period_end).toLocaleDateString("en-AU", { day: 'numeric', month: 'short', year: 'numeric' })}
                                         </p>
                                         <div className="flex items-center gap-3 text-xs">
-                                            <span className="text-[hsl(var(--brand))] font-black">${p.total_net?.toLocaleString()} Net</span>
-                                            <span className="text-[hsl(var(--muted-foreground))]">${p.total_gross?.toLocaleString()} Gross</span>
+                                            <span className="text-[hsl(var(--brand))] font-black">${p.total_gross?.toLocaleString()} Gross</span>
                                         </div>
                                         <div className="flex items-center gap-2 mt-1">
                                             <StatusBadge status={p.status} className="scale-75 origin-left" />
@@ -262,7 +263,6 @@ export default function OwnerPayrollPage() {
                                 <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]">
                                     <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">Period</th>
                                     <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">Gross</th>
-                                    <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">Net</th>
                                     <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">Status</th>
                                     <th className="px-4 py-3 text-left font-medium text-[hsl(var(--muted-foreground))]">Approved At</th>
                                 </tr>
@@ -274,7 +274,6 @@ export default function OwnerPayrollPage() {
                                             {new Date(p.period_start).toLocaleDateString("en-AU")} – {new Date(p.period_end).toLocaleDateString("en-AU")}
                                         </td>
                                         <td className="px-4 py-3">${p.total_gross?.toLocaleString()}</td>
-                                        <td className="px-4 py-3">${p.total_net?.toLocaleString()}</td>
                                         <td className="px-4 py-3"><StatusBadge status={p.status} /></td>
                                         <td className="px-4 py-3 text-[hsl(var(--muted-foreground))]">
                                             {p.approved_at ? new Date(p.approved_at).toLocaleDateString("en-AU") : "—"}

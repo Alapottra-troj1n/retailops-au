@@ -309,6 +309,12 @@ export interface LeaveRequest {
   reviewed_at: string | null;
   rejection_reason: string | null;
   document_url: string | null;
+  /**
+   * The payroll run that paid this leave; NULL means unpaid (migration 008).
+   * `ON DELETE SET NULL`, so deleting a payroll releases its leave for repayment
+   * instead of double-paying it on the next run.
+   */
+  paid_in_payroll_id: string | null;
   created_at: string;
   updated_at: string | null;
 }
@@ -593,8 +599,13 @@ export type LeaveBalanceInsert = Omit<LeaveBalance, 'balance_id' | 'created_at' 
   balance_id?: string;
 };
 
-export type LeaveRequestInsert = Omit<LeaveRequest, 'request_id' | 'created_at' | 'updated_at'> & {
+export type LeaveRequestInsert = Omit<
+  LeaveRequest,
+  'request_id' | 'created_at' | 'updated_at' | 'paid_in_payroll_id'
+> & {
   request_id?: string;
+  /** Optional on insert — new leave is always unpaid until a payroll stamps it. */
+  paid_in_payroll_id?: string | null;
 };
 
 export type AttendanceEditRequestInsert = Omit<AttendanceEditRequest, 'request_id' | 'created_at' | 'updated_at'> & {
