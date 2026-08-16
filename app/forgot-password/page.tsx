@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { ArrowLeft, Mail } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { getPublicSiteUrl } from "@/lib/utils/url";
 
 export default function ForgotPasswordPage() {
     const router = useRouter();
@@ -26,8 +27,12 @@ export default function ForgotPasswordPage() {
         setLoading(true);
         try {
             const supabase = createClient();
+            // Must be a single fixed origin that is present in Supabase's
+            // Redirect URL allow-list — an unlisted redirect_to is silently
+            // replaced with the dashboard Site URL, which drops the user on the
+            // wrong page (or the wrong deployment) instead of /reset-password.
             const { error } = await supabase.auth.resetPasswordForEmail(email, {
-                redirectTo: `${window.location.origin}/reset-password`,
+                redirectTo: `${getPublicSiteUrl()}/reset-password`,
             });
 
             if (error) {

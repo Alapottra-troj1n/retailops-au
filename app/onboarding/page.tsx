@@ -90,10 +90,19 @@ export default function OnboardingPage() {
             try {
                 const params = new URLSearchParams(window.location.search);
                 const token_hash = params.get('token_hash');
-                const type = params.get('type') as any;
+                const type = params.get('type');
                 const bCode = params.get('business');
                 const code = params.get('code');
                 const hasHash = window.location.hash.includes('access_token') || window.location.hash.includes('error=');
+
+                // A password recovery link must never be consumed here. If one
+                // lands on /onboarding (Supabase falling back to the Site URL,
+                // or a stale link), hand it to /reset-password with its token
+                // intact rather than burning it on the invite flow.
+                if (type === 'recovery') {
+                    router.replace(`/reset-password${window.location.search}${window.location.hash}`);
+                    return;
+                }
 
                 // Access Control Check: If no entry point is found, redirect immediately
                 if (!token_hash && !hasHash && !bCode && !code) {
@@ -142,9 +151,21 @@ export default function OnboardingPage() {
                     return;
                 }
 
-                // 1. Check for PKCE token_hash
+                // 1. Check for PKCE token_hash. Only invite-shaped links belong
+                //    on this page — anything else is passed through untouched.
+                const INVITE_OTP_TYPES = ['invite', 'magiclink', 'signup', 'email'] as const;
+                type InviteOtpType = (typeof INVITE_OTP_TYPES)[number];
+
                 if (token_hash && type) {
-                    const { error } = await supabase.auth.verifyOtp({ token_hash, type });
+                    if (!INVITE_OTP_TYPES.includes(type as InviteOtpType)) {
+                        toast.error('This link is not an invitation link.');
+                        router.push('/login');
+                        return;
+                    }
+                    const { error } = await supabase.auth.verifyOtp({
+                        token_hash,
+                        type: type as InviteOtpType,
+                    });
                     if (error) {
                         const { data: { session } } = await supabase.auth.getSession();
                         if (session) {

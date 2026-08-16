@@ -6,6 +6,7 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { logAudit } from '@/lib/audit';
 import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
 import { getSiteUrl } from '@/lib/utils/url';
+import { findAuthUserByEmail } from '@/lib/supabase/find-auth-user';
 
 interface InviteResult {
     email: string;
@@ -132,7 +133,7 @@ export async function POST(request: NextRequest) {
             // Invite via Supabase Auth
             let authUserId = '';
             let isExistingUser = false;
-            let actionLink = null;
+            let actionLink: string | null = null;
             const redirectUrl = `${getSiteUrl(request)}/onboarding`;
 
             const { data: inviteData, error: inviteError } = await adminClient.auth.admin.inviteUserByEmail(email, {
@@ -149,22 +150,53 @@ export async function POST(request: NextRequest) {
 
                 if (isAlreadyRegistered) {
                     isExistingUser = true;
-                    const { data: { users }, error: listErr } = await adminClient.auth.admin.listUsers();
-                    if (listErr) {
-                        results.push({ email, success: false, error: `Could not look up existing user: ${listErr.message}` });
+
+                    let found;
+                    try {
+                        found = await findAuthUserByEmail(adminClient, email);
+                    } catch (lookupErr: any) {
+                        results.push({ email, success: false, error: `Could not look up existing user: ${lookupErr.message}` });
                         continue;
                     }
-                    const found = users.find(u => u.email === email);
-                    if (found) {
-                        authUserId = found.id;
-                        // Send them a magic link so they know they've been invited
-                        await supabase.auth.signInWithOtp({
-                            email,
-                            options: { emailRedirectTo: redirectUrl }
-                        });
-                    } else {
+
+                    if (!found) {
                         results.push({ email, success: false, error: 'User not found in auth system after 422 error' });
                         continue;
+                    }
+
+                    authUserId = found.id;
+
+                    // Existing accounts cannot be re-invited, so send a sign-in
+                    // link instead. This deliberately uses the admin client:
+                    // the cookie-bound server client ran the OTP against the
+                    // acting owner's own session.
+                    //
+                    // Note this delivers Supabase's "Magic Link" template, not
+                    // the "Invite" one, so the wording will not mention the
+                    // invitation.
+                    const { error: otpError } = await adminClient.auth.signInWithOtp({
+                        email,
+                        options: { emailRedirectTo: redirectUrl, shouldCreateUser: false }
+                    });
+
+                    if (otpError) {
+                        console.error(`[invite] signInWithOtp failed for ${email}:`, otpError.message);
+                        // Fall back to a shareable link so the owner still has a way in.
+                        const { data: linkData, error: linkError } = await adminClient.auth.admin.generateLink({
+                            type: 'magiclink',
+                            email,
+                            options: { redirectTo: redirectUrl }
+                        });
+
+                        actionLink = linkData?.properties?.action_link ?? null;
+                        if (!actionLink) {
+                            results.push({
+                                email,
+                                success: false,
+                                error: `Could not notify existing user: ${otpError.message}${linkError ? ` (${linkError.message})` : ''}`
+                            });
+                            continue;
+                        }
                     }
                 } else {
                     results.push({ email, success: false, error: `Auth invite failed: ${inviteError.message}` });
@@ -180,10 +212,10 @@ export async function POST(request: NextRequest) {
                 continue;
             }
 
-            // Note: We avoid calling generateLink here if inviteUserByEmail or signInWithOtp 
-            // already sent an email, because generating a second link invalidates the first.
-            // If the owner needs a manual link, they can use the "Resend" feature which 
-            // can provide one if the email fails, or they can use the Join Code.
+            // Note: We never call generateLink after inviteUserByEmail or signInWithOtp
+            // succeeded, because generating a second link invalidates the first. The only
+            // generateLink call above runs when the OTP email failed to send, so there is
+            // no live link to invalidate — and it gives the owner a link to share manually.
 
             if (existingEmployee) {
                 // Update existing record
