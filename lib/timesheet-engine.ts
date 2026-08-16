@@ -220,12 +220,6 @@ function processDay(
      */
     const toLocalTime = (d: Date) => `${getTimeInTimezone(d.toISOString(), timezone)}:00`;
 
-    /** Business-local hour as a decimal, e.g. 17:30 -> 17.5. */
-    const toLocalHourDecimal = (d: Date) => {
-        const [h, m] = getTimeInTimezone(d.toISOString(), timezone).split(':').map(Number);
-        return h + m / 60;
-    };
-
     // --- 1. Identify and Pair All Logs ---
     const sortedLogs = [...logs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
@@ -399,16 +393,7 @@ function processDay(
 
     // --- 6. RATE TYPE & MIDNIGHT SPLITTING ---
     // For now, we calculate based on the START date for the segment
-    const getRateType = (dt: Date) => {
-        const dateStr = getDateInTimezone(dt.toISOString(), timezone);
-        const dayOfWeek = getDayOfWeekInTimezone(dt, timezone); // 0 = Sunday
-        if (publicHolidays.includes(dateStr)) return 'public_holiday';
-        if (dayOfWeek === 0) return 'sunday';
-        if (dayOfWeek === 6) return 'saturday';
-        return 'weekday' as RateType;
-    };
-
-    const rateType = getRateType(finalStart || new Date(date));
+    const rateType = rateTypeFor(finalStart || new Date(date), timezone, publicHolidays);
 
     // --- 7. GROSS PAY CALCULATION ---
     //
@@ -431,109 +416,18 @@ function processDay(
     // timesheets came to be worth nothing without anyone noticing. The flag does
     // not invent a rate; it makes the absence impossible to miss.
     if (resolved.missing) flags.push('No Pay Rate Set');
-    const hourlyRate = rates?.weekday_rate || 0;
+    const hourlyRate = Number(rates?.weekday_rate ?? 0);
 
-    const multiplierFor = (rt: string) => {
-        if (rt === 'saturday') return rates?.saturday_multiplier || 1.25;
-        if (rt === 'sunday') return rates?.sunday_multiplier || 1.5;
-        if (rt === 'public_holiday') return rates?.public_holiday_multiplier || 2.5;
-        return 1.0;
-    };
+    // Pricing itself lives in `priceIntervals`, shared with the timesheet edit
+    // route so a corrected set of hours is repriced by the same rules that
+    // produced the original figure.
+    const {
+        grossPay: finalGrossPay,
+        eveningHours: eveningHoursTotal,
+        daysPaid,
+    } = priceIntervals(paidIntervals, rates, timezone, publicHolidays);
 
-    /**
-     * Cut an interval at each business-local midnight it crosses, so every piece
-     * sits inside exactly one local day and can be priced by that day's rate.
-     *
-     * Without this, a Saturday 22:00 -> Sunday 06:00 shift was priced entirely at
-     * Saturday rates, because the multiplier came from the day the shift started.
-     */
-    const splitAtLocalMidnight = (iv: Interval): Interval[] => {
-        const out: Interval[] = [];
-        let cursor = iv.start;
-
-        // A single shift cannot legitimately span weeks; the bound stops a
-        // pathological timestamp from looping forever.
-        for (let guard = 0; cursor < iv.end && guard < 40; guard++) {
-            const localDate = getDateInTimezone(cursor.toISOString(), timezone);
-            const nextMidnight = new Date(
-                createBusinessTimestamp(getNextDate(localDate), '00:00', timezone)
-            );
-            const end = nextMidnight > cursor && nextMidnight < iv.end ? nextMidnight : iv.end;
-
-            out.push({ start: cursor, end });
-            cursor = end;
-        }
-
-        return out;
-    };
-
-    /**
-     * Hours of a single-day portion that fall inside the evening window.
-     *
-     * A window whose start is later than its end wraps past midnight (22:00 ->
-     * 02:00) and is two windows within any one local day. The previous form took
-     * `min(endHour, evEnd) - max(startHour, evStart)` across the whole shift, so a
-     * wrapping window produced a negative overlap that clamped to zero — evening
-     * loading was silently lost on exactly the shifts that earn it.
-     */
-    const eveningHoursIn = (iv: Interval): number => {
-        const evStart = rates?.evening_start_time;
-        const evEnd = rates?.evening_end_time;
-
-        if (!rates?.evening_rate || evStart === null || evStart === undefined
-            || evEnd === null || evEnd === undefined) return 0;
-
-        const startHour = toLocalHourDecimal(iv.start);
-        // A portion ending exactly at local midnight reads back as hour 0.
-        let endHour = toLocalHourDecimal(iv.end);
-        if (endHour <= startHour) endHour = 24;
-
-        const windows: Array<[number, number]> = evStart < evEnd
-            ? [[evStart, evEnd]]
-            : [[evStart, 24], [0, evEnd]];
-
-        let hours = 0;
-        for (const [ws, we] of windows) {
-            hours += Math.max(0, Math.min(endHour, we) - Math.max(startHour, ws));
-        }
-
-        return hours;
-    };
-
-    let finalGrossPay = 0;
-    let eveningHoursTotal = 0;
-    const daysPaid = new Set<string>();
-
-    for (const portion of paidIntervals.flatMap(splitAtLocalMidnight)) {
-        const portionHours = calculateHours(portion.start, portion.end);
-        if (portionHours <= 0) continue;
-
-        daysPaid.add(getDateInTimezone(portion.start.toISOString(), timezone));
-
-        const evHours = Math.min(eveningHoursIn(portion), portionHours);
-        eveningHoursTotal += evHours;
-
-        const dayRate = hourlyRate * multiplierFor(getRateType(portion.start));
-
-        // The evening rate COMPETES with the day rate; it does not replace it.
-        //
-        // It used to replace it outright. With a $30 base and a $40 evening rate
-        // that is a loading on a weekday ($30 -> $40) but a PAY CUT on a Sunday
-        // ($45 -> $40) and a rout on a public holiday ($75 -> $40) — the premium
-        // rate penalised precisely the least desirable shifts, which cannot have
-        // been the intent.
-        //
-        // Taking the higher of the two also matches how modern awards handle
-        // competing penalties: the better one applies, they do not stack.
-        // Multiplying them instead would compound two loadings and raise the
-        // employer's cost, which is a policy change rather than a defect fix.
-        const eveningRate = Math.max(rates?.evening_rate ?? 0, dayRate);
-
-        finalGrossPay += (portionHours - evHours) * dayRate;
-        finalGrossPay += evHours * eveningRate;
-    }
-
-    if (daysPaid.size > 1) flags.push('Split Across Days');
+    if (daysPaid.length > 1) flags.push('Split Across Days');
     if (eveningHoursTotal > 0) flags.push(`${formatDecimalHours(eveningHoursTotal)} Evening Rate`);
 
     // If it's a "No Show" (Shift exists but no logs)
@@ -626,7 +520,163 @@ function calculateHours(start: Date, end: Date): number {
 }
 
 /** A half-open span of real time. */
-type Interval = { start: Date; end: Date };
+export type Interval = { start: Date; end: Date };
+
+/**
+ * The pay-rate row in force for a day, as both engines read it.
+ * Named here because pricing is now shared rather than private to processDay.
+ */
+export type PayRates = {
+    weekday_rate?: number | null;
+    saturday_multiplier?: number | null;
+    sunday_multiplier?: number | null;
+    public_holiday_multiplier?: number | null;
+    evening_rate?: number | null;
+    evening_start_time?: number | null;
+    evening_end_time?: number | null;
+} | null | undefined;
+
+/** Which penalty band a given instant falls in, in the business's timezone. */
+export function rateTypeFor(instant: Date, timezone: string, publicHolidays: string[]): RateType {
+    const dateStr = getDateInTimezone(instant.toISOString(), timezone);
+    const dayOfWeek = getDayOfWeekInTimezone(instant, timezone); // 0 = Sunday
+    if (publicHolidays.includes(dateStr)) return 'public_holiday';
+    if (dayOfWeek === 0) return 'sunday';
+    if (dayOfWeek === 6) return 'saturday';
+    return 'weekday';
+}
+
+/**
+ * Price worked intervals into gross pay.
+ *
+ * EXTRACTED FROM `processDay` so the timesheet edit route can reprice corrected
+ * hours with the same rules. It previously could not: editing `actual_hours`
+ * left `gross_pay` untouched, so a manager fixing a mis-clock from 4h to 8h saw
+ * the record update and the employee was still paid for four — the two columns
+ * openly contradicting each other on the same row.
+ *
+ * Duplicating the multiplier logic in the route was the alternative, and it is
+ * how `resolveRateForDate` came to be shared in the first place: two copies of a
+ * pay formula drift, and the drift is money.
+ */
+export function priceIntervals(
+    intervals: Interval[],
+    rates: PayRates,
+    timezone: string,
+    publicHolidays: string[]
+): { grossPay: number; eveningHours: number; daysPaid: string[] } {
+    // `??`, not `||`: a deliberately-configured 0 multiplier is a real value and
+    // must not silently become the default.
+    const hourlyRate = Number(rates?.weekday_rate ?? 0);
+
+    const multiplierFor = (rt: string) => {
+        if (rt === 'saturday') return Number(rates?.saturday_multiplier ?? 1.25);
+        if (rt === 'sunday') return Number(rates?.sunday_multiplier ?? 1.5);
+        if (rt === 'public_holiday') return Number(rates?.public_holiday_multiplier ?? 2.5);
+        return 1.0;
+    };
+
+    /** Business-local hour as a decimal, e.g. 17:30 -> 17.5. */
+    const toLocalHourDecimal = (d: Date) => {
+        const [h, m] = getTimeInTimezone(d.toISOString(), timezone).split(':').map(Number);
+        return h + m / 60;
+    };
+
+    /**
+     * Cut an interval at each business-local midnight it crosses, so every piece
+     * sits inside exactly one local day and can be priced by that day's rate.
+     *
+     * Without this, a Saturday 22:00 -> Sunday 06:00 shift was priced entirely at
+     * Saturday rates, because the multiplier came from the day the shift started.
+     */
+    const splitAtLocalMidnight = (iv: Interval): Interval[] => {
+        const out: Interval[] = [];
+        let cursor = iv.start;
+
+        // A single shift cannot legitimately span weeks; the bound stops a
+        // pathological timestamp from looping forever.
+        for (let guard = 0; cursor < iv.end && guard < 40; guard++) {
+            const localDate = getDateInTimezone(cursor.toISOString(), timezone);
+            const nextMidnight = new Date(
+                createBusinessTimestamp(getNextDate(localDate), '00:00', timezone)
+            );
+            const end = nextMidnight > cursor && nextMidnight < iv.end ? nextMidnight : iv.end;
+
+            out.push({ start: cursor, end });
+            cursor = end;
+        }
+
+        return out;
+    };
+
+    /**
+     * Hours of a single-day portion that fall inside the evening window.
+     *
+     * A window whose start is later than its end wraps past midnight (22:00 ->
+     * 02:00) and is two windows within any one local day. The previous form took
+     * `min(endHour, evEnd) - max(startHour, evStart)` across the whole shift, so a
+     * wrapping window produced a negative overlap that clamped to zero — evening
+     * loading was silently lost on exactly the shifts that earn it.
+     */
+    const eveningHoursIn = (iv: Interval): number => {
+        const evStart = rates?.evening_start_time;
+        const evEnd = rates?.evening_end_time;
+
+        if (!rates?.evening_rate || evStart === null || evStart === undefined
+            || evEnd === null || evEnd === undefined) return 0;
+
+        const startHour = toLocalHourDecimal(iv.start);
+        // A portion ending exactly at local midnight reads back as hour 0.
+        let endHour = toLocalHourDecimal(iv.end);
+        if (endHour <= startHour) endHour = 24;
+
+        const windows: Array<[number, number]> = evStart < evEnd
+            ? [[evStart, evEnd]]
+            : [[evStart, 24], [0, evEnd]];
+
+        let hours = 0;
+        for (const [ws, we] of windows) {
+            hours += Math.max(0, Math.min(endHour, we) - Math.max(startHour, ws));
+        }
+
+        return hours;
+    };
+
+    let grossPay = 0;
+    let eveningHours = 0;
+    const daysPaid = new Set<string>();
+
+    for (const portion of intervals.flatMap(splitAtLocalMidnight)) {
+        const portionHours = calculateHours(portion.start, portion.end);
+        if (portionHours <= 0) continue;
+
+        daysPaid.add(getDateInTimezone(portion.start.toISOString(), timezone));
+
+        const evHours = Math.min(eveningHoursIn(portion), portionHours);
+        eveningHours += evHours;
+
+        const dayRate = hourlyRate * multiplierFor(rateTypeFor(portion.start, timezone, publicHolidays));
+
+        // The evening rate COMPETES with the day rate; it does not replace it.
+        //
+        // It used to replace it outright. With a $30 base and a $40 evening rate
+        // that is a loading on a weekday ($30 -> $40) but a PAY CUT on a Sunday
+        // ($45 -> $40) and a rout on a public holiday ($75 -> $40) — the premium
+        // rate penalised precisely the least desirable shifts, which cannot have
+        // been the intent.
+        //
+        // Taking the higher of the two also matches how modern awards handle
+        // competing penalties: the better one applies, they do not stack.
+        // Multiplying them instead would compound two loadings and raise the
+        // employer's cost, which is a policy change rather than a defect fix.
+        const eveningRate = Math.max(Number(rates?.evening_rate ?? 0), dayRate);
+
+        grossPay += (portionHours - evHours) * dayRate;
+        grossPay += evHours * eveningRate;
+    }
+
+    return { grossPay, eveningHours, daysPaid: [...daysPaid] };
+}
 
 /**
  * Remove `cuts` from `base`, splitting an interval in two where a cut lands in

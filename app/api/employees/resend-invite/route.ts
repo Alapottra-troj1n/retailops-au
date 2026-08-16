@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { getSiteUrl } from '@/lib/utils/url';
+import { findAuthUserByEmail } from '@/lib/supabase/find-auth-user';
 
 /**
  * POST /api/employees/resend-invite
@@ -45,47 +46,56 @@ export async function POST(request: NextRequest) {
         let inviteSent = false;
         let actionLink: string | null = null;
 
-        // 2. Resend invite via Supabase (sends email)
         const adminClient = createAdminClient();
-        const { data: inviteData, error: inviteError } = await adminClient.auth.admin.inviteUserByEmail(employee.email, {
-            data: {
-                first_name: employee.first_name,
-                last_name: employee.last_name,
-                business_id: authUser.business_id,
-            },
-            redirectTo: `${getSiteUrl(request)}/onboarding`,
-        });
-        
-        const isAlreadyRegistered = inviteError && (
-            inviteError.status === 422 ||
-            inviteError.message.toLowerCase().includes('already') ||
-            inviteError.message.toLowerCase().includes('registered')
-        );
+        const redirectUrl = `${getSiteUrl(request)}/onboarding`;
 
-        if (inviteError && !isAlreadyRegistered) {
-            return errorResponse(`Failed to resend invitation: ${inviteError.message}`, 500);
+        // 2. Decide what to send based on the account's actual state, instead of
+        //    firing inviteUserByEmail first and reacting to a 422. An account
+        //    that has already accepted cannot be invited again, and re-inviting
+        //    is only correct for someone whose invite is still pending.
+        let existingAuthUser;
+        try {
+            existingAuthUser = await findAuthUserByEmail(adminClient, employee.email);
+        } catch (lookupErr: any) {
+            return errorResponse(`Could not look up the invitee: ${lookupErr.message}`, 500);
         }
 
-        // If user already exists or invite failed, generate a manual link as fallback
-        if (isAlreadyRegistered || inviteError) {
-            // 1. AUTOMATION: Send the magic link email automatically to the user
-            const { error: otpError } = await supabase.auth.signInWithOtp({
+        const hasAcceptedAccount = Boolean(existingAuthUser?.email_confirmed_at);
+
+        if (!hasAcceptedAccount) {
+            // No account yet, or an invite still pending. Re-issuing the invite
+            // is the intent of "resend" — it does void any earlier link.
+            const { error: inviteError } = await adminClient.auth.admin.inviteUserByEmail(employee.email, {
+                data: {
+                    first_name: employee.first_name,
+                    last_name: employee.last_name,
+                    business_id: authUser.business_id,
+                },
+                redirectTo: redirectUrl,
+            });
+
+            if (inviteError) {
+                return errorResponse(`Failed to resend invitation: ${inviteError.message}`, 500);
+            }
+            inviteSent = true;
+        } else {
+            // Already has a usable account — send a sign-in link instead.
+            // Uses the admin client: the cookie-bound server client ran the OTP
+            // against the acting owner's own session.
+            const { error: otpError } = await adminClient.auth.signInWithOtp({
                 email: employee.email,
-                options: {
-                    emailRedirectTo: `${getSiteUrl(request)}/onboarding`,
-                }
+                options: { emailRedirectTo: redirectUrl, shouldCreateUser: false },
             });
 
             if (otpError) {
-                // If OTP email fails, fallback to generating a manual link so the owner has a way to share access
+                console.error(`[resend-invite] signInWithOtp failed for ${employee.email}:`, otpError.message);
+                // Fallback: hand the owner a link they can share manually.
                 const { data: linkData, error: linkError } = await adminClient.auth.admin.generateLink({
                     type: 'magiclink',
                     email: employee.email,
-                    options: {
-                        redirectTo: `${getSiteUrl(request)}/onboarding`,
-                    }
+                    options: { redirectTo: redirectUrl },
                 });
-                
+
                 if (linkError) {
                     return errorResponse(`Failed to generate fallback invitation link: ${linkError.message}`, 500);
                 }
@@ -98,8 +108,6 @@ export async function POST(request: NextRequest) {
             } else {
                 inviteSent = true;
             }
-        } else {
-            inviteSent = true;
         }
 
         return successResponse({

@@ -199,6 +199,14 @@ export interface TimeSheet {
   date: string;
   overtime_hours: number | null;
   break_hours: number | null;
+  /**
+   * The payroll run that paid these hours; NULL means unpaid (migration 009).
+   *
+   * The duplicate-period guard only catches an EXACT period match, so without
+   * this an overlapping period re-read and re-paid the same approved timesheets.
+   * ON DELETE SET NULL, so deleting a payroll releases its hours for repayment.
+   */
+  paid_in_payroll_id: string | null;
 }
 
 export interface Payroll {
@@ -569,8 +577,13 @@ export type AttendanceLogInsert = Omit<AttendanceLog, 'log_id' | 'created_at'> &
   log_id?: string;
 };
 
-export type TimeSheetInsert = Omit<TimeSheet, 'timesheet_id' | 'created_at' | 'updated_at'> & {
+export type TimeSheetInsert = Omit<
+  TimeSheet,
+  'timesheet_id' | 'created_at' | 'updated_at' | 'paid_in_payroll_id'
+> & {
   timesheet_id?: string;
+  /** Optional on insert — newly generated hours are unpaid until a payroll stamps them. */
+  paid_in_payroll_id?: string | null;
 };
 
 export type PayrollInsert = Omit<Payroll, 'payroll_id' | 'created_at' | 'updated_at'> & {

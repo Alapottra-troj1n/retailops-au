@@ -79,6 +79,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             return errorResponse('Leave requests for Managers/Owners must be approved by an Owner.', 403);
         }
 
+        // Re-sending the status the request already holds is a no-op, not a
+        // second application of it. Without this, approving an already-approved
+        // request incremented the balance again every time the button was pressed.
+        if (current.status === status) {
+            return successResponse(current, `Leave request already ${status}`);
+        }
+
         // 3. Update status and manager info
         const updateData: any = {
             status,
@@ -116,26 +123,71 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             reason: `Leave request ${status}`
         });
 
-        // 4. If approved, update LeaveBalance
-        if (status === 'approved') {
-            const year = new Date(current.start_date).getFullYear();
+        // 4. Move the hours in or out of PENDING on the balance.
+        //
+        // ⚠️ THIS ROUTE MUST NOT TOUCH `taken_hours`. It used to add the full
+        // requested hours there on approval, and the payroll engine added them
+        // AGAIN when it paid the leave — the same absence subtracted twice.
+        //
+        // The worse half was the underpayment. The engine pays
+        // `min(requested, accrued - taken)`, so once approval had already
+        // subtracted, the request's own hours were missing from its own balance:
+        // 38 hours approved against a 40-hour balance paid TWO, recorded 36 as
+        // unpaid, and said nothing. `taken_hours` is now moved in exactly one
+        // place — the payroll run, for the hours it actually paid.
+        //
+        // `pending_hours` is the right column for "approved, not yet paid". It
+        // existed, was written as 0 in four places and never incremented; the
+        // payroll engine clears it as it settles each request.
+        //
+        // Leave a payroll has already settled is left alone: the engine cleared
+        // its pending hours when it paid, so reversing here would subtract them
+        // twice — the very shape of bug this change exists to remove.
+        const alreadyPaid = Boolean(current.paid_in_payroll_id);
+        const isBalanceMove = !alreadyPaid && (
+            status === 'approved' ||
+            (current.status === 'approved' && (status === 'rejected' || status === 'cancelled' || status === 'pending'))
+        );
+
+        if (isBalanceMove) {
+            // Calendar year of the leave itself, sliced off the string. Via
+            // `new Date(...).getFullYear()` a 1 January date resolves to the
+            // PREVIOUS year on a host behind UTC, so approval and payroll read
+            // different balance rows. Matches lib/payroll-engine.ts.
+            const year = Number(String(current.start_date).slice(0, 4));
+            const hours = Number(current.total_hours) || 0;
 
             const { data: balance, error: balanceError } = await supabase
                 .from('LeaveBalance')
                 .select('*')
+                .eq('business_id', authUser.business_id)
                 .eq('employee_id', targetEmployeeId)
                 .eq('leave_type_id', current.leave_type_id)
                 .eq('year', year)
-                .single();
+                .maybeSingle();
 
-            if (!balanceError && balance) {
-                await supabase
+            if (balanceError) {
+                console.error(
+                    `[leave/${id}] Status set to ${status} but the balance could not be read: ${balanceError.message}`
+                );
+            } else if (!balance) {
+                // Silence here used to mean an approval that reserved nothing.
+                console.error(
+                    `[leave/${id}] Status set to ${status} but employee ${targetEmployeeId} has no ${year} balance for leave type ${current.leave_type_id} — pending hours not tracked.`
+                );
+            } else {
+                const delta = status === 'approved' ? hours : -hours;
+                const { error: pendingError } = await supabase
                     .from('LeaveBalance')
                     .update({
-                        taken_hours: Number(balance.taken_hours) + Number(current.total_hours),
+                        pending_hours: Number(Math.max(0, Number(balance.pending_hours || 0) + delta).toFixed(2)),
                         updated_at: new Date().toISOString()
                     })
                     .eq('balance_id', balance.balance_id);
+
+                if (pendingError) {
+                    console.error(`[leave/${id}] Failed to update pending_hours: ${pendingError.message}`);
+                }
             }
         }
 

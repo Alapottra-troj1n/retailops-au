@@ -1,14 +1,34 @@
 /**
- * Email Service Utility
- * Currently uses a mock/console logger. 
- * To enable real emails, add RESEND_API_KEY to your .env.local
+ * Email Service Utility (Resend)
+ *
+ * Requires RESEND_API_KEY. Set RESEND_FROM to a sender on a domain you have
+ * verified in Resend — the previous default, `onboarding@resend.dev`, is
+ * Resend's shared sandbox address and only delivers to the Resend account
+ * owner's own inbox, so every employee-facing email silently failed.
  */
 
-export async function sendEmail({ to, subject, html, text }: { to: string; subject: string; html: string; text: string }) {
+const DEFAULT_FROM = "AU Payroll <onboarding@resend.dev>";
+
+type SendEmailResult =
+    | { success: true; data?: unknown }
+    | { success: false; error: string; skipped?: boolean };
+
+export async function sendEmail({ to, subject, html, text }: { to: string; subject: string; html: string; text: string }): Promise<SendEmailResult> {
     const apiKey = process.env.RESEND_API_KEY;
 
     if (!apiKey) {
-        return { success: true, message: "Mock email (Resend API key not set)" };
+        // Report this as a failure. Returning success here made a missing key
+        // indistinguishable from a delivered email for every caller.
+        console.warn(`[email] RESEND_API_KEY not set — email to ${to} ("${subject}") was not sent.`);
+        return { success: false, error: "RESEND_API_KEY is not configured", skipped: true };
+    }
+
+    const from = process.env.RESEND_FROM || DEFAULT_FROM;
+    if (from === DEFAULT_FROM) {
+        console.warn(
+            "[email] Sending from Resend's sandbox address; only the Resend account owner will receive it. " +
+            "Set RESEND_FROM to an address on a verified domain."
+        );
     }
 
     try {
@@ -19,7 +39,7 @@ export async function sendEmail({ to, subject, html, text }: { to: string; subje
                 Authorization: `Bearer ${apiKey}`,
             },
             body: JSON.stringify({
-                from: "AU Payroll <onboarding@resend.dev>", // Replace with verified domain in production
+                from,
                 to: [to],
                 subject,
                 html,

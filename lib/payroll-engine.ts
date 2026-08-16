@@ -32,11 +32,22 @@ export async function generatePayroll(
     }
 
     // 1. Fetch Approved Timesheets
+    //
+    // `paid_in_payroll_id IS NULL` makes WORKED HOURS idempotent (migration 009),
+    // the same way migration 008 did for leave. The duplicate-period guard above
+    // is an EXACT match on (period_start, period_end), so it does nothing about
+    // OVERLAPPING periods: generating 1-14 Aug and then 8-21 Aug passed the guard
+    // and paid 8-14 Aug a second time. Nothing marked a timesheet as settled, so
+    // worked hours were re-payable indefinitely.
+    //
+    // The column is ON DELETE SET NULL, so genuinely deleting a payroll releases
+    // its timesheets for repayment — matching the leave behaviour exactly.
     const timesheets = await readAll(() => supabase
         .from('TimeSheet')
         .select('*')
         .eq('business_id', businessId)
         .eq('status', 'approved')
+        .is('paid_in_payroll_id', null)
         .gte('date', periodStart)
         .lte('date', periodEnd), 'approved timesheets');
 
@@ -170,9 +181,11 @@ export async function generatePayroll(
 
     const payrollLines: PayrollLineInsert[] = [];
     /** Balance updates are applied only once the lines are safely inserted. */
-    const leaveDeductions: Array<{ balance_id: string; taken_hours: number }> = [];
+    const leaveDeductions: Array<{ balance_id: string; taken_hours: number; pending_hours: number }> = [];
     /** Leave requests to stamp as paid, likewise only after the lines commit. */
     const leavePaidStamps: string[] = [];
+    /** Timesheets to stamp as paid, so a later overlapping period cannot re-pay them. */
+    const timesheetPaidStamps: string[] = [];
 
     // 4. Create Lines
     for (const employeeId of employeeIds) {
@@ -184,7 +197,11 @@ export async function generatePayroll(
 
         // Add Timesheet Hours — already priced by the timesheet engine.
         for (const ts of empTimesheets as any[]) {
-            employeeGross += Number(ts.gross_pay);
+            // A non-numeric or null gross_pay used to propagate NaN straight into
+            // the employee's line and the header total, where it reads as a
+            // missing figure rather than a broken one.
+            const tsGross = Number(ts.gross_pay);
+            employeeGross += Number.isFinite(tsGross) ? tsGross : 0;
             breakdown.push({
                 type: 'work',
                 date: ts.date,
@@ -192,6 +209,7 @@ export async function generatePayroll(
                 rate: ts.hourly_rate,
                 pay: ts.gross_pay
             });
+            if (ts.timesheet_id) timesheetPaidStamps.push(ts.timesheet_id);
         }
 
         // Add Leave Hours (only if paid, and only up to the accrued balance)
@@ -252,11 +270,37 @@ export async function generatePayroll(
             // Deduct what was paid, so the same leave cannot be paid again next
             // period. The engine never did this — the comment said "in Part 7 we
             // update the taken_hours" and Part 7 accrues instead.
-            if (paidHours > 0 && balance?.balance_id) {
-                leaveDeductions.push({
-                    balance_id: balance.balance_id,
-                    taken_hours: Number((Number(balance.taken_hours || 0) + paidHours).toFixed(2)),
-                });
+            //
+            // PAYMENT IS THE ONLY PLACE `taken_hours` MOVES. The leave APPROVAL
+            // route used to add the full requested hours here too, so the same
+            // absence was subtracted twice — and because `remaining` above is
+            // computed as accrued - taken, the request's own hours were already
+            // missing from its own balance by the time payroll read it. A 38-hour
+            // request against a 40-hour balance paid TWO hours. Approval now moves
+            // `pending_hours` instead, which this step clears.
+            if (balance?.balance_id) {
+                // The whole request leaves `pending` — it has been settled by this
+                // run, whether it was paid in full, in part, or not at all.
+                const newPending = Math.max(0, Number(balance.pending_hours || 0) - requested);
+                const newTaken = Number((Number(balance.taken_hours || 0) + paidHours).toFixed(2));
+
+                if (paidHours > 0 || newPending !== Number(balance.pending_hours || 0)) {
+                    leaveDeductions.push({
+                        balance_id: balance.balance_id,
+                        taken_hours: newTaken,
+                        pending_hours: Number(newPending.toFixed(2)),
+                    });
+                }
+
+                // KEEP THE INDEX TRUTHFUL. `balanceIndex` is read again by the
+                // accrual step below, which spreads the row it finds. Leaving the
+                // pre-deduction snapshot in place meant the accrual upsert wrote
+                // the OLD `taken_hours` back over the deduction applied moments
+                // earlier — silently restoring an entitlement that had just been
+                // paid out, so the same leave could be paid again. Two writers to
+                // one row, and the second one was working from a stale copy.
+                balance.taken_hours = newTaken;
+                balance.pending_hours = Number(newPending.toFixed(2));
             }
 
             // Stamp the request itself, so a re-run cannot pick it up again.
@@ -300,7 +344,11 @@ export async function generatePayroll(
     for (const deduction of leaveDeductions) {
         const { error: deductError } = await supabase
             .from('LeaveBalance')
-            .update({ taken_hours: deduction.taken_hours, updated_at: new Date().toISOString() })
+            .update({
+                taken_hours: deduction.taken_hours,
+                pending_hours: deduction.pending_hours,
+                updated_at: new Date().toISOString(),
+            })
             .eq('balance_id', deduction.balance_id);
 
         if (deductError) {
@@ -323,6 +371,22 @@ export async function generatePayroll(
         if (stampError) {
             console.error(
                 `[generatePayroll] Paid leave but FAILED to stamp requests [${leavePaidStamps.join(', ')}] against payroll ${payroll.payroll_id}: ${stampError.message} — these could be paid again on a re-run.`
+            );
+        }
+    }
+
+    // 5.3 Stamp the settled timesheets (migration 009). Same guard, same reason:
+    //     without it an OVERLAPPING period re-reads and re-pays the same worked
+    //     hours, because the duplicate check only catches an exact period match.
+    if (timesheetPaidStamps.length > 0) {
+        const { error: tsStampError } = await supabase
+            .from('TimeSheet')
+            .update({ paid_in_payroll_id: payroll.payroll_id })
+            .in('timesheet_id', timesheetPaidStamps);
+
+        if (tsStampError) {
+            console.error(
+                `[generatePayroll] Paid worked hours but FAILED to stamp ${timesheetPaidStamps.length} timesheet(s) against payroll ${payroll.payroll_id}: ${tsStampError.message} — these could be paid again by an overlapping period.`
             );
         }
     }
@@ -385,6 +449,12 @@ export async function generatePayroll(
 
                     if (lastAccrual && lastAccrual >= periodEnd) continue;
 
+                    // `currentBalance` is the live indexed row, and the leave
+                    // deduction above wrote its result back into it. That matters:
+                    // this is a FULL-ROW upsert, so spreading a stale snapshot
+                    // reverted `taken_hours` to its pre-payment value and handed
+                    // the entitlement straight back. Anything that mutates a
+                    // balance during a run must update the index too.
                     accrualUpdates.push({
                         ...currentBalance,
                         accrued_hours: Number(currentBalance.accrued_hours) + earned,
@@ -407,7 +477,14 @@ export async function generatePayroll(
         }
 
         if (accrualInserts.length > 0) {
-            const { error } = await supabase.from('LeaveBalance').insert(accrualInserts);
+            // Upsert, not insert. `leavebalance_unique (employee_id,
+            // leave_type_id, year)` means ONE pre-existing row — created by a
+            // concurrent run, or by the leave-type route — failed the ENTIRE
+            // batch, and the failure was only logged, so every employee silently
+            // lost that period's accrual.
+            const { error } = await supabase
+                .from('LeaveBalance')
+                .upsert(accrualInserts, { onConflict: 'employee_id,leave_type_id,year' });
             if (error) console.error(`[generatePayroll] Leave accrual insert failed: ${error.message}`);
         }
 
