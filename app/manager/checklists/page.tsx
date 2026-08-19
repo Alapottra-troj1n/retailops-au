@@ -41,7 +41,12 @@ import {
     Search,
     Settings2,
     Trash2,
-    ArrowLeft
+    ArrowLeft,
+    ChevronLeft,
+    Check,
+    X,
+    Camera,
+    Boxes
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -61,6 +66,85 @@ const CATEGORIES = [
     { id: 'monthly', label: 'Monthly' },
 ];
 
+const CATEGORY_COLORS: Record<string, { bg: string, text: string, border: string, dot: string }> = {
+    morning: {
+        bg: 'bg-amber-100/80 dark:bg-amber-950/60',
+        text: 'text-amber-900 dark:text-amber-200',
+        border: 'border-amber-400/50 dark:border-amber-700/60',
+        dot: 'bg-amber-500'
+    },
+    afternoon: {
+        bg: 'bg-orange-100/80 dark:bg-orange-950/60',
+        text: 'text-orange-900 dark:text-orange-200',
+        border: 'border-orange-400/50 dark:border-orange-700/60',
+        dot: 'bg-orange-500'
+    },
+    evening: {
+        bg: 'bg-yellow-100/80 dark:bg-yellow-950/60',
+        text: 'text-yellow-900 dark:text-yellow-200',
+        border: 'border-yellow-400/50 dark:border-yellow-700/60',
+        dot: 'bg-yellow-500'
+    },
+    closing: {
+        bg: 'bg-indigo-100/80 dark:bg-indigo-950/60',
+        text: 'text-indigo-900 dark:text-indigo-200',
+        border: 'border-indigo-400/50 dark:border-indigo-700/60',
+        dot: 'bg-indigo-500'
+    },
+    delivery: {
+        bg: 'bg-emerald-100/80 dark:bg-emerald-950/60',
+        text: 'text-emerald-900 dark:text-emerald-200',
+        border: 'border-emerald-400/50 dark:border-emerald-700/60',
+        dot: 'bg-emerald-500'
+    },
+    ordering: {
+        bg: 'bg-blue-100/80 dark:bg-blue-950/60',
+        text: 'text-blue-900 dark:text-blue-200',
+        border: 'border-blue-400/50 dark:border-blue-700/60',
+        dot: 'bg-blue-500'
+    },
+    manager: {
+        bg: 'bg-purple-100/80 dark:bg-purple-950/60',
+        text: 'text-purple-900 dark:text-purple-200',
+        border: 'border-purple-400/50 dark:border-purple-700/60',
+        dot: 'bg-purple-500'
+    },
+    daily: {
+        bg: 'bg-cyan-100/80 dark:bg-cyan-950/60',
+        text: 'text-cyan-900 dark:text-cyan-200',
+        border: 'border-cyan-400/50 dark:border-cyan-700/60',
+        dot: 'bg-cyan-500'
+    },
+    weekly: {
+        bg: 'bg-violet-100/80 dark:bg-violet-950/60',
+        text: 'text-violet-900 dark:text-violet-200',
+        border: 'border-violet-400/50 dark:border-violet-700/60',
+        dot: 'bg-violet-500'
+    },
+    fortnightly: {
+        bg: 'bg-fuchsia-100/80 dark:bg-fuchsia-950/60',
+        text: 'text-fuchsia-900 dark:text-fuchsia-200',
+        border: 'border-fuchsia-400/50 dark:border-fuchsia-700/60',
+        dot: 'bg-fuchsia-500'
+    },
+    monthly: {
+        bg: 'bg-rose-100/80 dark:bg-rose-950/60',
+        text: 'text-rose-900 dark:text-rose-200',
+        border: 'border-rose-400/50 dark:border-rose-700/60',
+        dot: 'bg-rose-500'
+    },
+};
+
+const getCategoryColor = (category?: string) => {
+    const key = (category || "").toLowerCase().trim();
+    return CATEGORY_COLORS[key] || {
+        bg: 'bg-[hsl(var(--brand-light))]/60 dark:bg-[hsl(var(--brand))]/20',
+        text: 'text-[hsl(var(--brand))] dark:text-[hsl(var(--brand-light))]',
+        border: 'border-[hsl(var(--brand))]/40',
+        dot: 'bg-[hsl(var(--brand))]'
+    };
+};
+
 const SHIFT_TYPES = ['morning', 'afternoon', 'evening', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
 
 export default function ChecklistsPage() {
@@ -77,7 +161,12 @@ export default function ChecklistsPage() {
     const creatingItemsRef = useRef<Set<string>>(new Set());
     const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
+    const [isSearchOpen, setIsSearchOpen] = useState(false);
     const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+    const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
+    const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+    const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false);
+    const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
     const [newTemplate, setNewTemplate] = useState({ name: '', category: 'morning', description: '' });
     const [customShiftTypes, setCustomShiftTypes] = useState<string[]>(() => {
         if (typeof window !== 'undefined') {
@@ -92,7 +181,6 @@ export default function ChecklistsPage() {
     }, [customShiftTypes]);
     const [newShiftTypeName, setNewShiftTypeName] = useState("");
 
-    const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
     const [isDeleteTaskDialogOpen, setIsDeleteTaskDialogOpen] = useState(false);
     const [taskToDelete, setTaskToDelete] = useState<{ id: string; itemId: string; text?: string } | null>(null);
 
@@ -101,10 +189,9 @@ export default function ChecklistsPage() {
     const [newTaskText, setNewTaskText] = useState("");
     const [newTaskInstructions, setNewTaskInstructions] = useState("");
     const [newTaskIsRequired, setNewTaskIsRequired] = useState(false);
+    const [newTaskProofRequired, setNewTaskProofRequired] = useState(false);
     const [newTaskType, setNewTaskType] = useState<"task" | "compliance_log">("task");
     const [newComplianceTemplateId, setNewComplianceTemplateId] = useState("");
-
-    const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
     const [editTemplateName, setEditTemplateName] = useState("");
     const [editTemplateCategory, setEditTemplateCategory] = useState("morning");
     const [editTemplateDescription, setEditTemplateDescription] = useState("");
@@ -116,13 +203,7 @@ export default function ChecklistsPage() {
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editCategoryName, setEditCategoryName] = useState("");
     const [editCategoryInstructions, setEditCategoryInstructions] = useState("");
-    const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>(() => {
-        const collapsed: Record<string, boolean> = {};
-        CATEGORIES.forEach(cat => {
-            collapsed[cat.id] = true;
-        });
-        return collapsed;
-    });
+    const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
     const [collapsedShiftTypes, setCollapsedShiftTypes] = useState<Record<string, boolean>>({});
 
     const realtimeConfigs = useMemo(() => {
@@ -193,6 +274,10 @@ export default function ChecklistsPage() {
         enabled: !!selectedTemplateId,
         staleTime: 5 * 60 * 1000,
     });
+
+    useEffect(() => {
+        setSelectedTaskIds([]);
+    }, [selectedTemplateId]);
 
     useEffect(() => {
         if (selectedTemplate && selectedTemplate.category === 'ordering' && orderCategories.length > 0) {
@@ -338,6 +423,21 @@ export default function ChecklistsPage() {
         onError: (err: any) => toast.error(err.message),
     });
 
+    const bulkDeleteItemsMutation = useMutation({
+        mutationFn: async ({ id, itemIds }: { id: string, itemIds: string[] }) => {
+            const promises = itemIds.map(itemId => apiDelete(`/checklist-templates/${id}/items/${itemId}`));
+            return Promise.all(promises);
+        },
+        onSuccess: (_, variables) => {
+            toast.success(`${variables.itemIds.length} tasks deleted successfully`);
+            setSelectedTaskIds([]);
+            setIsBulkDeleteDialogOpen(false);
+            queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
+            queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
+        },
+        onError: (err: any) => toast.error(err.message || "Failed to delete selected tasks"),
+    });
+
     const updateMappingMutation = useMutation({
         mutationFn: ({ shiftType, templateId, action }: { shiftType: string, templateId: string, action: 'add' | 'remove' }) => {
             if (action === 'add') {
@@ -370,7 +470,7 @@ export default function ChecklistsPage() {
 
     const handleCreateTemplate = () => {
         if (!newTemplate.name) return toast.error("Template name is required");
-        
+
         let scheduleVal: string[] | null = null;
         if (newTemplate.category === 'ordering') {
             scheduleVal = newSelectedCategories;
@@ -631,41 +731,88 @@ export default function ChecklistsPage() {
         );
     }, [selectedTemplate]);
 
+    const requiredTasksCount = useMemo(() => {
+        if (!selectedTemplate?.items) return 0;
+        return selectedTemplate.items.filter((i: any) => i.is_required).length;
+    }, [selectedTemplate]);
+
+    const photoTasksCount = useMemo(() => {
+        if (!selectedTemplate?.items) return 0;
+        return selectedTemplate.items.filter((i: any) => i.proof_image_required).length;
+    }, [selectedTemplate]);
+
     return (
         <DashboardLayout role="manager" pageTitle="Checklists" pageDescription="Manage shift task templates">
-            <div className="flex flex-col md:flex-row h-[calc(100vh-120px)] md:h-[calc(100vh-180px)] gap-6 overflow-hidden">
+            <div className="flex flex-col md:flex-row md:h-[calc(100vh-180px)] gap-6 min-h-0 flex-1">
 
                 {/* Left Panel: Template List */}
-                <div className={cn("w-full md:w-80 flex flex-col bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl overflow-hidden shadow-sm shrink-0", selectedTemplateId ? "hidden md:flex" : "flex")}>
-                    <div className="p-4 border-b border-[hsl(var(--border))] space-y-4">
+                <div className={cn("w-full md:w-80 flex flex-col bg-transparent md:bg-[hsl(var(--card))] border-0 md:border md:border-[hsl(var(--border))] rounded-none md:rounded-2xl shadow-none md:shadow-sm shrink-0 min-h-0 overflow-hidden h-full", selectedTemplateId ? "hidden md:flex" : "flex")}>
+                    {/* Fixed/Sticky Header with Search Icon Toggle - Flush with TopNav */}
+                    <div className="sticky top-0 z-20 -mx-4 md:mx-0 px-4 md:p-4 py-3 bg-[hsl(var(--background))]/95 md:bg-[hsl(var(--card))] backdrop-blur-md border-b border-[hsl(var(--border))] space-y-3 shrink-0">
                         <div className="flex items-center justify-between">
-                            <h2 className="font-bold text-lg flex items-center gap-2">
+                            <h2 className="font-bold text-lg flex items-center gap-2 text-[hsl(var(--foreground))]">
                                 <ClipboardList size={20} className="text-[hsl(var(--brand))]" />
                                 Templates
                             </h2>
-                            <div className="flex items-center gap-1">
-                                <Link href="/owner/checklists/audit">
+                            <div className="flex items-center gap-1.5">
+                                <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className={cn(
+                                        "h-8 w-8 rounded-full transition-colors",
+                                        (isSearchOpen || searchQuery)
+                                            ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
+                                            : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                                    )}
+                                    title="Search templates"
+                                    onClick={() => {
+                                        setIsSearchOpen(prev => !prev);
+                                        if (isSearchOpen && searchQuery) {
+                                            setSearchQuery("");
+                                        }
+                                    }}
+                                >
+                                    <Search size={18} />
+                                </Button>
+                                <Link href="/manager/checklists/audit">
                                     <Button size="icon" variant="ghost" className="h-8 w-8 rounded-full text-[hsl(var(--brand))]" title="Audit Logs">
                                         <BarChart3 size={18} />
                                     </Button>
                                 </Link>
-                                <Button size="icon" variant="ghost" className="h-8 w-8 rounded-full" onClick={() => setIsCreateDialogOpen(true)}>
+                                <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-8 w-8 rounded-full bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand))]/90 shadow-xs md:bg-transparent md:text-[hsl(var(--foreground))] md:hover:bg-[hsl(var(--muted))] md:shadow-none"
+                                    onClick={() => setIsCreateDialogOpen(true)}
+                                    title="Create Template"
+                                >
                                     <Plus size={18} />
                                 </Button>
                             </div>
                         </div>
-                        <div className="relative">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" size={14} />
-                            <Input
-                                placeholder="Search templates..."
-                                className="pl-9 h-9 bg-[hsl(var(--muted))]/30 border-none rounded-xl text-xs"
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                            />
-                        </div>
+                        {(isSearchOpen || searchQuery) && (
+                            <div className="relative animate-in fade-in slide-in-from-top-1 duration-200">
+                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" size={14} />
+                                <Input
+                                    autoFocus
+                                    placeholder="Search templates..."
+                                    className="pl-9 pr-8 h-9 bg-[hsl(var(--card))] md:bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))] md:border-none rounded-xl text-xs shadow-xs md:shadow-none"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                />
+                                {searchQuery && (
+                                    <button
+                                        onClick={() => setSearchQuery("")}
+                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                                    >
+                                        <X size={12} />
+                                    </button>
+                                )}
+                            </div>
+                        )}
                     </div>
 
-                    <div className="flex-1 overflow-y-auto p-2 space-y-4 custom-scrollbar">
+                    <div className="flex-1 overflow-y-auto overscroll-contain pt-3 pb-36 md:p-2 space-y-4 no-scrollbar md:custom-scrollbar">
                         {isLoadingTemplates ? (
                             <div className="flex flex-col gap-2 p-4 animate-pulse">
                                 {[1, 2, 3].map(i => <div key={i} className="h-12 bg-[hsl(var(--muted))] rounded-xl" />)}
@@ -729,11 +876,12 @@ export default function ChecklistsPage() {
                                                                                 ...provided.draggableProps.style,
                                                                             }}
                                                                             className={cn(
-                                                                                "w-full flex items-center gap-1.5 px-3 py-2 rounded-xl text-left transition-all group select-none",
+                                                                                "w-full flex items-center gap-2 px-3.5 py-3 md:px-3 md:py-2 rounded-2xl md:rounded-xl text-left transition-all select-none",
+                                                                                "bg-[hsl(var(--card))] border border-[hsl(var(--border))]/80 shadow-xs md:bg-transparent md:border-transparent md:shadow-none",
                                                                                 selectedTemplateId === t.template_id
-                                                                                    ? "bg-[hsl(var(--brand))] text-white shadow-lg shadow-[hsl(var(--brand))]/20 scale-[1.02] z-10"
-                                                                                    : "hover:bg-[hsl(var(--muted))]/50 text-[hsl(var(--foreground))]",
-                                                                                snapshot.isDragging && "shadow-xl bg-[hsl(var(--brand))] text-white scale-[1.04] z-50"
+                                                                                    ? "bg-[hsl(var(--brand))] text-white border-[hsl(var(--brand))] shadow-md shadow-[hsl(var(--brand))]/20 scale-[1.01] z-10 md:bg-[hsl(var(--brand))] md:text-white"
+                                                                                    : "hover:bg-[hsl(var(--muted))]/50 active:scale-[0.99] text-[hsl(var(--foreground))]",
+                                                                                snapshot.isDragging && "shadow-xl bg-[hsl(var(--brand))] text-white scale-[1.03] z-50"
                                                                             )}
                                                                         >
                                                                             {/* Drag Grabber Icon */}
@@ -780,35 +928,144 @@ export default function ChecklistsPage() {
                 </div>
 
                 {/* Right Panel: Editor / Mappings */}
-                <div className={cn("flex-1 bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl overflow-hidden shadow-sm flex flex-col", !selectedTemplateId ? "hidden md:flex" : "flex")}>
-                    <Tabs defaultValue="editor" className="flex flex-col h-full">
-                        <div className="px-4 sm:px-6 border-b border-[hsl(var(--border))] flex items-center justify-between gap-3 h-16 shrink-0">
-                            <div className="flex items-center gap-3">
-                                {selectedTemplateId && (
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => setSelectedTemplateId(null)}
-                                        className="md:hidden h-9 px-3 rounded-xl text-xs font-semibold gap-1.5 flex items-center bg-[hsl(var(--muted))]/60 hover:bg-[hsl(var(--muted))]"
-                                    >
-                                        <ArrowLeft size={16} />
-                                        <span>Back</span>
-                                    </Button>
+                <div className={cn("flex-1 w-full flex flex-col bg-transparent md:bg-[hsl(var(--card))] border-0 md:border md:border-[hsl(var(--border))] rounded-none md:rounded-2xl shadow-none md:shadow-sm min-h-0 overflow-hidden h-full relative", !selectedTemplateId ? "hidden md:flex" : "flex")}>
+                    <Tabs defaultValue="editor" className="flex flex-col h-full min-h-0 overflow-hidden">
+                        {/* Fixed / Sticky Header for Template Details */}
+                        <div className="sticky top-0 z-20 -mx-4 md:mx-0 px-4 md:px-6 py-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--background))]/95 md:bg-[hsl(var(--card))]/95 backdrop-blur-md space-y-2.5 shrink-0 shadow-xs">
+                            {/* Row 1: Back + Name & Badge + Action Buttons */}
+                            <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                    {selectedTemplateId && (
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            onClick={() => setSelectedTemplateId(null)}
+                                            className="md:hidden h-8 w-8 rounded-xl text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] shrink-0"
+                                            title="Back to templates"
+                                        >
+                                            <ChevronLeft size={20} />
+                                        </Button>
+                                    )}
+                                    {selectedTemplate ? (
+                                        <div className="min-w-0 flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                                            <h2 className="text-base sm:text-lg font-black text-[hsl(var(--foreground))] truncate leading-tight">
+                                                {selectedTemplate.name}
+                                            </h2>
+                                            {(() => {
+                                                const catStyle = getCategoryColor(selectedTemplate.category);
+                                                return (
+                                                    <span
+                                                        className={cn(
+                                                            "inline-flex items-center gap-1.5 font-black text-[10px] sm:text-[11px] uppercase tracking-wider px-2.5 py-0.5 rounded-lg border shadow-2xs shrink-0 select-none",
+                                                            catStyle.bg,
+                                                            catStyle.text,
+                                                            catStyle.border
+                                                        )}
+                                                    >
+                                                        <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", catStyle.dot)} />
+                                                        {selectedTemplate.category}
+                                                    </span>
+                                                );
+                                            })()}
+                                        </div>
+                                    ) : (
+                                        <span className="font-bold text-sm text-[hsl(var(--muted-foreground))]">Template Details</span>
+                                    )}
+                                </div>
+
+                                {selectedTemplate && (
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <Button
+                                            size="sm"
+                                            onClick={handleAddTask}
+                                            className="hidden md:flex h-8 rounded-xl text-xs font-bold px-3 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white shadow-xs gap-1"
+                                        >
+                                            <Plus size={14} />
+                                            <span>Add Task</span>
+                                        </Button>
+                                        <Button
+                                            variant="outline"
+                                            size="icon"
+                                            className="h-8 w-8 rounded-xl"
+                                            title="Edit Template Metadata"
+                                            onClick={handleEditTemplateClick}
+                                        >
+                                            <Edit3 size={14} />
+                                        </Button>
+                                        <Button
+                                            variant="outline"
+                                            size="icon"
+                                            className="h-8 w-8 rounded-xl text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 hover:border-red-500/30 border border-[hsl(var(--border))] shadow-none transition-colors"
+                                            title="Delete Template"
+                                            onClick={() => setIsDeleteDialogOpen(true)}
+                                        >
+                                            <Trash2 size={14} />
+                                        </Button>
+                                    </div>
                                 )}
-                                <TabsList className="bg-[hsl(var(--muted))]/50 rounded-xl p-1 h-10 border border-[hsl(var(--border))]">
-                                    <TabsTrigger value="editor" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-3 sm:px-4 text-xs sm:text-sm">
-                                        <LayoutGrid size={14} className="mr-1.5 sm:mr-2" />
-                                        Editor
-                                    </TabsTrigger>
-                                    <TabsTrigger value="defaults" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-3 sm:px-4 text-xs sm:text-sm">
-                                        <Clock size={14} className="mr-1.5 sm:mr-2" />
-                                        Defaults
-                                    </TabsTrigger>
-                                </TabsList>
                             </div>
+
+                            {/* Row 2: Tabs + Quick Stats Chips */}
+                            {selectedTemplate && (
+                                <div className="flex items-center justify-between gap-3 pt-0.5 md:pt-1 border-t-0 md:border-t border-[hsl(var(--border))]/40">
+                                    <TabsList className="bg-[hsl(var(--muted))]/50 rounded-xl p-0.5 h-8 border border-[hsl(var(--border))]">
+                                        <TabsTrigger value="editor" className="rounded-lg data-[state=active]:bg-[hsl(var(--card))] data-[state=active]:shadow-xs px-2.5 sm:px-3 text-xs font-bold h-7">
+                                            <LayoutGrid size={13} className="mr-1 sm:mr-1.5" />
+                                            Editor
+                                        </TabsTrigger>
+                                        <TabsTrigger value="defaults" className="rounded-lg data-[state=active]:bg-[hsl(var(--card))] data-[state=active]:shadow-xs px-2.5 sm:px-3 text-xs font-bold h-7">
+                                            <Clock size={13} className="mr-1 sm:mr-1.5" />
+                                            Defaults
+                                        </TabsTrigger>
+                                    </TabsList>
+
+                                    {/* Quick Stats Chips + Select All Toggle */}
+                                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                                        {selectedTemplate.items && selectedTemplate.items.length > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    if (selectedTaskIds.length === selectedTemplate.items.length) {
+                                                        setSelectedTaskIds([]);
+                                                    } else {
+                                                        setSelectedTaskIds(selectedTemplate.items.map((i: any) => i.item_id));
+                                                    }
+                                                }}
+                                                className={cn(
+                                                    "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all select-none shrink-0 cursor-pointer",
+                                                    selectedTaskIds.length > 0
+                                                        ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border-[hsl(var(--brand))]/30"
+                                                        : "bg-[hsl(var(--muted))]/40 text-[hsl(var(--muted-foreground))] border-transparent hover:text-[hsl(var(--foreground))]"
+                                                )}
+                                                title={selectedTaskIds.length === selectedTemplate.items.length ? "Deselect All Tasks" : "Select All Tasks"}
+                                            >
+                                                <Check size={11} className={selectedTaskIds.length > 0 ? "text-[hsl(var(--brand))] stroke-3" : "opacity-40"} />
+                                                <span>{selectedTaskIds.length === selectedTemplate.items.length ? "Deselect All" : "Select All"}</span>
+                                            </button>
+                                        )}
+
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-[hsl(var(--muted))]/60 text-[hsl(var(--foreground))] shrink-0">
+                                            <ClipboardList size={11} className="text-[hsl(var(--brand))]" />
+                                            {selectedTemplate.items?.length || 0} Tasks
+                                        </span>
+                                        {requiredTasksCount > 0 && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 shrink-0">
+                                                <CheckCircle2 size={11} className="text-amber-500" />
+                                                {requiredTasksCount} Req
+                                            </span>
+                                        )}
+                                        {photoTasksCount > 0 && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-blue-500/10 text-blue-700 dark:text-blue-300 shrink-0">
+                                                <Camera size={11} className="text-blue-500" />
+                                                {photoTasksCount} Photo
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
-                        <TabsContent value="editor" className="flex-1 overflow-hidden flex flex-col m-0 p-0">
+                        <TabsContent value="editor" className="flex-1 min-h-0 overflow-hidden flex flex-col m-0 p-0">
                             {!selectedTemplateId ? (
                                 <div className="flex-1 flex flex-col items-center justify-center text-center p-12 animate-in fade-in duration-500">
                                     <div className="bg-[hsl(var(--brand-light))] p-6 rounded-3xl mb-6">
@@ -831,82 +1088,29 @@ export default function ChecklistsPage() {
                                     </div>
                                 </div>
                             ) : selectedTemplate ? (
-                                <div className="flex-1 flex flex-col overflow-hidden animate-in fade-in slide-in-from-right-4 duration-300">
-                                    {/* Header */}
-                                    <div className="p-4 sm:p-6 border-b border-[hsl(var(--border))] flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0">
-                                        <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-1">
-                                                <h2 className="text-base sm:text-xl font-black truncate">{selectedTemplate.name}</h2>
-                                                <Badge variant="secondary" className="bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border-none font-black text-[10px] uppercase shrink-0">
-                                                    {selectedTemplate.category}
-                                                </Badge>
-                                            </div>
-                                            <p className="text-[11px] sm:text-xs text-[hsl(var(--muted-foreground))] font-medium">
-                                                {selectedTemplate.description || "No description provided."}
-                                            </p>
-                                        </div>
-                                        <div className="flex items-center gap-2 self-end sm:self-auto">
-                                            <Button
-                                                variant="outline"
-                                                size="icon"
-                                                className="h-10 w-10 rounded-xl"
-                                                title="Edit Template Metadata"
-                                                onClick={handleEditTemplateClick}
-                                            >
-                                                <Edit3 size={18} />
-                                            </Button>
-                                            <DropdownMenu>
-                                                <DropdownMenuTrigger asChild>
-                                                    <Button variant="outline" size="icon" className="h-10 w-10 rounded-xl">
-                                                        <MoreHorizontal size={18} />
-                                                    </Button>
-                                                </DropdownMenuTrigger>
-                                                <DropdownMenuContent align="end" className="w-48">
-                                                    <DropdownMenuItem
-                                                        className="text-[hsl(var(--danger))] cursor-pointer"
-                                                        onClick={() => setIsDeleteDialogOpen(true)}
-                                                    >
-                                                        <Trash2 size={14} className="mr-2" />
-                                                        Delete Template
-                                                    </DropdownMenuItem>
-                                                </DropdownMenuContent>
-                                            </DropdownMenu>
-                                        </div>
-                                    </div>
-
+                                <div className="flex-1 min-h-0 flex flex-col overflow-hidden animate-in fade-in duration-200">
                                     {/* Task List */}
-                                    <div className="flex-1 overflow-y-auto p-4 sm:p-6 custom-scrollbar space-y-6">
-                                        {/* Unified Header for Ordering Template */}
-                                        {selectedTemplate.category === 'ordering' ? (
-                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[hsl(var(--border))]">
+                                    <div className="flex-1 overflow-y-auto overscroll-contain py-4 sm:py-6 md:p-6 pb-36 md:pb-6 no-scrollbar md:custom-scrollbar space-y-6">
+                                        {selectedTemplate.description && (
+                                            <p className="text-xs text-[hsl(var(--muted-foreground))] font-medium bg-[hsl(var(--muted))]/30 px-3.5 py-2 rounded-xl border border-[hsl(var(--border))]/40">
+                                                {selectedTemplate.description}
+                                            </p>
+                                        )}
+                                        {/* Header for Ordering Template only */}
+                                        {selectedTemplate.category === 'ordering' && (
+                                            <div className="flex items-center justify-between gap-3 pb-3 border-b border-[hsl(var(--border))]">
                                                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-500">
-                                                    <h3 className="font-black text-[11px] sm:text-xs uppercase tracking-wider text-slate-700">
+                                                    <h3 className="font-black text-xs uppercase tracking-wider text-[hsl(var(--foreground))]">
                                                         Product Categories ({selectedTemplate.selected_categories?.length || 0})
                                                     </h3>
-                                                    <span className="hidden sm:inline text-slate-300">|</span>
-                                                    <h3 className="font-black text-[11px] sm:text-xs uppercase tracking-wider text-slate-500">
+                                                    <span className="hidden sm:inline text-[hsl(var(--border))]">|</span>
+                                                    <h3 className="font-black text-xs uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
                                                         Additional Tasks ({additionalItems.length})
                                                     </h3>
                                                 </div>
-                                                <div className="flex items-center gap-2">
-                                                    <Button size="sm" onClick={handleManageCategories} className="h-8 rounded-lg text-[10px] sm:text-xs font-bold px-2.5 sm:px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200">
-                                                        <Plus size={12} className="mr-1" />
-                                                        Manage Categories
-                                                    </Button>
-                                                    <Button size="sm" onClick={handleAddTask} className="h-8 rounded-lg text-[10px] sm:text-xs font-bold px-2.5 sm:px-3">
-                                                        <Plus size={12} className="mr-1" />
-                                                        Add Task
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        ) : (
-                                            <div className="flex items-center justify-between mb-4">
-                                                <h3 className="font-black text-[11px] sm:text-xs uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
-                                                    Shift Tasks ({selectedTemplate.items?.length || 0})
-                                                </h3>
-                                                <Button size="sm" onClick={handleAddTask} className="h-8 rounded-lg text-xs font-bold px-3">
-                                                    <Plus size={14} className="mr-1" />
-                                                    Add Task
+                                                <Button size="sm" onClick={handleManageCategories} variant="outline" className="h-8 rounded-xl text-xs font-bold px-3">
+                                                    <Plus size={13} className="mr-1" />
+                                                    Manage Categories
                                                 </Button>
                                             </div>
                                         )}
@@ -934,22 +1138,28 @@ export default function ChecklistsPage() {
                                                         return categoryItems.map((item: any) => {
                                                             const match = item.instructions?.match(/\[category_id:([a-f0-9\-]+)\]/i);
                                                             const catId = match ? match[1] : null;
-                                                            const cat = orderCategories.find((c: any) => c.category_id === catId);
 
                                                             const displayInstructions = item.instructions
                                                                 ? item.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()
                                                                 : "";
-
-                                                            return (
-                                                                <div key={item.item_id} className="group flex flex-col sm:flex-row sm:items-center gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all animate-in fade-in duration-300">
+                                return (
+                                                                <div
+                                                                    key={item.item_id}
+                                                                    className={cn(
+                                                                        "group bg-[hsl(var(--card))] border rounded-xl px-3 py-2.5 shadow-xs transition-all space-y-2",
+                                                                        selectedTaskIds.includes(item.item_id)
+                                                                            ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/10 shadow-sm ring-1 ring-[hsl(var(--brand))]/30"
+                                                                            : "border-[hsl(var(--border))] hover:border-[hsl(var(--brand))]/50 hover:shadow-md"
+                                                                    )}
+                                                                >
                                                                     {editingCategoryId === item.item_id ? (
-                                                                        <div className="flex-1 space-y-2" onClick={(e) => e.stopPropagation()}>
+                                                                        <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
                                                                             <div className="space-y-1">
                                                                                 <label className="text-[10px] font-bold text-slate-400 uppercase">Task Name</label>
                                                                                 <Input
                                                                                     value={editCategoryName}
                                                                                     onChange={(e) => setEditCategoryName(e.target.value)}
-                                                                                    className="h-8 text-xs bg-white rounded-lg border-slate-200"
+                                                                                    className="h-7 text-xs bg-white rounded-lg border-slate-200"
                                                                                     placeholder="Task Name"
                                                                                 />
                                                                             </div>
@@ -958,7 +1168,7 @@ export default function ChecklistsPage() {
                                                                                 <Input
                                                                                     value={editCategoryInstructions}
                                                                                     onChange={(e) => setEditCategoryInstructions(e.target.value)}
-                                                                                    className="h-8 text-xs bg-white rounded-lg border-slate-200"
+                                                                                    className="h-7 text-xs bg-white rounded-lg border-slate-200"
                                                                                     placeholder="Instructions"
                                                                                 />
                                                                             </div>
@@ -991,89 +1201,139 @@ export default function ChecklistsPage() {
                                                                             </div>
                                                                         </div>
                                                                     ) : (
-                                                                        <>
-                                                                            <div className="flex-1">
-                                                                                <p className="font-bold text-sm text-foreground">{item.task_text}</p>
-                                                                                {displayInstructions && (
-                                                                                    <p className="text-[11px] text-[hsl(var(--muted-foreground))] font-medium mt-0.5">
-                                                                                        {displayInstructions}
-                                                                                    </p>
-                                                                                )}
+                                                                        <div className="flex items-center justify-between gap-2 sm:gap-3">
+                                                                            <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
+                                                                                {/* Select Checkbox */}
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        setSelectedTaskIds(prev =>
+                                                                                            prev.includes(item.item_id)
+                                                                                                ? prev.filter(id => id !== item.item_id)
+                                                                                                : [...prev, item.item_id]
+                                                                                        );
+                                                                                    }}
+                                                                                    className={cn(
+                                                                                        "w-4.5 h-4.5 rounded-md border flex items-center justify-center transition-all cursor-pointer select-none shrink-0",
+                                                                                        selectedTaskIds.includes(item.item_id)
+                                                                                            ? "bg-[hsl(var(--brand))] border-[hsl(var(--brand))] text-white shadow-xs"
+                                                                                            : "border-slate-300 dark:border-slate-600 hover:border-[hsl(var(--brand))] bg-[hsl(var(--background))]/50"
+                                                                                    )}
+                                                                                    title={selectedTaskIds.includes(item.item_id) ? "Deselect task" : "Select task"}
+                                                                                >
+                                                                                    {selectedTaskIds.includes(item.item_id) && <Check size={11} className="stroke-3" />}
+                                                                                </button>
+
+                                                                                <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
+                                                                                    <Boxes size={14} />
+                                                                                </div>
+                                                                                <div className="min-w-0 flex-1">
+                                                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                                                        <p className="font-bold text-xs sm:text-sm text-[hsl(var(--foreground))] truncate">
+                                                                                            {item.task_text}
+                                                                                        </p>
+                                                                                        <Badge variant="outline" className="text-[9px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/20 px-1.5 py-0 rounded-md shrink-0">
+                                                                                            Product Category
+                                                                                        </Badge>
+                                                                                    </div>
+                                                                                    {displayInstructions && (
+                                                                                        <p className="text-[11px] text-[hsl(var(--muted-foreground))] truncate mt-0.5">
+                                                                                            {displayInstructions}
+                                                                                        </p>
+                                                                                    )}
+                                                                                </div>
                                                                             </div>
-                                                                            <div className="flex items-center gap-6 shrink-0 self-end sm:self-auto">
-                                                                                <div className="flex flex-col items-center gap-1">
-                                                                                    <span className="text-[9px] uppercase text-[hsl(var(--muted-foreground))] font-bold">Required</span>
-                                                                                    <Switch
-                                                                                        checked={item.is_required}
-                                                                                        onCheckedChange={(val) => {
-                                                                                            updateItemMutation.mutate({
-                                                                                                id: selectedTemplate.template_id,
-                                                                                                itemId: item.item_id,
-                                                                                                data: { is_required: val }
-                                                                                            });
-                                                                                        }}
-                                                                                        className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
-                                                                                    />
-                                                                                </div>
-                                                                                <div className="flex flex-col items-center gap-1">
-                                                                                    <span className="text-[9px]  uppercase text-[hsl(var(--muted-foreground))] font-bold">Photo Req</span>
-                                                                                    <Switch
-                                                                                        checked={item.proof_image_required}
-                                                                                        onCheckedChange={(val) => {
-                                                                                            updateItemMutation.mutate({
-                                                                                                id: selectedTemplate.template_id,
-                                                                                                itemId: item.item_id,
-                                                                                                data: { proof_image_required: val }
-                                                                                            });
-                                                                                        }}
-                                                                                        className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
-                                                                                    />
-                                                                                </div>
-                                                                                <div className="flex items-center gap-2 shrink-0">
-                                                                                    <Button
-                                                                                        variant="ghost"
-                                                                                        size="icon"
-                                                                                        className="h-8 w-8 rounded-xl hover:bg-slate-100 text-slate-500"
-                                                                                        onClick={() => {
-                                                                                            setEditingCategoryId(item.item_id);
-                                                                                            setEditCategoryName(item.task_text);
-                                                                                            setEditCategoryInstructions(displayInstructions);
-                                                                                        }}
-                                                                                    >
-                                                                                        <Edit3 size={14} className="text-slate-500" />
-                                                                                    </Button>
-                                                                                    <Button
-                                                                                        variant="ghost"
-                                                                                        size="icon"
-                                                                                        className="h-8 w-8 rounded-xl text-[hsl(var(--danger))] hover:bg-red-50"
-                                                                                        onClick={() => {
-                                                                                            removeItemMutation.mutate({
-                                                                                                id: selectedTemplate.template_id,
-                                                                                                itemId: item.item_id
-                                                                                            }, {
-                                                                                                onSuccess: () => {
-                                                                                                    const updatedSelected = (selectedTemplate.selected_categories || []).filter(
-                                                                                                        (id: string) => id !== catId
-                                                                                                    );
-                                                                                                    updateTemplateMutation.mutate({
-                                                                                                        id: selectedTemplate.template_id,
-                                                                                                        data: {
-                                                                                                            name: selectedTemplate.name,
-                                                                                                            category: selectedTemplate.category,
-                                                                                                            description: selectedTemplate.description,
-                                                                                                            is_active: selectedTemplate.is_active,
-                                                                                                            selected_categories: updatedSelected.length > 0 ? updatedSelected : null
-                                                                                                        }
-                                                                                                    });
+
+                                                                            {/* Aligned action buttons on right: Required, Photo Req, Edit, Trash */}
+                                                                            <div className="flex items-center gap-1 shrink-0">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => {
+                                                                                        updateItemMutation.mutate({
+                                                                                            id: selectedTemplate.template_id,
+                                                                                            itemId: item.item_id,
+                                                                                            data: { is_required: !item.is_required }
+                                                                                        });
+                                                                                    }}
+                                                                                    className={cn(
+                                                                                        "h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all select-none active:scale-95",
+                                                                                        item.is_required
+                                                                                            ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shadow-xs"
+                                                                                            : "bg-[hsl(var(--muted))]/40 text-slate-400 border border-transparent hover:border-slate-300 hover:text-slate-600"
+                                                                                    )}
+                                                                                    title={item.is_required ? "Click to set optional" : "Click to set required"}
+                                                                                >
+                                                                                    <CheckCircle2 size={12} className={item.is_required ? "text-amber-500" : "text-slate-400 opacity-60"} />
+                                                                                    <span>{item.is_required ? "Required" : "Optional"}</span>
+                                                                                </button>
+
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => {
+                                                                                        updateItemMutation.mutate({
+                                                                                            id: selectedTemplate.template_id,
+                                                                                            itemId: item.item_id,
+                                                                                            data: { proof_image_required: !item.proof_image_required }
+                                                                                        });
+                                                                                    }}
+                                                                                    className={cn(
+                                                                                        "h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all select-none active:scale-95",
+                                                                                        item.proof_image_required
+                                                                                            ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 shadow-xs"
+                                                                                            : "bg-[hsl(var(--muted))]/40 text-slate-400 border border-transparent hover:border-slate-300 hover:text-slate-600"
+                                                                                    )}
+                                                                                    title={item.proof_image_required ? "Photo required (click to toggle off)" : "No photo required (click to toggle on)"}
+                                                                                >
+                                                                                    <Camera size={12} className={item.proof_image_required ? "text-blue-500" : "text-slate-400 opacity-60"} />
+                                                                                    <span>{item.proof_image_required ? "Photo Req" : "No Photo"}</span>
+                                                                                </button>
+
+                                                                                <Button
+                                                                                    variant="ghost"
+                                                                                    size="icon"
+                                                                                    className="h-7 w-7 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                                                                                    onClick={() => {
+                                                                                        setEditingCategoryId(item.item_id);
+                                                                                        setEditCategoryName(item.task_text);
+                                                                                        setEditCategoryInstructions(displayInstructions);
+                                                                                    }}
+                                                                                >
+                                                                                    <Edit3 size={14} />
+                                                                                </Button>
+                                                                                <Button
+                                                                                    variant="ghost"
+                                                                                    size="icon"
+                                                                                    className="h-7 w-7 rounded-lg text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                                                                                    onClick={() => {
+                                                                                        const updatedSelected = (selectedTemplate.selected_categories || []).filter(
+                                                                                            (id: string) => id !== catId
+                                                                                        );
+                                                                                        updateTemplateMutation.mutate({
+                                                                                            id: selectedTemplate.template_id,
+                                                                                            data: {
+                                                                                                name: selectedTemplate.name,
+                                                                                                category: selectedTemplate.category,
+                                                                                                description: selectedTemplate.description,
+                                                                                                is_active: selectedTemplate.is_active,
+                                                                                                selected_categories: updatedSelected.length > 0 ? updatedSelected : null
+                                                                                            }
+                                                                                        }, {
+                                                                                            onSuccess: async () => {
+                                                                                                try {
+                                                                                                    await apiDelete(`/checklist-templates/${selectedTemplate.template_id}/items/${item.item_id}`);
+                                                                                                } catch (e) {
+                                                                                                    console.error("Failed to delete category item", e);
                                                                                                 }
-                                                                                            });
-                                                                                        }}
-                                                                                    >
-                                                                                        <Trash2 size={14} />
-                                                                                    </Button>
-                                                                                </div>
+                                                                                                queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplate.template_id] });
+                                                                                            }
+                                                                                        });
+                                                                                    }}
+                                                                                >
+                                                                                    <Trash2 size={14} />
+                                                                                </Button>
                                                                             </div>
-                                                                        </>
+                                                                        </div>
                                                                     )}
                                                                 </div>
                                                             );
@@ -1084,7 +1344,7 @@ export default function ChecklistsPage() {
                                         )}
 
                                         {/* Section 2: Standard Checklist Tasks (All templates) */}
-                                        {(selectedTemplate.category !== 'ordering' || (selectedTemplate.items && selectedTemplate.items.filter((item: any) => !item.instructions?.includes('[category_id:')).length > 0)) && (
+                                        {(selectedTemplate.category !== 'ordering' || additionalItems.length > 0) && (
                                             <div className="space-y-4">
                                                 {selectedTemplate.category === 'ordering' && (
                                                     <h4 className="text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))]/75 pb-1 border-b border-dashed border-[hsl(var(--border))]">Additional Tasks List</h4>
@@ -1096,69 +1356,191 @@ export default function ChecklistsPage() {
                                                             <div
                                                                 {...provided.droppableProps}
                                                                 ref={provided.innerRef}
-                                                                className="space-y-3"
+                                                                className="space-y-2.5"
                                                             >
-                                                                {(() => {
-                                                                    const generalItems = (selectedTemplate.items || []).filter((item: any) =>
-                                                                        !item.instructions?.includes('[category_id:')
-                                                                    );
-
-                                                                    if (generalItems.length === 0) return null;
-
-                                                                    return generalItems.map((item, idx) => (
+                                                                {additionalItems.length > 0 ? (
+                                                                    additionalItems.map((item, idx) => (
                                                                         <Draggable key={item.item_id} draggableId={item.item_id} index={idx}>
                                                                             {(provided, snapshot) => (
                                                                                 <div
                                                                                     ref={provided.innerRef}
                                                                                     {...provided.draggableProps}
                                                                                     className={cn(
-                                                                                        "group flex items-center gap-4 p-4 bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))] rounded-2xl hover:border-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/5 transition-all",
-                                                                                        snapshot.isDragging && "shadow-xl bg-white border-[hsl(var(--brand))] scale-[1.02] z-50"
+                                                                                        "group bg-[hsl(var(--card))] border rounded-xl px-3 py-2.5 shadow-xs transition-all space-y-2 relative",
+                                                                                        selectedTaskIds.includes(item.item_id)
+                                                                                            ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/10 shadow-sm ring-1 ring-[hsl(var(--brand))]/30"
+                                                                                            : "border-[hsl(var(--border))] hover:border-[hsl(var(--brand))]/50 hover:shadow-md",
+                                                                                        snapshot.isDragging && "shadow-2xl bg-[hsl(var(--card))] border-[hsl(var(--brand))] scale-[1.02] z-50 ring-2 ring-[hsl(var(--brand))]/20"
                                                                                     )}
                                                                                 >
-                                                                                    <div
-                                                                                        {...provided.dragHandleProps}
-                                                                                        className="cursor-grab active:cursor-grabbing text-[hsl(var(--muted-foreground))] opacity-20 group-hover:opacity-100 transition-opacity"
-                                                                                    >
-                                                                                        <GripVertical size={18} />
+                                                                                    {/* Top Header of Task Card */}
+                                                                                    <div className="flex items-center justify-between gap-2 sm:gap-3">
+                                                                                        {/* Drag handle & Step Number Badge & Select Checkbox */}
+                                                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                                                            {/* Select Checkbox */}
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={(e) => {
+                                                                                                    e.stopPropagation();
+                                                                                                    setSelectedTaskIds(prev =>
+                                                                                                        prev.includes(item.item_id)
+                                                                                                            ? prev.filter(id => id !== item.item_id)
+                                                                                                            : [...prev, item.item_id]
+                                                                                                    );
+                                                                                                }}
+                                                                                                className={cn(
+                                                                                                    "w-4.5 h-4.5 rounded-md border flex items-center justify-center transition-all cursor-pointer select-none shrink-0",
+                                                                                                    selectedTaskIds.includes(item.item_id)
+                                                                                                        ? "bg-[hsl(var(--brand))] border-[hsl(var(--brand))] text-white shadow-xs"
+                                                                                                        : "border-slate-300 dark:border-slate-600 hover:border-[hsl(var(--brand))] bg-[hsl(var(--background))]/50"
+                                                                                                )}
+                                                                                                title={selectedTaskIds.includes(item.item_id) ? "Deselect task" : "Select task"}
+                                                                                            >
+                                                                                                {selectedTaskIds.includes(item.item_id) && <Check size={11} className="stroke-3" />}
+                                                                                            </button>
+
+                                                                                            <div
+                                                                                                {...provided.dragHandleProps}
+                                                                                                className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-[hsl(var(--foreground))] p-0.5 rounded hover:bg-[hsl(var(--muted))]/60 transition-colors"
+                                                                                                title="Drag to reorder"
+                                                                                            >
+                                                                                                <GripVertical size={15} />
+                                                                                            </div>
+                                                                                            <span className="w-4.5 h-4.5 rounded-md bg-[hsl(var(--muted))]/80 text-[10px] font-black text-slate-600 dark:text-slate-400 flex items-center justify-center select-none">
+                                                                                                {idx + 1}
+                                                                                            </span>
+                                                                                        </div>
+
+                                                                                        {/* Task Title & Instructions inputs */}
+                                                                                        <div className="flex-1 min-w-0 space-y-0.5">
+                                                                                            <input
+                                                                                                className="w-full bg-transparent border-0 font-bold text-xs sm:text-sm text-[hsl(var(--foreground))] placeholder:text-slate-400 focus:ring-1 focus:ring-[hsl(var(--brand))] rounded-md px-1.5 py-0.5 -ml-1 transition-colors leading-tight"
+                                                                                                placeholder="Task title..."
+                                                                                                defaultValue={item.task_text}
+                                                                                                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                                onBlur={(e) => {
+                                                                                                    if (e.target.value !== item.task_text) {
+                                                                                                        updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: { task_text: e.target.value }
+                                                                                                        });
+                                                                                                    }
+                                                                                                }}
+                                                                                            />
+                                                                                            <input
+                                                                                                className="w-full bg-transparent border-0 text-[11px] text-[hsl(var(--muted-foreground))] placeholder:text-slate-400/60 focus:ring-1 focus:ring-[hsl(var(--brand))] rounded-md px-1.5 py-0.5 -ml-1 transition-colors leading-tight"
+                                                                                                placeholder="Add instructions or details (optional)..."
+                                                                                                defaultValue={item.instructions || ""}
+                                                                                                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                                onBlur={(e) => {
+                                                                                                    if (e.target.value !== (item.instructions || "")) {
+                                                                                                        updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: { instructions: e.target.value || null }
+                                                                                                        });
+                                                                                                    }
+                                                                                                }}
+                                                                                            />
+                                                                                        </div>
+
+                                                                                        {/* Aligned action buttons on right: Required/Optional, Photo Req, Compliance, Delete */}
+                                                                                        <div className="flex items-center gap-1 shrink-0">
+                                                                                            {/* Required Toggle Chip */}
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={() => {
+                                                                                                    updateItemMutation.mutate({
+                                                                                                        id: selectedTemplate.template_id,
+                                                                                                        itemId: item.item_id,
+                                                                                                        data: { is_required: !item.is_required }
+                                                                                                    });
+                                                                                                }}
+                                                                                                className={cn(
+                                                                                                    "h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all select-none active:scale-95",
+                                                                                                    item.is_required
+                                                                                                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shadow-xs"
+                                                                                                        : "bg-[hsl(var(--muted))]/40 text-slate-400 border border-transparent hover:border-slate-300 hover:text-slate-600"
+                                                                                                )}
+                                                                                                title={item.is_required ? "Click to set optional" : "Click to set required"}
+                                                                                            >
+                                                                                                <CheckCircle2 size={12} className={item.is_required ? "text-amber-500" : "text-slate-400 opacity-60"} />
+                                                                                                <span>{item.is_required ? "Required" : "Optional"}</span>
+                                                                                            </button>
+
+                                                                                            {/* Photo Proof Toggle Chip */}
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={() => {
+                                                                                                    updateItemMutation.mutate({
+                                                                                                        id: selectedTemplate.template_id,
+                                                                                                        itemId: item.item_id,
+                                                                                                        data: { proof_image_required: !item.proof_image_required }
+                                                                                                    });
+                                                                                                }}
+                                                                                                className={cn(
+                                                                                                    "h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all select-none active:scale-95",
+                                                                                                    item.proof_image_required
+                                                                                                        ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 shadow-xs"
+                                                                                                        : "bg-[hsl(var(--muted))]/40 text-slate-400 border border-transparent hover:border-slate-300 hover:text-slate-600"
+                                                                                                )}
+                                                                                                title={item.proof_image_required ? "Photo required (click to toggle off)" : "No photo required (click to toggle on)"}
+                                                                                            >
+                                                                                                <Camera size={12} className={item.proof_image_required ? "text-blue-500" : "text-slate-400 opacity-60"} />
+                                                                                                <span>{item.proof_image_required ? "Photo Req" : "No Photo"}</span>
+                                                                                            </button>
+
+                                                                                            {/* Link Compliance Log action if not already */}
+                                                                                            {item.item_type !== 'compliance_log' && (
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    onClick={() => {
+                                                                                                        updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: {
+                                                                                                                item_type: 'compliance_log',
+                                                                                                                compliance_template_id: complianceTemplates[0]?.template_id || null
+                                                                                                            }
+                                                                                                        });
+                                                                                                    }}
+                                                                                                    className="h-7 px-1.5 sm:px-2 text-[11px] font-bold text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/20 rounded-lg flex items-center gap-1 transition-colors"
+                                                                                                    title="Link compliance form"
+                                                                                                >
+                                                                                                    <Plus size={12} />
+                                                                                                    <span className="hidden md:inline">Compliance</span>
+                                                                                                </button>
+                                                                                            )}
+
+                                                                                            {/* Delete Task Button */}
+                                                                                            <Button
+                                                                                                variant="ghost"
+                                                                                                size="icon"
+                                                                                                className="h-7 w-7 rounded-lg text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 shrink-0 transition-colors shadow-none"
+                                                                                                title="Delete task"
+                                                                                                onClick={() => {
+                                                                                                    setTaskToDelete({
+                                                                                                        id: selectedTemplate.template_id,
+                                                                                                        itemId: item.item_id,
+                                                                                                        text: item.task_text
+                                                                                                    });
+                                                                                                    setIsDeleteTaskDialogOpen(true);
+                                                                                                }}
+                                                                                            >
+                                                                                                <Trash2 size={14} />
+                                                                                            </Button>
+                                                                                        </div>
                                                                                     </div>
 
-                                                                                    <div className="flex-1">
-                                                                                        <input
-                                                                                            className="w-full bg-transparent border-none font-bold text-xs sm:text-sm focus:ring-0 p-0 placeholder:opacity-50"
-                                                                                            defaultValue={item.task_text}
-                                                                                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                            onBlur={(e) => {
-                                                                                                if (e.target.value !== item.task_text) {
-                                                                                                    updateItemMutation.mutate({
-                                                                                                        id: selectedTemplate.template_id,
-                                                                                                        itemId: item.item_id,
-                                                                                                        data: { task_text: e.target.value }
-                                                                                                    });
-                                                                                                }
-                                                                                            }}
-                                                                                        />
-                                                                                        <input
-                                                                                            className="w-full bg-transparent border-none text-[10px] sm:text-[11px] text-[hsl(var(--muted-foreground))] font-medium focus:ring-0 p-0 placeholder:opacity-30 mt-0.5"
-                                                                                            placeholder="Add instructions (optional)..."
-                                                                                            defaultValue={item.instructions || ""}
-                                                                                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                            onBlur={(e) => {
-                                                                                                if (e.target.value !== (item.instructions || "")) {
-                                                                                                    updateItemMutation.mutate({
-                                                                                                        id: selectedTemplate.template_id,
-                                                                                                        itemId: item.item_id,
-                                                                                                        data: { instructions: e.target.value || null }
-                                                                                                    });
-                                                                                                }
-                                                                                            }}
-                                                                                        />
-
-                                                                                        {item.item_type === 'compliance_log' ? (
-                                                                                            <div className="mt-2 flex flex-wrap items-center gap-2">
-                                                                                                <Badge className="bg-[hsl(var(--brand))] text-white text-[9px] border-none flex items-center gap-1 font-black py-0.5 rounded-lg px-2">
-                                                                                                    📋 Compliance Log
-                                                                                                </Badge>
+                                                                                    {/* Compliance Selector if compliance log */}
+                                                                                    {item.item_type === 'compliance_log' && (
+                                                                                        <div className="bg-[hsl(var(--brand-light))]/15 dark:bg-[hsl(var(--brand))]/10 p-2 rounded-lg border border-[hsl(var(--brand))]/25 flex items-center justify-between gap-2 max-w-full overflow-hidden">
+                                                                                            <Badge className="bg-[hsl(var(--brand))] text-white text-[10px] border-none font-black py-0.5 px-2 rounded-md gap-1 flex items-center shadow-xs shrink-0">
+                                                                                                <ClipboardList size={11} />
+                                                                                                Compliance Form
+                                                                                            </Badge>
+                                                                                            <div className="flex-1 min-w-0">
                                                                                                 <select
                                                                                                     value={item.compliance_template_id || ""}
                                                                                                     onChange={(e) => {
@@ -1172,91 +1554,42 @@ export default function ChecklistsPage() {
                                                                                                             }
                                                                                                         });
                                                                                                     }}
-                                                                                                    className="rounded bg-white border border-slate-200 text-[10px] px-2 py-0.5 font-bold text-slate-700 outline-none h-6 shadow-sm"
+                                                                                                    className="w-full max-w-full rounded-md bg-[hsl(var(--card))] border border-[hsl(var(--border))] text-xs font-bold px-2 py-1 text-[hsl(var(--foreground))] outline-none h-7 shadow-xs focus:ring-1 focus:ring-[hsl(var(--brand))] truncate cursor-pointer"
                                                                                                 >
-                                                                                                    <option value="">-- Choose Compliance Template --</option>
+                                                                                                    <option value="">-- Choose Compliance Form --</option>
                                                                                                     {complianceTemplates.map((ct: any) => (
                                                                                                         <option key={ct.template_id} value={ct.template_id}>{ct.name}</option>
                                                                                                     ))}
                                                                                                 </select>
-                                                                                                <Button
-                                                                                                    variant="ghost"
-                                                                                                    onClick={() => {
-                                                                                                        updateItemMutation.mutate({
-                                                                                                            id: selectedTemplate.template_id,
-                                                                                                            itemId: item.item_id,
-                                                                                                            data: {
-                                                                                                                item_type: 'task',
-                                                                                                                compliance_template_id: null
-                                                                                                            }
-                                                                                                        });
-                                                                                                    }}
-                                                                                                    className="h-5 text-[9px] text-slate-500 hover:text-slate-700 px-1 font-semibold"
-                                                                                                >
-                                                                                                    Convert to Standard Task
-                                                                                                </Button>
                                                                                             </div>
-                                                                                        ) : (
-                                                                                            <div className="mt-2 flex items-center gap-2">
-                                                                                                <Button
-                                                                                                    variant="ghost"
-                                                                                                    onClick={() => {
-                                                                                                        updateItemMutation.mutate({
-                                                                                                            id: selectedTemplate.template_id,
-                                                                                                            itemId: item.item_id,
-                                                                                                            data: {
-                                                                                                                item_type: 'compliance_log',
-                                                                                                                compliance_template_id: complianceTemplates[0]?.template_id || null
-                                                                                                            }
-                                                                                                        });
-                                                                                                    }}
-                                                                                                    className="h-6 text-[9px] text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]/10 border border-[hsl(var(--brand))]/20 hover:border-[hsl(var(--brand))]/40 px-2 font-black rounded-lg"
-                                                                                                >
-                                                                                                    Link Compliance Template
-                                                                                                </Button>
-                                                                                            </div>
-                                                                                        )}
-                                                                                    </div>
-
-                                                                                    <div className="flex items-center gap-6 shrink-0">
-                                                                                        <div className="flex flex-col items-center gap-1">
-                                                                                            <span className="text-[9px] font-black uppercase text-[hsl(var(--muted-foreground))]">Required</span>
-                                                                                            <Switch
-                                                                                                checked={item.is_required}
-                                                                                                onCheckedChange={(val) => {
+                                                                                            <Button
+                                                                                                type="button"
+                                                                                                variant="ghost"
+                                                                                                size="icon"
+                                                                                                onClick={() => {
                                                                                                     updateItemMutation.mutate({
                                                                                                         id: selectedTemplate.template_id,
                                                                                                         itemId: item.item_id,
-                                                                                                        data: { is_required: val }
+                                                                                                        data: {
+                                                                                                            item_type: 'task',
+                                                                                                            compliance_template_id: null
+                                                                                                        }
                                                                                                     });
                                                                                                 }}
-                                                                                                className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
-                                                                                            />
+                                                                                                className="h-6 w-6 rounded-md text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 shrink-0 transition-colors"
+                                                                                                title="Remove compliance form"
+                                                                                            >
+                                                                                                <Trash2 size={12} />
+                                                                                            </Button>
                                                                                         </div>
-                                                                                        <Button
-                                                                                            variant="ghost"
-                                                                                            size="icon"
-                                                                                            className="h-8 w-8 rounded-full text-[hsl(var(--danger))] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                                                                                            onClick={() => {
-                                                                                                setTaskToDelete({
-                                                                                                    id: selectedTemplate.template_id,
-                                                                                                    itemId: item.item_id,
-                                                                                                    text: item.task_text
-                                                                                                });
-                                                                                                setIsDeleteTaskDialogOpen(true);
-                                                                                            }}
-                                                                                        >
-                                                                                            <Trash2 size={16} />
-                                                                                        </Button>
-                                                                                    </div>
+                                                                                    )}
                                                                                 </div>
                                                                             )}
                                                                         </Draggable>
-                                                                    ));
-                                                                })()}
-                                                                {(!selectedTemplate.items || selectedTemplate.items.filter((item: any) => !item.instructions?.includes('[category_id:')).length === 0) && (
-                                                                    <div className="flex flex-col items-center justify-center py-12 bg-[hsl(var(--muted))]/10 border-2 border-dashed border-[hsl(var(--border))] rounded-3xl text-center w-full">
-                                                                        <div className="bg-white p-4 rounded-full shadow-sm mb-4">
+                                                                    ))
+                                                                ) : (
+                                                                    <div className="flex flex-col items-center justify-center py-12 bg-[hsl(var(--muted))]/10 border-2 border-dashed border-[hsl(var(--border))] rounded-3xl text-center">
+                                                                        <div className="bg-[hsl(var(--brand-light))] p-4 rounded-2xl mb-4">
                                                                             <Plus size={32} className="text-[hsl(var(--muted-foreground))] opacity-20" />
                                                                         </div>
                                                                         <p className="text-xs sm:text-sm font-bold text-[hsl(var(--muted-foreground))] mb-4">Your checklist is empty.</p>
@@ -1277,7 +1610,7 @@ export default function ChecklistsPage() {
                             ) : null}
                         </TabsContent>
 
-                        <TabsContent value="defaults" className="flex-1 overflow-y-auto p-6 m-0 custom-scrollbar">
+                        <TabsContent value="defaults" className="flex-1 overflow-y-auto overscroll-contain py-4 sm:py-6 md:p-6 pb-36 md:pb-6 m-0 no-scrollbar md:custom-scrollbar">
                             <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
                                 <div className="bg-[hsl(var(--brand-light))]/30 p-4 sm:p-8 rounded-3xl sm:rounded-4xl border border-[hsl(var(--brand-light))] shadow-sm flex flex-col sm:flex-row items-center gap-4 sm:gap-6 text-center sm:text-left">
                                     <div className="bg-[hsl(var(--brand))] p-4 rounded-2xl shadow-xl shadow-[hsl(var(--brand))]/20 shrink-0">
@@ -1357,7 +1690,7 @@ export default function ChecklistsPage() {
                                                                         <Button
                                                                             variant="ghost"
                                                                             size="icon"
-                                                                            className="h-6 w-6 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-full shrink-0"
+                                                                            className="h-6 w-6 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 rounded-full shrink-0 transition-colors"
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
                                                                                 if (typeMappings.length > 0) {
@@ -1392,11 +1725,21 @@ export default function ChecklistsPage() {
                                                                                     "w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-xs font-bold transition-all",
                                                                                     isAssigned
                                                                                         ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border border-[hsl(var(--brand))]/20"
-                                                                                        : "bg-slate-50 text-slate-400 hover:bg-slate-100"
+                                                                                        : "bg-slate-50 dark:bg-slate-900/40 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent"
                                                                                 )}
                                                                             >
-                                                                                <span className="truncate">{t.name}</span>
-                                                                                {isAssigned ? <CheckCircle2 size={14} className="shrink-0" /> : <div className="w-3.5 h-3.5 border-2 border-slate-200 rounded-full shrink-0" />}
+                                                                                <div className="flex items-center gap-2 min-w-0 flex-1 pr-2">
+                                                                                    <span className="truncate">{t.name}</span>
+                                                                                    {(() => {
+                                                                                        const catStyle = getCategoryColor(t.category);
+                                                                                        return (
+                                                                                            <span className={cn("text-[9px] uppercase font-black px-1.5 py-0.5 rounded-md border shrink-0", catStyle.bg, catStyle.text, catStyle.border)}>
+                                                                                                {t.category}
+                                                                                            </span>
+                                                                                        );
+                                                                                    })()}
+                                                                                </div>
+                                                                                {isAssigned ? <CheckCircle2 size={14} className="shrink-0 text-[hsl(var(--brand))]" /> : <div className="w-3.5 h-3.5 border-2 border-slate-200 dark:border-slate-700 rounded-full shrink-0" />}
                                                                             </button>
                                                                         );
                                                                     })}
@@ -1412,20 +1755,85 @@ export default function ChecklistsPage() {
                             </div>
                         </TabsContent>
                     </Tabs>
+
+                    {/* Floating Action Button (FAB) for Add Task - Mobile Only (Hidden when bulk selecting) */}
+                    {selectedTemplate && selectedTaskIds.length === 0 && (
+                        <button
+                            type="button"
+                            onClick={handleAddTask}
+                            aria-label="Add Task"
+                            className="md:hidden fixed bottom-24 right-5 z-40 w-13 h-13 rounded-full bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white shadow-2xl hover:shadow-[hsl(var(--brand))]/30 flex items-center justify-center transition-all duration-200 active:scale-95 group focus:outline-none focus:ring-4 focus:ring-[hsl(var(--brand))]/30"
+                            title="Add Task to Checklist"
+                        >
+                            <Plus size={24} className="transition-transform group-hover:rotate-90 duration-200" />
+                        </button>
+                    )}
+
+                    {/* Floating Bulk Actions Bar */}
+                    {selectedTaskIds.length > 0 && (
+                        <div className="fixed bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-bottom-4 duration-300">
+                            <div className="bg-[hsl(var(--card))]/95 dark:bg-[hsl(var(--card))]/95 backdrop-blur-xl border border-[hsl(var(--border))] rounded-2xl shadow-2xl px-4 py-2.5 flex items-center gap-3 md:gap-4 max-w-[90vw] ring-1 ring-black/5 dark:ring-white/10">
+                                <div className="flex items-center gap-2 pr-2 border-r border-[hsl(var(--border))]">
+                                    <span className="w-6 h-6 rounded-full bg-[hsl(var(--brand))] text-white text-xs font-black flex items-center justify-center shadow-xs">
+                                        {selectedTaskIds.length}
+                                    </span>
+                                    <span className="text-xs font-bold text-[hsl(var(--foreground))] whitespace-nowrap">
+                                        Selected
+                                    </span>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (selectedTaskIds.length === (selectedTemplate?.items?.length || 0)) {
+                                            setSelectedTaskIds([]);
+                                        } else {
+                                            setSelectedTaskIds((selectedTemplate?.items || []).map((i: any) => i.item_id));
+                                        }
+                                    }}
+                                    className="text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] whitespace-nowrap hidden sm:inline-block cursor-pointer"
+                                >
+                                    {selectedTaskIds.length === (selectedTemplate?.items?.length || 0) ? "Deselect All" : "Select All"}
+                                </button>
+
+                                <div className="flex items-center gap-2">
+                                    <Button
+                                        size="sm"
+                                        variant="danger"
+                                        onClick={() => setIsBulkDeleteDialogOpen(true)}
+                                        className="h-8 rounded-xl text-xs font-bold px-3 gap-1.5 bg-red-600 hover:bg-red-700 text-white shadow-none active:scale-95 transition-all"
+                                    >
+                                        <Trash2 size={13} />
+                                        <span>Delete ({selectedTaskIds.length})</span>
+                                    </Button>
+
+                                    <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        onClick={() => setSelectedTaskIds([])}
+                                        className="h-8 w-8 p-0 rounded-xl text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                                        title="Cancel selection"
+                                    >
+                                        <X size={14} />
+                                    </Button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </div>
             </div>
 
             {/* Create Template Dialog */}
             <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>New Checklist Template</DialogTitle>
-                        <DialogDescription>
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <DialogHeader className="text-left space-y-1">
+                        <DialogTitle className="text-lg sm:text-xl font-black">New Checklist Template</DialogTitle>
+                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Create a reusable task list for your shifts.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-4">
+                    <div className="space-y-4 py-3 sm:py-4">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"
@@ -1526,9 +1934,9 @@ export default function ChecklistsPage() {
                         </div>
                     </div>
 
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)} className="rounded-xl">Cancel</Button>
-                        <Button onClick={handleCreateTemplate} loading={createTemplateMutation.isPending} className="rounded-xl px-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                        <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
+                        <Button onClick={handleCreateTemplate} loading={createTemplateMutation.isPending} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white">
                             Create Template
                         </Button>
                     </DialogFooter>
@@ -1537,28 +1945,28 @@ export default function ChecklistsPage() {
 
             {/* Delete Template Confirmation Dialog */}
             <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle className="flex items-center gap-2 text-[hsl(var(--danger))]">
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className="text-left space-y-1">
+                        <DialogTitle className="flex items-center gap-2 text-lg sm:text-xl font-black text-rose-600 dark:text-rose-500">
                             <AlertCircle size={20} />
                             Delete Template
                         </DialogTitle>
-                        <DialogDescription>
+                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             {selectedTemplate?.category === "ordering"
                                 ? `Are you sure you want to delete the ordering checklist template "${selectedTemplate?.name}"? This will automatically remove all generated ordering tasks associated with this template from any active shift checklists. This action cannot be undone.`
                                 : `Are you sure you want to delete the checklist template "${selectedTemplate?.name}"? This will also automatically delete all generated tasks associated with this template from any active shift checklists. This action cannot be undone.`
                             }
                         </DialogDescription>
                     </DialogHeader>
-                    <DialogFooter className="gap-2 sm:gap-2">
-                        <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)} className="rounded-xl">Cancel</Button>
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                        <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             variant="danger"
                             onClick={handleDeleteTemplateConfirm}
                             loading={deleteTemplateMutation.isPending}
-                            className="rounded-xl px-6 bg-[hsl(var(--danger))] hover:bg-[hsl(var(--danger))]/90 text-white border-transparent"
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-rose-600 hover:bg-rose-700 text-white"
                         >
-                            Delete
+                            Delete Template
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -1566,38 +1974,36 @@ export default function ChecklistsPage() {
 
             {/* Delete Task Confirmation Dialog */}
             <Dialog open={isDeleteTaskDialogOpen} onOpenChange={setIsDeleteTaskDialogOpen}>
-                <DialogContent className="max-w-md rounded-2xl p-6 border border-slate-100 shadow-2xl">
-                    <div className="flex flex-col items-center text-center space-y-4">
-                        {/* Red Warning/Trash Icon */}
-                        <div className="h-12 w-12 rounded-full bg-red-50 flex items-center justify-center text-red-500 animate-pulse shrink-0">
-                            <Trash2 size={24} />
-                        </div>
-
-                        <div className="space-y-2">
-                            <DialogTitle className="text-xl font-black text-slate-900">
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className="text-left space-y-1">
+                        <div className="flex items-center gap-2">
+                            <div className="h-8 w-8 rounded-full bg-red-500/10 text-red-600 flex items-center justify-center shrink-0">
+                                <Trash2 size={16} />
+                            </div>
+                            <DialogTitle className="text-lg sm:text-xl font-black text-[hsl(var(--foreground))]">
                                 Delete Task?
                             </DialogTitle>
-                            <DialogDescription className="text-sm text-slate-500 max-w-sm">
-                                Are you sure you want to permanently delete this task from the template? This action cannot be undone.
-                            </DialogDescription>
                         </div>
+                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
+                            Are you sure you want to permanently delete this task from the template? This action cannot be undone.
+                        </DialogDescription>
+                    </DialogHeader>
 
-                        {/* Task Quote Box */}
-                        {taskToDelete?.text && (
-                            <div className="w-full p-4 bg-slate-50 border border-slate-100 rounded-2xl text-left">
-                                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">Task Content</span>
-                                <p className="text-sm font-semibold text-slate-700 leading-snug wrap-break-word">
-                                    "{taskToDelete.text}"
-                                </p>
-                            </div>
-                        )}
-                    </div>
+                    {/* Task Quote Box */}
+                    {taskToDelete?.text && (
+                        <div className="my-2 p-3.5 bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))] rounded-xl text-left">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))] block mb-1">Task Content</span>
+                            <p className="text-xs sm:text-sm font-semibold text-[hsl(var(--foreground))] leading-snug break-words">
+                                "{taskToDelete.text}"
+                            </p>
+                        </div>
+                    )}
 
-                    <div className="mt-6 flex items-center justify-center gap-3 w-full">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
                         <Button
                             variant="outline"
                             onClick={() => setIsDeleteTaskDialogOpen(false)}
-                            className="rounded-xl border-slate-200 text-slate-600 font-bold hover:bg-slate-50 px-6"
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold"
                         >
                             Cancel
                         </Button>
@@ -1605,25 +2011,25 @@ export default function ChecklistsPage() {
                             variant="danger"
                             onClick={handleDeleteTaskConfirm}
                             loading={removeItemMutation.isPending}
-                            className="rounded-xl px-6 font-bold bg-red-600 hover:bg-red-700 text-white border-transparent shadow-lg shadow-red-500/10"
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-rose-600 hover:bg-rose-700 text-white"
                         >
-                            Confirm Delete
+                            Delete Task
                         </Button>
-                    </div>
+                    </DialogFooter>
                 </DialogContent>
             </Dialog>
 
             {/* Add Task Dialog */}
             <Dialog open={isAddTaskDialogOpen} onOpenChange={setIsAddTaskDialogOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Add Task to Template</DialogTitle>
-                        <DialogDescription>
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <DialogHeader className="text-left space-y-1">
+                        <DialogTitle className="text-lg sm:text-xl font-black">Add Task to Template</DialogTitle>
+                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Define the task details and options below.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-4">
+                    <div className="space-y-4 py-3 sm:py-4">
                         <Input
                             label="Task Title"
                             placeholder="e.g. Turn off oven and grills"
@@ -1644,7 +2050,7 @@ export default function ChecklistsPage() {
                             <select
                                 value={newTaskType}
                                 onChange={(e) => setNewTaskType(e.target.value as any)}
-                                className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none"
+                                className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
                             >
                                 <option value="task">Standard Checklist Task</option>
                                 <option value="compliance_log">Compliance Log Link</option>
@@ -1656,7 +2062,7 @@ export default function ChecklistsPage() {
                                 <select
                                     value={newComplianceTemplateId}
                                     onChange={(e) => setNewComplianceTemplateId(e.target.value)}
-                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none"
+                                    className="w-full max-w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none truncate font-bold"
                                 >
                                     <option value="">-- Choose Compliance Template --</option>
                                     {complianceTemplates.map((ct: any) => (
@@ -1678,12 +2084,12 @@ export default function ChecklistsPage() {
                         </div>
                     </div>
 
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setIsAddTaskDialogOpen(false)} className="rounded-xl">Cancel</Button>
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                        <Button variant="outline" onClick={() => setIsAddTaskDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             onClick={handleAddTaskSubmit}
                             loading={addItemMutation.isPending}
-                            className="rounded-xl px-6"
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white"
                             disabled={!newTaskText.trim()}
                         >
                             Add Task
@@ -1694,15 +2100,15 @@ export default function ChecklistsPage() {
 
             {/* Manage Categories Dialog */}
             <Dialog open={isManageCategoriesDialogOpen} onOpenChange={setIsManageCategoriesDialogOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Manage Order Categories</DialogTitle>
-                        <DialogDescription>
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <DialogHeader className="text-left space-y-1">
+                        <DialogTitle className="text-lg sm:text-xl font-black">Manage Order Categories</DialogTitle>
+                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Select which product categories are included in this ordering checklist template.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-3 py-4 max-h-75 overflow-y-auto pr-1">
+                    <div className="space-y-3 py-3 sm:py-4 max-h-75 overflow-y-auto pr-1">
                         {orderCategories.map((c: any) => {
                             const isSelected = dialogSelectedCategories.includes(c.category_id);
                             return (
@@ -1727,8 +2133,8 @@ export default function ChecklistsPage() {
                         })}
                     </div>
 
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setIsManageCategoriesDialogOpen(false)} className="rounded-xl">Cancel</Button>
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                        <Button variant="outline" onClick={() => setIsManageCategoriesDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             onClick={() => {
                                 if (!selectedTemplateId || !selectedTemplate) return;
@@ -1768,7 +2174,7 @@ export default function ChecklistsPage() {
                                 });
                             }}
                             loading={updateTemplateMutation.isPending}
-                            className="rounded-xl px-6"
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white"
                         >
                             Save Categories
                         </Button>
@@ -1778,15 +2184,15 @@ export default function ChecklistsPage() {
 
             {/* Edit Template Dialog */}
             <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Edit Template Details</DialogTitle>
-                        <DialogDescription>
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <DialogHeader className="text-left space-y-1">
+                        <DialogTitle className="text-lg sm:text-xl font-black">Edit Template Details</DialogTitle>
+                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Update the name, category, and description for this template.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-4">
+                    <div className="space-y-4 py-3 sm:py-4">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"
@@ -1886,15 +2292,55 @@ export default function ChecklistsPage() {
                         </div>
                     </div>
 
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setIsEditDialogOpen(false)} className="rounded-xl">Cancel</Button>
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                        <Button variant="outline" onClick={() => setIsEditDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             onClick={handleUpdateTemplate}
                             loading={updateTemplateMutation.isPending}
-                            className="rounded-xl px-6"
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white"
                             disabled={!editTemplateName.trim()}
                         >
                             Save Changes
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Bulk Delete Tasks Confirmation Dialog */}
+            <Dialog open={isBulkDeleteDialogOpen} onOpenChange={setIsBulkDeleteDialogOpen}>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className="text-left space-y-1">
+                        <DialogTitle className="flex items-center gap-2 text-lg sm:text-xl font-black text-rose-600 dark:text-rose-500">
+                            <AlertCircle size={20} />
+                            Delete {selectedTaskIds.length} Tasks?
+                        </DialogTitle>
+                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
+                            Are you sure you want to delete the {selectedTaskIds.length} selected tasks from this checklist template? This action cannot be undone.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                        <Button
+                            variant="outline"
+                            onClick={() => setIsBulkDeleteDialogOpen(false)}
+                            disabled={bulkDeleteItemsMutation.isPending}
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold"
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="danger"
+                            onClick={() => {
+                                if (selectedTemplate) {
+                                    bulkDeleteItemsMutation.mutate({
+                                        id: selectedTemplate.template_id,
+                                        itemIds: selectedTaskIds
+                                    });
+                                }
+                            }}
+                            loading={bulkDeleteItemsMutation.isPending}
+                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-rose-600 hover:bg-rose-700 text-white"
+                        >
+                            Delete {selectedTaskIds.length} Tasks
                         </Button>
                     </DialogFooter>
                 </DialogContent>

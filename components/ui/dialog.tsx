@@ -44,7 +44,7 @@ interface DialogContentProps
 const DialogContent = React.forwardRef<
     React.ComponentRef<typeof DialogPrimitive.Content>,
     DialogContentProps
->(({ className, children, variant = "center", ...props }, ref) => {
+>(({ className, children, variant = "sheet", ...props }, ref) => {
     const isSheet = variant === "sheet";
 
     return (
@@ -59,19 +59,13 @@ const DialogContent = React.forwardRef<
                             // Phone: docked to the bottom edge, full width, rounded on top only.
                             // dvh, not vh — on mobile Safari vh counts the area behind the URL
                             // bar, so a 92vh sheet hides its own footer buttons under it.
-                            //
-                            // Every edge is set with a single-property utility (left/right/top/
-                            // bottom, never inset-x) and re-set at sm. Mixing inset-x-* with
-                            // left-* leaves two utilities writing the same property in one
-                            // breakpoint, and which one lands depends on Tailwind's emit order
-                            // rather than on anything written here.
                             "bottom-0 left-0 right-0 top-auto max-h-[92dvh] w-full",
                             "rounded-t-2xl rounded-b-none",
-                            "flex flex-col p-4 pb-[max(1rem,env(safe-area-inset-bottom))]",
+                            "flex flex-col p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]",
                             // Tablet and up: back to the centred panel.
                             "sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:w-full sm:max-w-lg",
                             "sm:-translate-x-1/2 sm:-translate-y-1/2",
-                            "sm:rounded-t-2xl sm:rounded-b-2xl sm:p-6 sm:pb-6",
+                            "sm:rounded-2xl sm:p-6",
                             "animate-sheet-in",
                         ]
                         : [
@@ -88,7 +82,7 @@ const DialogContent = React.forwardRef<
                 {isSheet && (
                     <div
                         aria-hidden
-                        className="mx-auto mb-2 h-1 w-10 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))]/25 sm:hidden"
+                        className="mx-auto mb-3 h-1 w-10 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))]/25 sm:hidden"
                     />
                 )}
 
@@ -97,11 +91,8 @@ const DialogContent = React.forwardRef<
                 <DialogPrimitive.Close
                     className={cn(
                         "absolute rounded-lg text-[hsl(var(--muted-foreground))] opacity-70 transition-all hover:opacity-100 hover:bg-[hsl(var(--muted))] focus:outline-none",
-                        // A 40px tap target on the sheet: the 24px one the centred
-                        // dialog uses is under the 44px minimum and sits right by
-                        // the screen edge, where it is easy to miss with a thumb.
                         isSheet
-                            ? "right-2 top-3 flex h-10 w-10 items-center justify-center sm:right-4 sm:top-4 sm:h-8 sm:w-8"
+                            ? "right-3 top-3 flex h-10 w-10 items-center justify-center sm:right-4 sm:top-4 sm:h-8 sm:w-8"
                             : "right-4 top-4 p-1"
                     )}
                 >
@@ -136,7 +127,7 @@ DialogBody.displayName = "DialogBody";
 // their full height instead of being compressed away.
 const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div
-        className={cn("flex shrink-0 flex-col space-y-2 text-center sm:text-left", className)}
+        className={cn("flex shrink-0 flex-col space-y-1.5 text-left pr-8 sm:pr-0", className)}
         {...props}
     />
 );
@@ -145,7 +136,7 @@ DialogHeader.displayName = "DialogHeader";
 const DialogFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div
         className={cn(
-            "mt-6 flex shrink-0 flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+            "mt-6 flex shrink-0 flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3",
             className
         )}
         {...props}
