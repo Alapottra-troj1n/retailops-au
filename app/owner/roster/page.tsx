@@ -1843,6 +1843,26 @@ export default function OwnerRosterPage() {
     // Real-time listener
     useEffect(() => {
         const supabase = createClient();
+        let shiftDebounceTimer: NodeJS.Timeout | null = null;
+        let checklistDebounceTimer: NodeJS.Timeout | null = null;
+
+        const debouncedInvalidateRoster = () => {
+            if (shiftDebounceTimer) clearTimeout(shiftDebounceTimer);
+            shiftDebounceTimer = setTimeout(() => {
+                queryClient.invalidateQueries({ queryKey: ["shifts"] });
+                queryClient.invalidateQueries({ queryKey: ["rosters"] });
+            }, 300);
+        };
+
+        const debouncedInvalidateChecklist = () => {
+            if (checklistDebounceTimer) clearTimeout(checklistDebounceTimer);
+            checklistDebounceTimer = setTimeout(() => {
+                queryClient.invalidateQueries({ queryKey: ["shifts"] });
+                queryClient.invalidateQueries({ queryKey: ["shift-checklist"] });
+                queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
+            }, 300);
+        };
+
         const channel = supabase
             .channel('owner-roster-realtime')
             .on(
@@ -1852,11 +1872,7 @@ export default function OwnerRosterPage() {
                     schema: 'public',
                     table: 'Shift'
                 },
-                (payload) => {
-                    console.log('[RosterPage] Shift change detected:', payload);
-                    queryClient.invalidateQueries({ queryKey: ["shifts"] });
-                    queryClient.invalidateQueries({ queryKey: ["rosters"] });
-                }
+                () => debouncedInvalidateRoster()
             )
             .on(
                 'postgres_changes',
@@ -1865,11 +1881,7 @@ export default function OwnerRosterPage() {
                     schema: 'public',
                     table: 'Roster'
                 },
-                (payload) => {
-                    console.log('[RosterPage] Roster change detected:', payload);
-                    queryClient.invalidateQueries({ queryKey: ["shifts"] });
-                    queryClient.invalidateQueries({ queryKey: ["rosters"] });
-                }
+                () => debouncedInvalidateRoster()
             )
             .on(
                 'postgres_changes',
@@ -1878,16 +1890,13 @@ export default function OwnerRosterPage() {
                     schema: 'public',
                     table: 'ShiftChecklistItem'
                 },
-                (payload) => {
-                    console.log('[RosterPage] ShiftChecklistItem change detected:', payload);
-                    queryClient.invalidateQueries({ queryKey: ["shifts"] });
-                    queryClient.invalidateQueries({ queryKey: ["shift-checklist"] });
-                    queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
-                }
+                () => debouncedInvalidateChecklist()
             )
             .subscribe();
 
         return () => {
+            if (shiftDebounceTimer) clearTimeout(shiftDebounceTimer);
+            if (checklistDebounceTimer) clearTimeout(checklistDebounceTimer);
             supabase.removeChannel(channel);
         };
     }, [queryClient]);
@@ -2021,15 +2030,39 @@ export default function OwnerRosterPage() {
     const [deleteRosterConfirmOpen, setDeleteRosterConfirmOpen] = useState(false);
     const deleteRosterMutation = useMutation({
         mutationFn: (rosterId: string) => apiDelete(`/rosters/${rosterId}`),
+        onMutate: async (rosterId) => {
+            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
+            await queryClient.cancelQueries({ queryKey: ["rosters"] });
+            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            const previousRosters = queryClient.getQueryData(["rosters"]);
+
+            // Optimistic update: instantly remove deleted roster and its shifts from the UI
+            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
+                old.filter((s: any) => s.roster_id !== rosterId)
+            );
+            queryClient.setQueryData(["rosters"], (old: any[] = []) =>
+                old.filter((r: any) => r.roster_id !== rosterId)
+            );
+            setDeleteRosterConfirmOpen(false);
+
+            return { previousShifts, previousRosters };
+        },
         onSuccess: async () => {
             await Promise.all([
                 queryClient.invalidateQueries({ queryKey: ["rosters"] }),
                 queryClient.invalidateQueries({ queryKey: ["shifts"] })
             ]);
             toast.success("Roster deleted successfully");
-            setDeleteRosterConfirmOpen(false);
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error, rosterId, context: any) => {
+            toast.error(err.message);
+            if (context?.previousShifts) {
+                queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+            }
+            if (context?.previousRosters) {
+                queryClient.setQueryData(["rosters"], context.previousRosters);
+            }
+        },
     });
 
     const notifyShiftMutation = useMutation({

@@ -126,7 +126,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
 
         const { data: roster, error: findError } = await supabase
             .from('Roster')
-            .select('*')
+            .select('roster_id, status')
             .eq('roster_id', id)
             .eq('business_id', authUser.business_id)
             .single();
@@ -137,41 +137,43 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
             return errorResponse('Cannot delete a published roster. Unpublish it first.', 409);
         }
 
-        // Fetch all shifts belonging to the roster first to get their IDs
+        // 1. Fetch all shift IDs belonging to this roster in this business
         const { data: shifts } = await supabase
             .from('Shift')
             .select('shift_id')
-            .eq('roster_id', id);
+            .eq('roster_id', id)
+            .eq('business_id', authUser.business_id);
 
         if (shifts && shifts.length > 0) {
             const shiftIds = shifts.map((s: any) => s.shift_id);
 
-            // Bulk delete associated child records to prevent slow database triggers/cascading scans
+            // 2. Cleanly delete child records in parallel with explicit business_id index scoping
             await Promise.all([
                 supabase
                     .from('ShiftChecklistItem')
                     .delete()
+                    .eq('business_id', authUser.business_id)
                     .in('shift_id', shiftIds),
                 supabase
                     .from('ShiftSwapRequest')
                     .delete()
-                    .in('shift_id', shiftIds),
-                supabase
-                    .from('DailyOrderTask')
-                    .update({ shift_id: null })
-                    .in('shift_id', shiftIds),
-                supabase
-                    .from('ComplianceSubmission')
-                    .update({ shift_id: null })
+                    .eq('business_id', authUser.business_id)
                     .in('shift_id', shiftIds)
             ]);
         }
 
-        // Delete all shifts belonging to this roster first
-        await supabase.from('Shift').delete().eq('roster_id', id);
+        // 3. Delete shifts and roster record
+        await supabase
+            .from('Shift')
+            .delete()
+            .eq('business_id', authUser.business_id)
+            .eq('roster_id', id);
 
-        // Delete roster
-        await supabase.from('Roster').delete().eq('roster_id', id);
+        await supabase
+            .from('Roster')
+            .delete()
+            .eq('business_id', authUser.business_id)
+            .eq('roster_id', id);
 
         return successResponse(null, 'Roster and all associated shifts deleted');
     } catch (err) {

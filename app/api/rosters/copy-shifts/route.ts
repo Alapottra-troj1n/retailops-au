@@ -21,23 +21,10 @@ export async function POST(request: NextRequest) {
         const validationError = validateRequiredFields(body, ['source_from', 'source_to', 'target_start']);
         if (validationError) return errorResponse(validationError, 400);
 
-        const { source_from, source_to, target_start } = body;
+        const { source_from, source_to, target_start, copy_tasks = true, keep_assigned = true } = body;
         const supabase = await createClient();
 
-        // 1. Get source shifts
-        const { data: sourceShifts, error: shiftError } = await supabase
-            .from('Shift')
-            .select('*')
-            .eq('business_id', authUser.business_id)
-            .gte('shift_date', source_from)
-            .lte('shift_date', source_to);
-
-        if (shiftError) return errorResponse('Failed to fetch source shifts', 500);
-        if (!sourceShifts || sourceShifts.length === 0) {
-            return errorResponse('No shifts found in the selected period to copy.', 400);
-        }
-
-        // 2. Calculate offsets and range
+        // 1. Calculate offsets and range
         const dSourceFrom = new Date(source_from + 'T00:00:00Z');
         const dSourceTo = new Date(source_to + 'T00:00:00Z');
         const dTargetStart = new Date(target_start + 'T00:00:00Z');
@@ -49,18 +36,42 @@ export async function POST(request: NextRequest) {
         dTargetEnd.setUTCDate(dTargetEnd.getUTCDate() + durationDays);
         const target_end = dTargetEnd.toISOString().split('T')[0];
 
-        // 3. Find or Create Target Roster
-        // We look for an existing roster that matches the target range exactly first
-        let { data: targetRoster, error: rosterFindError } = await supabase
-            .from('Roster')
-            .select('*')
-            .eq('business_id', authUser.business_id)
-            .eq('start_date', target_start)
-            .eq('end_date', target_end)
-            .single();
+        // 2. Parallelize: fetch source shifts, existing target roster, and existing target shifts in ONE network round-trip
+        const [
+            { data: sourceShifts, error: shiftError },
+            { data: existingRoster, error: rosterFindError },
+            { data: existingShifts, error: existingError }
+        ] = await Promise.all([
+            supabase
+                .from('Shift')
+                .select('*')
+                .eq('business_id', authUser.business_id)
+                .gte('shift_date', source_from)
+                .lte('shift_date', source_to),
+            supabase
+                .from('Roster')
+                .select('*')
+                .eq('business_id', authUser.business_id)
+                .eq('start_date', target_start)
+                .eq('end_date', target_end)
+                .maybeSingle(),
+            supabase
+                .from('Shift')
+                .select('*, Employee(first_name, last_name)')
+                .eq('business_id', authUser.business_id)
+                .gte('shift_date', target_start)
+                .lte('shift_date', target_end)
+        ]);
 
-        if (rosterFindError || !targetRoster) {
-            // Create a new draft roster for this range
+        if (shiftError) return errorResponse('Failed to fetch source shifts', 500);
+        if (!sourceShifts || sourceShifts.length === 0) {
+            return errorResponse('No shifts found in the selected period to copy.', 400);
+        }
+        if (existingError) return errorResponse('Failed to check existing shifts', 500);
+
+        // 3. Find or Create Target Roster
+        let targetRoster = existingRoster;
+        if (!targetRoster) {
             const { data: newRoster, error: newRosterError } = await supabase
                 .from('Roster')
                 .insert({
@@ -77,23 +88,15 @@ export async function POST(request: NextRequest) {
             targetRoster = newRoster;
         }
 
-        // 4. Duplicate Shifts Logic
-        // Fetch all existing shifts in the target range to check for overlaps
-        const { data: existingShifts, error: existingError } = await supabase
-            .from('Shift')
-            .select('*, Employee(first_name, last_name)')
-            .eq('business_id', authUser.business_id)
-            .gte('shift_date', target_start)
-            .lte('shift_date', target_end);
-
-        if (existingError) return errorResponse('Failed to check existing shifts', 500);
-
+        // 4. Duplicate Shifts in Memory
         const successes: any[] = [];
         const sourceIds: string[] = [];
         const overlaps: string[] = [];
 
+        // If target roster is published, inherit its published status
+        const inheritedStatus = targetRoster.status === 'published' ? 'published' : 'draft';
+
         for (const s of sourceShifts) {
-            // Extract just the date part in case shift_date includes a timestamp
             const dateOnlyStr = s.shift_date.split('T')[0];
             const oldDate = new Date(dateOnlyStr + 'T00:00:00Z');
             const newDate = new Date(oldDate.getTime());
@@ -104,13 +107,10 @@ export async function POST(request: NextRequest) {
             const oldStartTimePart = s.start_time.split('T')[1];
             const oldEndTimePart = s.end_time.split('T')[1];
             
-            // If target roster is published, inherit its published status
-            const inheritedStatus = targetRoster.status === 'published' ? 'published' : 'draft';
-            
             const ns = {
                 business_id: authUser.business_id,
                 roster_id: targetRoster.roster_id,
-                employee_id: s.employee_id,
+                employee_id: keep_assigned ? s.employee_id : null,
                 shift_date: newDateStr,
                 start_time: `${newDateStr}T${oldStartTimePart}`,
                 end_time: `${newDateStr}T${oldEndTimePart}`,
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
                 shift_status: inheritedStatus,
             };
 
-            // Prevent duplicate shifts from within the same batch
+            // Prevent duplicate shifts within the same batch
             const duplicateInBatch = successes.find((ns_item: any) =>
                 ns_item.employee_id === ns.employee_id &&
                 ns_item.shift_date === ns.shift_date &&
@@ -129,45 +129,33 @@ export async function POST(request: NextRequest) {
                 continue;
             }
 
-            // Check for overlap
-            const conflict = existingShifts?.find((es: any) => 
-                es.employee_id === ns.employee_id && 
-                es.shift_date === ns.shift_date &&
-                // Time overlap check
-                ((ns.start_time >= es.start_time && ns.start_time < es.end_time) ||
-                 (ns.end_time > es.start_time && ns.end_time <= es.end_time) ||
-                 (ns.start_time <= es.start_time && ns.end_time >= es.end_time))
-            );
+            // Check for overlap if employee is assigned
+            if (ns.employee_id) {
+                const conflict = existingShifts?.find((es: any) => 
+                    es.employee_id === ns.employee_id && 
+                    es.shift_date === ns.shift_date &&
+                    ((ns.start_time >= es.start_time && ns.start_time < es.end_time) ||
+                     (ns.end_time > es.start_time && ns.end_time <= es.end_time) ||
+                     (ns.start_time <= es.start_time && ns.end_time >= es.end_time))
+                );
 
-            if (conflict) {
-                const empName = conflict.Employee ? `${conflict.Employee.first_name} ${conflict.Employee.last_name}` : 'Employee';
-                const d = new Date(conflict.start_time);
-                const dayStr = d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
-                const timeStr = `${d.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false })} to ${new Date(conflict.end_time).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
-                
-                overlaps.push(`Overlap detected! ${empName} already working on ${dayStr} ${timeStr}`);
-            } else {
-                successes.push(ns);
-                sourceIds.push(s.shift_id);
+                if (conflict) {
+                    const empName = conflict.Employee ? `${conflict.Employee.first_name} ${conflict.Employee.last_name}` : 'Employee';
+                    const d = new Date(conflict.start_time);
+                    const dayStr = d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
+                    const timeStr = `${d.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false })} to ${new Date(conflict.end_time).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+                    
+                    overlaps.push(`Overlap detected! ${empName} already working on ${dayStr} ${timeStr}`);
+                    continue;
+                }
             }
+
+            successes.push(ns);
+            sourceIds.push(s.shift_id);
         }
 
         const newShiftIds: string[] = [];
         if (successes.length > 0) {
-            // Double-check shift count in target range to prevent race condition/concurrent double-inserts
-            const { count: currentCount, error: countError } = await supabase
-                .from('Shift')
-                .select('*', { count: 'exact', head: true })
-                .eq('business_id', authUser.business_id)
-                .gte('shift_date', target_start)
-                .lte('shift_date', target_end);
-
-            if (countError) return errorResponse('Failed to verify shift status', 500);
-
-            if (currentCount !== null && currentCount > (existingShifts?.length || 0)) {
-                return errorResponse('Shifts have already been copied by another request.', 400);
-            }
-
             const { data: insertedShifts, error: insertError } = await supabase
                 .from('Shift')
                 .insert(successes)
@@ -177,12 +165,15 @@ export async function POST(request: NextRequest) {
             if (insertedShifts) {
                 newShiftIds.push(...insertedShifts.map((s: any) => s.shift_id));
                 
-                const mappings = insertedShifts.map((ns: any, idx: number) => ({
-                    sourceShiftId: sourceIds[idx],
-                    targetShiftId: ns.shift_id
-                }));
-                await duplicateChecklistsBulk(mappings, authUser.business_id, supabase)
-                    .catch(err => console.error('[Checklist] Bulk duplication failed:', err));
+                // Copy checklist tasks in bulk if requested
+                if (copy_tasks) {
+                    const mappings = insertedShifts.map((ns: any, idx: number) => ({
+                        sourceShiftId: sourceIds[idx],
+                        targetShiftId: ns.shift_id
+                    }));
+                    await duplicateChecklistsBulk(mappings, authUser.business_id, supabase)
+                        .catch(err => console.error('[Checklist] Bulk duplication failed:', err));
+                }
             }
         }
 
