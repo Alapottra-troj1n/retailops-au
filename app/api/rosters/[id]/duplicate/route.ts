@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
+import { duplicateChecklistsBulk } from '@/lib/checklist-engine';
 
 interface RouteParams {
     params: Promise<{ id: string }>;
@@ -24,7 +25,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         const validationError = validateRequiredFields(body, ['target_start']);
         if (validationError) return errorResponse(validationError, 400);
 
-        const { target_start } = body;
+        const { target_start, copy_tasks = true, keep_assigned = true } = body;
         const supabase = await createClient();
 
         // 1. Get original roster
@@ -86,19 +87,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             const newShifts = original.Shift.map((s: any) => {
                 sourceIds.push(s.shift_id);
                 // Shift Date: Move exactly by 'offsetDays'
-                // Extract just the date part in case shift_date includes a timestamp
                 const dateOnlyStr = s.shift_date.split('T')[0];
                 const oldDate = new Date(dateOnlyStr + 'T00:00:00Z');
                 const newDate = new Date(oldDate.getTime());
                 newDate.setUTCDate(newDate.getUTCDate() + offsetDays);
 
-                // Start/End Timestamps:
-                // We MUST avoid millisecond math for the base time to prevent DST/Timezone skew.
-                // Step 1: Get the new date string (YYYY-MM-DD)
                 const newDateStr = newDate.toISOString().split('T')[0];
                 
-                // Step 2: Extract the ORIGINAL time part ('HH:MM:SS.SSS')
-                // and stitch it to the NEW date string.
                 const oldStartTimePart = s.start_time.split('T')[1];
                 const oldEndTimePart = s.end_time.split('T')[1];
                 
@@ -108,7 +103,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
                 return {
                     business_id: authUser.business_id,
                     roster_id: newRoster.roster_id,
-                    employee_id: s.employee_id,
+                    employee_id: keep_assigned ? s.employee_id : null,
                     shift_date: newDateStr,
                     start_time: newStartTime,
                     end_time: newEndTime,
@@ -124,10 +119,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
             if (shiftError) {
                 console.error('Error copying shifts during duplication:', shiftError);
-                // We don't rollback since we want the new roster to stay even if some shifts fail
-                // but let's notify
-            } else if (insertedShifts) {
-                const { duplicateChecklistsBulk } = await import('@/lib/checklist-engine');
+            } else if (insertedShifts && copy_tasks) {
                 const mappings = insertedShifts.map((ns: any, idx: number) => ({
                     sourceShiftId: sourceIds[idx],
                     targetShiftId: ns.shift_id

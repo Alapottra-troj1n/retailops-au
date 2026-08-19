@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { createClient } from '@/lib/supabase/client';
 
@@ -17,6 +17,7 @@ interface RealtimeInvalidatorOptions {
 export function useRealtimeInvalidator(options: RealtimeInvalidatorOptions | RealtimeInvalidatorOptions[]) {
     const queryClient = useQueryClient();
     const configs = Array.isArray(options) ? options : [options];
+    const debounceTimers = useRef<Map<string, NodeJS.Timeout>>(new Map());
 
     // Serialize table and keys to prevent constant unsubscribe/subscribe cycles on every component render
     const configKey = JSON.stringify(configs.map(c => ({ table: c.table, keys: c.queryKeys, filter: c.filter, event: c.event })));
@@ -36,9 +37,18 @@ export function useRealtimeInvalidator(options: RealtimeInvalidatorOptions | Rea
                     filter: config.filter
                 },
                 (payload) => {
-                    console.log(`[useRealtimeInvalidator] Received database change on ${config.table}:`, payload);
                     config.queryKeys.forEach(key => {
-                        queryClient.invalidateQueries({ queryKey: key });
+                        const keyString = JSON.stringify(key);
+                        const existing = debounceTimers.current.get(keyString);
+                        if (existing) clearTimeout(existing);
+
+                        debounceTimers.current.set(
+                            keyString,
+                            setTimeout(() => {
+                                queryClient.invalidateQueries({ queryKey: key });
+                                debounceTimers.current.delete(keyString);
+                            }, 300)
+                        );
                     });
                 }
             );
@@ -47,6 +57,8 @@ export function useRealtimeInvalidator(options: RealtimeInvalidatorOptions | Rea
         channel.subscribe();
 
         return () => {
+            debounceTimers.current.forEach(timer => clearTimeout(timer));
+            debounceTimers.current.clear();
             supabase.removeChannel(channel);
         };
     }, [configKey, queryClient]);

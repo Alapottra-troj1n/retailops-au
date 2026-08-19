@@ -500,7 +500,8 @@ export async function duplicateChecklist(
 
 /**
  * Duplicates checklists in bulk from source shifts to target shifts.
- * This avoids the N+1 database queries problem when duplicating rosters.
+ * Directly clones the exact task snapshot (template, ordering category, compliance, ad-hoc)
+ * from source shifts to new target shifts in pending status with 0 redundant queries.
  */
 export async function duplicateChecklistsBulk(
     mappings: { sourceShiftId: string; targetShiftId: string }[],
@@ -508,135 +509,62 @@ export async function duplicateChecklistsBulk(
     supabase: SupabaseClient
 ) {
     try {
-        if (mappings.length === 0) return;
+        if (!mappings || mappings.length === 0) return;
 
-        const sourceShiftIds = mappings.map(m => m.sourceShiftId);
+        // Build mapping lookup from sourceShiftId -> targetShiftId
+        const targetShiftMap = new Map<string, string>();
+        for (const m of mappings) {
+            targetShiftMap.set(m.sourceShiftId, m.targetShiftId);
+        }
+
+        const sourceShiftIds = Array.from(targetShiftMap.keys());
         
-        // 1. Fetch source checklist items for all source shifts
+        // 1. Fetch source checklist items for all source shifts in ONE query
         const { data: allSourceItems, error: fetchError } = await supabase
             .from('ShiftChecklistItem')
             .select('*')
-            .in('shift_id', sourceShiftIds);
+            .in('shift_id', sourceShiftIds)
+            .order('sort_order', { ascending: true });
 
         if (fetchError) throw fetchError;
         if (!allSourceItems || allSourceItems.length === 0) return;
 
-        // Group source items by shift_id
-        const itemsByShift = new Map<string, any[]>();
-        allSourceItems.forEach(item => {
-            if (!itemsByShift.has(item.shift_id)) {
-                itemsByShift.set(item.shift_id, []);
-            }
-            itemsByShift.get(item.shift_id)!.push(item);
-        });
+        // 2. Directly clone tasks for target shifts preserving order and metadata
+        const newItems: ShiftChecklistItemInsert[] = [];
+        for (const item of allSourceItems) {
+            const targetShiftId = targetShiftMap.get(item.shift_id);
+            if (!targetShiftId) continue;
 
-        // Extract unique template IDs attached to any of the source shifts
-        const templateIds = Array.from(
-            new Set(
-                allSourceItems
-                    .map(item => item.source_template_id)
-                    .filter((id): id is string => id !== null && id !== undefined)
-            )
-        );
-
-        // Fetch latest active tasks for the referenced templates in bulk
-        const templateItemsMap = new Map<string, any[]>();
-        if (templateIds.length > 0) {
-            const { data: latestItems, error: latestItemsError } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .in('template_id', templateIds)
-                .eq('is_active', true);
-
-            if (latestItemsError) {
-                console.error('[ChecklistEngine] Failed to fetch latest template items for bulk duplication:', latestItemsError);
-            } else if (latestItems) {
-                // Group template items by template_id
-                latestItems.forEach((item: any) => {
-                    const tId = item.template_id;
-                    if (!templateItemsMap.has(tId)) {
-                        templateItemsMap.set(tId, []);
-                    }
-                    templateItemsMap.get(tId)!.push(item);
-                });
-            }
+            newItems.push({
+                shift_id: targetShiftId,
+                business_id: businessId,
+                task_text: item.task_text,
+                instructions: item.instructions,
+                is_required: item.is_required,
+                proof_image_required: item.proof_image_required || false,
+                sort_order: item.sort_order ?? 0,
+                status: 'pending',
+                reason: null,
+                completed_by: null,
+                completed_at: null,
+                source_template_id: item.source_template_id ?? null,
+                source_item_id: item.source_item_id ?? null,
+                item_type: item.item_type || 'task',
+                compliance_template_id: item.compliance_template_id || null,
+                // Carry the category link through roster copies (migration 002).
+                order_category_id: item.order_category_id ?? null
+            });
         }
 
-        const newItems: ShiftChecklistItemInsert[] = [];
+        if (newItems.length === 0) return;
 
-        // For each mapping, build the new items
-        mappings.forEach(({ sourceShiftId, targetShiftId }) => {
-            const sourceItems = itemsByShift.get(sourceShiftId) || [];
-            if (sourceItems.length === 0) return;
-
-            // Extract template IDs for this specific shift
-            const shiftTemplateIds = Array.from(
-                new Set(
-                    sourceItems
-                        .map(item => item.source_template_id)
-                        .filter((id): id is string => id !== null && id !== undefined)
-                )
-            );
-
-            let currentSortOrder = 0;
-
-            // For each template on this shift, add its latest active items
-            shiftTemplateIds.forEach(tId => {
-                const items = [...(templateItemsMap.get(tId) || [])];
-                // Sort by their defined sort_order
-                items.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
-                
-                items.forEach(item => {
-                    newItems.push({
-                        shift_id: targetShiftId,
-                        business_id: businessId,
-                        task_text: item.task_text,
-                        instructions: item.instructions,
-                        is_required: item.is_required,
-                        proof_image_required: item.proof_image_required || false,
-                        sort_order: currentSortOrder++,
-                        status: 'pending',
-                        reason: null,
-                        completed_by: null,
-                        completed_at: null,
-                        source_template_id: item.template_id,
-                        source_item_id: item.item_id,
-                        item_type: item.item_type || 'task',
-                        compliance_template_id: item.compliance_template_id || null,
-                        // Carry the category link through roster copies (migration 002).
-                        order_category_id: item.order_category_id ?? null
-                    });
-                });
-            });
-
-            // Copy any custom ad-hoc tasks that do not belong to any template for this shift
-            const adHocItems = sourceItems.filter(item => !item.source_template_id);
-            adHocItems.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
-            
-            adHocItems.forEach(item => {
-                newItems.push({
-                    shift_id: targetShiftId,
-                    business_id: businessId,
-                    task_text: item.task_text,
-                    instructions: item.instructions,
-                    is_required: item.is_required,
-                    proof_image_required: item.proof_image_required || false,
-                    sort_order: currentSortOrder++,
-                    status: 'pending',
-                    reason: null,
-                    completed_by: null,
-                    completed_at: null,
-                    source_template_id: null,
-                    source_item_id: null,
-                    order_category_id: item.order_category_id ?? null
-                });
-            });
-        });
-
-        if (newItems.length > 0) {
+        // 3. Batch insert in chunks of 200 items to avoid PostgREST payload limits
+        const BATCH_SIZE = 200;
+        for (let i = 0; i < newItems.length; i += BATCH_SIZE) {
+            const batch = newItems.slice(i, i + BATCH_SIZE);
             const { error: insertError } = await supabase
                 .from('ShiftChecklistItem')
-                .insert(newItems);
+                .insert(batch);
 
             if (insertError) throw insertError;
         }
