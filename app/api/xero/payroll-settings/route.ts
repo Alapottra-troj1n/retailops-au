@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getXeroClient, MAPPABLE_RATE_TYPES } from '@/lib/xero';
+import { requiredXeroRates, findMatchingXeroRate } from '@/lib/xero-setup';
 
 /**
  * Xero payroll configuration — the earnings-rate mapping.
@@ -33,12 +34,58 @@ export async function GET(request: NextRequest) {
 
         if (mappingError) return errorResponse(mappingError.message, 500);
 
+        // What this business must create in Xero, read from ITS OWN rate history
+        // rather than assumed. A guide that says "Saturday 1.25" to a business on
+        // 1.3 is worse than no guide: the multiplier mismatch does not error, it
+        // just pays the wrong amount.
+        const { data: rateRows } = await supabase
+            .from('EmployeeRateHistory')
+            .select('saturday_multiplier, sunday_multiplier, public_holiday_multiplier')
+            .eq('business_id', authUser.business_id);
+
+        const required = requiredXeroRates(rateRows ?? []);
+
+        // Employee readiness, so the checklist reports progress instead of just
+        // listing steps. Mirrors readinessProblems() in sync-employees — kept as
+        // counts here; the sync itself remains the authority on the detail.
+        const { data: employees } = await supabase
+            .from('Employee')
+            .select('employee_id, dob, address_line_1, tax_free_threshold_claimed, residency, xero_employee_id')
+            .eq('business_id', authUser.business_id)
+            .eq('status', 'active');
+
+        const activeEmployees = employees ?? [];
+        const employeeReadiness = {
+            active: activeEmployees.length,
+            complete: activeEmployees.filter(
+                (e) =>
+                    e.dob &&
+                    e.address_line_1 &&
+                    e.tax_free_threshold_claimed !== null &&
+                    e.tax_free_threshold_claimed !== undefined &&
+                    e.residency
+            ).length,
+            synced_to_xero: activeEmployees.filter((e) => e.xero_employee_id).length,
+        };
+
         const xero = await getXeroClient(authUser.business_id).catch(() => null);
         if (!xero) {
             // Still return the saved mapping — the UI can show what was chosen
             // previously even while the connection is down.
             return successResponse(
-                { connected: false, payroll_enabled: false, earnings_rates: [], payroll_calendars: [], mapping: mapping ?? [], mappable_rate_types: MAPPABLE_RATE_TYPES },
+                {
+                    connected: false,
+                    payroll_enabled: false,
+                    earnings_rates: [],
+                    payroll_calendars: [],
+                    mapping: mapping ?? [],
+                    mappable_rate_types: MAPPABLE_RATE_TYPES,
+                    // `matched_rate_id` is null everywhere: with no connection we
+                    // cannot know what exists in Xero, and claiming "not found"
+                    // would be a guess dressed as a fact.
+                    required_rates: required.map((r) => ({ ...r, matched_rate_id: null })),
+                    employee_readiness: employeeReadiness,
+                },
                 'Xero not connected'
             );
         }
@@ -73,6 +120,8 @@ export async function GET(request: NextRequest) {
                         payroll_calendars: [],
                         mapping: mapping ?? [],
                         mappable_rate_types: MAPPABLE_RATE_TYPES,
+                        required_rates: required.map((r) => ({ ...r, matched_rate_id: null })),
+                        employee_readiness: employeeReadiness,
                     },
                     'The connected Xero organisation does not have Payroll enabled.'
                 );
@@ -95,6 +144,15 @@ export async function GET(request: NextRequest) {
             calendar_type: cal.calendarType,
         }));
 
+        // Which requirements the tenant already satisfies. Matched on multiplier
+        // rather than name — names are free text and a name match against the
+        // wrong multiplier is the one error that pays people incorrectly without
+        // failing.
+        const requiredWithMatches = required.map((r) => ({
+            ...r,
+            matched_rate_id: findMatchingXeroRate(r, earningsRates as any)?.earnings_rate_id ?? null,
+        }));
+
         return successResponse(
             {
                 connected: true,
@@ -103,6 +161,8 @@ export async function GET(request: NextRequest) {
                 payroll_calendars: payrollCalendars,
                 mapping: mapping ?? [],
                 mappable_rate_types: MAPPABLE_RATE_TYPES,
+                required_rates: requiredWithMatches,
+                employee_readiness: employeeReadiness,
             },
             `Found ${earningsRates.length} earnings rate(s) and ${payrollCalendars.length} calendar(s)`
         );

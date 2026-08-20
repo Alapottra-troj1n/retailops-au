@@ -10,6 +10,13 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { apiGet, apiPut } from "@/lib/api-client";
 import { toast } from "sonner";
 import { ArrowLeft, Link2, AlertTriangle, CheckCircle2 } from "lucide-react";
+import {
+    XeroSetupGuide,
+    XeroRatesToCreate,
+    XeroNextStep,
+    type RequiredRateView,
+    type EmployeeReadiness,
+} from "@/components/payroll/xero-setup-guide";
 
 /**
  * Map our rate types to the earnings rates that exist in the connected Xero
@@ -44,6 +51,9 @@ interface SettingsPayload {
     payroll_calendars: Array<{ payroll_calendar_id: string; name: string; calendar_type?: string }>;
     mapping: Array<{ rate_type: string; xero_earnings_rate_id: string }>;
     mappable_rate_types: string[];
+    /** What this business must create in Xero, derived from its own pay scales. */
+    required_rates: RequiredRateView[];
+    employee_readiness: EmployeeReadiness;
 }
 
 export default function XeroPayrollSettingsPage() {
@@ -65,9 +75,21 @@ export default function XeroPayrollSettingsPage() {
         return saved;
     }, [data]);
 
+    // Rates in the tenant that already satisfy a requirement, matched on
+    // MULTIPLIER rather than name. Offered as a pre-fill only — it is never
+    // treated as saved, because a suggestion the owner never confirmed is
+    // exactly the kind of thing that should not be silently paying people.
+    const suggested = React.useMemo(() => {
+        const out: Record<string, string> = {};
+        for (const r of data?.required_rates ?? []) {
+            if (r.matched_rate_id) out[r.rate_type] = r.matched_rate_id;
+        }
+        return out;
+    }, [data]);
+
     // Only what the user has actually touched this session is state.
     const [overrides, setOverrides] = useState<Record<string, string>>({});
-    const selection = { ...savedMapping, ...overrides };
+    const selection = { ...suggested, ...savedMapping, ...overrides };
 
     const saveMutation = useMutation({
         mutationFn: (mapping: Array<{ rate_type: string; xero_earnings_rate_id: string }>) =>
@@ -93,7 +115,16 @@ export default function XeroPayrollSettingsPage() {
     };
 
     const rateTypes = data?.mappable_rate_types ?? Object.keys(RATE_TYPE_LABELS);
-    const unmapped = rateTypes.filter((rt) => !selection[rt]);
+
+    // "Unmapped" means NOT SAVED. Counting a pre-filled suggestion as mapped
+    // would tell the owner they are finished while the database still holds
+    // nothing, and the sync would keep skipping people with no clue why.
+    const unmapped = rateTypes.filter((rt) => !savedMapping[rt]);
+
+    /** Pre-filled but not yet persisted — needs one click to become real. */
+    const unsavedSuggestions = rateTypes.filter(
+        (rt) => !savedMapping[rt] && selection[rt]
+    );
 
     return (
         <DashboardLayout role="owner" pageTitle="Xero Payroll Settings">
@@ -166,6 +197,18 @@ export default function XeroPayrollSettingsPage() {
                 </Card>
             ) : (
                 <>
+                    <XeroSetupGuide
+                        connected={data.connected}
+                        payrollEnabled={data.payroll_enabled}
+                        requiredRates={data.required_rates ?? []}
+                        mappedRateTypes={Object.keys(savedMapping)}
+                        readiness={data.employee_readiness ?? { active: 0, complete: 0, synced_to_xero: 0 }}
+                    />
+
+                    <XeroRatesToCreate requiredRates={data.required_rates ?? []} />
+
+                    <XeroNextStep allMapped={unmapped.length === 0 && rateTypes.length > 0} />
+
                     <Card className="mb-6">
                         <CardHeader>
                             <CardTitle>Rate mapping</CardTitle>
@@ -198,6 +241,23 @@ export default function XeroPayrollSettingsPage() {
                                     </NativeSelect>
                                 </div>
                             ))}
+
+                            {unsavedSuggestions.length > 0 && (
+                                <div className="flex items-start gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 p-3 text-sm">
+                                    <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
+                                    <p className="text-[hsl(var(--muted-foreground))]">
+                                        <strong>
+                                            {unsavedSuggestions
+                                                .map((rt) => RATE_TYPE_LABELS[rt] ?? rt)
+                                                .join(", ")}
+                                        </strong>{" "}
+                                        {unsavedSuggestions.length === 1 ? "was" : "were"} matched to a
+                                        Xero rate with the same multiplier and filled in below.{" "}
+                                        <strong>Nothing is saved until you click Save mapping</strong> —
+                                        check the names look right first.
+                                    </p>
+                                </div>
+                            )}
 
                             {unmapped.length > 0 && (
                                 <div className="flex items-start gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 p-3 text-sm">
