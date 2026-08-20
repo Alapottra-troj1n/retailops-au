@@ -2,70 +2,54 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin'; // Use admin to bypass RLS for all businesses
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { assertCronRequest } from '@/lib/cron-auth';
+import { syncHolidaysForBusinesses } from '@/lib/holiday-sync';
 
 /**
  * GET /api/cron/sync-holidays
- * 
- * Fetches AU Public Holidays for the current and next year and syncs them to our DB
+ *
+ * Refresh Australian public holidays for every business, for this year and next.
  * Access: System/Cron (CRON_SECRET)
+ *
+ * This route used to carry its own copy of the sync logic, identical to
+ * lib/holiday-sync.ts down to the same 42P10 upsert bug and the same swallowed
+ * error. Two copies of a rule that decides whether a day pays 1.0x or 2.5x will
+ * drift, and the drift is money. The logic now lives in one place.
+ *
+ * REPORTS FAILURE AS FAILURE
+ *   The old version returned `{ totalSynced }` with a 200 and a cheerful
+ *   "synced successfully" no matter what happened — which is how it reported
+ *   success on every run while writing nothing at all. A run that could not save
+ *   anything is now a 500, and a partial run says so in the message.
  */
 export async function GET(request: NextRequest) {
     try {
-        // 1. Authorization check
         const unauthorized = assertCronRequest(request);
         if (unauthorized) return unauthorized;
 
-        const years = [new Date().getFullYear(), new Date().getFullYear() + 1];
         const supabase = createAdminClient();
 
-        // 2. Fetch all businesses to know which states to sync for
-        const { data: businesses } = await supabase
+        const { data: businesses, error } = await supabase
             .from('Business')
             .select('business_id, state');
 
-        if (!businesses || businesses.length === 0) return successResponse([], 'No businesses found');
-
-        let totalSynced = 0;
-
-        for (const year of years) {
-            const response = await fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/AU`);
-            if (!response.ok) continue;
-
-            const holidays = await response.json();
-
-            // The API returns holidays with 'counties' like ["AU-NSW", "AU-VIC"]
-            // If counties is null, it's national.
-
-            for (const business of businesses) {
-                const bState = business.state.toUpperCase(); // e.g. 'NSW'
-                const stateCode = `AU-${bState}`;
-
-                const relevantHolidays = holidays.filter((h: any) => {
-                    return !h.counties || h.counties.includes(stateCode);
-                });
-
-                if (relevantHolidays.length > 0) {
-                    const insertData = relevantHolidays.map((h: any) => ({
-                        business_id: business.business_id,
-                        name: h.name,
-                        date: h.date,
-                        state: bState,
-                        is_national: !h.counties,
-                        year: year,
-                        source: 'nager.at'
-                    }));
-
-                    const { error } = await supabase
-                        .from('PublicHoliday')
-                        .upsert(insertData, { onConflict: 'date,state,business_id' as any }); // Adjusted for uniqueness per business
-
-                    if (!error) totalSynced += insertData.length;
-                }
-            }
+        if (error) return errorResponse(`Could not list businesses: ${error.message}`, 500);
+        if (!businesses || businesses.length === 0) {
+            return successResponse({ synced: 0, problems: [] }, 'No businesses found');
         }
 
-        return successResponse({ totalSynced }, 'Public holidays synced successfully');
+        const { synced, problems } = await syncHolidaysForBusinesses(businesses);
 
+        // Nothing saved AND something went wrong is a failed run, not a quiet
+        // zero. A genuine zero with no problems (nothing changed) is a success.
+        if (synced === 0 && problems.length > 0) {
+            return errorResponse(`Public holiday sync failed: ${problems.join(' ')}`, 500);
+        }
+
+        const message = problems.length > 0
+            ? `Synced ${synced} public holiday record(s), with problems: ${problems.join(' ')}`
+            : `Synced ${synced} public holiday record(s) across ${businesses.length} business(es)`;
+
+        return successResponse({ synced, problems }, message);
     } catch (err) {
         console.error('Sync holidays error:', err);
         return errorResponse('Internal server error', 500);

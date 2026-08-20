@@ -119,8 +119,26 @@ export async function POST(request: NextRequest) {
         }
 
         // Step 4: Sync Public Holidays for the new business
+        //
+        // Deliberately NON-FATAL: the account exists and is usable without a
+        // holiday calendar, and failing registration over a third-party API
+        // being down would be worse. But it is LOUD — a business with no
+        // holidays pays every public holiday at the ordinary rate instead of
+        // 2.5x, and nothing else in the app will point that out. The owner can
+        // add them by hand at /owner/settings/holidays.
         try {
-            await syncBusinessHolidays(businessData.business_id, state);
+            const { synced, problems } = await syncBusinessHolidays(businessData.business_id, state);
+            if (problems.length > 0) {
+                console.error(
+                    `[register] Public holiday sync for ${businessData.business_id} (${state}) ` +
+                    `wrote ${synced} row(s) with problems: ${problems.join(' ')}`
+                );
+            } else if (synced === 0) {
+                console.error(
+                    `[register] Public holiday sync for ${businessData.business_id} (${state}) ` +
+                    `reported no error but wrote nothing. Public holidays will be paid at the ordinary rate.`
+                );
+            }
         } catch (syncErr) {
             console.error('Failed to sync holidays during registration:', syncErr);
         }
