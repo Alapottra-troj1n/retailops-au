@@ -29,7 +29,14 @@ export type ShiftType = 'morning' | 'day' | 'afternoon' | 'evening' | 'night';
 export type EventType = 'CLOCK_IN' | 'CLOCK_OUT' | 'BREAK_START' | 'BREAK_END';
 export type TimesheetStatus = 'pending' | 'approved' | 'rejected';
 
-export type RateType = 'weekday' | 'saturday' | 'sunday' | 'public_holiday' | 'evening';
+/**
+ * The `Rate_types` Postgres enum, verbatim. 'public Holiday' really is spelled
+ * with a space and a capital H — anything else is rejected on insert.
+ *
+ * There is no 'evening' member. This union used to claim one, which made the
+ * type lie about what the column can hold.
+ */
+export type RateType = 'weekday' | 'saturday' | 'sunday' | 'public Holiday';
 
 export type PayrollStatus = 'draft' | 'approved' | 'paid';
 

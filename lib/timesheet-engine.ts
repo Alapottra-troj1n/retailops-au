@@ -536,11 +536,20 @@ export type PayRates = {
     evening_end_time?: number | null;
 } | null | undefined;
 
-/** Which penalty band a given instant falls in, in the business's timezone. */
+/**
+ * Which penalty band a given instant falls in, in the business's timezone.
+ *
+ * The returned strings are written straight into `TimeSheet.rate_type`, so they
+ * must be `Rate_types` enum labels exactly. This returned 'public_holiday',
+ * which is NOT a label — Postgres would have rejected the insert and failed the
+ * whole generation run. It never fired only because no public holidays were
+ * configured. See the matching label in `multiplierFor` below: changing one
+ * without the other turns the crash into a silent 1.0x underpayment.
+ */
 export function rateTypeFor(instant: Date, timezone: string, publicHolidays: string[]): RateType {
     const dateStr = getDateInTimezone(instant.toISOString(), timezone);
     const dayOfWeek = getDayOfWeekInTimezone(instant, timezone); // 0 = Sunday
-    if (publicHolidays.includes(dateStr)) return 'public_holiday';
+    if (publicHolidays.includes(dateStr)) return 'public Holiday';
     if (dayOfWeek === 0) return 'sunday';
     if (dayOfWeek === 6) return 'saturday';
     return 'weekday';
@@ -572,7 +581,8 @@ export function priceIntervals(
     const multiplierFor = (rt: string) => {
         if (rt === 'saturday') return Number(rates?.saturday_multiplier ?? 1.25);
         if (rt === 'sunday') return Number(rates?.sunday_multiplier ?? 1.5);
-        if (rt === 'public_holiday') return Number(rates?.public_holiday_multiplier ?? 2.5);
+        // 'public Holiday' — the enum label, matching what rateTypeFor returns.
+        if (rt === 'public Holiday') return Number(rates?.public_holiday_multiplier ?? 2.5);
         return 1.0;
     };
 
