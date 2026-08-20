@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { validateTaxIds } from '@/lib/utils/tax-id';
+import { EMPLOYEE_SELF_SERVICE_FIELDS } from '@/lib/employee-columns';
 
 export async function GET(request: NextRequest) {
     try {
@@ -109,9 +111,30 @@ export async function PUT(request: NextRequest) {
 
         const { data: existingEmployee } = await supabase
             .from('Employee')
-            .select('employee_id, user_id, business_id')
+            .select('employee_id, user_id, business_id, tfn, abn')
             .eq('user_id', user.id)
             .single();
+
+        // Validate only values that are actually CHANGING.
+        //
+        // app/profile/page.tsx PUTs the whole profile object back, so an
+        // untouched field is still present in the body. Validating it
+        // unconditionally locked the three employees with pre-existing invalid
+        // TFNs out of editing anything at all — including their phone number —
+        // until someone fixed a field they were not trying to change.
+        //
+        // A new or edited value must still be valid; historic bad data is left
+        // to be corrected deliberately rather than blocking unrelated saves.
+        const changedTaxIds: { tfn?: unknown; abn?: unknown } = {};
+        if (body.tfn !== undefined && String(body.tfn ?? '') !== String(existingEmployee?.tfn ?? '')) {
+            changedTaxIds.tfn = body.tfn;
+        }
+        if (body.abn !== undefined && String(body.abn ?? '') !== String(existingEmployee?.abn ?? '')) {
+            changedTaxIds.abn = body.abn;
+        }
+
+        const taxIdError = validateTaxIds(changedTaxIds);
+        if (taxIdError) return errorResponse(taxIdError, 400);
 
         let allowedUpdates: any = {};
         const businessUpdates = body.business ? {
@@ -129,33 +152,27 @@ export async function PUT(request: NextRequest) {
 
             // If it is a manager/supervisor who also has an Employee record, allow Employee fields
             if (existingUser.role !== 'owner' && existingEmployee) {
-                allowedUpdates.phone = body.phone;
                 allowedUpdates.email = body.email;
-                allowedUpdates.dob = body.dob;
-                allowedUpdates.bank_account_name = body.bank_account_name;
-                allowedUpdates.bank_bsb = body.bank_bsb;
-                allowedUpdates.bank_account_number = body.bank_account_number;
-                allowedUpdates.abn = body.abn;
-                allowedUpdates.tfn = body.tfn;
-                allowedUpdates.emergency_contact_name = body.emergency_contact_name;
-                allowedUpdates.emergency_contact_phone = body.emergency_contact_phone;
+                // Shared list, so the tax/super/address fields are editable here
+                // too. `!== undefined` keeps a deliberate `false` on
+                // tax_free_threshold_claimed, which truthiness would drop.
+                for (const field of EMPLOYEE_SELF_SERVICE_FIELDS) {
+                    if (body[field] !== undefined) allowedUpdates[field] = body[field];
+                }
             }
         } else if (existingEmployee) {
             // Employee table allows full profile updates
             allowedUpdates = {
                 first_name: body.first_name,
                 last_name: body.last_name,
-                phone: body.phone,
                 email: body.email,
-                dob: body.dob,
-                bank_account_name: body.bank_account_name,
-                bank_bsb: body.bank_bsb,
-                bank_account_number: body.bank_account_number,
-                abn: body.abn,
-                tfn: body.tfn,
-                emergency_contact_name: body.emergency_contact_name,
-                emergency_contact_phone: body.emergency_contact_phone,
             };
+            // Same shared list as the manager branch above — tax, super and
+            // home address included, so an employee can complete their own
+            // payroll details.
+            for (const field of EMPLOYEE_SELF_SERVICE_FIELDS) {
+                if (body[field] !== undefined) allowedUpdates[field] = body[field];
+            }
         } else {
             return errorResponse('Profile not found', 404);
         }

@@ -4,6 +4,8 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole, syncUserMetadata } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { EMPLOYEE_SELECT, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
+import { validateTaxIds } from '@/lib/utils/tax-id';
 
 interface RouteParams {
     params: Promise<{ id: string }>;
@@ -28,7 +30,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         // Get employee
         const { data: employee, error } = await supabase
             .from('Employee')
-            .select('employee_id, first_name, last_name, phone, email, dob, bank_account_name, bank_bsb, bank_account_number, abn, tfn, emergency_contact_name, emergency_contact_phone, employment_type, role_title, pay_cycle, start_date, end_date, created_at, updated_at, business_id, user_id, status')
+            .select(EMPLOYEE_SELECT)
             .eq('employee_id', id)
             .eq('business_id', authUser.business_id)
             .single();
@@ -127,27 +129,37 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         const supabase = await createClient();
         const adminClient = createAdminClient();
 
-        // Whitelist updatable fields
-        const allowedFields = [
-            'first_name',
-            'last_name',
-            'phone',
-            'email',
-            'emergency_contact_name',
-            'emergency_contact_phone',
-            'employment_type',
-            'role_title',
-            'pay_cycle',
-            'end_date',
-            'status',
-            'abn',
-            'tfn',
-            'dob',
-        ];
+        // Validate only values that are actually CHANGING. A caller that echoes
+        // the whole record back would otherwise be blocked by pre-existing bad
+        // data in a field it is not trying to edit. See the same guard in
+        // app/api/profile/route.ts for the case that caught this.
+        if (body.tfn !== undefined || body.abn !== undefined) {
+            const { data: currentTaxIds } = await adminClient
+                .from('Employee')
+                .select('tfn, abn')
+                .eq('employee_id', id)
+                .maybeSingle();
 
-        // Only owners (or the employee themselves, if we supported it) can update bank details and pin via this endpoint
+            const changedTaxIds: { tfn?: unknown; abn?: unknown } = {};
+            if (body.tfn !== undefined && String(body.tfn ?? '') !== String(currentTaxIds?.tfn ?? '')) {
+                changedTaxIds.tfn = body.tfn;
+            }
+            if (body.abn !== undefined && String(body.abn ?? '') !== String(currentTaxIds?.abn ?? '')) {
+                changedTaxIds.abn = body.abn;
+            }
+
+            const taxIdError = validateTaxIds(changedTaxIds);
+            if (taxIdError) return errorResponse(taxIdError, 400);
+        }
+
+        // Whitelist updatable fields. Includes the tax, superannuation and home
+        // address columns from migrations 010 and 012 — Xero Payroll needs all of
+        // them to create a payroll employee.
+        const allowedFields = [...EMPLOYEE_UPDATABLE_FIELDS];
+
+        // Only owners (or the employee themselves) can update bank details here.
         if (authUser.role === 'owner' || authUser.role === 'employee') {
-            allowedFields.push('bank_account_name', 'bank_bsb', 'bank_account_number');
+            allowedFields.push(...EMPLOYEE_BANK_FIELDS);
         }
 
         const updateData: Record<string, unknown> = {};
@@ -178,7 +190,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // Fetch before value for audit log
         const { data: beforeValue } = await supabase
             .from('Employee')
-            .select('employee_id, first_name, last_name, phone, email, dob, bank_account_name, bank_bsb, bank_account_number, abn, tfn, emergency_contact_name, emergency_contact_phone, employment_type, role_title, pay_cycle, start_date, end_date, created_at, updated_at, business_id, user_id, status')
+            .select(EMPLOYEE_SELECT)
             .eq('employee_id', id)
             .eq('business_id', authUser.business_id)
             .single();
@@ -521,7 +533,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
         // Verify employee belongs to this business
         const { data: employee, error: findError } = await supabase
             .from('Employee')
-            .select('employee_id, first_name, last_name, phone, email, dob, bank_account_name, bank_bsb, bank_account_number, abn, tfn, emergency_contact_name, emergency_contact_phone, employment_type, role_title, pay_cycle, start_date, end_date, created_at, updated_at, business_id, user_id, status')
+            .select(EMPLOYEE_SELECT)
             .eq('employee_id', id)
             .eq('business_id', authUser.business_id)
             .single();

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Loader2, Store, Fan } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { apiGet, apiPost } from "@/lib/api-client";
+import { PayrollDetailsFields } from "@/components/payroll/payroll-details-fields";
 
 export default function OnboardingPage() {
     const router = useRouter();
@@ -36,6 +37,13 @@ export default function OnboardingPage() {
     const [tfn, setTfn] = useState("");
     const [employmentType, setEmploymentType] = useState("full_time");
     const [dob, setDob] = useState("");
+
+    // Tax declaration, superannuation and home address, held as one object so it
+    // can be spread straight into the request and shares the field component
+    // with the owner's employee editor.
+    const [payrollDetails, setPayrollDetails] = useState<Record<string, any>>({ country: "Australia" });
+    const updatePayrollField = (field: string, value: any) =>
+        setPayrollDetails((prev) => ({ ...prev, [field]: value }));
 
     const initialized = React.useRef(false);
 
@@ -288,14 +296,21 @@ export default function OnboardingPage() {
 
         setLoading(true);
         try {
+            // These were hardcoded to `null`, so everything the employee typed
+            // into the bank, ABN, TFN and date-of-birth fields — all of them
+            // marked required — was discarded on submit. The form looked like it
+            // saved and the record stayed empty.
             await apiPost("/onboarding/complete", {
                 password,
-                bank_account_name: null,
-                bank_bsb: null,
-                bank_account_number: null,
-                abn: null,
-                tfn: null,
-                dob: null,
+                bank_account_name: bankAccountName || null,
+                bank_bsb: bankBsb || null,
+                bank_account_number: bankAccountNumber || null,
+                abn: abn || null,
+                tfn: tfn || null,
+                dob: dob || null,
+                // Tax declaration, superannuation and home address — everything
+                // Xero Payroll needs before it can create the payroll employee.
+                ...payrollDetails,
             });
 
             toast.success("Welcome aboard! 🎉");
@@ -516,6 +531,16 @@ export default function OnboardingPage() {
                                     </div>
                                 </>
                             )}
+
+                            {/* Tax declaration, superannuation and home address.
+                                showTaxIds is off because this form already collects
+                                TFN and ABN above — two inputs for the same number,
+                                bound to different state, would be worse than none. */}
+                            <PayrollDetailsFields
+                                data={payrollDetails}
+                                updateField={updatePayrollField}
+                                showTaxIds={false}
+                            />
 
                             <div className="pt-2 flex flex-col items-center">
                                 <Button type="submit" className="w-full h-11 text-[14px] font-medium bg-[#3724B3] hover:bg-[#261C7F] rounded-[8px]" loading={loading}>

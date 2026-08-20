@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
+import { EMPLOYEE_SELECT } from '@/lib/employee-columns';
 
 /**
  * GET /api/managers
@@ -39,7 +40,7 @@ export async function GET() {
         const userIds = users.map((u: any) => u.user_id);
         const { data: employees, error: empError } = await supabase
             .from('Employee')
-            .select('employee_id, first_name, last_name, phone, email, dob, bank_account_name, bank_bsb, bank_account_number, abn, tfn, emergency_contact_name, emergency_contact_phone, employment_type, role_title, pay_cycle, start_date, end_date, created_at, updated_at, business_id, user_id, status')
+            .select(EMPLOYEE_SELECT)
             .in('user_id', userIds);
 
         // Merge the data manually

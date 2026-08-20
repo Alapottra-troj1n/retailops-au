@@ -24,6 +24,8 @@ import { Switch } from "@/components/ui/switch";
 import { EmployeeShifts } from "./components/employee-shifts";
 import { EmployeeTimesheets } from "./components/employee-timesheets";
 import { EmployeeLeave } from "./components/employee-leave";
+import { PayrollDetailsFields } from "@/components/payroll/payroll-details-fields";
+import { PAYROLL_DETAIL_FIELDS } from "@/lib/employee-columns";
 
 export default function OwnerEmployeeDetailPage() {
     const params = useParams();
@@ -251,13 +253,16 @@ export default function OwnerEmployeeDetailPage() {
             'first_name', 'last_name', 'email', 'phone', 'date_of_birth',
             'emergency_contact_name', 'emergency_contact_phone',
             'bank_account_name', 'bank_bsb', 'bank_account_number',
-            'abn', 'tfn', 'role_title', 'role', 'employment_type',
+            'role_title', 'role', 'employment_type',
             'pay_cycle', 'status', 'can_order_liquor', 'password',
             'attendance_notifications_enabled',
             'shift_requests_notifications_enabled',
             'timesheet_notifications_enabled',
             'leave_requests_notifications_enabled',
-            'new_member_notifications_enabled'
+            'new_member_notifications_enabled',
+            // Tax, superannuation and address. Without these here the new inputs
+            // render and accept typing but are never included in the payload.
+            ...PAYROLL_DETAIL_FIELDS,
         ];
 
         fieldsToCompare.forEach(field => {
@@ -731,17 +736,15 @@ export default function OwnerEmployeeDetailPage() {
                                                 <Input label="Account Name" value={data.bank_account_name || ""} onChange={(e) => updateField("bank_account_name", e.target.value)} />
                                                 <Input label="BSB Number" value={data.bank_bsb || ""} onChange={(e) => updateField("bank_bsb", e.target.value)} />
                                                 <Input label="Account Number" value={data.bank_account_number || ""} onChange={(e) => updateField("bank_account_number", e.target.value)} />
-                                                {data.employment_type === 'contract' && (
-                                                    <Input
-                                                        label="ABN"
-                                                        showAsterisk
-                                                        value={data.abn || ""}
-                                                        onChange={(e) => updateField("abn", e.target.value)}
-                                                        placeholder="Format: 00 000 000 000"
-                                                    />
-                                                )}
                                             </div>
                                         </section>
+
+                                        {/* Home address, TFN declaration and superannuation.
+                                            Shared with the onboarding form — Xero Payroll needs
+                                            the same set from both. TFN and ABN moved in here from
+                                            "Bank & Identity" so the whole declaration reads as one
+                                            thing. */}
+                                        <PayrollDetailsFields data={data} updateField={updateField} />
 
                                         <section className="space-y-6 pt-6 border-t border-[hsl(var(--border))]">
                                             <div className="flex items-center justify-between">

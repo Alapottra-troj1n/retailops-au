@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
+import { validateTaxIds } from '@/lib/utils/tax-id';
 
 /** Constant-time comparison so the join code cannot be recovered by timing. */
 function secretsMatch(a: string, b: string): boolean {
@@ -47,6 +48,9 @@ export async function POST(request: NextRequest) {
         if (!email || !password || !first_name || !last_name || !join_code) {
             return errorResponse('Missing required fields', 400);
         }
+
+        const taxIdError = validateTaxIds({ tfn, abn });
+        if (taxIdError) return errorResponse(taxIdError, 400);
 
         // 1. Validate the join code — FAIL CLOSED when none is configured.
         const expectedCode = process.env.EMPLOYEE_JOIN_CODE;
