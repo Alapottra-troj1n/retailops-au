@@ -6,13 +6,31 @@ import { createAdminClient } from '@/lib/supabase/admin';
 export async function GET(request: NextRequest) {
     const origin = new URL(request.url).origin;
 
+    /**
+     * This whole route runs inside the popup opened by the settings page, which
+     * is listening for a postMessage from /api/xero/success.
+     *
+     * Every exit must therefore land on that page. Three of the failure paths
+     * used to redirect to /owner/dashboard instead: the popup then showed a
+     * second copy of the dashboard, sent no message, and never closed, while the
+     * parent window sat there with no error. The `?xero=error` query it passed
+     * was read by nothing.
+     */
+    const fail = (message: string) =>
+        NextResponse.redirect(
+            `${origin}/api/xero/success?status=error&msg=${encodeURIComponent(message)}`
+        );
+
     try {
         // Read business_id from cookie (set during /auth)
         const businessId = request.cookies.get('xero_business_id')?.value;
 
         if (!businessId) {
-            return NextResponse.redirect(
-                `${origin}/owner/dashboard?xero=error&msg=Session+expired.+Please+try+again.`
+            // Usually means the consent round trip crossed an origin — the
+            // cookie is set on the host that served /api/xero/auth, so a
+            // redirect URI pointing at a different host arrives without it.
+            return fail(
+                'Session expired, or the Xero redirect URI points at a different host than the one you started from. Please try again.'
             );
         }
 
@@ -24,16 +42,12 @@ export async function GET(request: NextRequest) {
         if (errorParam) {
             const errorDesc = searchParams.get('error_description') || errorParam;
             resetXeroInstance(); // Clean up since auth failed
-            return NextResponse.redirect(
-                `${origin}/owner/dashboard?xero=error&msg=${encodeURIComponent(errorDesc)}`
-            );
+            return fail(errorDesc);
         }
 
         if (!code) {
             resetXeroInstance();
-            return NextResponse.redirect(
-                `${origin}/owner/dashboard?xero=error&msg=Missing+authorization+code+from+Xero`
-            );
+            return fail('Missing authorization code from Xero');
         }
 
         // Use the SAME singleton that built the consent URL
@@ -47,9 +61,7 @@ export async function GET(request: NextRequest) {
 
         if (!tenants || tenants.length === 0) {
             resetXeroInstance();
-            return NextResponse.redirect(
-                `${origin}/owner/dashboard?xero=error&msg=No+Xero+organization+authorized.+Please+reconnect+and+select+an+organization.`
-            );
+            return fail('No Xero organisation authorised. Please reconnect and select an organisation.');
         }
 
         const tenantId = tenants[0].tenantId;
@@ -69,9 +81,6 @@ export async function GET(request: NextRequest) {
     } catch (err: any) {
         console.error('Xero callback error:', err?.message || err);
         resetXeroInstance();
-        // Redirect to success page with error status to handle inside popup
-        return NextResponse.redirect(
-            `${origin}/api/xero/success?status=error&msg=${encodeURIComponent(err?.message || 'Xero connection failed')}`
-        );
+        return fail(err?.message || 'Xero connection failed');
     }
 }

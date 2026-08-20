@@ -111,6 +111,23 @@ export default function OwnerSettingsPage() {
                             </Button>
                         )}
                     </div>
+
+                    {/* Only reachable once connected: the page reads the earnings
+                        rates out of the Xero tenant. */}
+                    {xeroConnected && (
+                        <div className="mt-4 pt-4 border-t border-[hsl(var(--border))] flex items-center justify-between gap-4">
+                            <div>
+                                <p className="font-medium text-sm">Payroll earnings rates</p>
+                                <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                                    Map weekday, weekend, public holiday and overtime hours to your
+                                    Xero pay items. Required before a payroll can be sent.
+                                </p>
+                            </div>
+                            <Button variant="outline" size="sm" asChild>
+                                <Link href="/owner/settings/xero-payroll">Configure</Link>
+                            </Button>
+                        </div>
+                    )}
                 </CardContent>
             </Card>
 
