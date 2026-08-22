@@ -36,6 +36,7 @@ export async function GET(request: NextRequest) {
                 shift_id,
                 confirmed_by,
                 confirmed_at,
+                order_reference,
                 total_quantity,
                 proof_image_url,
                 payload,
@@ -63,6 +64,32 @@ export async function GET(request: NextRequest) {
                     };
                 });
             }
+
+            // confirmed_by is an auth uid, and a plain employee has no "User"
+            // row (lib/auth.ts:174-186) — only owners and managers are carried
+            // there. Without this fallback every employee-confirmed order reads
+            // back as "System", which is how the history page would have
+            // reported them once migration 016 let them be written at all.
+            // Same two-step lookup as daily-orders/route.ts:352-368.
+            const missingUserIds = userIds.filter((id: string) => !usersMap[id]);
+            if (missingUserIds.length > 0) {
+                const { data: employees } = await supabase
+                    .from('Employee')
+                    .select('user_id, first_name, last_name, role')
+                    .in('user_id', missingUserIds);
+
+                if (employees) {
+                    employees.forEach((e: any) => {
+                        if (e.user_id) {
+                            usersMap[e.user_id] = {
+                                first_name: e.first_name || '',
+                                last_name: e.last_name || '',
+                                role: e.role || 'employee'
+                            };
+                        }
+                    });
+                }
+            }
         }
 
         const reports = (data ?? []).map((report: any) => {
@@ -73,6 +100,7 @@ export async function GET(request: NextRequest) {
                 date: report.order_date,
                 categoryName: report.category?.category_name || payload.categoryName || 'Unknown Category',
                 totalQuantity: report.total_quantity ?? payload.totalQuantity ?? 0,
+                orderReference: report.order_reference ?? payload.orderReference ?? null,
                 progress: payload.progress || 0,
                 items: payload.items || [],
                 confirmedAt: report.confirmed_at,
@@ -142,7 +170,7 @@ export async function POST(request: NextRequest) {
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));
-        const { date, categoryId, categoryName, totalQuantity, progress, items, shiftId, proofImageUrl } = body;
+        const { date, categoryId, categoryName, totalQuantity, progress, items, shiftId, proofImageUrl, orderReference } = body;
 
         if (!date || !categoryId || !categoryName) {
             return errorResponse('Missing required fields (date, categoryId, categoryName)', 400);
@@ -195,6 +223,16 @@ export async function POST(request: NextRequest) {
             }
         }
 
+        // The PO number the person typed on the confirmation screen. It is
+        // stored twice on purpose: `order_reference` is the queryable column
+        // (migration 001 created it and nothing had ever written to it), and
+        // `payload.orderReference` is what daily-orders/route.ts:440 already
+        // reads back to repopulate the field after confirmation. Writing only
+        // the column would leave that read returning null.
+        const normalizedOrderReference = typeof orderReference === 'string' && orderReference.trim()
+            ? orderReference.trim()
+            : null;
+
         const payload = {
             date,
             categoryName,
@@ -202,7 +240,8 @@ export async function POST(request: NextRequest) {
             progress,
             items, // [{ id, name, quantity, completed }]
             shiftId: resolvedShiftId,
-            proofImageUrl: proofImageUrl || null
+            proofImageUrl: proofImageUrl || null,
+            orderReference: normalizedOrderReference
         };
 
         // 1. Save the report. This is the record the clock-out gate reads, so the
@@ -223,6 +262,7 @@ export async function POST(request: NextRequest) {
                     order_date: String(date).slice(0, 10),
                     shift_id: resolvedShiftId,
                     confirmed_by: authUser.user_id,
+                    order_reference: normalizedOrderReference,
                     total_quantity: totalQuantity ?? null,
                     proof_image_url: proofImageUrl || null,
                     payload,
