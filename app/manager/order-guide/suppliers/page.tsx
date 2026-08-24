@@ -280,7 +280,7 @@ export default function SupplierManagement() {
                                             </div>
                                             <div className="flex items-center gap-2">
                                                 <Mail className="h-3.5 w-3.5" />
-                                                <span className="truncate max-w-[180px]" title={supplier.email}>{supplier.email || "No Email"}</span>
+                                                <span className="truncate max-w-45" title={supplier.email}>{supplier.email || "No Email"}</span>
                                             </div>
                                             {supplier.order_cutoff_time && (
                                                 <div className="flex items-center gap-2 sm:col-span-2">
@@ -344,7 +344,7 @@ export default function SupplierManagement() {
                                                         variant="ghost"
                                                         size="icon"
                                                         onClick={() => handleDeleteClick(supplier.supplier_id, supplier.supplier_name)}
-                                                        className="h-8 w-8 text-muted-foreground hover:text-danger"
+                                                        className="h-8 w-8 text-muted-foreground hover:text-red-600 hover:bg-red-50"
                                                         title="Delete Supplier"
                                                     >
                                                         <Trash2 className="h-3.5 w-3.5" />

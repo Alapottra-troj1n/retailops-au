@@ -6,6 +6,7 @@ import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
@@ -30,6 +31,7 @@ import {
     ClipboardList,
     Search,
     X,
+    Copy,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -52,11 +54,18 @@ export default function CategoryManagement() {
     const [linkingCategory, setLinkingCategory] = useState<any | null>(null);
     const [tempMappings, setTempMappings] = useState<Record<string, boolean>>({});
 
+    const [duplicatingCategory, setDuplicatingCategory] = useState<any | null>(null);
+    const [duplicateName, setDuplicateName] = useState("");
+    const [duplicateItems, setDuplicateItems] = useState(true);
+    const [duplicateLinks, setDuplicateLinks] = useState(true);
+
     // Fetch checklist templates
     const { data: checklistTemplates = [], isLoading: templatesLoading } = useQuery({
         queryKey: ["checklist-templates"],
         queryFn: () => apiGet<any[]>("/checklist-templates"),
     });
+
+    const hasActiveTemplates = checklistTemplates.some((t: any) => t.category === "ordering" && t.is_active);
 
     const updateTemplateMutation = useMutation({
         mutationFn: ({ id, updates }: { id: string; updates: any }) =>
@@ -116,6 +125,23 @@ export default function CategoryManagement() {
         },
     });
 
+    const duplicateMutation = useMutation({
+        mutationFn: ({ id, payload }: { id: string; payload: any }) =>
+            apiPost(`/order-categories/${id}/duplicate`, payload),
+        onSuccess: (created: any) => {
+            toast.success(
+                `Created "${created?.category_name}"` +
+                (created?.items_copied ? ` with ${created.items_copied} product(s)` : "")
+            );
+            queryClient.invalidateQueries({ queryKey: ["order-categories"] });
+            queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
+            setDuplicatingCategory(null);
+        },
+        onError: (err: any) => {
+            toast.error(err.message || "Failed to duplicate category");
+        },
+    });
+
     const deleteMutation = useMutation({
         mutationFn: (id: string) => apiDelete(`/order-categories/${id}`),
         onSuccess: () => {
@@ -147,6 +173,50 @@ export default function CategoryManagement() {
             return;
         }
         updateMutation.mutate({ id: editingCategory.category_id, updates: formData });
+    };
+
+    // Mirrors the server's naming rule so the dialog shows the name it would pick:
+    // "Dairy" → "Dairy (Copy)", and a copy of a copy → "Dairy (Copy 2)".
+    const suggestDuplicateName = (sourceName: string) => {
+        const base = sourceName.replace(/\s*\(Copy(?:\s+\d+)?\)\s*$/i, "").trim() || sourceName.trim();
+        const taken = new Set(
+            categories.map((c: any) => (c.category_name || "").toLowerCase().trim())
+        );
+        if (!taken.has(`${base} (copy)`)) return `${base} (Copy)`;
+        for (let n = 2; n < 1000; n++) {
+            const candidate = `${base} (Copy ${n})`;
+            if (!taken.has(candidate.toLowerCase())) return candidate;
+        }
+        return `${base} (Copy)`;
+    };
+
+    const openDuplicateDialog = (cat: any) => {
+        setDuplicatingCategory(cat);
+        setDuplicateName(suggestDuplicateName(cat.category_name));
+        setDuplicateItems(true);
+        setDuplicateLinks(true);
+    };
+
+    const handleDuplicateConfirm = () => {
+        if (!duplicatingCategory) return;
+        const trimmed = duplicateName.trim();
+
+        // The server rejects a manager-owned Liquor category too — catching it here
+        // saves the round trip and matches the create/edit flows above.
+        if (trimmed.toLowerCase().includes("liquor") && !isOwner) {
+            toast.error("Only store owners can manage Liquor categories");
+            return;
+        }
+
+        duplicateMutation.mutate({
+            id: duplicatingCategory.category_id,
+            payload: {
+                // Blank means "let the server pick the next free name".
+                category_name: trimmed || undefined,
+                copy_items: duplicateItems,
+                copy_checklist_links: duplicateLinks,
+            },
+        });
     };
 
     const handleDeleteClick = (id: string, name: string) => {
@@ -290,14 +360,13 @@ export default function CategoryManagement() {
                             return (
                                 <Card
                                     key={category.category_id}
-                                    className={`flex flex-col justify-between hover:shadow-md transition-all border ${
-                                        category.is_active ? "border-border" : "border-dashed opacity-60"
-                                    }`}
+                                    className={`flex flex-col justify-between hover:shadow-md transition-all border ${category.is_active ? "border-border" : "border-dashed opacity-60"
+                                        }`}
                                 >
                                     <CardHeader className="pb-3 flex flex-row items-start justify-between gap-4">
                                         <div className="space-y-1">
                                             <div className="flex items-center gap-1.5">
-                                                <CardTitle className="text-base font-bold truncate max-w-[200px]">
+                                                <CardTitle className="text-base font-bold truncate max-w-50">
                                                     {category.category_name}
                                                 </CardTitle>
                                                 {!category.is_active && (
@@ -368,6 +437,16 @@ export default function CategoryManagement() {
                                                 <Button
                                                     variant="ghost"
                                                     size="icon"
+                                                    onClick={() => openDuplicateDialog(category)}
+                                                    disabled={duplicateMutation.isPending}
+                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                    title="Duplicate Category"
+                                                >
+                                                    <Copy className="h-3.5 w-3.5" />
+                                                </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
                                                     onClick={() => {
                                                         setCategoryToArchive({
                                                             id: category.category_id,
@@ -388,8 +467,9 @@ export default function CategoryManagement() {
                                                     variant="ghost"
                                                     size="icon"
                                                     onClick={() => openLinkDialog(category)}
-                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                    title="Link to Checklist Templates"
+                                                    disabled={!hasActiveTemplates}
+                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
+                                                    title={hasActiveTemplates ? "Link to Checklist Templates" : "No active checklist templates found"}
                                                 >
                                                     <ClipboardList className="h-3.5 w-3.5" />
                                                 </Button>
@@ -399,7 +479,7 @@ export default function CategoryManagement() {
                                                         size="icon"
                                                         onClick={() => handleDeleteClick(category.category_id, category.category_name)}
                                                         disabled={deleteMutation.isPending && isDeletingId === category.category_id}
-                                                        className="h-8 w-8 text-muted-foreground hover:text-danger"
+                                                        className="h-8 w-8 text-muted-foreground hover:text-red-600 hover:bg-red-50"
                                                         title="Delete Category"
                                                     >
                                                         <Trash2 className="h-3.5 w-3.5" />
@@ -459,6 +539,84 @@ export default function CategoryManagement() {
                     </DialogContent>
                 </Dialog>
 
+                {/* Duplicate Category Dialog */}
+                <Dialog
+                    open={!!duplicatingCategory}
+                    onOpenChange={(open) => !open && !duplicateMutation.isPending && setDuplicatingCategory(null)}
+                >
+                    <DialogContent className="max-w-md">
+                        <DialogHeader>
+                            <DialogTitle>Duplicate Category</DialogTitle>
+                            <DialogDescription>
+                                Creates a copy of &quot;{duplicatingCategory?.category_name}&quot; with the same
+                                supplier, schedule, cut-off time and responsible role.
+                            </DialogDescription>
+                        </DialogHeader>
+
+                        <div className="space-y-4 py-2">
+                            <div className="space-y-2">
+                                <Label htmlFor="duplicate_name" className="text-sm font-semibold">
+                                    New Category Name
+                                </Label>
+                                <Input
+                                    id="duplicate_name"
+                                    value={duplicateName}
+                                    onChange={(e) => setDuplicateName(e.target.value)}
+                                    placeholder="Leave blank to name it automatically"
+                                    disabled={duplicateMutation.isPending}
+                                    autoFocus
+                                />
+                            </div>
+
+                            <label className="flex items-start gap-3 p-3 border rounded-lg cursor-pointer select-none hover:bg-muted/10 transition-colors">
+                                <input
+                                    type="checkbox"
+                                    checked={duplicateItems}
+                                    onChange={(e) => setDuplicateItems(e.target.checked)}
+                                    disabled={duplicateMutation.isPending}
+                                    className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 mt-0.5 cursor-pointer"
+                                />
+                                <div className="flex flex-col">
+                                    <span className="text-sm font-semibold">Copy products</span>
+                                    <span className="text-xs text-muted-foreground">
+                                        Copies all {duplicatingCategory?.item_count ?? 0} product(s), including
+                                        min/max levels and supplier overrides.
+                                    </span>
+                                </div>
+                            </label>
+
+                            <label className={`flex items-start gap-3 p-3 border rounded-lg transition-colors ${(!hasActiveTemplates || duplicateMutation.isPending) ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:bg-muted/10"}`}>
+                                <input
+                                    type="checkbox"
+                                    checked={duplicateLinks && hasActiveTemplates}
+                                    onChange={(e) => setDuplicateLinks(e.target.checked)}
+                                    disabled={duplicateMutation.isPending || !hasActiveTemplates}
+                                    className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 mt-0.5 cursor-pointer"
+                                />
+                                <div className="flex flex-col">
+                                    <span className="text-sm font-semibold">Keep checklist links</span>
+                                    <span className="text-xs text-muted-foreground">
+                                        Adds the copy to the same ordering checklist templates as the original.
+                                    </span>
+                                </div>
+                            </label>
+                        </div>
+
+                        <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                            <Button
+                                variant="outline"
+                                onClick={() => setDuplicatingCategory(null)}
+                                disabled={duplicateMutation.isPending}
+                            >
+                                Cancel
+                            </Button>
+                            <Button onClick={handleDuplicateConfirm} loading={duplicateMutation.isPending}>
+                                Duplicate
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+
                 {/* Link Checklists Dialog */}
                 <Dialog open={!!linkingCategory} onOpenChange={(open) => !open && setLinkingCategory(null)}>
                     <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-2xl p-6">
@@ -475,12 +633,12 @@ export default function CategoryManagement() {
                             <div className="flex justify-center py-6">
                                 <Loader2 className="h-6 w-6 animate-spin text-brand" />
                             </div>
-                        ) : checklistTemplates.filter((t: any) => t.category === "ordering" && t.is_active).length === 0 ? (
+                        ) : !hasActiveTemplates ? (
                             <div className="py-6 text-center text-xs text-muted-foreground italic">
                                 No active ordering checklist templates found. Create one in the Checklists settings.
                             </div>
                         ) : (
-                            <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
+                            <div className="space-y-3 max-h-75 overflow-y-auto pr-1">
                                 {checklistTemplates
                                     .filter((t: any) => t.category === "ordering" && t.is_active)
                                     .map((t: any) => {
@@ -565,8 +723,8 @@ export default function CategoryManagement() {
                                         // Error handled by mutation
                                     }
                                 }}
-                                className="rounded-xl font-bold bg-brand text-white border-none"
-                                disabled={updateTemplateMutation.isPending}
+                                className="rounded-xl font-bold bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white border-none"
+                                disabled={updateTemplateMutation.isPending || !hasActiveTemplates}
                             >
                                 Save Mappings
                             </Button>
