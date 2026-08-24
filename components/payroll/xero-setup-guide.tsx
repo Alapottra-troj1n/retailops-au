@@ -223,20 +223,61 @@ export function XeroSetupGuide({
                         </p>
                     </Step>
 
-                    <Step n={7} title="Approve a payroll, then send it" state="todo" where="Here">
+                    <Step n={7} title="Assign each employee a pay calendar" state="todo" where="Xero">
                         <p>
-                            Approved timesheets become a payroll here. Sending it pushes the hours to
-                            Xero as timesheets.
+                            Open each synced employee in Xero and set their{" "}
+                            <strong>pay calendar</strong> (weekly, fortnightly, monthly). This app
+                            does not set it — Xero decides which pay run an employee belongs to, and{" "}
+                            <strong>
+                                an employee with no calendar is simply left out of every pay run
+                            </strong>
+                            , with no error to say so.
+                        </p>
+                        <p>
+                            This app cannot see whether you have done it, so the step stays unticked.
                         </p>
                     </Step>
 
-                    <Step n={8} title="Post the pay run in Xero" state="todo" where="Xero">
+                    <Step n={8} title="Approve a payroll, then send it" state="todo" where="Here">
+                        <p>
+                            Approved timesheets become a payroll here. Sending it pushes the hours to
+                            Xero as timesheets, one per employee.
+                        </p>
+                    </Step>
+
+                    <Step n={9} title="Post the pay run in Xero" state="todo" where="Xero">
                         <p>
                             The last step is <strong>deliberately manual</strong>. Posting a pay run
                             moves money and lodges an STP report with the ATO, so a person reviews it
                             in Xero first. This app never posts on your behalf.
                         </p>
                     </Step>
+                </div>
+
+                {/*
+                  * Stated up front, not discovered on a payslip. Each of these is
+                  * collected or calculated by this app and does NOT reach Xero, so
+                  * a pay run built only from what we push would be short.
+                  */}
+                <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 p-3 text-sm">
+                    <p className="font-medium">What this app does not send to Xero</p>
+                    <ul className="mt-2 space-y-1.5 text-[hsl(var(--muted-foreground))] list-disc pl-5">
+                        <li>
+                            <strong>Paid leave.</strong> Leave is priced here and included in the
+                            payroll total, but only worked hours are pushed. Enter leave directly in
+                            Xero for the same period, or the pay run will be short by the leave
+                            amount.
+                        </li>
+                        <li>
+                            <strong>Salary sacrifice and custom super rates.</strong> Recorded
+                            against the employee here for your records; set them on the employee in
+                            Xero as well, since Xero is what calculates super.
+                        </li>
+                        <li>
+                            <strong>Allowances, deductions, bonuses and terminations.</strong> Not
+                            modelled here at all. Add them in Xero.
+                        </li>
+                    </ul>
                 </div>
 
                 {conflicts.length > 0 && (
