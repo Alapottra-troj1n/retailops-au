@@ -346,7 +346,9 @@ describe('8B.7 — accrual runs once per period', () => {
 
         await generatePayroll(BIZ, '2025-12-01', '2025-12-31');
 
-        const insert = ops.find(o => o.table === 'LeaveBalance' && o.op === 'insert');
+        // Upsert, not insert: a pre-existing row (concurrent run, or the
+        // leave-type route) used to fail the whole batch and lose the accrual.
+        const insert = ops.find(o => o.table === 'LeaveBalance' && o.op === 'upsert');
         expect(insert!.payload[0].year).toBe(2025);
     });
 });
@@ -407,8 +409,8 @@ describe('8B.9 — balance reads and accrual writes are batched', () => {
         const reads = ops.filter(o => o.table === 'LeaveBalance' && o.op === 'select');
         expect(reads).toHaveLength(1);
 
-        // One insert carrying all 6 rows (3 employees x 2 leave types), not 6.
-        const inserts = ops.filter(o => o.table === 'LeaveBalance' && o.op === 'insert');
+        // One upsert carrying all 6 rows (3 employees x 2 leave types), not 6.
+        const inserts = ops.filter(o => o.table === 'LeaveBalance' && o.op === 'upsert');
         expect(inserts).toHaveLength(1);
         expect(inserts[0].payload).toHaveLength(6);
     });

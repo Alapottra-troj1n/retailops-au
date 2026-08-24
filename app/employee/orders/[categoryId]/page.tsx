@@ -234,7 +234,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 progress,
                 items: itemsPayload,
                 shiftId: shiftIdParam || undefined,
-                proofImageUrl: localProofUrl || categoryData?.proof_image_url || null
+                proofImageUrl: localProofUrl || categoryData?.proof_image_url || null,
+                orderReference
             });
         },
         onSuccess: () => {

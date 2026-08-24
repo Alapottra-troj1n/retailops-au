@@ -863,6 +863,34 @@ describe('8.4 — evening rate competes with the day rate, it does not undercut 
         // 4h @ 30 x 2.5 = 300.00. Was 2x75 + 2x40 = 230.00.
         expect(results[0].gross_pay).toBe(300);
     });
+
+    /**
+     * The stored string, not just the money.
+     *
+     * `rate_type` is a Postgres enum whose label is 'public Holiday' — space,
+     * capital H. `rateTypeFor` returned 'public_holiday', which Postgres rejects
+     * outright, failing the whole generation run. It never fired in production
+     * only because no public holidays had been configured yet.
+     *
+     * The mock database accepts any string, so the assertion above cannot catch
+     * this — it passes whichever label is used, as long as `multiplierFor`
+     * agrees. This pins the label itself.
+     */
+    it('stores the rate_type as the Rate_types enum label', async () => {
+        tables.Employee = { data: [eveningEmployee()], error: null };
+        tables.PublicHoliday = { data: [{ date: '2026-08-06' }], error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-06T06:00:00Z'),
+                log('CLOCK_OUT', '2026-08-06T10:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].rate_type).toBe('public Holiday');
+    });
 });
 
 /**

@@ -1263,7 +1263,7 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                                                 size="icon"
                                                                                 variant="ghost"
                                                                                 onClick={() => handleDeleteProduct(item.item_id, item.product_name)}
-                                                                                className="h-8 w-8 text-muted-foreground hover:text-danger"
+                                                                                className="h-8 w-8 text-muted-foreground hover:text-red-600 hover:bg-red-50"
                                                                                 title="Delete Product"
                                                                             >
                                                                                 <Trash2 className="h-3.5 w-3.5" />

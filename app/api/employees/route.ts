@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { validateTaxIds } from '@/lib/utils/tax-id';
 import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
 
 /**
@@ -298,6 +299,9 @@ export async function POST(request: NextRequest) {
         if (validationError) {
             return errorResponse(validationError, 400);
         }
+
+        const taxIdError = validateTaxIds({ tfn: body.tfn, abn: body.abn });
+        if (taxIdError) return errorResponse(taxIdError, 400);
 
         const {
             email,

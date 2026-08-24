@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse, } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { validateTaxIds } from '@/lib/utils/tax-id';
+import { EMPLOYEE_SELF_SERVICE_FIELDS } from '@/lib/employee-columns';
 
 /**
  * POST /api/onboarding/complete
@@ -52,6 +54,9 @@ export async function POST(request: NextRequest) {
             return errorResponse('Password must be at least 6 characters', 400);
         }
 
+        const taxIdError = validateTaxIds({ tfn, abn });
+        if (taxIdError) return errorResponse(taxIdError, 400);
+
         // 2. Find the employee records linked to this auth user
         const { data: employees, error: empError } = await supabase
             .from('Employee')
@@ -86,15 +91,19 @@ export async function POST(request: NextRequest) {
             status: 'active',
             updated_at: new Date().toISOString(),
         };
-        if (phone) updatePayload.phone = phone;
-        if (dob) updatePayload.dob = dob;
-        if (bank_account_name) updatePayload.bank_account_name = bank_account_name;
-        if (bank_bsb) updatePayload.bank_bsb = bank_bsb;
-        if (bank_account_number) updatePayload.bank_account_number = bank_account_number;
-        if (abn) updatePayload.abn = abn;
-        if (tfn) updatePayload.tfn = tfn;
-        if (emergency_contact_name) updatePayload.emergency_contact_name = emergency_contact_name;
-        if (emergency_contact_phone) updatePayload.emergency_contact_phone = emergency_contact_phone;
+        // Driven off the shared self-service list so the tax, superannuation and
+        // home address fields (migrations 010 and 012) are accepted here too —
+        // Xero Payroll cannot create an employee without them, and onboarding is
+        // where the employee supplies them.
+        //
+        // `!== undefined` rather than truthiness: `tax_free_threshold_claimed`
+        // is a boolean where `false` is a real, meaningful answer that a
+        // truthiness check would silently discard.
+        for (const field of EMPLOYEE_SELF_SERVICE_FIELDS) {
+            if (body[field] !== undefined && body[field] !== '') {
+                updatePayload[field] = body[field];
+            }
+        }
 
 
         const { data: updatedEmployee, error: updateError } = await supabase
