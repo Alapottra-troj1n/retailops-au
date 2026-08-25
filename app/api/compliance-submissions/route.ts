@@ -1,5 +1,6 @@
 import { errorResponse, successResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { submitComplianceLog } from '@/lib/compliance-engine';
 import { assertAllBelongToBusiness } from '@/lib/tenant';
@@ -13,7 +14,7 @@ import { NextRequest } from 'next/server';
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'supervisor', 'employee');
+        const authUser = await requirePermission('approvals', 'write', 'owner', 'manager', 'supervisor', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

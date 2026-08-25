@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { LeaveTypeInsert } from '@/types/database';
 
@@ -66,7 +67,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('leave', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized or Insufficient Permissions', 403);
 
         const body = await request.json();

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useAuth } from '@/hooks/use-auth';
 
@@ -18,7 +18,21 @@ function urlBase64ToUint8Array(base64String: string) {
 export function PushNotificationManager() {
   const [isSupported, setIsSupported] = useState(false);
 
+  /**
+   * Guards against this component saving the same subscription twice at once.
+   *
+   * Two callers post to /api/notifications/subscribe — the mount sync and the
+   * "Enable" action — and React re-invokes the mount effect in development, so
+   * overlapping calls are normal rather than exceptional. The server upsert now
+   * makes that safe, but a second run still unsubscribes and re-subscribes the
+   * browser underneath the first, which is wasted work and briefly leaves the
+   * device with no subscription at all.
+   */
+  const inFlight = useRef(false);
+
   const subscribeToPush = async (isSilent: boolean = false) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
 
     if (!isSilent) toast.dismiss();
     try {
@@ -84,7 +98,15 @@ export function PushNotificationManager() {
 
 
       if (!response.ok) {
-        throw new Error('Failed to save subscription');
+        // Read the server's reason rather than discarding it. This threw a
+        // hardcoded string, so a duplicate-key failure on the server surfaced
+        // to the user — and to the console — as "Failed to save subscription"
+        // with nothing to act on.
+        const reason = await response
+          .json()
+          .then((b) => b?.error)
+          .catch(() => null);
+        throw new Error(reason || `Failed to save subscription (HTTP ${response.status})`);
       }
 
       if (!isSilent) {
@@ -101,6 +123,8 @@ export function PushNotificationManager() {
       } else {
         console.error('[PushManager] Silent subscription error:', error);
       }
+    } finally {
+      inFlight.current = false;
     }
   };
 

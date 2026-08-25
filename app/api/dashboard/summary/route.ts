@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getDateInTimezone } from '@/lib/timezone-utils';
 
@@ -19,7 +20,7 @@ import { getDateInTimezone } from '@/lib/timezone-utils';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('dashboard', 'read', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);

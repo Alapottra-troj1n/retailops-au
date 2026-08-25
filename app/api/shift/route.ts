@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
 import { checkShiftConflictWithLeave } from '@/lib/leave-logic';
@@ -16,7 +17,7 @@ import { copyTemplateTasksToShift } from '@/lib/checklist-engine';
 export async function GET(request: NextRequest) {
     try {
         // Supervisors may VIEW shifts (read-only); creating/editing remains owner/manager.
-        const authUser = await requireRole('owner', 'manager', 'supervisor');
+        const authUser = await requirePermission('shifts', 'read', 'owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -67,7 +68,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

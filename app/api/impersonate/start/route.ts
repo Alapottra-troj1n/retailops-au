@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { requireRole } from '@/lib/auth';
+import { requireRole, fetchCustomRole } from '@/lib/auth';
 import { setImpersonationCookie, ImpersonationSession } from '@/lib/impersonation';
 import { logAudit } from '@/lib/audit';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
+import { grantedModules, primaryPathFor, slugPathFor } from '@/lib/permissions/modules';
+import type { PermissionMap } from '@/types/database';
 
 /**
  * POST /api/impersonate/start
@@ -37,13 +39,25 @@ export async function POST(request: NextRequest) {
 
         const adminClient = createAdminClient();
 
-        // 4. Try to find target in the User table (manager / supervisor)
-        const { data: userRecord } = await adminClient
+        // 4. Try to find target in the User table (manager / supervisor / custom)
+        let userRes = await adminClient
             .from('User')
-            .select('user_id, role, business_id, first_name, last_name')
+            .select('user_id, role, business_id, first_name, last_name, custom_role_id')
             .eq('user_id', target_user_id)
             .eq('business_id', authUser.business_id) // must be same business
             .maybeSingle();
+
+        // Degrade if custom_role_id is absent (pre-migration-027 database).
+        if (userRes.error && /custom_role_id/.test(userRes.error.message || '')) {
+            userRes = await adminClient
+                .from('User')
+                .select('user_id, role, business_id, first_name, last_name')
+                .eq('user_id', target_user_id)
+                .eq('business_id', authUser.business_id)
+                .maybeSingle();
+        }
+
+        const userRecord: any = userRes.data;
 
         // 5. Fallback: try Employee table
         const { data: employeeRecord } = !userRecord
@@ -63,10 +77,25 @@ export async function POST(request: NextRequest) {
 
         // 6. Determine target role
         let targetRole: ImpersonationSession['target_role'];
+        let targetPermissions: PermissionMap | undefined;
+        let targetSlug: string | undefined;
+
         if (userRecord) {
             const r = userRecord.role as string;
             if (r === 'manager' || r === 'supervisor') {
                 targetRole = r;
+            } else if (r === 'custom') {
+                targetRole = 'custom';
+                // The middleware gates pages against the impersonator's own
+                // metadata, and an owner has no matrix — so the target's matrix
+                // has to travel on the cookie or every page would be denied.
+                const resolved = userRecord.custom_role_id
+                    ? await fetchCustomRole(adminClient, userRecord.custom_role_id, authUser.business_id)
+                    : null;
+                // Empty rather than undefined: impersonating someone whose role
+                // was deleted should show what they see — nothing.
+                targetPermissions = resolved?.permissions ?? {};
+                targetSlug = resolved?.slug ?? undefined;
             } else {
                 return errorResponse('Cannot impersonate this role', 403);
             }
@@ -81,6 +110,8 @@ export async function POST(request: NextRequest) {
             owner_last_name: authUser.last_name,
             target_user_id,
             target_role: targetRole,
+            target_permissions: targetPermissions,
+            target_slug: targetSlug,
             target_first_name: target.first_name ?? '',
             target_last_name: target.last_name ?? '',
             started_at: new Date().toISOString(),
@@ -110,6 +141,20 @@ export async function POST(request: NextRequest) {
             supervisor: '/supervisor/dashboard',
             employee: '/employee/dashboard',
         };
+
+        // A custom role may not have been granted `dashboard`, so land on its
+        // first granted module — mirroring dashboardFor() in the middleware.
+        if (targetRole === 'custom') {
+            const [firstModule] = grantedModules(targetPermissions);
+            const landing = firstModule
+                ? (targetSlug ? slugPathFor(targetSlug, firstModule) : primaryPathFor(firstModule))
+                : '/owner/employees';
+            return successResponse({
+                redirectTo: landing,
+                target_name: `${target.first_name} ${target.last_name}`,
+                target_role: targetRole,
+            });
+        }
 
         return successResponse({
             redirectTo: dashboardMap[targetRole] ?? '/manager/dashboard',

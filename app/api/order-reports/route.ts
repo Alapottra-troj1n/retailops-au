@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { createNotification } from '@/lib/notifications';
@@ -13,7 +14,7 @@ import { createNotification } from '@/lib/notifications';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('order_guide', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const supabase = createAdminClient();
@@ -166,7 +167,7 @@ async function resolveShiftForOrder(
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('order_guide', 'write', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));

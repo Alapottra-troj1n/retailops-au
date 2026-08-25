@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { toast } from "sonner";
-import { Link2, CheckCircle, XCircle, MonitorSmartphone, Calendar, Bell, CreditCard } from "lucide-react";
+import { Link2, CheckCircle, XCircle, MonitorSmartphone, Calendar, Bell, CreditCard, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { NotificationSettings } from "@/components/settings/notification-settings";
 import { PushPermissionCard } from "@/components/settings/push-permission-card";
@@ -128,6 +128,33 @@ export default function OwnerSettingsPage() {
                             </Button>
                         </div>
                     )}
+                </CardContent>
+            </Card>
+
+            {/* Roles & Permissions */}
+            <Card className="mb-6">
+                <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                        <ShieldCheck size={20} /> Roles & Permissions
+                    </CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                            <div className="text-[hsl(var(--muted-foreground))]">
+                                <p className="font-medium text-[hsl(var(--foreground))]">Custom Roles</p>
+                                <p className="text-sm">
+                                    Create your own roles — &quot;Head Chef&quot;, &quot;Shift Lead&quot; — and
+                                    choose which modules each one can read or change.
+                                </p>
+                            </div>
+                        </div>
+                        <Link href="/owner/settings/roles">
+                            <Button variant="outline">
+                                <ShieldCheck size={16} /> Manage Roles
+                            </Button>
+                        </Link>
+                    </div>
                 </CardContent>
             </Card>
 

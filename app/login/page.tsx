@@ -55,12 +55,24 @@ export default function LoginPage() {
                 window.dispatchEvent(new CustomEvent('trigger-push-subscribe'));
             }
 
-            // Redirect based on role
+            // Where to go is decided by the server (app/api/auth/login), which
+            // is the only place that knows a custom role's permission matrix and
+            // therefore which page that person can actually open. Re-deriving it
+            // here from `role` alone cannot work: a custom role has no fixed
+            // landing page, and the previous version pushed /manager/dashboard
+            // and relied on the middleware bouncing onward — so a successful
+            // login navigated to a forbidden page and hoped for a redirect.
             const role = data.data?.role || data.data?.user?.role;
-            if (role === "owner") router.push("/owner/dashboard");
-            else if (role === "manager") router.push("/manager/dashboard");
-            else if (role === "supervisor") router.push("/supervisor/dashboard");
-            else router.push("/employee/dashboard");
+            const destination =
+                data.data?.redirect ??
+                (role === "owner" ? "/owner/dashboard"
+                    : role === "manager" ? "/manager/dashboard"
+                        : role === "supervisor" ? "/supervisor/dashboard"
+                            : "/employee/dashboard");
+
+            // replace(), not push(): the login form should not sit in the back
+            // stack for a signed-in user to reach with the Back button.
+            router.replace(destination);
         } catch {
             toast.error("Something went wrong. Please try again.");
         } finally {

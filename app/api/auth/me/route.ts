@@ -2,6 +2,36 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getImpersonationSession } from '@/lib/impersonation';
+import { fetchCustomRole } from '@/lib/auth';
+import type { PermissionMap } from '@/types/database';
+
+/**
+ * Resolve the display name and module matrix for a "User" row, so the client can
+ * gate its own UI (useAuth -> usePermission).
+ *
+ * Returns nulls for the four built-in roles, which are still decided by
+ * requireRole()'s allow-lists rather than by a matrix. For a custom role that no
+ * longer resolves the matrix is {} — no access — never null, which the client
+ * would read as "not a custom user".
+ */
+async function resolveRoleFields(
+    client: any,
+    userRecord: any
+): Promise<{ role_name: string | null; role_slug: string | null; permissions: PermissionMap | null }> {
+    if (userRecord?.role !== 'custom') {
+        return { role_name: null, role_slug: null, permissions: null };
+    }
+
+    const resolved = userRecord.custom_role_id
+        ? await fetchCustomRole(client, userRecord.custom_role_id, userRecord.business_id)
+        : null;
+
+    return {
+        role_name: resolved?.name ?? null,
+        role_slug: resolved?.slug ?? null,
+        permissions: resolved?.permissions ?? {},
+    };
+}
 
 /**
  * GET /api/auth/me
@@ -36,6 +66,8 @@ export async function GET() {
                     .eq('user_id', impersonation.target_user_id)
                     .maybeSingle();
 
+                const roleFields = await resolveRoleFields(adminClient, userRecord);
+
                 return successResponse({
                     user_id: impersonation.target_user_id,
                     email: userRecord.email ?? '',
@@ -46,6 +78,8 @@ export async function GET() {
                     business: userRecord.Business,
                     employee_id: linkedEmp?.employee_id,
                     can_order_liquor: userRecord.can_order_liquor ?? false,
+                    custom_role_id: userRecord.custom_role_id ?? null,
+                    ...roleFields,
                     // Impersonation metadata
                     is_impersonating: true,
                     real_owner: {
@@ -104,6 +138,8 @@ export async function GET() {
         const linkedEmp = linkedEmpRes.data;
 
         if (userRecord) {
+            const roleFields = await resolveRoleFields(supabase, userRecord);
+
             return successResponse({
                 user_id: user.id,
                 email: user.email,
@@ -114,6 +150,8 @@ export async function GET() {
                 business: userRecord.Business,
                 employee_id: linkedEmp?.employee_id,
                 can_order_liquor: userRecord.can_order_liquor ?? false,
+                custom_role_id: userRecord.custom_role_id ?? null,
+                ...roleFields,
             });
         }
 

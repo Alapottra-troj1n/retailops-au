@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 
@@ -13,7 +14,7 @@ import { logAudit } from '@/lib/audit';
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     try {
         const { id } = await params;
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('payroll', 'read', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const supabase = await createClient();
@@ -64,7 +65,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 export async function PUT(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     try {
         const { id } = await params;
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('payroll', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();
@@ -258,7 +259,7 @@ async function reverseLeaveDeductions(
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     try {
         const { id } = await params;
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('payroll', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const supabase = await createClient();

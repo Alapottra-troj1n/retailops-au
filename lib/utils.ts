@@ -22,3 +22,31 @@ export function formatDecimalHours(decimal: number | null | undefined): string {
     if (m === 0) return `${h}h`;
     return `${h}h${m}m`;
 }
+
+/**
+ * Formats a dollar amount for display, Australian conventions.
+ *
+ * Pages previously each rolled their own — `$${x.toLocaleString("en-AU", ...)}`
+ * inline in some, a locally-defined helper hard-coded to `en-US` in another —
+ * which is how a payroll app ends up showing a US-formatted figure on one
+ * screen and an AU-formatted one on the next.
+ *
+ * `dash` is what a null becomes. Missing money and zero money are different
+ * things: a day with no trade and a day nobody has entered yet must not look
+ * identical.
+ */
+export function formatCurrency(
+    value: number | null | undefined,
+    { dash = "—", signed = false }: { dash?: string; signed?: boolean } = {},
+): string {
+    if (value == null || Number.isNaN(Number(value))) return dash;
+
+    const n = Number(value);
+    const formatted = Math.abs(n).toLocaleString("en-AU", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    });
+
+    if (n < 0) return `-$${formatted}`;
+    return signed && n > 0 ? `+$${formatted}` : `$${formatted}`;
+}

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getAuthUser } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import {
     successResponse,
     errorResponse
@@ -23,7 +24,7 @@ import { logAudit } from '@/lib/audit';
 export async function PUT(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     try {
         const { id } = await params;
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('leave', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

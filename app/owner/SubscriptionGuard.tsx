@@ -40,7 +40,17 @@ export function SubscriptionGuard({ children }: { children: React.ReactNode }) {
                 console.log('[SubscriptionGuard] userData:', userData, 'error:', userError);
 
                 // 1. Verify Role Access First
-                if (!userData || (userData.role !== 'owner' && userData.role !== 'manager')) {
+                //
+                // 'custom' is admitted here rather than checked in detail: which
+                // /owner/* pages an owner-defined role may open is decided
+                // per-module by the middleware (lib/supabase/middleware.ts), which
+                // has already run and redirected before this component mounts.
+                // Re-deriving that here would duplicate the matrix in a second
+                // place and drift from it. Without this clause a custom role
+                // granted, say, Payroll would pass the middleware and then be
+                // shown "Access Denied" by this guard.
+                const allowedRoles = ['owner', 'manager', 'custom'];
+                if (!userData || !allowedRoles.includes(userData.role)) {
                     console.log('[SubscriptionGuard] ❌ Unauthorized role:', userData?.role);
                     if (isMounted) setStatus('unauthorized');
                     return;

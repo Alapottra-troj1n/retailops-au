@@ -1,6 +1,18 @@
 import { NotificationType } from '@/lib/notifications';
+import type { UserRole as DatabaseUserRole } from '@/types/database';
 
-export type UserRole = 'owner' | 'manager' | 'employee';
+/**
+ * The effective role a notification is being routed for.
+ *
+ * This was previously a local `UserRole` redeclaration that shadowed the real
+ * one in types/database.ts and had already drifted — it was missing
+ * 'supervisor'. Aliasing the canonical union instead means adding a role can
+ * never silently skip this file again.
+ *
+ * Custom roles route through the /manager pages, which is where the shared
+ * (non-owner) versions of these screens live.
+ */
+export type UserRole = DatabaseUserRole | 'employee';
 
 /**
  * Determines the route to navigate to based on notification type, entity ID, and user role.
@@ -16,6 +28,16 @@ export function getNotificationRoute(
   entityId: string | null,
   userRole: UserRole
 ): string | null {
+  // Every branch below splits manager/owner from everyone-else, and
+  // "everyone else" resolves to an /employee/* page. A custom role cannot open
+  // those — /employee is gated to role === 'employee' — so it is routed to the
+  // /manager variants, which are the shared non-owner versions of these screens.
+  // If the role was not granted that module the middleware redirects them to
+  // their landing page, which is the correct fail-closed outcome.
+  if (userRole === 'custom') {
+    userRole = 'manager';
+  }
+
   // Attendance notifications
   if (type === 'ATTENDANCE_CLOCK_EVENT') {
     if (!entityId) return null;

@@ -1,7 +1,9 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
+import { computeGrossProfit } from '@/lib/sales-engine';
 
 /**
  * GET /api/sales/[id]
@@ -14,7 +16,7 @@ export async function GET(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -44,11 +46,12 @@ export async function PUT(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
         const body = await request.json();
+        const supabase = await createClient();
 
         // Dynamic update object
         const updateData: any = {};
@@ -56,23 +59,28 @@ export async function PUT(
         if (body.total_sales !== undefined) updateData.total_sales = body.total_sales;
         if (body.cogs !== undefined) updateData.cogs = body.cogs;
         if (body.top_skus) updateData.top_skus = body.top_skus;
+        updateData.updated_at = new Date().toISOString();
 
         // Recalculate gross profit if sales or cogs changed
         if (updateData.total_sales !== undefined || updateData.cogs !== undefined) {
-            // We might need to fetch the existing record if only one is provided
-            const supabase = await createClient();
+            // Only one of the two may have been supplied, so the other is read
+            // back. This read MUST be business-scoped: the route is reachable
+            // by any owner, and RLS is a second line of defence in a codebase
+            // where sibling routes reach for the admin client. Without the
+            // filter, an owner of another business could probe whether an id
+            // exists by watching gross_profit change.
             const { data: existing } = await supabase
                 .from('SalesData')
                 .select('total_sales, cogs')
                 .eq('Sales_id', id)
+                .eq('business_id', authUser.business_id)
                 .single();
 
             const finalSales = updateData.total_sales ?? existing?.total_sales ?? 0;
             const finalCogs = updateData.cogs ?? existing?.cogs ?? 0;
-            updateData.gross_profit = Number(finalSales) - Number(finalCogs);
+            updateData.gross_profit = computeGrossProfit(finalSales, finalCogs);
         }
 
-        const supabase = await createClient();
         const { data, error } = await supabase
             .from('SalesData')
             .update(updateData)
@@ -99,7 +107,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

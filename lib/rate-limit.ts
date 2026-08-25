@@ -41,6 +41,17 @@ export const LOGIN_EMAIL_RULE: RateLimitRule = { limit: 10, windowMs: 15 * 60_00
 export const REGISTER_RULE: RateLimitRule = { limit: 5, windowMs: 60 * 60_000 };
 export const JOIN_RULE: RateLimitRule = { limit: 5, windowMs: 60 * 60_000 };
 
+/**
+ * Docket extraction calls a paid vision API, so this is a COST control as much
+ * as an abuse one, and it is keyed on the business rather than the address:
+ * one owner on a flaky connection retrying an upload must not be able to spend
+ * without bound, and two owners behind one office IP must not share a budget.
+ *
+ * 60/hour is far above normal use — a store closes a handful of shifts a day —
+ * while still bounding the damage from a stuck retry loop.
+ */
+export const DOCKET_EXTRACT_RULE: RateLimitRule = { limit: 60, windowMs: 60 * 60_000 };
+
 export type RateLimitResult = {
     allowed: boolean;
     /** Requests left in the current window. 0 once the limit is reached. */

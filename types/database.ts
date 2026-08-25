@@ -44,8 +44,21 @@ export type PaymentStatus = 'pending' | 'paid' | 'failed';
 
 export type AuditAction = 'INSERT' | 'UPDATE' | 'DELETE';
 
-export type UserRole = 'owner' | 'manager' | 'supervisor';
-export type EmployeeRole = 'employee' | 'manager' | 'supervisor';
+/**
+ * 'custom' is an owner-defined role. The value here is only the internal
+ * discriminator — the human-readable name ("Head Chef", "Bookkeeper") lives on
+ * the CustomRole row that User.custom_role_id points at, and what such a user
+ * may actually do comes from that row's `permissions` matrix rather than from
+ * any allow-list. See lib/permissions/.
+ */
+export type UserRole = 'owner' | 'manager' | 'supervisor' | 'custom';
+export type EmployeeRole = 'employee' | 'manager' | 'supervisor' | 'custom';
+
+/** Access a custom role has to one module. Absent key == 'none'. */
+export type AccessLevel = 'none' | 'read' | 'write';
+
+/** Module key -> access level. Keys are ModuleKey from lib/permissions/modules.ts. */
+export type PermissionMap = Record<string, AccessLevel>;
 
 
 // ==================== ORDER GUIDE ENUMS ====================
@@ -85,6 +98,32 @@ export interface User {
   updated_at: string;
   // Owner can grant this to specific managers for Liquor Key Items access
   can_order_liquor: boolean;
+  /** Set only when role === 'custom'. Points at the owner-defined CustomRole. */
+  custom_role_id: string | null;
+}
+
+/**
+ * An owner-defined role. Created and edited from /owner/settings/roles; the
+ * owner names it and ticks which modules it can read or write. Soft-deleted
+ * (is_active = false) rather than removed so AuditLog rows stay resolvable.
+ */
+export interface CustomRole {
+  role_id: string;
+  business_id: string;
+  /** Owner-supplied display name, e.g. "Head Chef". */
+  name: string;
+  /**
+   * First URL segment for this role, e.g. "head-chef" — derived from `name`.
+   * Null only on a pre-028 row; the middleware falls back to the canonical
+   * /owner and /manager paths when it is missing.
+   */
+  slug: string | null;
+  description: string | null;
+  permissions: PermissionMap;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Employee {
@@ -259,6 +298,9 @@ export interface AuditLog {
   created_at: string;
 }
 
+/** Who owns SalesData.total_sales for a given day. See migration 024 STEP 5. */
+export type SalesDataSource = 'manual' | 'shift_rollup';
+
 export interface SalesData {
   Sales_id: string;
   business_id: string;
@@ -267,8 +309,89 @@ export interface SalesData {
   cogs: number;
   gross_profit: number | null;
   top_skus: any | null;
+  /** 'shift_rollup' days are owned by the rollup; POST /api/sales refuses them. */
+  source: SalesDataSource;
   created_at: string;
+  updated_at: string | null;
 }
+
+/** How a shift record was captured. 'image' rows were extracted then confirmed. */
+export type ShiftSaleSource = 'manual' | 'image';
+
+/**
+ * One POS end-of-shift docket, stored as printed.
+ *
+ * Column names match `ShiftReportFigures` in lib/sales-engine.ts so the form,
+ * the engine and the table need no mapping layer between them. Nothing here is
+ * derived — `nett_sales` in particular is the PRINTED value, which is what lets
+ * `reconcileShift()` detect a misread. See migration 024.
+ */
+export interface ShiftSale {
+  shift_sale_id: string;
+  business_id: string;
+
+  trading_date: string;
+  register_number: string;
+  shift_number: number | null;
+  shift_identifier: string | null;
+  receipt_number: string | null;
+  z_report_label: string | null;
+  shift_start: string | null;
+  shift_end: string | null;
+
+  /**
+   * The operator VERBATIM as the docket prints it — "Clerk 2", or
+   * "Clerk 1 and 2" for a shared drawer. This string is the whole clerk
+   * dimension; there is deliberately no mapping to Employee (migration 025).
+   */
+  operator_label: string;
+  operator_code: string | null;
+
+  gross_sales: number;
+  rounding: number;
+  nett_sales: number;
+
+  cash_count: number;
+  cash_sales: number;
+  eftpos_count: number;
+  eftpos_sales: number;
+
+  opening_float: number;
+  safe_drop_count: number;
+  safe_drop_total: number;
+  cash_in_drawer: number | null;
+
+  eftpos_in_drawer: number | null;
+
+  gst_ex_sales: number | null;
+  gst_inc_sales: number | null;
+  gst_collected: number | null;
+
+  error_correct_count: number;
+  error_correct_total: number;
+  cancel_count: number;
+  cancel_total: number;
+  no_sale_count: number;
+
+  payouts: any;
+
+  source: ShiftSaleSource;
+  image_bucket: string | null;
+  image_path: string | null;
+  extraction_model: string | null;
+  extraction_payload: any | null;
+  /** Advisory only — trust comes from reconciliation, not from this. */
+  extraction_confidence: any | null;
+  reviewed_by: string | null;
+  reviewed_at: string;
+  notes: string | null;
+
+  created_at: string;
+  updated_at: string | null;
+}
+
+export type ShiftSaleInsert = Omit<ShiftSale, 'shift_sale_id' | 'created_at' | 'updated_at' | 'reviewed_at'>
+  & { shift_sale_id?: string; reviewed_at?: string };
 
 export interface ShiftSwapRequest {
   request_id: string;
@@ -603,8 +726,13 @@ export type PayrollLineInsert = Omit<PayrollLine, 'PayrollLine_id' | 'created_at
   updated_at?: string;
 };
 
-export type SalesDataInsert = Omit<SalesData, 'Sales_id' | 'created_at'> & {
+// `source` and `updated_at` are optional on insert: the column defaults to
+// 'manual', which is correct for the quick-entry form. The rollup sets both
+// explicitly.
+export type SalesDataInsert = Omit<SalesData, 'Sales_id' | 'created_at' | 'source' | 'updated_at'> & {
   Sales_id?: string;
+  source?: SalesDataSource;
+  updated_at?: string | null;
 };
 
 export type ShiftSwapRequestInsert = Omit<ShiftSwapRequest, 'request_id' | 'created_at' | 'updated_at'> & {

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getAuthUser } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { createNotification } from '@/lib/notifications';
 
@@ -135,7 +136,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('employee', 'manager', 'owner');
+        const authUser = await requirePermission('shifts', 'write', 'employee', 'manager', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

@@ -9,6 +9,7 @@ import {
     LayoutDashboard,
     Users,
     CalendarDays,
+    CalendarRange,
     CalendarCheck,
     Clock,
     FileText,
@@ -16,6 +17,7 @@ import {
     DollarSign,
     BarChart3,
     ScrollText,
+    Receipt,
     ShieldCheck,
     ChevronLeft,
     ChevronRight,
@@ -23,8 +25,12 @@ import {
     ClipboardList,
     Package,
     ClipboardCheck,
+    ShoppingCart,
+    Settings,
     UserCheck,
 } from "lucide-react";
+import { useAuth } from "@/hooks/use-auth";
+import { MODULES, grantedModules, primaryPathFor, slugPathFor } from "@/lib/permissions/modules";
 
 export interface NavItem {
     label: string;
@@ -34,10 +40,59 @@ export interface NavItem {
 }
 
 interface SidebarProps {
-    role: "owner" | "manager" | "supervisor" | "employee";
+    role: "owner" | "manager" | "supervisor" | "employee" | "custom";
     businessName?: string;
     isCollapsed?: boolean;
     onToggleCollapse?: () => void;
+}
+
+/**
+ * Resolves the `icon` name on a ModuleDef to a component. The registry stores a
+ * name rather than JSX so lib/permissions/modules.ts stays importable by the
+ * edge middleware.
+ */
+const MODULE_ICONS: Record<string, React.ReactNode> = {
+    LayoutDashboard: <LayoutDashboard size={20} />,
+    Users: <Users size={20} />,
+    CalendarDays: <CalendarDays size={20} />,
+    CalendarRange: <CalendarRange size={20} />,
+    CalendarCheck: <CalendarCheck size={20} />,
+    Clock: <Clock size={20} />,
+    FileText: <FileText size={20} />,
+    Palmtree: <Palmtree size={20} />,
+    DollarSign: <DollarSign size={20} />,
+    BarChart3: <BarChart3 size={20} />,
+    ScrollText: <ScrollText size={20} />,
+    Receipt: <Receipt size={20} />,
+    ShieldCheck: <ShieldCheck size={20} />,
+    ClipboardList: <ClipboardList size={20} />,
+    ClipboardCheck: <ClipboardCheck size={20} />,
+    Package: <Package size={20} />,
+    ShoppingCart: <ShoppingCart size={20} />,
+    UserCheck: <UserCheck size={20} />,
+    Settings: <Settings size={20} />,
+};
+
+/**
+ * Build the nav for an owner-defined custom role from its permission matrix.
+ *
+ * Exported so mobile-nav.tsx builds from exactly the same list — two nav
+ * components disagreeing about what a role can reach is how a "hidden" module
+ * ends up linked from the drawer.
+ */
+export function buildCustomNav(
+    permissions: Record<string, string> | null | undefined,
+    roleSlug?: string | null
+): NavItem[] {
+    return grantedModules(permissions as any).map((key) => ({
+        label: MODULES[key].label,
+        // Link to the role's own address — /business-developer/sales — which the
+        // middleware rewrites back onto the canonical page. Falls back to the
+        // canonical path when the role has no slug (a pre-028 row), so the nav
+        // still works, just with the plainer URL.
+        href: roleSlug ? slugPathFor(roleSlug, key) : primaryPathFor(key),
+        icon: MODULE_ICONS[MODULES[key].icon] ?? <LayoutDashboard size={20} />,
+    }));
 }
 
 /**
@@ -62,6 +117,7 @@ const ownerNav: NavItem[] = [
     { label: "Timesheets", href: "/owner/timesheets", icon: <FileText size={20} /> },
     { label: "Leave", href: "/owner/leave", icon: <Palmtree size={20} /> },
     { label: "Payroll", href: "/owner/payroll", icon: <DollarSign size={20} /> },
+    { label: "Sales", href: "/owner/sales", icon: <Receipt size={20} /> },
     { label: "Analytics", href: "/owner/analytics", icon: <BarChart3 size={20} /> },
     { label: "Audit Log", href: "/owner/audit", icon: <ScrollText size={20} /> },
 ];
@@ -105,7 +161,18 @@ const navMap = {
 
 export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false, onToggleCollapse }: SidebarProps) {
     const pathname = usePathname();
-    const items = navMap[role];
+    const { user } = useAuth();
+
+    // Pages pass `role` as a literal — role="owner" in 29 of them, role="manager"
+    // in 19 — because until now the prefix and the role were the same thing. A
+    // custom role reuses those same pages, so the prop is wrong for them by
+    // construction. Deferring to the LIVE auth role here makes every existing
+    // page work unmodified; the prop still decides for the four built-in roles,
+    // so nothing about their nav changes.
+    const items: NavItem[] =
+        user?.role === "custom"
+            ? buildCustomNav(user.permissions, user.role_slug)
+            : navMap[role as keyof typeof navMap] ?? navMap.employee;
 
     return (
         <motion.aside

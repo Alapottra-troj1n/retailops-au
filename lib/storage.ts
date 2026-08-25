@@ -10,7 +10,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
  * - "avatars"       (for profile photos)
  */
 
-export type StorageBucket = 'certificates' | 'documents' | 'avatars' | 'checklist_proofs' | 'compliance-signature';
+export type StorageBucket = 'certificates' | 'documents' | 'avatars' | 'checklist_proofs' | 'compliance-signature' | 'sales-dockets';
 
 interface UploadResult {
     url: string;
@@ -100,4 +100,67 @@ export async function deleteFile(bucket: StorageBucket, path: string): Promise<v
     if (error) {
         throw new Error(`Delete failed: ${error.message}`);
     }
+}
+
+/**
+ * Upload to a PRIVATE bucket and return only the storage path.
+ *
+ * Deliberately returns no URL. `uploadFile` and `uploadBuffer` above both end
+ * with `getPublicUrl()`, which on a private bucket produces a URL that 400s —
+ * a broken image rather than a permissions error, which is a genuinely
+ * confusing way to fail. Callers store the PATH and mint a short-lived signed
+ * URL at read time via `createSignedUrl` below.
+ *
+ * `sales-dockets` is private because a docket photo carries a store's full
+ * daily takings; behind a public URL the only protection would be that nobody
+ * guessed the path.
+ */
+export async function uploadPrivateBuffer(
+    bucket: StorageBucket,
+    buffer: Buffer,
+    contentType: string,
+    folder: string
+): Promise<{ bucket: StorageBucket; path: string }> {
+    const supabase = createAdminClient();
+
+    const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
+    const storagePath = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+
+    const { data, error } = await supabase.storage
+        .from(bucket)
+        .upload(storagePath, buffer, {
+            cacheControl: '3600',
+            upsert: false,
+            contentType,
+        });
+
+    if (error) {
+        throw new Error(`Upload failed: ${error.message}`);
+    }
+
+    return { bucket, path: data.path };
+}
+
+/**
+ * Mint a short-lived URL for a private object.
+ *
+ * Short by default: the docket viewer re-requests one when it expires, and a
+ * long-lived signed URL that leaks is indistinguishable from a public one.
+ */
+export async function createSignedUrl(
+    bucket: StorageBucket,
+    path: string,
+    expiresInSeconds = 60
+): Promise<string> {
+    const supabase = createAdminClient();
+
+    const { data, error } = await supabase.storage
+        .from(bucket)
+        .createSignedUrl(path, expiresInSeconds);
+
+    if (error || !data?.signedUrl) {
+        throw new Error(`Could not sign ${bucket}/${path}: ${error?.message ?? 'no URL returned'}`);
+    }
+
+    return data.signedUrl;
 }

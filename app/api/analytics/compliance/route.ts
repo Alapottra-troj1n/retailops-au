@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -11,7 +12,7 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('analytics', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         // Use admin client to bypass RLS for server-side data reads

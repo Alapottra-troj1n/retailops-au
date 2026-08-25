@@ -1,8 +1,10 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { SalesDataInsert } from '@/types/database';
+import { computeGrossProfit } from '@/lib/sales-engine';
 
 /**
  * GET /api/sales
@@ -14,7 +16,7 @@ import { SalesDataInsert } from '@/types/database';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -56,7 +58,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();
@@ -65,8 +67,29 @@ export async function POST(request: NextRequest) {
 
         const { sales_date, total_sales, cogs, top_skus } = body;
 
+        const supabase = await createClient();
+
+        // A day built from shift dockets is owned by the rollup in
+        // lib/sales-rollup.ts. Overwriting it here would silently discard the
+        // per-clerk and reconciliation detail behind that total, and the next
+        // shift edit would overwrite this figure straight back — so refuse,
+        // and say where the number came from.
+        const { data: existing } = await supabase
+            .from('SalesData')
+            .select('Sales_id, source')
+            .eq('business_id', authUser.business_id)
+            .eq('sales_date', sales_date)
+            .maybeSingle();
+
+        if (existing?.source === 'shift_rollup') {
+            return errorResponse(
+                `${sales_date} is calculated from shift dockets. Edit the shifts for that day instead.`,
+                409,
+            );
+        }
+
         // Calculate gross profit
-        const gross_profit = Number(total_sales) - Number(cogs);
+        const gross_profit = computeGrossProfit(total_sales, cogs);
 
         const salesData: SalesDataInsert = {
             business_id: authUser.business_id,
@@ -75,12 +98,16 @@ export async function POST(request: NextRequest) {
             cogs,
             gross_profit,
             top_skus: top_skus || {},
+            source: 'manual',
+            updated_at: new Date().toISOString(),
         };
 
-        const supabase = await createClient();
+        // Upsert, not insert: UNIQUE (business_id, sales_date) means re-saving a
+        // day previously returned a raw Postgres duplicate-key string straight
+        // into a toast. Correcting a day's figures is normal, not an error.
         const { data, error } = await supabase
             .from('SalesData')
-            .insert(salesData)
+            .upsert(salesData, { onConflict: 'business_id,sales_date' })
             .select()
             .single();
 

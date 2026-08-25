@@ -1,6 +1,15 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getImpersonationFromRequest } from '@/lib/impersonation';
+import {
+    moduleForPath,
+    grantedModules,
+    hasAccess,
+    primaryPathFor,
+    slugPathFor,
+    resolveSlugPath,
+} from '@/lib/permissions/modules';
+import type { PermissionMap } from '@/types/database';
 
 export async function updateSession(request: NextRequest) {
     let supabaseResponse = NextResponse.next({
@@ -41,12 +50,32 @@ export async function updateSession(request: NextRequest) {
     const isEmployeeRoute = pathname.startsWith('/employee');
 
     // Map a role to its home dashboard route.
-    const dashboardFor = (r?: string) =>
-        r === 'owner' ? '/owner/dashboard'
-            : r === 'manager' ? '/manager/dashboard'
-                : r === 'supervisor' ? '/supervisor/dashboard'
-                    : r === 'employee' ? '/employee/dashboard'
-                        : '/login';
+    //
+    // A custom role may not have been granted `dashboard`, so its landing page
+    // is its first granted module instead — otherwise every denied navigation
+    // would redirect to a page that is itself denied, and the browser would
+    // follow that loop until it gave up.
+    const dashboardFor = (r?: string, perms?: PermissionMap) => {
+        if (r === 'owner') return '/owner/dashboard';
+        if (r === 'manager') return '/manager/dashboard';
+        if (r === 'supervisor') return '/supervisor/dashboard';
+        if (r === 'employee') return '/employee/dashboard';
+        if (r === 'custom') {
+            const [first] = grantedModules(perms);
+            // Nothing granted — or the matrix has not resolved. Send them to
+            // /profile, which any authenticated user can open.
+            //
+            // This used to return '/login', which is a trap: the user IS signed
+            // in, so bouncing them to the login form makes a successful sign-in
+            // look like a failed one, and any later navigation bounces straight
+            // back. Never route an authenticated user to /login from here.
+            if (!first) return '/profile';
+            // Prefer the role's own address. Falls back to the canonical path on
+            // a pre-028 row where no slug has been stored yet.
+            return resolvedSlug ? slugPathFor(resolvedSlug, first) : primaryPathFor(first);
+        }
+        return '/login';
+    };
 
     // Helper to perform redirects while ensuring updated session cookies are preserved
     const redirectWithCookies = (destination: string) => {
@@ -67,8 +96,22 @@ export async function updateSession(request: NextRequest) {
 
     let resolvedRole = user?.user_metadata?.role;
     let businessId = user?.user_metadata?.business_id;
+    let resolvedPermissions: PermissionMap | undefined = user?.user_metadata?.permissions ?? undefined;
+    let resolvedSlug: string | undefined = user?.user_metadata?.role_slug ?? undefined;
 
-    if (user && (!resolvedRole || !businessId || !('employee_id' in (user.user_metadata || {})))) {
+    // Mirrors the same clause in lib/auth.ts getAuthUser(): a custom role whose
+    // matrix is not in the metadata yet must NOT be served from cache, or it is
+    // gated against undefined and denied every page it was granted. Other
+    // writers touch this metadata without the matrix — /api/auth/login merges
+    // only `role`.
+    // `role_slug` is checked by KEY PRESENCE, not truthiness: a role whose slug
+    // is genuinely null writes role_slug: null, and demanding a value would then
+    // re-read the row on every single request forever.
+    const metaHasMatrix =
+        resolvedRole !== 'custom' ||
+        ('permissions' in (user?.user_metadata || {}) && 'role_slug' in (user?.user_metadata || {}));
+
+    if (user && (!resolvedRole || !businessId || !('employee_id' in (user.user_metadata || {})) || !metaHasMatrix)) {
         // Fetch employee and user records safely (cache miss)
         const empPromise = supabase
             .from('Employee')
@@ -76,14 +119,26 @@ export async function updateSession(request: NextRequest) {
             .eq('user_id', user.id)
             .maybeSingle();
 
+        // Same column ladder as selectUserRow() in lib/auth.ts, inlined because
+        // this file runs on the edge and must not pull in next/cache or the
+        // service-role client. `can_order_liquor` is missing in some databases
+        // and `custom_role_id` in any not yet on migration 027; selecting a
+        // missing column fails the whole select, and a null userRecord silently
+        // demotes the person to 'employee'.
         let userRes = await supabase
             .from('User')
-            .select('role, business_id, first_name, last_name, can_order_liquor')
+            .select('role, business_id, first_name, last_name, can_order_liquor, custom_role_id')
             .eq('user_id', user.id)
             .maybeSingle();
 
-        // Fallback if can_order_liquor column is missing in database
-        if (userRes.error && userRes.error.message.includes('can_order_liquor')) {
+        if (userRes.error && /can_order_liquor|custom_role_id/.test(userRes.error.message || '')) {
+            userRes = await supabase
+                .from('User')
+                .select('role, business_id, first_name, last_name, can_order_liquor')
+                .eq('user_id', user.id)
+                .maybeSingle();
+        }
+        if (userRes.error && /can_order_liquor|custom_role_id/.test(userRes.error.message || '')) {
             userRes = await supabase
                 .from('User')
                 .select('role, business_id, first_name, last_name')
@@ -91,7 +146,7 @@ export async function updateSession(request: NextRequest) {
                 .maybeSingle();
         }
 
-        const userRecord = userRes.data;
+        const userRecord: any = userRes.data;
         const { data: employeeRecord } = await empPromise;
 
         let metadataToSet: any = null;
@@ -99,6 +154,33 @@ export async function updateSession(request: NextRequest) {
         if (userRecord) {
             resolvedRole = userRecord.role;
             businessId = userRecord.business_id;
+
+            let roleName: string | null = null;
+            let roleSlug: string | null = null;
+            let permissions: PermissionMap | null = null;
+
+            if (userRecord.role === 'custom' && userRecord.custom_role_id) {
+                const { data: roleRow } = await supabase
+                    .from('CustomRole')
+                    .select('name, slug, permissions, is_active, business_id')
+                    .eq('role_id', userRecord.custom_role_id)
+                    .maybeSingle();
+
+                // Deleted, deactivated or cross-business roles resolve to an
+                // empty matrix, never to a missing one — a 'custom' user whose
+                // role went away must lose access, not bypass the check.
+                if (roleRow && roleRow.is_active && roleRow.business_id === userRecord.business_id) {
+                    roleName = roleRow.name;
+                    roleSlug = roleRow.slug ?? null;
+                    permissions = (roleRow.permissions ?? {}) as PermissionMap;
+                } else {
+                    permissions = {};
+                }
+            }
+
+            resolvedPermissions = permissions ?? undefined;
+            resolvedSlug = roleSlug ?? undefined;
+
             metadataToSet = {
                 role: userRecord.role,
                 business_id: userRecord.business_id,
@@ -106,10 +188,15 @@ export async function updateSession(request: NextRequest) {
                 last_name: userRecord.last_name,
                 employee_id: employeeRecord?.employee_id || 'none',
                 can_order_liquor: userRecord.can_order_liquor ?? false,
+                custom_role_id: userRecord.custom_role_id ?? null,
+                role_name: roleName,
+                role_slug: roleSlug,
+                permissions,
             };
         } else if (employeeRecord) {
             resolvedRole = 'employee';
             businessId = employeeRecord.business_id;
+            resolvedPermissions = undefined;
             metadataToSet = {
                 role: 'employee',
                 business_id: employeeRecord.business_id,
@@ -117,6 +204,10 @@ export async function updateSession(request: NextRequest) {
                 last_name: employeeRecord.last_name ?? '',
                 employee_id: employeeRecord.employee_id,
                 can_order_liquor: false,
+                custom_role_id: null,
+                role_name: null,
+                role_slug: null,
+                permissions: null,
             };
         }
 
@@ -136,6 +227,11 @@ export async function updateSession(request: NextRequest) {
     const impersonationSession = getImpersonationFromRequest(request);
     if (impersonationSession && resolvedRole === 'owner') {
         resolvedRole = impersonationSession.target_role;
+        // The owner's own metadata carries no matrix, so a custom target would
+        // otherwise be gated against undefined and denied everything. The cookie
+        // carries the target's matrix; getAuthUser() resolves it from the row.
+        resolvedPermissions = impersonationSession.target_permissions;
+        resolvedSlug = impersonationSession.target_slug;
     }
     // ── End impersonation override ──────────────────────────────────────────
 
@@ -164,10 +260,66 @@ export async function updateSession(request: NextRequest) {
     // Intercept logged in users visiting the root/landing page
     if (isRootRoute) {
         if (user) {
-            return redirectWithCookies(dashboardFor(resolvedRole));
+            return redirectWithCookies(dashboardFor(resolvedRole, resolvedPermissions));
         }
         return supabaseResponse;
     }
+
+    // ── Custom-role vanity URLs ─────────────────────────────────────────────
+    // A custom role browses under its OWN name — /business-developer/sales, not
+    // /owner/sales, which reads as a lie to anyone who is not an owner.
+    //
+    // No pages are duplicated. This rewrites the slug URL onto the canonical
+    // path, so the address bar shows one thing and Next renders the other. The
+    // matching condition is deliberately tight — the first segment must equal
+    // THIS user's own slug — so nothing else in the app can be shadowed by it.
+    if (user && resolvedRole === 'custom' && resolvedSlug) {
+        const resolved = resolveSlugPath(resolvedSlug, pathname);
+
+        if (resolved) {
+            // Same read-level check the canonical path gets below: navigating to
+            // a page is a GET, and writes are gated by requirePermission() on the
+            // API, which is the boundary that actually matters.
+            if (!hasAccess(resolvedPermissions, resolved.module, 'read')) {
+                return redirectWithCookies(dashboardFor(resolvedRole, resolvedPermissions));
+            }
+
+            const rewriteUrl = request.nextUrl.clone();
+            rewriteUrl.pathname = resolved.canonicalPath;
+
+            const rewritten = NextResponse.rewrite(rewriteUrl, { request });
+            supabaseResponse.cookies.getAll().forEach((cookie) => {
+                rewritten.cookies.set(cookie.name, cookie.value, {
+                    path: cookie.path,
+                    domain: cookie.domain,
+                    maxAge: cookie.maxAge,
+                    expires: cookie.expires,
+                    secure: cookie.secure,
+                    httpOnly: cookie.httpOnly,
+                    sameSite: cookie.sameSite,
+                });
+            });
+            return rewritten;
+        }
+
+        // Reached a canonical URL directly — a stray /owner/... or /manager/...
+        // link inside a page, or an old bookmark. Bounce it to the pretty
+        // address so the bar never flips back mid-session. Redirect rather than
+        // rewrite: the whole point is that the URL changes.
+        if (isOwnerRoute || isManagerRoute) {
+            const mod = moduleForPath(pathname);
+            if (mod && hasAccess(resolvedPermissions, mod, 'read')) {
+                const canonical = primaryPathFor(mod);
+                // Carry any deeper segments across: /owner/orders/abc-123 keeps
+                // its id when it becomes /business-developer/orders/abc-123.
+                const tail = pathname.startsWith(canonical) ? pathname.slice(canonical.length) : '';
+                return redirectWithCookies(
+                    slugPathFor(resolvedSlug, mod) + tail + request.nextUrl.search
+                );
+            }
+        }
+    }
+    // ── End custom-role vanity URLs ─────────────────────────────────────────
 
     // Protect dashboard routes and enforce role-based access
     if (isOwnerRoute || isManagerRoute || isSupervisorRoute || isEmployeeRoute) {
@@ -176,14 +328,34 @@ export async function updateSession(request: NextRequest) {
         }
 
         // Enforce role-based access. Owner may also access manager routes.
-        const allowed =
+        let allowed =
             (isOwnerRoute && resolvedRole === 'owner') ||
             (isManagerRoute && (resolvedRole === 'manager' || resolvedRole === 'owner')) ||
             (isSupervisorRoute && resolvedRole === 'supervisor') ||
             (isEmployeeRoute && resolvedRole === 'employee');
 
+        // ── Custom roles ─────────────────────────────────────────────────────
+        // For an owner-defined role the URL prefix is no longer the boundary —
+        // the module matrix is. A custom role reuses the existing /manager,
+        // /owner and /employee pages, so which of those it may open is decided
+        // per module rather than per prefix.
+        //
+        // Read level only: navigating to a page is a GET. Whether they may
+        // change anything once there is enforced by requirePermission() on the
+        // API routes, which is the real write boundary — the page gate would be
+        // trivially bypassed by calling the API directly.
+        if (!allowed && resolvedRole === 'custom') {
+            const mod = moduleForPath(pathname);
+            // An unregistered path denies. A page nobody has assigned a module
+            // to is one whose permissions nobody has decided, and defaulting
+            // those open is how a payroll screen leaks.
+            allowed = !!mod && hasAccess(resolvedPermissions, mod, 'read');
+        }
+
         if (!allowed) {
-            return redirectWithCookies(resolvedRole ? dashboardFor(resolvedRole) : '/login');
+            return redirectWithCookies(
+                resolvedRole ? dashboardFor(resolvedRole, resolvedPermissions) : '/login'
+            );
         }
     }
 

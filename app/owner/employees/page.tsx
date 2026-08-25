@@ -30,7 +30,10 @@ import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone } from "@/lib/timezone-utils";
 
 type StatusFilter = "all" | "active" | "invited" | "inactive";
-type RoleFilter = "all" | "employee" | "manager" | "supervisor";
+// "custom" covers every owner-defined role at once. Filtering to one
+// specific custom role would need a second control; the count is what an
+// owner actually wants here ("how many people are on a custom role?").
+type RoleFilter = "all" | "employee" | "manager" | "supervisor" | "custom";
 
 export default function OwnerEmployeesPage() {
     const { businessTimezone } = useBusinessTimezone();
@@ -41,6 +44,15 @@ export default function OwnerEmployeesPage() {
     const [copied, setCopied] = useState(false);
     const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
     const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+
+    // Owner-defined roles, for the access dropdowns below. Only owners may
+    // assign one (enforced server-side); a manager simply gets an empty list
+    // and the three built-in options.
+    const { data: customRoles } = useQuery<any[]>({
+        queryKey: ["custom-roles"],
+        queryFn: () => apiGet<any[]>("/roles"),
+        retry: false,
+    });
 
     // Server-side table state
     const [page, setPage] = useState(1);
@@ -313,6 +325,9 @@ export default function OwnerEmployeesPage() {
     const handleManualAdd = () => {
         if (!manualData.first_name || !manualData.last_name || !manualData.start_date) {
             return toast.error("Please fill in first name, last name, and start date.");
+        }
+        if (manualData.role === 'custom' && !manualData.custom_role_id) {
+            return toast.error("Pick which custom role this person should have.");
         }
         addManualMutation.mutate({
             ...manualData,
@@ -652,7 +667,7 @@ export default function OwnerEmployeesPage() {
                             <DropdownMenuTrigger asChild>
                                 <Button variant="outline" className="h-9 gap-2 rounded-lg border-[hsl(var(--border))] px-3 shadow-sm shrink-0">
                                     <ShieldCheck size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                    <span className="hidden sm:inline-block font-semibold">Access: {roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : 'Staff'))}</span>
+                                    <span className="hidden sm:inline-block font-semibold">Access: {roleFilter === 'all' ? 'All Roles' : (roleFilter === 'manager' ? 'Managers' : (roleFilter === 'supervisor' ? 'Supervisors' : (roleFilter === 'custom' ? 'Custom Roles' : 'Staff')))}</span>
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-48 rounded-xl shadow-xl">
@@ -665,6 +680,10 @@ export default function OwnerEmployeesPage() {
                                 <DropdownMenuItem onClick={() => setRoleFilter("supervisor")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "supervisor" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
                                     <span>Supervisors</span>
                                     <span className="text-xs text-[hsl(var(--muted-foreground))]">{counts.supervisor || 0}</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => setRoleFilter("custom")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "custom" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
+                                    <span>Custom Roles</span>
+                                    <span className="text-xs text-[hsl(var(--muted-foreground))]">{counts.custom || 0}</span>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => setRoleFilter("employee")} className={cn("flex items-center justify-between cursor-pointer rounded-lg py-2 font-medium transition-all", roleFilter === "employee" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>
                                     <span>Staff</span>
@@ -1100,14 +1119,37 @@ export default function OwnerEmployeesPage() {
                             <div className="space-y-2">
                                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest pl-1">Choose Access Level</label>
                                 <div className="relative group">
+                                    {/*
+                                      Custom roles carry their id in the option value
+                                      ("custom:<uuid>") because the role alone does not
+                                      say WHICH custom role — the API needs both.
+                                    */}
                                     <select
-                                        value={manualData.role}
-                                        onChange={(e) => setManualData({ ...manualData, role: e.target.value })}
+                                        value={
+                                            manualData.role === 'custom' && manualData.custom_role_id
+                                                ? `custom:${manualData.custom_role_id}`
+                                                : manualData.role
+                                        }
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            if (val.startsWith('custom:')) {
+                                                setManualData({ ...manualData, role: 'custom', custom_role_id: val.slice('custom:'.length) });
+                                            } else {
+                                                setManualData({ ...manualData, role: val, custom_role_id: null });
+                                            }
+                                        }}
                                         className="w-full h-12 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/30 appearance-none cursor-pointer pr-10"
                                     >
                                         <option value="employee">Standard Staff Member</option>
                                         <option value="manager">Business Manager</option>
                                         <option value="supervisor">Supervisor</option>
+                                        {customRoles && customRoles.length > 0 && (
+                                            <optgroup label="Custom roles">
+                                                {customRoles.map((r: any) => (
+                                                    <option key={r.role_id} value={`custom:${r.role_id}`}>{r.name}</option>
+                                                ))}
+                                            </optgroup>
+                                        )}
                                     </select>
                                     <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 group-hover:text-[hsl(var(--brand))] transition-colors">
                                         <ChevronDown size={18} />
@@ -1117,7 +1159,7 @@ export default function OwnerEmployeesPage() {
                                     <div className="h-4 w-4 rounded-full bg-blue-50 flex items-center justify-center text-blue-500">
                                         <Info size={10} />
                                     </div>
-                                    <p className="text-[10px] text-slate-500 italic">Managers can edit rosters and manage team members. Supervisors can view all rosters and mark attendance manually.</p>
+                                    <p className="text-[10px] text-slate-500 italic">Managers can edit rosters and manage team members. Supervisors can view all rosters and mark attendance manually. Custom roles reach only the modules you granted them in Settings &rarr; Roles.</p>
                                 </div>
                             </div>
                         </div>
