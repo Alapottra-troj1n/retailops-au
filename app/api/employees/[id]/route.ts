@@ -6,6 +6,7 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { EMPLOYEE_SELECT, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
 import { validateTaxIds } from '@/lib/utils/tax-id';
+import { validatePassword } from '@/lib/utils/password';
 
 interface RouteParams {
     params: Promise<{ id: string }>;
@@ -457,8 +458,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             if (!wantsAccountCreation) {
                 return errorResponse('A password is required to create a login account for this employee.', 400);
             }
-            if (newPassword.length < 6) {
-                return errorResponse('Password must be at least 6 characters', 400);
+            const passwordCheck = validatePassword(newPassword);
+            if (!passwordCheck.valid) {
+                return errorResponse(passwordCheck.reason, 400);
             }
 
             // Create the user in Auth

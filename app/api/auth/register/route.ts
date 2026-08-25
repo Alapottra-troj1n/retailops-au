@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { syncBusinessHolidays } from '@/lib/holiday-sync';
 import { validateAbn } from '@/lib/utils/tax-id';
+import { validatePassword } from '@/lib/utils/password';
 import { AU_STATES, normaliseAuState } from '@/lib/utils/au-states';
 import { enforceRateLimitAsync, REGISTER_RULE } from '@/lib/rate-limit';
 
@@ -73,9 +74,9 @@ export async function POST(request: NextRequest) {
 
         const { email, password, first_name, last_name, business_name, abn, state } = body;
 
-        // Validate password length
-        if (password.length < 6) {
-            return errorResponse('Password must be at least 6 characters', 400);
+        const passwordCheck = validatePassword(password);
+        if (!passwordCheck.valid) {
+            return errorResponse(passwordCheck.reason, 400);
         }
 
         // Validate the ABN properly. "11 digits" was the only check here, while

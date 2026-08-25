@@ -5,6 +5,7 @@ import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { normaliseTaxIds } from '@/lib/utils/tax-id';
+import { validatePassword } from '@/lib/utils/password';
 import {
     insertEmployeeWithGeneratedId,
     insertEmployeeExactly,
@@ -353,8 +354,9 @@ export async function POST(request: NextRequest) {
 
         // Step 1: Create auth user via admin API (only if email/password provided)
         if (email && password) {
-            if (password.length < 6) {
-                return errorResponse('Password must be at least 6 characters', 400);
+            const passwordCheck = validatePassword(password);
+            if (!passwordCheck.valid) {
+                return errorResponse(passwordCheck.reason, 400);
             }
 
             const adminClient = createAdminClient();

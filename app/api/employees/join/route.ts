@@ -5,6 +5,7 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
 import { enforceRateLimitAsync, JOIN_RULE } from '@/lib/rate-limit';
 import { normaliseTaxIds } from '@/lib/utils/tax-id';
+import { validatePassword } from '@/lib/utils/password';
 import { normaliseJoinCode, isJoinCodeExpired, isMissingJoinCodeColumn } from '@/lib/utils/join-code';
 
 /** Constant-time comparison so the join code cannot be recovered by timing. */
@@ -58,8 +59,9 @@ export async function POST(request: NextRequest) {
 
         // Every other account-creating route checks this before calling Supabase;
         // this one let the provider reject it and returned the raw message.
-        if (typeof password !== 'string' || password.length < 6) {
-            return errorResponse('Password must be at least 6 characters', 400);
+        const passwordCheck = validatePassword(password);
+        if (!passwordCheck.valid) {
+            return errorResponse(passwordCheck.reason, 400);
         }
 
         const taxIds = normaliseTaxIds({ tfn, abn });

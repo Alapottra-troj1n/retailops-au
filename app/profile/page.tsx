@@ -6,6 +6,7 @@ import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, PasswordInput } from "@/components/ui";
+import { isValidPassword, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
 import { apiGet, apiPut, apiPost } from "@/lib/api-client";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -84,8 +85,8 @@ export default function ProfilePage() {
             toast.error("Passwords do not match");
             return;
         }
-        if (newPwd.length < 6) {
-            toast.error("Password must be at least 6 characters");
+        if (!isValidPassword(newPwd)) {
+            toast.error(PASSWORD_TOO_SHORT);
             return;
         }
 

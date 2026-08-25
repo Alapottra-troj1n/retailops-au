@@ -26,6 +26,7 @@ import { EmployeeTimesheets } from "./components/employee-timesheets";
 import { EmployeeLeave } from "./components/employee-leave";
 import { PayrollDetailsFields } from "@/components/payroll/payroll-details-fields";
 import { PAYROLL_DETAIL_FIELDS } from "@/lib/employee-columns";
+import { isValidPassword, PASSWORD_TOO_SHORT, PASSWORD_RULE_TEXT } from "@/lib/utils/password";
 
 export default function OwnerEmployeeDetailPage() {
     const params = useParams();
@@ -230,8 +231,8 @@ export default function OwnerEmployeeDetailPage() {
     });
 
     const handleResetPassword = () => {
-        if (resetPassword.length < 6) {
-            toast.error("Password must be at least 6 characters");
+        if (!isValidPassword(resetPassword)) {
+            toast.error(PASSWORD_TOO_SHORT);
             return;
         }
         resetPasswordMutation.mutate(resetPassword);
@@ -251,8 +252,8 @@ export default function OwnerEmployeeDetailPage() {
             toast.error("A password is required to create a system login account for this employee.");
             return;
         }
-        if (formData.password && formData.password.length < 6) {
-            toast.error("Password must be at least 6 characters.");
+        if (formData.password && !isValidPassword(formData.password)) {
+            toast.error(PASSWORD_TOO_SHORT);
             return;
         }
 
@@ -1038,7 +1039,7 @@ export default function OwnerEmployeeDetailPage() {
                     <DialogHeader>
                         <DialogTitle className="text-xl font-bold">Reset Password</DialogTitle>
                         <DialogDescription className="text-sm text-[hsl(var(--muted-foreground))] pt-1">
-                            Set a new password for <span className="font-semibold text-[hsl(var(--foreground))]">{employee.first_name} {employee.last_name}</span>. It must be at least 6 characters.
+                            Set a new password for <span className="font-semibold text-[hsl(var(--foreground))]">{employee.first_name} {employee.last_name}</span>. It must be {PASSWORD_RULE_TEXT}.
                         </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-4 py-3">
@@ -1046,7 +1047,7 @@ export default function OwnerEmployeeDetailPage() {
                             <label className="text-xs font-semibold text-[hsl(var(--foreground))]">New Password</label>
                             <Input
                                 type="password"
-                                placeholder="Enter at least 6 characters"
+                                placeholder={`Enter ${PASSWORD_RULE_TEXT}`}
                                 value={resetPassword}
                                 onChange={(e) => setResetPassword(e.target.value)}
                                 className="w-full"
@@ -1060,7 +1061,7 @@ export default function OwnerEmployeeDetailPage() {
                         <Button
                             className="flex-1 font-bold bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                             loading={resetPasswordMutation.isPending}
-                            disabled={resetPassword.length < 6}
+                            disabled={!isValidPassword(resetPassword)}
                             onClick={handleResetPassword}
                         >
                             Reset Password
