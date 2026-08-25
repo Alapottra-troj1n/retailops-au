@@ -4,6 +4,7 @@ import React from "react";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { validateTfn, validateAbn } from "@/lib/utils/tax-id";
+import { AU_STATES } from "@/lib/utils/au-states";
 
 /**
  * Home address, TFN declaration and superannuation fields.
@@ -30,8 +31,6 @@ export interface PayrollDetailsFieldsProps {
      */
     showTaxIds?: boolean;
 }
-
-const AU_STATES = ["ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA"];
 
 const sectionHeading = "text-lg font-bold text-[hsl(var(--foreground))]";
 const sectionSub = "text-sm text-[hsl(var(--muted-foreground))]";

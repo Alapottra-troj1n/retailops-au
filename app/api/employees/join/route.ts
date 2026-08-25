@@ -2,8 +2,9 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
-import { validateTaxIds } from '@/lib/utils/tax-id';
+import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
+import { enforceRateLimit, JOIN_RULE } from '@/lib/rate-limit';
+import { normaliseTaxIds } from '@/lib/utils/tax-id';
 
 /** Constant-time comparison so the join code cannot be recovered by timing. */
 function secretsMatch(a: string, b: string): boolean {
@@ -45,12 +46,23 @@ export async function POST(request: NextRequest) {
             emergency_contact_name, emergency_contact_phone
         } = body;
 
+        // The join code is a single shared secret with no expiry, so guessing it
+        // is the obvious attack on this endpoint.
+        const limited = enforceRateLimit(request, 'join', JOIN_RULE);
+        if (limited) return limited;
+
         if (!email || !password || !first_name || !last_name || !join_code) {
             return errorResponse('Missing required fields', 400);
         }
 
-        const taxIdError = validateTaxIds({ tfn, abn });
-        if (taxIdError) return errorResponse(taxIdError, 400);
+        // Every other account-creating route checks this before calling Supabase;
+        // this one let the provider reject it and returned the raw message.
+        if (typeof password !== 'string' || password.length < 6) {
+            return errorResponse('Password must be at least 6 characters', 400);
+        }
+
+        const taxIds = normaliseTaxIds({ tfn, abn });
+        if (!taxIds.ok) return errorResponse(taxIds.reason, 400);
 
         // 1. Validate the join code — FAIL CLOSED when none is configured.
         const expectedCode = process.env.EMPLOYEE_JOIN_CODE;
@@ -118,41 +130,29 @@ export async function POST(request: NextRequest) {
 
         const authUserId = signUpData.user.id;
 
-        // 3. Generate sequential Employee ID using Prefix + 4 digits
-        const { data: allEmps } = await adminClient
-            .from('Employee')
-            .select('employee_id')
-            .eq('business_id', business.business_id);
-
-        let maxSerial = 0;
-        for (const e of allEmps || []) {
-            const serial = getNumericSuffix(e.employee_id);
-            if (serial > maxSerial) maxSerial = serial;
-        }
-
-        const businessPrefix = generateBusinessPrefix(business.business_name);
-        const employee_id = `${businessPrefix}${formatEmpSuffix(maxSerial + 1)}`;
-
-
-        // 4. Create Employee Record (Set to 'active' immediately)
-        const { error: empError } = await adminClient
-            .from('Employee')
-            .insert({
-                employee_id,
+        // 3 & 4. Allocate an Employee ID and create the record (active immediately).
+        //
+        // Allocation and insert are one step so an id taken between the read and
+        // the write is retried rather than surfacing as a duplicate-key error.
+        // This is a PUBLIC endpoint: two people signing up together is the normal
+        // case, not the rare one.
+        const { data: createdEmployee, error: empError, employeeId: employee_id } =
+            await insertEmployeeWithGeneratedId(adminClient, business.business_id, business.business_name, {
                 first_name,
                 last_name,
                 email,
                 phone: phone || null,
                 dob: dob || null,
-                bank_account_name: bank_account_name || '',
-                bank_bsb: bank_bsb || '',
-                bank_account_number: bank_account_number || '',
-                abn: abn || '',
-                tfn: tfn || '',
+                // NULL, not '': migration 012 counts unfilled payroll fields with
+                // `IS NULL`, and an empty string reads there as "already collected".
+                bank_account_name: bank_account_name || null,
+                bank_bsb: bank_bsb || null,
+                bank_account_number: bank_account_number || null,
+                abn: taxIds.values.abn ?? null,
+                tfn: taxIds.values.tfn ?? null,
                 emergency_contact_name: emergency_contact_name || null,
                 emergency_contact_phone: emergency_contact_phone || null,
                 role_title: 'New Member',
-                business_id: business.business_id,
                 user_id: authUserId,
                 status: 'active',
                 start_date: new Date().toISOString().split('T')[0],
@@ -160,9 +160,12 @@ export async function POST(request: NextRequest) {
                 pay_cycle: 'weekly'
             });
 
-        if (empError) {
+        if (empError || !createdEmployee) {
             await adminClient.auth.admin.deleteUser(authUserId);
-            return errorResponse(`Failed to create employee record: ${empError.message}`, 400);
+            // Public endpoint: log the detail, return something that does not
+            // describe the schema to an anonymous caller.
+            console.error('[employees/join] Employee insert failed:', empError?.code, empError?.message);
+            return errorResponse(describeEmployeeInsertError(empError), 400);
         }
 
         // 5. Initialize Leave Balances
@@ -193,7 +196,8 @@ export async function POST(request: NextRequest) {
         }, 'Joined business successfully! You can now log in.');
 
     } catch (error: any) {
+        // Anonymous callers get a generic message; the detail goes to the log.
         console.error('Join business error:', error);
-        return errorResponse(error.message || 'Internal server error', 500);
+        return errorResponse('Internal server error', 500);
     }
 }

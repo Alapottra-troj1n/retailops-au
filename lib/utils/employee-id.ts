@@ -36,3 +36,139 @@ export function getNumericSuffix(employeeId: string): number {
     const match = employeeId.match(/\d{4}$/);
     return match ? parseInt(match[0]) : 0;
 }
+
+/** Postgres unique_violation. An employee_id collision arrives as this. */
+const UNIQUE_VIOLATION = '23505';
+
+/**
+ * The subset of the Supabase client this module needs — just `from`.
+ *
+ * Deliberately untyped past that point: spelling out the query-builder chain
+ * made TypeScript walk the full generated database types on every call site and
+ * give up with "Type instantiation is excessively deep". The chain used here is
+ * three links long and covered by tests.
+ */
+type EmployeeIdClient = { from: (table: string) => any };
+
+/**
+ * Allocate the next employee_id for a business and insert the row under it,
+ * retrying if someone else takes that id first.
+ *
+ * All three creation paths (add, invite, self-join) computed `max(serial) + 1`
+ * from a full read of the table and inserted straight away. That is check-then-
+ * act on a PRIMARY KEY: two people added at the same moment both read the same
+ * maximum, both build the same id, and the second insert dies on
+ * `employee_pkey` — surfacing as "Failed to create employee: duplicate key",
+ * which reads like a bug in the form rather than "try again".
+ *
+ * Postgres is the authority here, so the collision is not prevented — it is
+ * detected and retried against a freshly read maximum. `attempts` bounds that:
+ * a genuine duplicate on some OTHER unique column (email, bank account number)
+ * also raises 23505 and would otherwise retry forever, so the error is returned
+ * unchanged once the id is not what is being complained about.
+ */
+export async function insertEmployeeWithGeneratedId(
+    client: EmployeeIdClient,
+    businessId: string,
+    businessName: string | null | undefined,
+    row: Record<string, unknown>,
+    attempts = 5
+): Promise<{ data: any; error: { code?: string; message: string } | null; employeeId: string | null }> {
+    const prefix = businessName ? generateBusinessPrefix(businessName) : 'EMP';
+    let lastError: { code?: string; message: string } | null = null;
+
+    for (let attempt = 0; attempt < attempts; attempt++) {
+        const { data: allEmps } = await client
+            .from('Employee')
+            .select('employee_id')
+            .eq('business_id', businessId);
+
+        let maxSerial = 0;
+        for (const e of allEmps || []) {
+            const serial = getNumericSuffix(e.employee_id);
+            if (serial > maxSerial) maxSerial = serial;
+        }
+
+        // Step past the ids this loop has already had taken from under it, so a
+        // burst of concurrent creates walks forward instead of retrying the same
+        // number until it runs out of attempts.
+        const employeeId = `${prefix}${formatEmpSuffix(maxSerial + 1 + attempt)}`;
+
+        const { data, error } = await client
+            .from('Employee')
+            .insert({ ...row, employee_id: employeeId, business_id: businessId })
+            .select()
+            .single();
+
+        if (!error) return { data, error: null, employeeId };
+
+        lastError = error;
+
+        // Only an id collision is worth retrying. A duplicate email or bank
+        // account number is the caller's problem and will never resolve itself.
+        const isIdCollision =
+            error.code === UNIQUE_VIOLATION &&
+            (error.message.includes('employee_pkey') || error.message.includes('employee_id'));
+
+        if (!isIdCollision) return { data: null, error, employeeId: null };
+    }
+
+    return { data: null, error: lastError, employeeId: null };
+}
+
+/**
+ * Insert with the id the caller supplied, no allocation and no retry.
+ *
+ * Used when a caller hands over an id that is already in the business-prefixed
+ * format — it is theirs, and quietly moving them to a different one would be
+ * worse than telling them it is taken.
+ */
+export async function insertEmployeeExactly(
+    client: EmployeeIdClient,
+    businessId: string,
+    employeeId: string,
+    row: Record<string, unknown>
+): Promise<{ data: any; error: { code?: string; message: string } | null; employeeId: string | null }> {
+    const { data, error } = await client
+        .from('Employee')
+        .insert({ ...row, employee_id: employeeId, business_id: businessId })
+        .select()
+        .single();
+
+    return { data, error, employeeId: error ? null : employeeId };
+}
+
+/**
+ * Turn an insert failure into something an owner can act on.
+ *
+ * Employee carries four unique constraints, and Postgres reports all of them
+ * with the same code and a message naming the internal constraint. Handing that
+ * to the form ("duplicate key value violates unique constraint
+ * Employee_email_key") tells the person nothing about which field to change.
+ *
+ * Note `employee_bank_account_number_key`: bank details were previously
+ * hardcoded to null on create, so that constraint could never fire. Now that
+ * they are actually stored, two staff sharing a joint account will hit it.
+ */
+export function describeEmployeeInsertError(
+    error: { code?: string; message: string } | null
+): string {
+    if (!error) return 'Failed to create employee. Please try again.';
+
+    if (error.code === UNIQUE_VIOLATION) {
+        if (error.message.includes('email')) {
+            return 'An employee with this email address already exists.';
+        }
+        if (error.message.includes('bank_account_number')) {
+            return 'That bank account number is already recorded against another employee.';
+        }
+        if (error.message.includes('user_id')) {
+            return 'That login account is already linked to another employee.';
+        }
+        if (error.message.includes('employee_pkey') || error.message.includes('employee_id')) {
+            return 'Could not allocate an employee ID — too many staff were added at once. Please try again.';
+        }
+    }
+
+    return `Failed to create employee: ${error.message}`;
+}

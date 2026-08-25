@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
+import { enforceRateLimit, LOGIN_IP_RULE, LOGIN_EMAIL_RULE } from '@/lib/rate-limit';
 
 /**
  * POST /api/auth/login
@@ -25,6 +26,16 @@ export async function POST(request: NextRequest) {
         }
 
         const { email, password } = body;
+
+        // Throttle password guessing from both directions: one caller working
+        // through many accounts, and many callers working on one account.
+        const limitedByIp = enforceRateLimit(request, 'login-ip', LOGIN_IP_RULE);
+        if (limitedByIp) return limitedByIp;
+
+        const limitedByEmail = enforceRateLimit(
+            request, 'login-email', LOGIN_EMAIL_RULE, String(email).trim().toLowerCase()
+        );
+        if (limitedByEmail) return limitedByEmail;
 
         const supabase = await createClient();
 
@@ -54,6 +65,23 @@ export async function POST(request: NextRequest) {
             .single();
 
         if (userRecord && !userError) {
+            // A manager or supervisor has BOTH a User row and an Employee row.
+            // Deactivating them from the employee list is a soft delete: it sets
+            // Employee.status = 'inactive' and leaves the User row and the auth
+            // account untouched. Because this branch returned as soon as it found
+            // a User row, a deactivated manager kept signing in with full manager
+            // access — the status check below, on the employee path, never ran for
+            // them. Owners have no Employee row, so they are unaffected.
+            const { data: linkedEmployee } = await supabase
+                .from('Employee')
+                .select('status')
+                .eq('user_id', userId)
+                .maybeSingle();
+
+            if (linkedEmployee?.status === 'inactive') {
+                return errorResponse('Your account is currently inactive. Please contact your manager.', 403);
+            }
+
             // Update metadata to include role if not present or incorrect
             if (authData.user.user_metadata?.role !== userRecord.role) {
                 const { createAdminClient } = await import('@/lib/supabase/admin');

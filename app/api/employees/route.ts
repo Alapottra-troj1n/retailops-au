@@ -4,8 +4,12 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
-import { validateTaxIds } from '@/lib/utils/tax-id';
-import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
+import { normaliseTaxIds } from '@/lib/utils/tax-id';
+import {
+    insertEmployeeWithGeneratedId,
+    insertEmployeeExactly,
+    describeEmployeeInsertError,
+} from '@/lib/utils/employee-id';
 
 /**
  * GET /api/employees
@@ -300,8 +304,10 @@ export async function POST(request: NextRequest) {
             return errorResponse(validationError, 400);
         }
 
-        const taxIdError = validateTaxIds({ tfn: body.tfn, abn: body.abn });
-        if (taxIdError) return errorResponse(taxIdError, 400);
+        // Canonicalise as well as validate: what is validated here is what gets
+        // stored below. Previously these were checked and then thrown away.
+        const taxIds = normaliseTaxIds({ tfn: body.tfn, abn: body.abn });
+        if (!taxIds.ok) return errorResponse(taxIds.reason, 400);
 
         const {
             email,
@@ -336,33 +342,12 @@ export async function POST(request: NextRequest) {
         } = body;
 
         const supabase = await createClient();
-        let finalEmployeeId = employee_id;
 
-        // Ensure employee_id follows the business-prefixed format (e.g. BVL0001)
-        // If it starts with "EMP-" or doesn't match the new format, we regenerate it.
-        const isOldFormat = employee_id.startsWith('EMP-') || !/^[A-Z]{3}\d{4}$/.test(employee_id);
-
-        if (isOldFormat) {
-            const { data: business } = await supabase
-                .from('Business')
-                .select('business_name')
-                .eq('business_id', authUser.business_id)
-                .single();
-
-            const businessPrefix = business?.business_name ? generateBusinessPrefix(business.business_name) : 'EMP';
-
-            const { data: allEmps } = await supabase
-                .from('Employee')
-                .select('employee_id')
-                .eq('business_id', authUser.business_id);
-
-            let maxSerial = 0;
-            for (const e of allEmps || []) {
-                const serial = getNumericSuffix(e.employee_id);
-                if (serial > maxSerial) maxSerial = serial;
-            }
-            finalEmployeeId = `${businessPrefix}${formatEmpSuffix(maxSerial + 1)}`;
-        }
+        const { data: business } = await supabase
+            .from('Business')
+            .select('business_name')
+            .eq('business_id', authUser.business_id)
+            .single();
 
         let authUserId: string | null = null;
 
@@ -397,43 +382,66 @@ export async function POST(request: NextRequest) {
             authUserId = authData.user.id;
         }
 
-        const { data: employeeData, error: employeeError } = await supabase
-            .from('Employee')
-            .insert({
-                employee_id: finalEmployeeId,
-                first_name,
-                last_name,
-                phone: phone || null,
-                email: email || null,
-                dob: null, // Skip for now
-                bank_account_name: null, // Skip for now
-                bank_bsb: null, // Skip for now
-                bank_account_number: null, // Skip for now
-                abn: null, // Skip for now
-                tfn: null, // Skip for now
-                emergency_contact_name,
-                emergency_contact_phone,
-                employment_type: employment_type || null,
-                role_title,
-                pay_cycle: null, // Skip for now
-                start_date,
-                end_date: end_date || null,
-                business_id: authUser.business_id,
-                user_id: authUserId,
-                status: authUserId ? 'active' : 'inactive',
-                role: invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee',
-            })
-            .select()
-            .single();
+        // The caller supplies an employee_id, but it is only honoured when it is
+        // already in the business-prefixed format; anything else is regenerated.
+        // Allocation and insert happen together so a collision can be retried —
+        // employee_id is the PRIMARY KEY, and three routes were all computing
+        // max+1 from a stale read.
+        const keepsSuppliedId =
+            typeof employee_id === 'string' &&
+            !employee_id.startsWith('EMP-') &&
+            /^[A-Z]{3}\d{4}$/.test(employee_id);
 
-        if (employeeError) {
+        const employeeRow = {
+            first_name,
+            last_name,
+            phone: phone || null,
+            email: email || null,
+            // These were all hardcoded `null` behind a "Skip for now" comment
+            // while the route destructured them from the body and even ran the
+            // TFN/ABN checksum over them. The add-employee form collects date
+            // of birth, bank details, tax ids and pay cycle; every one of them
+            // was discarded on save, which reads as "the field does not stick".
+            dob: dob || null,
+            bank_account_name: bank_account_name || null,
+            bank_bsb: bank_bsb || null,
+            bank_account_number: bank_account_number || null,
+            abn: taxIds.values.abn ?? null,
+            tfn: taxIds.values.tfn ?? null,
+            emergency_contact_name,
+            emergency_contact_phone,
+            employment_type: employment_type || null,
+            role_title,
+            pay_cycle: pay_cycle || null,
+            start_date,
+            end_date: end_date || null,
+            business_id: authUser.business_id,
+            user_id: authUserId,
+            // An employee added without a login is INVITED, not inactive.
+            // 'inactive' is the terminated state: it hides them from every
+            // roster/swap query (which filter status='active'), miscounts them
+            // on the employee list, blocks promotion to manager, and makes
+            // /api/employees/resend-invite refuse them because it requires
+            // status 'invited'. Adding someone should not deposit them in the
+            // same bucket as someone who has left.
+            status: authUserId ? 'active' : 'invited',
+            role: invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee',
+        };
+
+        const { data: employeeData, error: employeeError, employeeId: allocatedId } = keepsSuppliedId
+            ? await insertEmployeeExactly(supabase, authUser.business_id, employee_id, employeeRow)
+            : await insertEmployeeWithGeneratedId(supabase, authUser.business_id, business?.business_name, employeeRow);
+
+        if (employeeError || !employeeData) {
             // Cleanup: delete auth user if employee creation fails
             if (authUserId) {
                 const adminClient = createAdminClient();
                 await adminClient.auth.admin.deleteUser(authUserId);
             }
-            return errorResponse(`Failed to create employee: ${employeeError.message}`, 400);
+            return errorResponse(describeEmployeeInsertError(employeeError), 400);
         }
+
+        const finalEmployeeId = allocatedId ?? employeeData.employee_id;
 
         // Step 3: Create initial EmployeeRateHistory (if rate provided)
         let rateData: any = null;

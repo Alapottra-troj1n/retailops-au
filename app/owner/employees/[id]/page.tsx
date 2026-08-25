@@ -159,12 +159,15 @@ export default function OwnerEmployeeDetailPage() {
                 toast.success("Employee updated");
             }
 
-            // Synchronously update React Query cache to prevent temporary reversion of the UI toggles
+            // Synchronously update React Query cache to prevent temporary reversion of the UI toggles.
+            // `password` is stripped: it is not an employee field, and merging it
+            // would park the plaintext credential in the client cache.
+            const { password: _password, ...cacheableChanges } = variables.data ?? {};
             queryClient.setQueryData(["employee", employeeId], (old: any) => {
                 if (!old) return old;
                 return {
                     ...old,
-                    ...variables.data,
+                    ...cacheableChanges,
                 };
             });
 
@@ -237,12 +240,18 @@ export default function OwnerEmployeeDetailPage() {
     const handleSave = () => {
         if (!formData || !employee) return;
 
-        // Validation: If adding email to an account without user_id, password is required
-        if (formData.email && !employee.user_id && (!formData.password || formData.password.trim() === '')) {
+        // A password is required only when the email is being ADDED or CHANGED on
+        // an employee who has no login yet. Demanding it on every save of such an
+        // employee — which the previous check did — made it impossible to correct
+        // a phone number on someone who simply has not been given a login yet.
+        const emailBeingSet =
+            !!formData.email && (formData.email || "") !== (employee.email || "");
+
+        if (!employee.user_id && emailBeingSet && (!formData.password || formData.password.trim() === '')) {
             toast.error("A password is required to create a system login account for this employee.");
             return;
         }
-        if (formData.email && !employee.user_id && formData.password && formData.password.length < 6) {
+        if (formData.password && formData.password.length < 6) {
             toast.error("Password must be at least 6 characters.");
             return;
         }
@@ -294,7 +303,7 @@ export default function OwnerEmployeeDetailPage() {
             return;
         }
 
-        const isOnlyNotifications = Object.keys(dataToSend).every(key => 
+        const isOnlyNotifications = Object.keys(dataToSend).every(key =>
             key.endsWith('_notifications_enabled')
         );
 
@@ -380,23 +389,23 @@ export default function OwnerEmployeeDetailPage() {
                             <div className="px-3 pb-3 lg:pb-0 flex-1 overflow-x-auto lg:overflow-x-visible no-scrollbar">
                                 <TabsList className="flex flex-row lg:flex-col h-auto bg-transparent p-0 gap-1 items-center lg:items-stretch w-max lg:w-full">
                                     <TabsTrigger value="overview" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <User size={16} className="shrink-0 lg:w-[18px] lg:h-[18px]" />
+                                        <User size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
                                         <span>Personal</span>
                                     </TabsTrigger>
                                     <TabsTrigger value="employment" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <Briefcase size={16} className="shrink-0 lg:w-[18px] lg:h-[18px]" />
+                                        <Briefcase size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
                                         <span>Employment</span>
                                     </TabsTrigger>
                                     <TabsTrigger value="shifts" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <CalendarClock size={16} className="shrink-0 lg:w-[18px] lg:h-[18px]" />
+                                        <CalendarClock size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
                                         <span>Roster</span>
                                     </TabsTrigger>
                                     <TabsTrigger value="timesheets" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <Clock size={16} className="shrink-0 lg:w-[18px] lg:h-[18px]" />
+                                        <Clock size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
                                         <span>Timesheets</span>
                                     </TabsTrigger>
                                     <TabsTrigger value="leave" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <Calendar size={16} className="shrink-0 lg:w-[18px] lg:h-[18px]" />
+                                        <Calendar size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
                                         <span>Leave</span>
                                     </TabsTrigger>
                                 </TabsList>
@@ -606,7 +615,7 @@ export default function OwnerEmployeeDetailPage() {
                                             <div className="bg-[hsl(var(--danger-light))]/10 rounded-xl p-6 lg:p-8 border border-[hsl(var(--danger))]/20 flex flex-col md:flex-row md:items-center justify-between gap-6">
                                                 <div className="space-y-2">
                                                     <h3 className="text-sm lg:text-base font-bold text-[hsl(var(--danger))] flex items-center gap-2 uppercase tracking-wide">
-                                                        <Trash2 size={16} className="lg:w-[18px] lg:h-[18px]" /> Danger Zone
+                                                        <Trash2 size={16} className="lg:w-4.5 lg:h-4.5" /> Danger Zone
                                                     </h3>
                                                     <div>
                                                         <p className="text-xs lg:text-sm font-bold text-[hsl(var(--foreground))]">Permanent Account Deletion</p>
@@ -649,13 +658,13 @@ export default function OwnerEmployeeDetailPage() {
                                                             className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none capitalize cursor-pointer font-medium"
                                                         >
                                                             <option value="employee">Employee</option>
-                                                            <option 
+                                                            <option
                                                                 value="manager"
                                                                 disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'manager'}
                                                             >
                                                                 Manager
                                                             </option>
-                                                            <option 
+                                                            <option
                                                                 value="supervisor"
                                                                 disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'supervisor'}
                                                             >
@@ -952,7 +961,7 @@ export default function OwnerEmployeeDetailPage() {
                         <div className="pt-2 border-t border-[hsl(var(--border))]">
                             <div className="flex items-center justify-between mb-3">
                                 <h4 className="text-sm font-semibold">Evening Rates (Flat Rate)</h4>
-                                <p className="text-[10px] text-[hsl(var(--muted-foreground))] italic max-w-[200px] text-right underline underline-offset-4 decoration-[hsl(var(--brand))]/30">
+                                <p className="text-[10px] text-[hsl(var(--muted-foreground))] italic max-w-50 text-right underline underline-offset-4 decoration-[hsl(var(--brand))]/30">
                                     Flat rate replaces base rate during this window
                                 </p>
                             </div>

@@ -1,0 +1,433 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { NextRequest } from 'next/server';
+
+/**
+ * Tests for the account-creating routes: adding an employee, registering a
+ * business, logging in, and public self-registration.
+ *
+ * Five defects are pinned here:
+ *   1. POST /api/employees destructured dob, bank details, TFN, ABN and
+ *      pay_cycle from the body, ran the TFN/ABN checksum over them, and then
+ *      inserted hardcoded `null` for every one of them behind a "Skip for now"
+ *      comment. The add-employee form collected data that was thrown away.
+ *   2. The same route stored an employee created without a login as 'inactive'
+ *      — the TERMINATED state — instead of 'invited'.
+ *   3. POST /api/auth/login returned as soon as it found a User row, so a
+ *      manager deactivated from the employee list kept signing in with full
+ *      manager access. Soft delete only writes Employee.status.
+ *   4. POST /api/auth/register checked the business ABN was 11 digits and
+ *      nothing more, while employee ABNs have been checksummed since migration
+ *      010.
+ *   5. The same route accepted any string as `state`, which silently reduced
+ *      the business to national-only public holidays.
+ */
+
+type Result = { data?: unknown; error?: { message: string } | null };
+type Op = { table: string; op: string; payload?: any; filters: Array<[string, unknown]> };
+type AuthUser = { user_id: string; role: string; business_id: string; employee_id?: string };
+
+let ops: Op[] = [];
+let tables: Record<string, Result> = {};
+/** Per-operation overrides, for routes that read and then write the SAME table. */
+let tablesByOp: Record<string, Partial<Record<string, Result>>> = {};
+let authUser: AuthUser | null;
+
+/** Supabase Auth admin calls, captured rather than performed. */
+let adminAuthCalls: Array<{ method: string; args: any[] }> = [];
+let createUserResult: any = { data: { user: { id: 'auth-new' } }, error: null };
+/** signInWithPassword result for the login route. */
+let signInResult: any = null;
+/** Arguments the holiday sync was called with. */
+let holidaySyncCalls: Array<[string, string]> = [];
+
+function makeQuery(table: string, result: Result) {
+    const filters: Array<[string, unknown]> = [];
+    let op = 'select';
+    let payload: any;
+    const record = () => { ops.push({ table, op, payload, filters }); };
+    /** Resolved late, because `op` is only known once the chain ends. */
+    const resultFor = () => tablesByOp[table]?.[op] ?? result;
+
+    const q: Record<string, unknown> = {
+        select: () => q,
+        insert: (p: any) => { op = 'insert'; payload = p; return q; },
+        update: (p: any) => { op = 'update'; payload = p; return q; },
+        upsert: (p: any) => { op = 'upsert'; payload = p; return q; },
+        delete: () => { op = 'delete'; return q; },
+        eq: (c: string, v: unknown) => { filters.push([c, v]); return q; },
+        in: (c: string, v: unknown[]) => { filters.push([`in:${c}`, v]); return q; },
+        or: () => q,
+        limit: () => q,
+        order: () => q,
+        single: () => { record(); return Promise.resolve(resultFor()); },
+        maybeSingle: () => { record(); return Promise.resolve(resultFor()); },
+        then: (res: (v: Result) => unknown, rej: (e: unknown) => unknown) => {
+            record();
+            return Promise.resolve(resultFor()).then(res, rej);
+        },
+    };
+    return q;
+}
+
+const fromTable = (t: string) => makeQuery(t, tables[t] ?? { data: [], error: null });
+
+vi.mock('@/lib/supabase/server', () => ({
+    createClient: async () => ({
+        from: fromTable,
+        auth: {
+            signInWithPassword: async () => signInResult,
+            getUser: async () => ({ data: { user: null }, error: null }),
+            signOut: async () => ({ error: null }),
+        },
+    }),
+}));
+
+vi.mock('@/lib/supabase/admin', () => ({
+    createAdminClient: () => ({
+        from: fromTable,
+        auth: {
+            admin: {
+                createUser: async (...args: any[]) => {
+                    adminAuthCalls.push({ method: 'createUser', args });
+                    return createUserResult;
+                },
+                deleteUser: async (...args: any[]) => {
+                    adminAuthCalls.push({ method: 'deleteUser', args });
+                    return { data: null, error: null };
+                },
+                updateUserById: async (...args: any[]) => {
+                    adminAuthCalls.push({ method: 'updateUserById', args });
+                    return { data: null, error: null };
+                },
+            },
+        },
+    }),
+}));
+
+vi.mock('@/lib/auth', () => ({
+    requireRole: async (...roles: string[]) =>
+        authUser && roles.includes(authUser.role) ? authUser : null,
+    getAuthUser: async () => authUser,
+}));
+
+vi.mock('@/lib/audit', () => ({ logAudit: async () => {} }));
+
+vi.mock('@/lib/holiday-sync', () => ({
+    syncBusinessHolidays: async (businessId: string, state: string) => {
+        holidaySyncCalls.push([businessId, state]);
+        return { synced: 5, problems: [] };
+    },
+}));
+
+import { POST as CREATE_EMPLOYEE } from '@/app/api/employees/route';
+import { POST as REGISTER } from '@/app/api/auth/register/route';
+import { POST as LOGIN } from '@/app/api/auth/login/route';
+import { POST as JOIN } from '@/app/api/employees/join/route';
+
+const OWNER: AuthUser = { user_id: 'u-owner', role: 'owner', business_id: 'biz-1' };
+
+/** The ATO's documented examples — see lib/utils/tax-id.ts. */
+const GOOD_TFN = '123456782';
+const GOOD_ABN = '51824753556';
+
+async function call(handler: (r: NextRequest) => Promise<Response>, body: unknown) {
+    const req = {
+        json: async () => body,
+        url: 'http://localhost/api',
+        headers: new Headers(),
+    } as unknown as NextRequest;
+    const res = await handler(req);
+    return { status: res.status, body: (await res.json()) as any };
+}
+
+const opFor = (table: string, op: string) => ops.find(o => o.table === table && o.op === op);
+
+beforeEach(() => {
+    ops = [];
+    tables = {};
+    tablesByOp = {};
+    adminAuthCalls = [];
+    holidaySyncCalls = [];
+    authUser = OWNER;
+    createUserResult = { data: { user: { id: 'auth-new' } }, error: null };
+    signInResult = null;
+});
+
+// ───────────────────────────── add employee ─────────────────────────────
+
+describe('POST /api/employees — the fields the form collects are the fields that get stored', () => {
+    const validEmployee = (over: Record<string, unknown> = {}) => ({
+        first_name: 'Mia',
+        last_name: 'Nguyen',
+        start_date: '2026-08-01',
+        employee_id: 'BVL0007',
+        ...over,
+    });
+
+    beforeEach(() => {
+        tablesByOp.Employee = { insert: { data: { employee_id: 'BVL0007' }, error: null } };
+        tables.LeaveType = { data: [], error: null };
+    });
+
+    it('stores date of birth, bank details, tax ids and pay cycle', async () => {
+        // Every one of these was inserted as a hardcoded null behind "Skip for now".
+        const res = await call(CREATE_EMPLOYEE, validEmployee({
+            dob: '1996-04-11',
+            bank_account_name: 'M Nguyen',
+            bank_bsb: '062000',
+            bank_account_number: '12345678',
+            tfn: GOOD_TFN,
+            abn: GOOD_ABN,
+            pay_cycle: 'fortnightly',
+        }));
+
+        expect(res.status).toBe(201);
+        expect(opFor('Employee', 'insert')!.payload).toMatchObject({
+            dob: '1996-04-11',
+            bank_account_name: 'M Nguyen',
+            bank_bsb: '062000',
+            bank_account_number: '12345678',
+            tfn: GOOD_TFN,
+            abn: GOOD_ABN,
+            pay_cycle: 'fortnightly',
+        });
+    });
+
+    it('stores the canonical digits-only form of a TFN typed with spaces', async () => {
+        await call(CREATE_EMPLOYEE, validEmployee({ tfn: '123 456 782' }));
+
+        expect(opFor('Employee', 'insert')!.payload.tfn).toBe(GOOD_TFN);
+    });
+
+    it('leaves uncollected fields null rather than inventing a value', async () => {
+        await call(CREATE_EMPLOYEE, validEmployee());
+
+        expect(opFor('Employee', 'insert')!.payload).toMatchObject({
+            dob: null, bank_bsb: null, tfn: null, abn: null, pay_cycle: null,
+        });
+    });
+
+    it('rejects a bad TFN before any account or record is created', async () => {
+        const res = await call(CREATE_EMPLOYEE, validEmployee({
+            tfn: '123456789', email: 'mia@example.com', password: 'hunter2',
+        }));
+
+        expect(res.status).toBe(400);
+        expect(res.body.error).toMatch(/TFN/);
+        expect(adminAuthCalls).toHaveLength(0);
+        expect(opFor('Employee', 'insert')).toBeUndefined();
+    });
+
+    it("marks an employee added WITHOUT a login as 'invited', not 'inactive'", async () => {
+        // 'inactive' is the terminated state. It hides them from every roster and
+        // swap query, blocks promotion, and makes resend-invite refuse them.
+        await call(CREATE_EMPLOYEE, validEmployee());
+
+        expect(opFor('Employee', 'insert')!.payload.status).toBe('invited');
+    });
+
+    it("marks an employee added WITH a login as 'active'", async () => {
+        await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com', password: 'hunter2' }));
+
+        expect(opFor('Employee', 'insert')!.payload.status).toBe('active');
+        expect(adminAuthCalls.map(c => c.method)).toContain('createUser');
+    });
+
+    it('rejects a password under six characters without creating anything', async () => {
+        const res = await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com', password: 'abc' }));
+
+        expect(res.status).toBe(400);
+        expect(adminAuthCalls).toHaveLength(0);
+    });
+});
+
+// ───────────────────────────── login ─────────────────────────────
+
+describe('POST /api/auth/login — deactivation must actually revoke access', () => {
+    const CREDS = { email: 'someone@example.com', password: 'hunter2' };
+
+    beforeEach(() => {
+        signInResult = {
+            data: {
+                user: {
+                    id: 'u-mgr',
+                    email: CREDS.email,
+                    email_confirmed_at: '2026-01-01T00:00:00Z',
+                    user_metadata: { role: 'manager' },
+                },
+                session: { access_token: 't' },
+            },
+            error: null,
+        };
+    });
+
+    it('blocks a MANAGER whose employee record was deactivated', async () => {
+        // The soft delete only writes Employee.status — the User row and the auth
+        // account both survive, so checking the User table alone let them back in.
+        tables.User = { data: { user_id: 'u-mgr', role: 'manager', business_id: 'biz-1' }, error: null };
+        tables.Employee = { data: { status: 'inactive' }, error: null };
+
+        const res = await call(LOGIN, CREDS);
+
+        expect(res.status).toBe(403);
+        expect(res.body.error).toMatch(/inactive/i);
+    });
+
+    it('lets an ACTIVE manager in', async () => {
+        tables.User = { data: { user_id: 'u-mgr', role: 'manager', business_id: 'biz-1' }, error: null };
+        tables.Employee = { data: { status: 'active' }, error: null };
+
+        const res = await call(LOGIN, CREDS);
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.user.role).toBe('manager');
+        // The employee record IS consulted — it is just not a reason to refuse.
+        expect(ops.map(o => `${o.table}:${o.op}`)).toContain('Employee:select');
+    });
+
+    it('lets an OWNER in, who has no employee record at all', async () => {
+        tables.User = { data: { user_id: 'u-owner', role: 'owner', business_id: 'biz-1' }, error: null };
+        tables.Employee = { data: null, error: null };
+
+        const res = await call(LOGIN, CREDS);
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.redirect).toBe('/owner/dashboard');
+    });
+
+    it('still blocks a deactivated plain employee', async () => {
+        tables.User = { data: null, error: { message: 'no rows' } };
+        tables.Employee = { data: { employee_id: 'BVL0002', status: 'inactive', business_id: 'biz-1' }, error: null };
+
+        const res = await call(LOGIN, CREDS);
+
+        expect(res.status).toBe(403);
+    });
+
+    it('does not reveal which half of the credentials was wrong', async () => {
+        signInResult = { data: { user: null }, error: { message: 'Password is incorrect for user@x' } };
+
+        const res = await call(LOGIN, CREDS);
+
+        expect(res.status).toBe(401);
+        expect(res.body.error).toBe('Invalid email or password');
+    });
+});
+
+// ───────────────────────────── register a business ─────────────────────────────
+
+describe('POST /api/auth/register — the business ABN and state are validated', () => {
+    const registration = (over: Record<string, unknown> = {}) => ({
+        email: 'owner@example.com',
+        password: 'hunter2',
+        first_name: 'Sam',
+        last_name: 'Doe',
+        business_name: 'The Corner Pub',
+        abn: GOOD_ABN,
+        state: 'NSW',
+        ...over,
+    });
+
+    beforeEach(() => {
+        tablesByOp.Business = { insert: { data: { business_id: 'biz-new' }, error: null } };
+        tablesByOp.User = { insert: { data: { user_id: 'auth-new' }, error: null } };
+    });
+
+    it('creates the business for a valid registration', async () => {
+        const res = await call(REGISTER, registration());
+
+        expect(res.status).toBe(201);
+        expect(opFor('Business', 'insert')!.payload).toMatchObject({ abn: GOOD_ABN, state: 'NSW' });
+    });
+
+    it('rejects an ABN that is 11 digits but fails the checksum', async () => {
+        // The old check was /^\d{11}$/, which this passes.
+        const res = await call(REGISTER, registration({ abn: '51824753557' }));
+
+        expect(res.status).toBe(400);
+        expect(res.body.error).toMatch(/ABN/);
+        expect(opFor('Business', 'insert')).toBeUndefined();
+    });
+
+    it('accepts the spaced format people copy from ABN Lookup, and stores it digits-only', async () => {
+        await call(REGISTER, registration({ abn: '51 824 753 556' }));
+
+        expect(opFor('Business', 'insert')!.payload.abn).toBe(GOOD_ABN);
+    });
+
+    it('rejects a state that is not an Australian state or territory', async () => {
+        // 'Sydney' would have become the county filter AU-SYDNEY, matching nothing,
+        // leaving the business on national holidays only — silently, and forever.
+        const res = await call(REGISTER, registration({ state: 'Sydney' }));
+
+        expect(res.status).toBe(400);
+        expect(res.body.error).toMatch(/State must be one of/);
+        expect(opFor('Business', 'insert')).toBeUndefined();
+    });
+
+    it('canonicalises the state before storing it and syncing holidays', async () => {
+        await call(REGISTER, registration({ state: ' vic ' }));
+
+        expect(opFor('Business', 'insert')!.payload.state).toBe('VIC');
+        expect(holidaySyncCalls).toEqual([['biz-new', 'VIC']]);
+    });
+
+    it('still rejects a short password', async () => {
+        const res = await call(REGISTER, registration({ password: 'abc' }));
+
+        expect(res.status).toBe(400);
+        expect(opFor('Business', 'insert')).toBeUndefined();
+    });
+});
+
+// ───────────────────────── public self-registration ─────────────────────────
+
+describe('POST /api/employees/join — public endpoint input checks', () => {
+    const joinBody = (over: Record<string, unknown> = {}) => ({
+        email: 'new@example.com',
+        password: 'hunter2',
+        first_name: 'Alex',
+        last_name: 'Kim',
+        join_code: 'LETMEIN',
+        ...over,
+    });
+
+    beforeEach(() => {
+        process.env.EMPLOYEE_JOIN_CODE = 'LETMEIN';
+        tables.Business = { data: [{ business_id: 'biz-1', business_name: 'The Corner Pub' }], error: null };
+        tablesByOp.Employee = { insert: { data: null, error: null } };
+        tables.LeaveType = { data: [], error: null };
+    });
+
+    it('rejects a short password before reaching the auth provider', async () => {
+        const res = await call(JOIN, joinBody({ password: 'abc' }));
+
+        expect(res.status).toBe(400);
+        expect(res.body.error).toMatch(/at least 6 characters/);
+        expect(adminAuthCalls).toHaveLength(0);
+    });
+
+    it('rejects a bad TFN before creating an account', async () => {
+        const res = await call(JOIN, joinBody({ tfn: '123456789' }));
+
+        expect(res.status).toBe(400);
+        expect(adminAuthCalls).toHaveLength(0);
+    });
+
+    it('writes NULL, not empty string, for details the joiner did not provide', async () => {
+        // Migration 012 counts unfilled payroll fields with IS NULL; '' reads
+        // there as "already collected".
+        await call(JOIN, joinBody());
+
+        expect(opFor('Employee', 'insert')!.payload).toMatchObject({
+            bank_bsb: null, bank_account_number: null, tfn: null, abn: null,
+        });
+    });
+
+    it('still refuses a wrong join code', async () => {
+        const res = await call(JOIN, joinBody({ join_code: 'NOPE' }));
+
+        expect(res.status).toBe(403);
+        expect(adminAuthCalls).toHaveLength(0);
+    });
+});

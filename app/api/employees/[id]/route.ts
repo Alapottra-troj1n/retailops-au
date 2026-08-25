@@ -181,7 +181,22 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             updateData.dob = body.date_of_birth;
         }
 
-        if (Object.keys(updateData).length === 0) {
+        // `password` and `can_order_liquor` are not Employee columns — the first
+        // creates the auth login, the second writes to `User`. A save carrying
+        // only one of them still has work to do and must not be counted as empty.
+        //
+        // This is what broke "set account password and save": the owner's editor
+        // sends only the fields that CHANGED, and for a manually added employee
+        // whose email was already correct that is `password` on its own. The
+        // request died here, 400, before the account-creation code below ever ran.
+        const newPassword = typeof body.password === 'string' ? body.password : '';
+        const wantsAccountCreation = newPassword.trim() !== '';
+
+        if (
+            Object.keys(updateData).length === 0 &&
+            !wantsAccountCreation &&
+            body.can_order_liquor === undefined
+        ) {
             return errorResponse('No valid fields to update', 400);
         }
 
@@ -385,102 +400,115 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         }
 
         // --- EMAIL SYNCHRONIZATION / AUTH CREATION ---
-        // If the email was changed, update/create it in Supabase Auth as well
-        if (updateData.email && beforeValue && beforeValue.email !== updateData.email) {
-            if (targetUserId) {
-                const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(targetUserId, {
-                    email: updateData.email as string,
-                    email_confirm: true // Force confirm since this is a manager correction
-                });
+        // Account creation used to hang off "the email changed". That is the wrong
+        // condition: an employee added manually already has their email filled in,
+        // so it never changes, the branch never ran, and the password was dropped.
+        // Key it on "this employee has no auth user yet" instead — the thing that
+        // actually decides whether a login needs creating.
+        const emailChanged = Boolean(updateData.email) && beforeValue.email !== updateData.email;
+        const effectiveEmail = ('email' in updateData
+            ? updateData.email
+            : beforeValue.email) as string | null;
 
-                if (authUpdateError) {
-                    console.error('Auth email synchronization failed:', authUpdateError.message);
-                    // We don't fail the whole request but we should log it
+        if (targetUserId && emailChanged) {
+            const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(targetUserId, {
+                email: updateData.email as string,
+                email_confirm: true // Force confirm since this is a manager correction
+            });
+
+            if (authUpdateError) {
+                console.error('Auth email synchronization failed:', authUpdateError.message);
+                // We don't fail the whole request but we should log it
+            }
+        } else if (!targetUserId && (wantsAccountCreation || emailChanged)) {
+            // No existing auth user, and this request is trying to give them one
+            // (a password was supplied) or is setting the email a login needs.
+            // A save that touches neither falls through untouched — an employee
+            // with no login yet is a legitimate state, so ordinary edits to one
+            // must not start demanding a password.
+            if (!effectiveEmail) {
+                return errorResponse('An email address is required to create a login account for this employee.', 400);
+            }
+            if (!wantsAccountCreation) {
+                return errorResponse('A password is required to create a login account for this employee.', 400);
+            }
+            if (newPassword.length < 6) {
+                return errorResponse('Password must be at least 6 characters', 400);
+            }
+
+            // Create the user in Auth
+            const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
+                email: effectiveEmail,
+                password: newPassword,
+                email_confirm: true,
+                user_metadata: {
+                    role: 'employee',
+                    first_name: beforeValue.first_name,
+                    last_name: beforeValue.last_name,
+                    business_id: beforeValue.business_id
                 }
-            } else {
-                // No existing auth user: password must be set!
-                const password = body.password as string;
-                if (!password || password.trim() === '') {
-                    return errorResponse('A password is required to create a login account for this employee.', 400);
-                }
-                if (password.length < 6) {
-                    return errorResponse('Password must be at least 6 characters', 400);
-                }
+            });
 
-                // Create the user in Auth
-                const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
-                    email: updateData.email as string,
-                    password,
-                    email_confirm: true,
-                    user_metadata: {
-                        role: 'employee',
-                        first_name: beforeValue.first_name,
-                        last_name: beforeValue.last_name,
-                        business_id: beforeValue.business_id
-                    }
-                });
+            if (authError) {
+                return errorResponse(`Failed to create auth account: ${authError.message}`, 400);
+            }
 
-                if (authError) {
-                    return errorResponse(`Failed to create auth account: ${authError.message}`, 400);
-                }
+            if (!authData.user) {
+                return errorResponse('Failed to create user account', 500);
+            }
 
-                if (!authData.user) {
-                    return errorResponse('Failed to create user account', 500);
-                }
+            const newUserId = authData.user.id;
+            targetUserId = newUserId;
 
-                const newUserId = authData.user.id;
-                targetUserId = newUserId;
+            // Update Employee record with user_id and set status to active
+            const { error: linkError, data: linkedEmp } = await adminClient
+                .from('Employee')
+                .update({
+                    user_id: newUserId,
+                    status: 'active'
+                })
+                .eq('employee_id', id)
+                .select()
+                .single();
 
-                // Update Employee record with user_id and set status to active
-                const { error: linkError, data: linkedEmp } = await adminClient
-                    .from('Employee')
-                    .update({ 
-                        user_id: newUserId,
-                        status: 'active'
-                    })
-                    .eq('employee_id', id)
-                    .select()
-                    .single();
+            if (linkError) {
+                // Cleanup user if linking fails
+                await adminClient.auth.admin.deleteUser(newUserId);
+                return errorResponse('Failed to link employee account. Please try again.', 400);
+            }
 
-                if (linkError) {
-                    // Cleanup user if linking fails
-                    await adminClient.auth.admin.deleteUser(newUserId);
-                    return errorResponse('Failed to link employee account. Please try again.', 400);
-                }
+            // Also if they are promoted to a manager/supervisor role, create the User record
+            const newAccountRole = body.role || 'employee';
+            if (newAccountRole === 'manager' || newAccountRole === 'supervisor') {
+                const insertData: Record<string, any> = {
+                    user_id: newUserId,
+                    business_id: beforeValue.business_id,
+                    role: newAccountRole,
+                    first_name: beforeValue.first_name,
+                    last_name: beforeValue.last_name,
+                    can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
+                };
 
-                // Also if they are promoted to a manager/supervisor role, create the User record
-                const currentRole = body.role || 'employee';
-                if (currentRole === 'manager' || currentRole === 'supervisor') {
-                    const insertData: Record<string, any> = {
-                        user_id: newUserId,
-                        business_id: beforeValue.business_id,
-                        role: currentRole,
-                        first_name: beforeValue.first_name,
-                        last_name: beforeValue.last_name,
-                        can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
-                    };
+                let { error: userError } = await adminClient
+                    .from('User')
+                    .insert(insertData);
 
-                    let { error: userError } = await adminClient
+                // Fallback if can_order_liquor column does not exist
+                if (userError && userError.message.includes('can_order_liquor')) {
+                    console.warn('Omit can_order_liquor insert (auth creation): column does not exist in User table');
+                    delete insertData.can_order_liquor;
+                    const retryRes = await adminClient
                         .from('User')
                         .insert(insertData);
-
-                    // Fallback if can_order_liquor column does not exist
-                    if (userError && userError.message.includes('can_order_liquor')) {
-                        console.warn('Omit can_order_liquor insert (auth creation): column does not exist in User table');
-                        delete insertData.can_order_liquor;
-                        const retryRes = await adminClient
-                            .from('User')
-                            .insert(insertData);
-                        userError = retryRes.error;
-                    }
-
-                    if (userError) {
-                        console.error('System User record creation failed:', userError.message, userError.details);
-                    }
+                    userError = retryRes.error;
                 }
 
-                updatedEmployee = linkedEmp || updatedEmployee;
+                if (userError) {
+                    console.error('System User record creation failed:', userError.message, userError.details);
+                }
             }
+
+            updatedEmployee = linkedEmp || updatedEmployee;
         }
 
 
