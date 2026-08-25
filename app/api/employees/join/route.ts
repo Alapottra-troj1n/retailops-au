@@ -2,8 +2,10 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
-import { validateTaxIds } from '@/lib/utils/tax-id';
+import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
+import { enforceRateLimitAsync, JOIN_RULE } from '@/lib/rate-limit';
+import { normaliseTaxIds } from '@/lib/utils/tax-id';
+import { normaliseJoinCode, isJoinCodeExpired, isMissingJoinCodeColumn } from '@/lib/utils/join-code';
 
 /** Constant-time comparison so the join code cannot be recovered by timing. */
 function secretsMatch(a: string, b: string): boolean {
@@ -45,58 +47,108 @@ export async function POST(request: NextRequest) {
             emergency_contact_name, emergency_contact_phone
         } = body;
 
+        // The join code is a single shared secret with no expiry, so guessing it
+        // is the obvious attack on this endpoint.
+        const limited = await enforceRateLimitAsync(request, 'join', JOIN_RULE);
+        if (limited) return limited;
+
         if (!email || !password || !first_name || !last_name || !join_code) {
             return errorResponse('Missing required fields', 400);
         }
 
-        const taxIdError = validateTaxIds({ tfn, abn });
-        if (taxIdError) return errorResponse(taxIdError, 400);
-
-        // 1. Validate the join code — FAIL CLOSED when none is configured.
-        const expectedCode = process.env.EMPLOYEE_JOIN_CODE;
-        if (!expectedCode) {
-            console.error(
-                '[employees/join] EMPLOYEE_JOIN_CODE is not configured — refusing self-registration. ' +
-                'Set it to enable this endpoint, or have a manager invite staff instead.'
-            );
-            return errorResponse('Self-registration is not enabled. Please ask your manager for an invite.', 503);
+        // Every other account-creating route checks this before calling Supabase;
+        // this one let the provider reject it and returned the raw message.
+        if (typeof password !== 'string' || password.length < 6) {
+            return errorResponse('Password must be at least 6 characters', 400);
         }
 
-        if (typeof join_code !== 'string' || !secretsMatch(join_code.trim().toUpperCase(), expectedCode.trim().toUpperCase())) {
-            console.warn(`[employees/join] Rejected join attempt for ${email} — invalid code.`);
+        const taxIds = normaliseTaxIds({ tfn, abn });
+        if (!taxIds.ok) return errorResponse(taxIds.reason, 400);
+
+        const code = normaliseJoinCode(join_code);
+        if (!code) {
             return errorResponse('Invalid join code.', 403);
         }
 
         const adminClient = createAdminClient();
 
-        // 2. Resolve the business to join.
-        //    A single shared secret cannot identify WHICH tenant the caller meant,
-        //    so this refuses to guess once more than one business exists. Without
-        //    that guard, every self-registration landed in whichever business
-        //    happened to sort first — silently joining the wrong tenant.
-        const { data: businesses, error: bizError } = await adminClient
-            .from('Business')
-            .select('business_id, business_name')
-            .limit(2);
+        // 1. Resolve the business FROM the code (migration 017).
+        //
+        //    The code identifies the tenant, which is what the deployment-wide
+        //    EMPLOYEE_JOIN_CODE could never do — that is why this route used to
+        //    refuse to run at all once a second business existed. Compared with
+        //    eq() against the stored uppercase value rather than ilike(), so a
+        //    caller cannot send '%' and match every business.
+        let business: { business_id: string; business_name: string } | null = null;
 
-        if (bizError) {
-            console.error('[employees/join] Business lookup failed:', bizError.message);
+        const { data: matched, error: matchError } = await adminClient
+            .from('Business')
+            .select('business_id, business_name, join_code_expires_at')
+            .eq('join_code', code)
+            .maybeSingle();
+
+        if (matchError && !isMissingJoinCodeColumn(matchError)) {
+            console.error('[employees/join] Business lookup failed:', matchError.message);
             return errorResponse('Could not complete registration.', 500);
         }
 
-        if (!businesses || businesses.length === 0) {
-            return errorResponse('No business found to join', 404);
-        }
+        if (!matchError) {
+            if (!matched) {
+                console.warn(`[employees/join] Rejected join attempt for ${email} — no business has that code.`);
+                return errorResponse('Invalid join code.', 403);
+            }
 
-        if (businesses.length > 1) {
-            console.error(
-                '[employees/join] Multiple businesses exist but the join code is deployment-wide — refusing to guess. ' +
-                'Implement per-business join codes before enabling self-registration in a multi-tenant deployment.'
-            );
-            return errorResponse('Self-registration is unavailable. Please ask your manager for an invite.', 503);
-        }
+            if (isJoinCodeExpired(matched.join_code_expires_at)) {
+                console.warn(
+                    `[employees/join] Rejected join attempt for ${email} — code for ` +
+                    `${matched.business_id} expired at ${matched.join_code_expires_at}.`
+                );
+                return errorResponse('That join code has expired. Please ask your manager for a new one.', 403);
+            }
 
-        const business = businesses[0];
+            business = { business_id: matched.business_id, business_name: matched.business_name };
+        } else {
+            // ── Fallback: migration 017 not applied yet ──────────────────────
+            // The old deployment-wide secret, with the same guards it had
+            // before: fail closed when unset, and refuse to guess the tenant.
+            const expectedCode = process.env.EMPLOYEE_JOIN_CODE;
+            if (!expectedCode) {
+                console.error(
+                    '[employees/join] No per-business join codes (migration 017 not applied) and ' +
+                    'EMPLOYEE_JOIN_CODE is unset — refusing self-registration.'
+                );
+                return errorResponse('Self-registration is not enabled. Please ask your manager for an invite.', 503);
+            }
+
+            if (!secretsMatch(code, expectedCode.trim().toUpperCase())) {
+                console.warn(`[employees/join] Rejected join attempt for ${email} — invalid code.`);
+                return errorResponse('Invalid join code.', 403);
+            }
+
+            const { data: businesses, error: bizError } = await adminClient
+                .from('Business')
+                .select('business_id, business_name')
+                .limit(2);
+
+            if (bizError) {
+                console.error('[employees/join] Business lookup failed:', bizError.message);
+                return errorResponse('Could not complete registration.', 500);
+            }
+
+            if (!businesses || businesses.length === 0) {
+                return errorResponse('No business found to join', 404);
+            }
+
+            if (businesses.length > 1) {
+                console.error(
+                    '[employees/join] Multiple businesses exist but the join code is deployment-wide — ' +
+                    'refusing to guess. Apply migration 017 and issue per-business codes.'
+                );
+                return errorResponse('Self-registration is unavailable. Please ask your manager for an invite.', 503);
+            }
+
+            business = businesses[0];
+        }
 
         // 2. Create Auth User
         const { data: signUpData, error: signUpError } = await adminClient.auth.admin.createUser({
@@ -118,41 +170,29 @@ export async function POST(request: NextRequest) {
 
         const authUserId = signUpData.user.id;
 
-        // 3. Generate sequential Employee ID using Prefix + 4 digits
-        const { data: allEmps } = await adminClient
-            .from('Employee')
-            .select('employee_id')
-            .eq('business_id', business.business_id);
-
-        let maxSerial = 0;
-        for (const e of allEmps || []) {
-            const serial = getNumericSuffix(e.employee_id);
-            if (serial > maxSerial) maxSerial = serial;
-        }
-
-        const businessPrefix = generateBusinessPrefix(business.business_name);
-        const employee_id = `${businessPrefix}${formatEmpSuffix(maxSerial + 1)}`;
-
-
-        // 4. Create Employee Record (Set to 'active' immediately)
-        const { error: empError } = await adminClient
-            .from('Employee')
-            .insert({
-                employee_id,
+        // 3 & 4. Allocate an Employee ID and create the record (active immediately).
+        //
+        // Allocation and insert are one step so an id taken between the read and
+        // the write is retried rather than surfacing as a duplicate-key error.
+        // This is a PUBLIC endpoint: two people signing up together is the normal
+        // case, not the rare one.
+        const { data: createdEmployee, error: empError, employeeId: employee_id } =
+            await insertEmployeeWithGeneratedId(adminClient, business.business_id, business.business_name, {
                 first_name,
                 last_name,
                 email,
                 phone: phone || null,
                 dob: dob || null,
-                bank_account_name: bank_account_name || '',
-                bank_bsb: bank_bsb || '',
-                bank_account_number: bank_account_number || '',
-                abn: abn || '',
-                tfn: tfn || '',
+                // NULL, not '': migration 012 counts unfilled payroll fields with
+                // `IS NULL`, and an empty string reads there as "already collected".
+                bank_account_name: bank_account_name || null,
+                bank_bsb: bank_bsb || null,
+                bank_account_number: bank_account_number || null,
+                abn: taxIds.values.abn ?? null,
+                tfn: taxIds.values.tfn ?? null,
                 emergency_contact_name: emergency_contact_name || null,
                 emergency_contact_phone: emergency_contact_phone || null,
                 role_title: 'New Member',
-                business_id: business.business_id,
                 user_id: authUserId,
                 status: 'active',
                 start_date: new Date().toISOString().split('T')[0],
@@ -160,9 +200,12 @@ export async function POST(request: NextRequest) {
                 pay_cycle: 'weekly'
             });
 
-        if (empError) {
+        if (empError || !createdEmployee) {
             await adminClient.auth.admin.deleteUser(authUserId);
-            return errorResponse(`Failed to create employee record: ${empError.message}`, 400);
+            // Public endpoint: log the detail, return something that does not
+            // describe the schema to an anonymous caller.
+            console.error('[employees/join] Employee insert failed:', empError?.code, empError?.message);
+            return errorResponse(describeEmployeeInsertError(empError), 400);
         }
 
         // 5. Initialize Leave Balances
@@ -193,7 +236,8 @@ export async function POST(request: NextRequest) {
         }, 'Joined business successfully! You can now log in.');
 
     } catch (error: any) {
+        // Anonymous callers get a generic message; the detail goes to the log.
         console.error('Join business error:', error);
-        return errorResponse(error.message || 'Internal server error', 500);
+        return errorResponse('Internal server error', 500);
     }
 }

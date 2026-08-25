@@ -181,7 +181,22 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             updateData.dob = body.date_of_birth;
         }
 
-        if (Object.keys(updateData).length === 0) {
+        // `password` and `can_order_liquor` are not Employee columns — the first
+        // creates the auth login, the second writes to `User`. A save carrying
+        // only one of them still has work to do and must not be counted as empty.
+        //
+        // This is what broke "set account password and save": the owner's editor
+        // sends only the fields that CHANGED, and for a manually added employee
+        // whose email was already correct that is `password` on its own. The
+        // request died here, 400, before the account-creation code below ever ran.
+        const newPassword = typeof body.password === 'string' ? body.password : '';
+        const wantsAccountCreation = newPassword.trim() !== '';
+
+        if (
+            Object.keys(updateData).length === 0 &&
+            !wantsAccountCreation &&
+            body.can_order_liquor === undefined
+        ) {
             return errorResponse('No valid fields to update', 400);
         }
 
@@ -252,7 +267,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // Tracks whether this request changed anything that getAuthUser() caches in
         // auth metadata. If it did, the cache must be refreshed before the response
         // returns, or the user keeps their previous privileges.
-        const privilegesChanged = body.role !== undefined || body.can_order_liquor !== undefined;
+        // `status` counts as a privilege change: deactivation bans the auth user
+        // and stamps status into the metadata getAuthUser() checks, so
+        // REACTIVATION has to undo both or the person can never sign in again.
+        const statusChanged =
+            updateData.status !== undefined && updateData.status !== beforeValue.status;
+
+        const privilegesChanged =
+            body.role !== undefined || body.can_order_liquor !== undefined || statusChanged;
 
         // If 'role' was provided or can_order_liquor was changed, update it in the User table (restricted to employee/manager only)
         if (body.role !== undefined && targetUserId) {
@@ -373,6 +395,24 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // auth metadata. Without this refresh, a demotion or a revoked liquor
         // permission would not take effect until something else rewrote it.
         let privilegeSyncFailed = false;
+
+        // Lift the ban that deactivation applied. Done before the metadata sync
+        // below, which is what actually re-opens the door.
+        if (statusChanged && updateData.status === 'active' && targetUserId) {
+            const { error: unbanError } = await adminClient.auth.admin.updateUserById(
+                targetUserId,
+                { ban_duration: 'none' }
+            );
+
+            if (unbanError) {
+                privilegeSyncFailed = true;
+                console.error(
+                    `[employees/${id}] Reactivated but the auth unban FAILED for user ${targetUserId}: ` +
+                    `${unbanError.message}. They cannot sign in until it is lifted.`
+                );
+            }
+        }
+
         if (privilegesChanged && targetUserId) {
             const synced = await syncUserMetadata(targetUserId);
             if (!synced) {
@@ -385,102 +425,115 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         }
 
         // --- EMAIL SYNCHRONIZATION / AUTH CREATION ---
-        // If the email was changed, update/create it in Supabase Auth as well
-        if (updateData.email && beforeValue && beforeValue.email !== updateData.email) {
-            if (targetUserId) {
-                const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(targetUserId, {
-                    email: updateData.email as string,
-                    email_confirm: true // Force confirm since this is a manager correction
-                });
+        // Account creation used to hang off "the email changed". That is the wrong
+        // condition: an employee added manually already has their email filled in,
+        // so it never changes, the branch never ran, and the password was dropped.
+        // Key it on "this employee has no auth user yet" instead — the thing that
+        // actually decides whether a login needs creating.
+        const emailChanged = Boolean(updateData.email) && beforeValue.email !== updateData.email;
+        const effectiveEmail = ('email' in updateData
+            ? updateData.email
+            : beforeValue.email) as string | null;
 
-                if (authUpdateError) {
-                    console.error('Auth email synchronization failed:', authUpdateError.message);
-                    // We don't fail the whole request but we should log it
+        if (targetUserId && emailChanged) {
+            const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(targetUserId, {
+                email: updateData.email as string,
+                email_confirm: true // Force confirm since this is a manager correction
+            });
+
+            if (authUpdateError) {
+                console.error('Auth email synchronization failed:', authUpdateError.message);
+                // We don't fail the whole request but we should log it
+            }
+        } else if (!targetUserId && (wantsAccountCreation || emailChanged)) {
+            // No existing auth user, and this request is trying to give them one
+            // (a password was supplied) or is setting the email a login needs.
+            // A save that touches neither falls through untouched — an employee
+            // with no login yet is a legitimate state, so ordinary edits to one
+            // must not start demanding a password.
+            if (!effectiveEmail) {
+                return errorResponse('An email address is required to create a login account for this employee.', 400);
+            }
+            if (!wantsAccountCreation) {
+                return errorResponse('A password is required to create a login account for this employee.', 400);
+            }
+            if (newPassword.length < 6) {
+                return errorResponse('Password must be at least 6 characters', 400);
+            }
+
+            // Create the user in Auth
+            const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
+                email: effectiveEmail,
+                password: newPassword,
+                email_confirm: true,
+                user_metadata: {
+                    role: 'employee',
+                    first_name: beforeValue.first_name,
+                    last_name: beforeValue.last_name,
+                    business_id: beforeValue.business_id
                 }
-            } else {
-                // No existing auth user: password must be set!
-                const password = body.password as string;
-                if (!password || password.trim() === '') {
-                    return errorResponse('A password is required to create a login account for this employee.', 400);
-                }
-                if (password.length < 6) {
-                    return errorResponse('Password must be at least 6 characters', 400);
-                }
+            });
 
-                // Create the user in Auth
-                const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
-                    email: updateData.email as string,
-                    password,
-                    email_confirm: true,
-                    user_metadata: {
-                        role: 'employee',
-                        first_name: beforeValue.first_name,
-                        last_name: beforeValue.last_name,
-                        business_id: beforeValue.business_id
-                    }
-                });
+            if (authError) {
+                return errorResponse(`Failed to create auth account: ${authError.message}`, 400);
+            }
 
-                if (authError) {
-                    return errorResponse(`Failed to create auth account: ${authError.message}`, 400);
-                }
+            if (!authData.user) {
+                return errorResponse('Failed to create user account', 500);
+            }
 
-                if (!authData.user) {
-                    return errorResponse('Failed to create user account', 500);
-                }
+            const newUserId = authData.user.id;
+            targetUserId = newUserId;
 
-                const newUserId = authData.user.id;
-                targetUserId = newUserId;
+            // Update Employee record with user_id and set status to active
+            const { error: linkError, data: linkedEmp } = await adminClient
+                .from('Employee')
+                .update({
+                    user_id: newUserId,
+                    status: 'active'
+                })
+                .eq('employee_id', id)
+                .select()
+                .single();
 
-                // Update Employee record with user_id and set status to active
-                const { error: linkError, data: linkedEmp } = await adminClient
-                    .from('Employee')
-                    .update({ 
-                        user_id: newUserId,
-                        status: 'active'
-                    })
-                    .eq('employee_id', id)
-                    .select()
-                    .single();
+            if (linkError) {
+                // Cleanup user if linking fails
+                await adminClient.auth.admin.deleteUser(newUserId);
+                return errorResponse('Failed to link employee account. Please try again.', 400);
+            }
 
-                if (linkError) {
-                    // Cleanup user if linking fails
-                    await adminClient.auth.admin.deleteUser(newUserId);
-                    return errorResponse('Failed to link employee account. Please try again.', 400);
-                }
+            // Also if they are promoted to a manager/supervisor role, create the User record
+            const newAccountRole = body.role || 'employee';
+            if (newAccountRole === 'manager' || newAccountRole === 'supervisor') {
+                const insertData: Record<string, any> = {
+                    user_id: newUserId,
+                    business_id: beforeValue.business_id,
+                    role: newAccountRole,
+                    first_name: beforeValue.first_name,
+                    last_name: beforeValue.last_name,
+                    can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
+                };
 
-                // Also if they are promoted to a manager/supervisor role, create the User record
-                const currentRole = body.role || 'employee';
-                if (currentRole === 'manager' || currentRole === 'supervisor') {
-                    const insertData: Record<string, any> = {
-                        user_id: newUserId,
-                        business_id: beforeValue.business_id,
-                        role: currentRole,
-                        first_name: beforeValue.first_name,
-                        last_name: beforeValue.last_name,
-                        can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
-                    };
+                let { error: userError } = await adminClient
+                    .from('User')
+                    .insert(insertData);
 
-                    let { error: userError } = await adminClient
+                // Fallback if can_order_liquor column does not exist
+                if (userError && userError.message.includes('can_order_liquor')) {
+                    console.warn('Omit can_order_liquor insert (auth creation): column does not exist in User table');
+                    delete insertData.can_order_liquor;
+                    const retryRes = await adminClient
                         .from('User')
                         .insert(insertData);
-
-                    // Fallback if can_order_liquor column does not exist
-                    if (userError && userError.message.includes('can_order_liquor')) {
-                        console.warn('Omit can_order_liquor insert (auth creation): column does not exist in User table');
-                        delete insertData.can_order_liquor;
-                        const retryRes = await adminClient
-                            .from('User')
-                            .insert(insertData);
-                        userError = retryRes.error;
-                    }
-
-                    if (userError) {
-                        console.error('System User record creation failed:', userError.message, userError.details);
-                    }
+                    userError = retryRes.error;
                 }
 
-                updatedEmployee = linkedEmp || updatedEmployee;
+                if (userError) {
+                    console.error('System User record creation failed:', userError.message, userError.details);
+                }
             }
+
+            updatedEmployee = linkedEmp || updatedEmployee;
         }
 
 
@@ -631,6 +684,44 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                 return errorResponse('Failed to deactivate employee. Please try again.', 400);
             }
 
+            // Deactivating wrote a row and stopped. The person stayed signed in:
+            // their token was still valid, getAuthUser() served their cached
+            // metadata, and every protected route kept accepting them until the
+            // token happened to expire. Only /api/auth/login refused them — the
+            // one door someone already inside does not need.
+            //
+            // Two independent controls, because either alone has a gap:
+            //   ban  — kills the refresh token, so the session cannot be renewed,
+            //          but leaves an already-issued access token alive.
+            //   sync — flips `status` in the auth metadata, which getAuthUser()
+            //          re-reads on every request and now refuses.
+            let revocationFailed = false;
+
+            if (employee.user_id) {
+                const adminClient = createAdminClient();
+
+                const { error: banError } = await adminClient.auth.admin.updateUserById(
+                    employee.user_id,
+                    { ban_duration: '876000h' } // 100 years; lifted on reactivation
+                );
+
+                if (banError) {
+                    revocationFailed = true;
+                    console.error(
+                        `[employees/${id}] Deactivated but the auth ban FAILED for user ${employee.user_id}: ` +
+                        `${banError.message}. They can still refresh their session.`
+                    );
+                }
+
+                if (!(await syncUserMetadata(employee.user_id))) {
+                    revocationFailed = true;
+                    console.error(
+                        `[employees/${id}] Deactivated but the metadata refresh FAILED for user ` +
+                        `${employee.user_id}. Their existing session stays valid until it expires.`
+                    );
+                }
+            }
+
             await logAudit({
                 businessId: authUser.business_id,
                 tableName: 'Employee',
@@ -642,7 +733,12 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                 reason: 'Employee deactivated (soft delete)'
             });
 
-            return successResponse(updatedEmployee, 'Employee deactivated');
+            return successResponse(
+                updatedEmployee,
+                revocationFailed
+                    ? 'Employee deactivated, but their existing session could not be revoked. They may stay signed in until it expires.'
+                    : 'Employee deactivated'
+            );
         }
     } catch (error) {
         console.error('Delete employee error:', error);

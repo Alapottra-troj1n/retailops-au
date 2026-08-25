@@ -4,9 +4,15 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
-import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from '@/lib/utils/employee-id';
+import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
 import { getSiteUrl } from '@/lib/utils/url';
 import { findAuthUserByEmail } from '@/lib/supabase/find-auth-user';
+import {
+    generateJoinCode,
+    joinCodeExpiry,
+    isMissingJoinCodeColumn,
+    DEFAULT_JOIN_CODE_DAYS,
+} from '@/lib/utils/join-code';
 
 interface InviteResult {
     email: string;
@@ -43,18 +49,65 @@ export async function POST(request: NextRequest) {
         // code is the deployment-wide EMPLOYEE_JOIN_CODE — so what is displayed
         // is the value that will actually be checked.
         if (body.action === 'generate_join_code') {
-            const configured = process.env.EMPLOYEE_JOIN_CODE;
-
-            if (!configured) {
-                return errorResponse(
-                    'Self-registration is not enabled. Set EMPLOYEE_JOIN_CODE to enable it, or invite staff by email below.',
-                    503
-                );
+            // Only an owner may open the door to self-registration.
+            if (authUser.role !== 'owner') {
+                return errorResponse('Only owners can issue a join code.', 403);
             }
 
+            const adminClient = createAdminClient();
+            const joinCode = generateJoinCode();
+            const expiresAt = joinCodeExpiry(DEFAULT_JOIN_CODE_DAYS);
+
+            // Rotating REPLACES the previous code, which is what revocation
+            // means here: the old one stops resolving to a business and the
+            // join route refuses it.
+            const { error: writeError } = await adminClient
+                .from('Business')
+                .update({ join_code: joinCode, join_code_expires_at: expiresAt })
+                .eq('business_id', authUser.business_id);
+
+            if (writeError) {
+                if (isMissingJoinCodeColumn(writeError)) {
+                    // ── Fallback: migration 017 not applied yet ──────────────
+                    // Show the deployment-wide secret, because that is what the
+                    // join route will actually check. Showing a fresh code here
+                    // that nothing validates is how this endpoint used to work,
+                    // and it implied a control that did not exist.
+                    const configured = process.env.EMPLOYEE_JOIN_CODE;
+
+                    if (!configured) {
+                        return errorResponse(
+                            'Self-registration is not enabled. Apply migration 017 to issue per-business join codes, ' +
+                            'or set EMPLOYEE_JOIN_CODE, or invite staff by email below.',
+                            503
+                        );
+                    }
+
+                    return successResponse(
+                        { join_code: configured.trim().toUpperCase(), expires_at: null },
+                        'Share this code with new staff. It does not expire — rotate EMPLOYEE_JOIN_CODE to revoke it.'
+                    );
+                }
+
+                console.error('[invite] Failed to store join code:', writeError.message);
+                return errorResponse('Could not issue a join code. Please try again.', 400);
+            }
+
+            await logAudit({
+                businessId: authUser.business_id,
+                tableName: 'Business',
+                recordId: authUser.business_id,
+                action: 'UPDATE',
+                changedBy: authUser.user_id,
+                // Deliberately NOT recording the code itself — the audit log is
+                // read by more people than should hold a live credential.
+                afterValue: { join_code: '[redacted]', join_code_expires_at: expiresAt },
+                reason: 'Join code issued or rotated',
+            });
+
             return successResponse(
-                { join_code: configured.trim().toUpperCase() },
-                'Share this code with new staff. It does not expire — rotate EMPLOYEE_JOIN_CODE to revoke it.'
+                { join_code: joinCode, expires_at: expiresAt },
+                `Share this code with new staff. It expires in ${DEFAULT_JOIN_CODE_DAYS} days, and issuing a new one revokes it.`
             );
         }
 
@@ -71,8 +124,6 @@ export async function POST(request: NextRequest) {
             .select('business_name')
             .eq('business_id', authUser.business_id)
             .single();
-
-        const businessPrefix = business?.business_name ? generateBusinessPrefix(business.business_name) : 'EMP';
 
         for (const emp of employeesToInvite) {
             const validationError = validateRequiredFields(emp, ['email', 'first_name', 'last_name']);
@@ -236,36 +287,32 @@ export async function POST(request: NextRequest) {
                     continue;
                 }
             } else {
-                // Generate a unique Employee ID using the new format: PREFIX + 4-digit numeric suffix
-                const { data: allEmps } = await supabase
-                    .from('Employee')
-                    .select('employee_id')
-                    .eq('business_id', authUser.business_id);
-
-                let maxSerial = 0;
-                for (const e of allEmps || []) {
-                    const serial = getNumericSuffix(e.employee_id);
-                    if (serial > maxSerial) maxSerial = serial;
-                }
-                
-                // Account for employees already successfully added in this bulk request
-                const existingInResults: number = results.filter(r => r.success).length;
-                const new_employee_id = `${businessPrefix}${formatEmpSuffix(maxSerial + 1 + existingInResults)}`;
-
-                const { error: empError } = await supabase
-                    .from('Employee')
-                    .insert({
-                        employee_id: new_employee_id, first_name, last_name, email, role_title, phone: phone || null,
-                        employment_type: employment_type || null, business_id: authUser.business_id,
+                // Allocate the id and insert under it, retrying on collision.
+                //
+                // This read max(serial) once and added an offset for the rows this
+                // bulk request had already inserted — which only holds while this
+                // request is the sole writer. A second owner inviting at the same
+                // time reads the same maximum, and one of the two inserts dies on
+                // employee_pkey. The helper re-reads and retries instead, which
+                // also makes the bulk offset unnecessary: each insert is committed
+                // before the next one reads.
+                const { error: empError } = await insertEmployeeWithGeneratedId(
+                    supabase,
+                    authUser.business_id,
+                    business?.business_name,
+                    {
+                        first_name, last_name, email, role_title, phone: phone || null,
+                        employment_type: employment_type || null,
                         user_id: authUserId, status: 'invited', start_date: new Date().toISOString().split('T')[0],
                         dob: null, emergency_contact_name: null, emergency_contact_phone: null,
                         role: invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee',
-                    });
+                    }
+                );
 
                 if (empError) {
-                    console.error(`[invite] Employee DB insert failed for ${email}:`, empError.code, empError.message, empError.details);
+                    console.error(`[invite] Employee DB insert failed for ${email}:`, empError.code, empError.message);
                     await adminClient.auth.admin.deleteUser(authUserId);
-                    results.push({ email, success: false, error: `DB record failed: ${empError.message}. Invitation cancelled.` });
+                    results.push({ email, success: false, error: `${describeEmployeeInsertError(empError)} Invitation cancelled.` });
                     continue;
                 }
             }
@@ -298,7 +345,10 @@ export async function POST(request: NextRequest) {
         );
 
     } catch (error: any) {
+        // Logged, not returned: the raw message is whatever Postgres or Supabase
+        // produced, and naming constraints and columns in an API response tells
+        // the caller about the schema without telling them anything useful.
         console.error('Invite employee error:', error);
-        return errorResponse(error.message || 'Internal server error', 500);
+        return errorResponse('Internal server error', 500);
     }
 }
