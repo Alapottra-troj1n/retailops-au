@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { computeGrossProfit } from '@/lib/sales-engine';
 
@@ -15,7 +16,7 @@ export async function GET(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -45,7 +46,7 @@ export async function PUT(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -106,7 +107,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

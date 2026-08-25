@@ -1,5 +1,6 @@
 import { errorResponse, successResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
 
@@ -11,7 +12,7 @@ import { NextRequest } from 'next/server';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('checklists', 'read', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -65,7 +66,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('checklists', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

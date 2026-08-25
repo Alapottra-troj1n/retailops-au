@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getBusinessTimezone, requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import {
@@ -36,7 +37,7 @@ import { VisitorType } from '@/types/database';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('visitor_log', 'read', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -121,7 +122,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('visitor_log', 'write', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));

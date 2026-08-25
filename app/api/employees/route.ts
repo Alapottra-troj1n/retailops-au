@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { normaliseTaxIds } from '@/lib/utils/tax-id';
@@ -20,7 +21,7 @@ import {
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'supervisor', 'employee');
+        const authUser = await requirePermission('employees', 'read', 'owner', 'manager', 'supervisor', 'employee');
         if (!authUser) {
             return errorResponse('Unauthorized', 401);
         }
@@ -234,6 +235,7 @@ export async function GET(request: NextRequest) {
         let inactiveCount = 0;
         let managerCount = 0;
         let supervisorCount = 0;
+        let customCount = 0;
         let employeeCount = 0;
 
         (allStatuses || []).forEach((e: any) => {
@@ -244,6 +246,9 @@ export async function GET(request: NextRequest) {
             const actualRole = globalRoleMap.get(e.user_id) || e.role || 'employee';
             if (actualRole === 'manager') managerCount++;
             else if (actualRole === 'supervisor') supervisorCount++;
+            // Every owner-defined role counts together. The filter chip offers
+            // "Custom Roles" as one bucket, not one entry per role.
+            else if (actualRole === 'custom') customCount++;
             else employeeCount++;
         });
 
@@ -264,6 +269,7 @@ export async function GET(request: NextRequest) {
                         inactive: inactiveCount,
                         manager: managerCount,
                         supervisor: supervisorCount,
+                        custom: customCount,
                         employee: employeeCount
                     }
                 }
@@ -287,7 +293,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', "manager");
+        const authUser = await requirePermission('employees', 'write', 'owner', "manager");
         if (!authUser) {
             return errorResponse('Unauthorized. Owner access required.', 401);
         }
@@ -331,6 +337,7 @@ export async function POST(request: NextRequest) {
             end_date,
             employee_id,
             invite_as = 'employee',
+            custom_role_id: bodyCustomRoleId,
             // Rate fields
             weekday_rate,
             saturday_multiplier = 1.25,
@@ -427,7 +434,7 @@ export async function POST(request: NextRequest) {
             // status 'invited'. Adding someone should not deposit them in the
             // same bucket as someone who has left.
             status: authUserId ? 'active' : 'invited',
-            role: invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee',
+            role: ['manager', 'supervisor', 'custom'].includes(invite_as) ? invite_as : 'employee',
         };
 
         const { data: employeeData, error: employeeError, employeeId: allocatedId } = keepsSuppliedId
@@ -473,15 +480,47 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Step 3.5: Managers and supervisors get a User record (system role lives in the User table).
-        if (authUserId && (invite_as === 'manager' || invite_as === 'supervisor')) {
-            const { error: userError } = await supabase.from('User').insert({
+        // Step 3.5: Managers, supervisors and custom roles get a User record
+        // (system role lives in the User table).
+        if (authUserId && ['manager', 'supervisor', 'custom'].includes(invite_as)) {
+            const userInsert: Record<string, any> = {
                 user_id: authUserId,
                 business_id: authUser.business_id,
                 role: invite_as,
                 first_name,
                 last_name,
-            });
+            };
+
+            if (invite_as === 'custom') {
+                // Only owners may hand out an owner-defined role. A manager could
+                // otherwise pick whichever custom role has the widest matrix —
+                // including one granting more than the manager has themselves.
+                // Mirrors the same guard in app/api/employees/invite/route.ts.
+                if (authUser.role !== 'owner') {
+                    const cleanup = createAdminClient();
+                    await cleanup.auth.admin.deleteUser(authUserId);
+                    await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
+                    return errorResponse('Forbidden. Only owners can assign a custom role.', 403);
+                }
+
+                // Must be a live role in the CALLER's business — this is what
+                // stops a role id from another tenant being pasted in.
+                const roleAdmin = createAdminClient();
+                const { data: roleRow } = await roleAdmin
+                    .from('CustomRole')
+                    .select('role_id, business_id, is_active')
+                    .eq('role_id', bodyCustomRoleId ?? '')
+                    .maybeSingle();
+
+                if (!roleRow || roleRow.business_id !== authUser.business_id || !roleRow.is_active) {
+                    await roleAdmin.auth.admin.deleteUser(authUserId);
+                    await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
+                    return errorResponse('That role does not exist in your business.', 400);
+                }
+                userInsert.custom_role_id = roleRow.role_id;
+            }
+
+            const { error: userError } = await supabase.from('User').insert(userInsert);
             // Surface this failure: without the User record the account stays a plain
             // employee (can't see rosters / mark attendance as a supervisor).
             if (userError) {

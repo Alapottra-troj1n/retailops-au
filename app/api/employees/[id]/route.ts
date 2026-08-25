@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, syncUserMetadata } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { EMPLOYEE_SELECT, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
@@ -20,7 +21,7 @@ interface RouteParams {
  */
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('employees', 'read', 'owner', 'manager');
         if (!authUser) {
             return errorResponse('Unauthorized. Owner or Manager access required.', 401);
         }
@@ -64,15 +65,15 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         }
 
         // Get system role from User table
-        let userData = null;
+        let userData: any = null;
         if (employee.user_id) {
-            let userRes = await supabase
+            let userRes: any = await supabase
                 .from('User')
-                .select('role, can_order_liquor')
+                .select('role, can_order_liquor, custom_role_id')
                 .eq('user_id', employee.user_id)
                 .maybeSingle();
 
-            if (userRes.error && userRes.error.message.includes('can_order_liquor')) {
+            if (userRes.error && /can_order_liquor|custom_role_id/.test(userRes.error.message || '')) {
                 userRes = await supabase
                     .from('User')
                     .select('role')
@@ -82,10 +83,24 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             userData = userRes.data;
         }
 
+        // The name of the owner-defined role, so the detail page can show
+        // "Head Chef" in the access dropdown rather than the literal "custom".
+        let roleName: string | null = null;
+        if (userData?.role === 'custom' && userData.custom_role_id) {
+            const { data: roleRow } = await supabase
+                .from('CustomRole')
+                .select('name')
+                .eq('role_id', userData.custom_role_id)
+                .maybeSingle();
+            roleName = roleRow?.name ?? null;
+        }
+
         return successResponse({
             ...employee,
             role: (userData as any)?.role || 'employee',
             can_order_liquor: (userData as any)?.can_order_liquor ?? false,
+            custom_role_id: (userData as any)?.custom_role_id ?? null,
+            role_name: roleName,
             current_rate: (authUser.role === 'manager' && !isSelf) ? null : (currentRate || null),
             certificates: certificates || [],
         });
@@ -120,7 +135,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
  */
 export async function PUT(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', "manager", "employee");
+        const authUser = await requirePermission('employees', 'write', 'owner', "manager", "employee");
         if (!authUser) {
             return errorResponse('Unauthorized. Owner access required.', 401);
         }
@@ -171,8 +186,10 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             }
         }
 
+        // Employee.role mirrors User.role. 'owner' is deliberately absent — it is
+        // set only at registration and is never assignable through this endpoint.
         if (body.role !== undefined) {
-            if (body.role === 'employee' || body.role === 'manager' || body.role === 'supervisor') {
+            if (['employee', 'manager', 'supervisor', 'custom'].includes(body.role)) {
                 updateData.role = body.role;
             }
         }
@@ -251,9 +268,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             if (userRec) currentRole = userRec.role;
         }
 
-        // Validation: inactive or invited employees cannot be promoted to manager or supervisor
-        // Only trigger this if the role is ACTUALLY changing
-        if (body.role !== undefined && body.role !== currentRole && (body.role === 'manager' || body.role === 'supervisor')) {
+        // Validation: inactive or invited employees cannot be promoted to a
+        // privileged role. 'custom' is included: an owner-defined role can carry
+        // write access to payroll or employees, so it is a promotion in exactly
+        // the sense this guard exists for.
+        const PRIVILEGED_ROLES = ['manager', 'supervisor', 'custom'];
+        if (body.role !== undefined && body.role !== currentRole && PRIVILEGED_ROLES.includes(body.role)) {
             const targetStatus = body.status || beforeValue.status;
             const targetRole = body.role;
             if (targetStatus === 'inactive') {
@@ -262,6 +282,35 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             if (targetStatus === 'invited') {
                 return errorResponse(`Invited employees cannot be promoted to a ${targetRole} role.`, 400);
             }
+        }
+
+        // --- CUSTOM ROLE VALIDATION ---
+        // Only owners may assign an owner-defined role. A manager could otherwise
+        // pick whichever custom role has the widest matrix and hand it out —
+        // including one granting more than the manager has themselves.
+        let resolvedCustomRoleId: string | null = null;
+
+        if (body.role === 'custom') {
+            if (authUser.role !== 'owner') {
+                return errorResponse('Forbidden. Only owners can assign a custom role.', 403);
+            }
+            if (!body.custom_role_id) {
+                return errorResponse('custom_role_id is required when assigning a custom role.', 400);
+            }
+
+            // Must be a live role in the CALLER's business — this is what stops a
+            // role id from another tenant being pasted in.
+            const { data: roleRow } = await adminClient
+                .from('CustomRole')
+                .select('role_id, name, business_id, is_active')
+                .eq('role_id', body.custom_role_id)
+                .maybeSingle();
+
+            if (!roleRow || roleRow.business_id !== authUser.business_id || !roleRow.is_active) {
+                return errorResponse('That role does not exist in your business.', 400);
+            }
+
+            resolvedCustomRoleId = roleRow.role_id;
         }
 
         // --- SYSTEM ROLE SYNCHRONIZATION ---
@@ -275,21 +324,26 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             updateData.status !== undefined && updateData.status !== beforeValue.status;
 
         const privilegesChanged =
-            body.role !== undefined || body.can_order_liquor !== undefined || statusChanged;
+            body.role !== undefined ||
+            body.custom_role_id !== undefined ||
+            body.can_order_liquor !== undefined ||
+            statusChanged;
 
-        // If 'role' was provided or can_order_liquor was changed, update it in the User table (restricted to employee/manager only)
+        // If 'role' was provided or can_order_liquor was changed, update it in the User table (restricted to employee/manager/supervisor/custom)
         if (body.role !== undefined && targetUserId) {
-            // Validation: only allow employee, manager or supervisor roles via this endpoint
-            if (body.role !== 'employee' && body.role !== 'manager' && body.role !== 'supervisor') {
+            // Validation: 'owner' is deliberately absent — it is set only at
+            // registration and must never be reachable through this endpoint.
+            const ASSIGNABLE_ROLES = ['employee', 'manager', 'supervisor', 'custom'];
+            if (!ASSIGNABLE_ROLES.includes(body.role)) {
                 console.warn(`Attempted to set restricted role: ${body.role}`);
             } else {
-                let userRes = await supabase
+                let userRes: any = await supabase
                     .from('User')
-                    .select('role, can_order_liquor')
+                    .select('role, can_order_liquor, custom_role_id')
                     .eq('user_id', targetUserId)
                     .maybeSingle();
 
-                if (userRes.error && userRes.error.message.includes('can_order_liquor')) {
+                if (userRes.error && /can_order_liquor|custom_role_id/.test(userRes.error.message || '')) {
                     userRes = await supabase
                         .from('User')
                         .select('role')
@@ -304,6 +358,13 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                     if (existingUser.role !== body.role) {
                         updates.role = body.role;
                     }
+                    // Moving to a different custom role is a privilege change even
+                    // when `role` itself stays 'custom'.
+                    if (existingUser.custom_role_id !== resolvedCustomRoleId) {
+                        // Cleared on any move away from 'custom', so a later
+                        // re-promotion cannot silently inherit the old role.
+                        updates.custom_role_id = resolvedCustomRoleId;
+                    }
                     if (body.can_order_liquor !== undefined && existingUser.can_order_liquor !== body.can_order_liquor) {
                         updates.can_order_liquor = body.can_order_liquor;
                     }
@@ -314,7 +375,19 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                             .update(updates)
                             .eq('user_id', targetUserId);
 
-                        // Fallback if can_order_liquor column does not exist
+                        // Fallback if an optional column does not exist.
+                        // custom_role_id cannot be dropped the way
+                        // can_order_liquor can — writing role = 'custom' without
+                        // it would leave a user with a role that resolves to
+                        // nothing — so that case fails loudly instead.
+                        if (roleUpdateError && roleUpdateError.message.includes('custom_role_id')) {
+                            console.error('Custom role assignment requires migration 027 (User.custom_role_id).');
+                            return errorResponse(
+                                'Custom roles are not available on this database yet. Apply migration 027 first.',
+                                400
+                            );
+                        }
+
                         if (roleUpdateError && roleUpdateError.message.includes('can_order_liquor')) {
                             console.warn('Omit can_order_liquor update: column does not exist in User table');
                             delete updates.can_order_liquor;
@@ -334,8 +407,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                             return errorResponse('Failed to update system access level. Please try again.', 400);
                         }
                     }
-                } else if (body.role === 'manager' || body.role === 'supervisor') {
-                    // If no User record exists, but we want to promote them to manager/supervisor, create it
+                } else if (body.role === 'manager' || body.role === 'supervisor' || body.role === 'custom') {
+                    // If no User record exists, but we want to promote them to manager/supervisor/custom, create it
                     const insertData: Record<string, any> = {
                         user_id: targetUserId,
                         business_id: beforeValue.business_id,
@@ -345,9 +418,21 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                         can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
                     };
 
+                    if (body.role === 'custom') {
+                        insertData.custom_role_id = resolvedCustomRoleId;
+                    }
+
                     let { error: roleCreateError } = await adminClient
                         .from('User')
                         .insert(insertData);
+
+                    if (roleCreateError && roleCreateError.message.includes('custom_role_id')) {
+                        console.error('Custom role assignment requires migration 027 (User.custom_role_id).');
+                        return errorResponse(
+                            'Custom roles are not available on this database yet. Apply migration 027 first.',
+                            400
+                        );
+                    }
 
                     // Fallback if can_order_liquor column does not exist
                     if (roleCreateError && roleCreateError.message.includes('can_order_liquor')) {
@@ -574,7 +659,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
  */
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', "manager");
+        const authUser = await requirePermission('employees', 'write', 'owner', "manager");
         if (!authUser) {
             return errorResponse('Unauthorized. Owner access required.', 401);
         }

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 
 interface RouteParams {
@@ -15,7 +16,7 @@ interface RouteParams {
  */
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('employees', 'read', 'owner', 'manager');
         if (!authUser) {
             return errorResponse('Unauthorized. Access required.', 401);
         }
@@ -61,7 +62,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('employees', 'write', 'owner', 'manager');
         if (!authUser) {
             return errorResponse('Unauthorized. Access required.', 401);
         }
@@ -142,7 +143,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
  */
 export async function PATCH(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('employees', 'write', 'owner', 'manager');
         if (!authUser) {
             return errorResponse('Unauthorized. Access required.', 401);
         }

@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { enforceRateLimitAsync, DOCKET_EXTRACT_RULE } from '@/lib/rate-limit';
 import { uploadPrivateBuffer } from '@/lib/storage';
@@ -28,7 +29,7 @@ import {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized. Owner access required.', 401);
 
         // Keyed on the business, not the address: this endpoint spends money, so

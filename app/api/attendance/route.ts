@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { createBusinessTimestamp } from '@/lib/timezone-utils';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { EventType } from '@/types/database';
@@ -15,7 +16,7 @@ import { notifyAttendanceEvent } from '@/lib/attendance-notifications';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'supervisor');
+        const authUser = await requirePermission('attendance', 'read', 'owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -127,7 +128,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'supervisor');
+        const authUser = await requirePermission('attendance', 'write', 'owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 import { notifyRosterPublished } from '@/lib/notifications';
@@ -18,7 +19,7 @@ interface RouteParams {
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
         // Supervisors may VIEW rosters (read-only); mutations remain owner/manager.
-        const authUser = await requireRole('owner', 'manager', 'supervisor');
+        const authUser = await requirePermission('roster', 'read', 'owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -66,7 +67,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
  */
 export async function PUT(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('roster', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -118,7 +119,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
  */
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('roster', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -10,7 +11,7 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('orders', 'write', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));

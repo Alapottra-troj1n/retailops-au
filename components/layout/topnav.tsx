@@ -120,8 +120,11 @@ export function TopNav() {
      * way in. It previously navigated for owners only, which would have left
      * managers with no route to /manager/settings at all.
      *
-     * Only owner and manager have a settings page — supervisors and employees
-     * do not, which is why the entry is hidden for them below.
+     * Only owner and manager have a settings page — supervisors, employees and
+     * custom roles do not, which is why the entry is hidden for them below.
+     * `settings` is marked ownerOnly in lib/permissions/modules.ts precisely so
+     * it can never be granted to a custom role: it contains the Roles screen,
+     * and a role that can edit roles can grant itself anything.
      */
     const canOpenSettings = user?.role === "owner" || user?.role === "manager";
 

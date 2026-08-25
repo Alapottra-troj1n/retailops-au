@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -19,7 +20,7 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     try {
         const { id } = await params;
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('leave', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized or Insufficient Permissions', 403);
 
         const body = await request.json();

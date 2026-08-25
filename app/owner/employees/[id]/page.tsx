@@ -27,6 +27,7 @@ import { EmployeeLeave } from "./components/employee-leave";
 import { PayrollDetailsFields } from "@/components/payroll/payroll-details-fields";
 import { PAYROLL_DETAIL_FIELDS } from "@/lib/employee-columns";
 import { isValidPassword, PASSWORD_TOO_SHORT, PASSWORD_RULE_TEXT } from "@/lib/utils/password";
+import Link from "next/link";
 
 export default function OwnerEmployeeDetailPage() {
     const params = useParams();
@@ -59,6 +60,16 @@ export default function OwnerEmployeeDetailPage() {
     // Reset password state
     const [resetModalOpen, setResetModalOpen] = useState(false);
     const [resetPassword, setResetPassword] = useState("");
+
+    // Owner-defined roles, for the System Access Level dropdown. Owner-only
+    // endpoint; a manager viewing this page simply gets an empty list and the
+    // three built-in options, which is the correct behaviour — only owners may
+    // assign a custom role anyway (enforced in the PUT handler).
+    const { data: customRoles } = useQuery<any[]>({
+        queryKey: ["custom-roles"],
+        queryFn: () => apiGet<any[]>("/roles"),
+        retry: false,
+    });
 
     // Reset password form when dialog closes
     useEffect(() => {
@@ -263,7 +274,7 @@ export default function OwnerEmployeeDetailPage() {
             'first_name', 'last_name', 'email', 'phone', 'date_of_birth',
             'emergency_contact_name', 'emergency_contact_phone',
             'bank_account_name', 'bank_bsb', 'bank_account_number',
-            'role_title', 'role', 'employment_type',
+            'role_title', 'role', 'custom_role_id', 'employment_type',
             'pay_cycle', 'status', 'can_order_liquor', 'password',
             'attendance_notifications_enabled',
             'shift_requests_notifications_enabled',
@@ -307,6 +318,13 @@ export default function OwnerEmployeeDetailPage() {
         const isOnlyNotifications = Object.keys(dataToSend).every(key =>
             key.endsWith('_notifications_enabled')
         );
+
+        // The API requires custom_role_id whenever role is 'custom'. The diff
+        // above omits it when the role was already 'custom' and only the target
+        // role changed, so re-attach it here.
+        if (dataToSend.role === 'custom' && !dataToSend.custom_role_id) {
+            dataToSend.custom_role_id = formData.custom_role_id;
+        }
 
         updateMutation.mutate({ data: dataToSend, isOnlyNotifications });
     };
@@ -653,10 +671,32 @@ export default function OwnerEmployeeDetailPage() {
                                                         System Access Level <span className="text-[#FF4A4A]">*</span>
                                                     </label>
                                                     <div className="relative">
+                                                        {/*
+                                                          One select covers both built-in and owner-defined
+                                                          roles. Custom roles carry their id in the option
+                                                          value ("custom:<uuid>") because the role alone is
+                                                          not enough to identify WHICH custom role — the API
+                                                          needs both.
+                                                        */}
                                                         <select
-                                                            value={data.role || "employee"}
-                                                            onChange={(e) => updateField("role", e.target.value)}
-                                                            className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none capitalize cursor-pointer font-medium"
+                                                            value={
+                                                                data.role === 'custom' && data.custom_role_id
+                                                                    ? `custom:${data.custom_role_id}`
+                                                                    : data.role || "employee"
+                                                            }
+                                                            onChange={(e) => {
+                                                                const val = e.target.value;
+                                                                if (val.startsWith('custom:')) {
+                                                                    updateField("role", "custom");
+                                                                    updateField("custom_role_id", val.slice('custom:'.length));
+                                                                } else {
+                                                                    updateField("role", val);
+                                                                    // Clear it, or moving to a built-in role
+                                                                    // would still send a stale role id.
+                                                                    updateField("custom_role_id", null);
+                                                                }
+                                                            }}
+                                                            className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none cursor-pointer font-medium"
                                                         >
                                                             <option value="employee">Employee</option>
                                                             <option
@@ -671,11 +711,36 @@ export default function OwnerEmployeeDetailPage() {
                                                             >
                                                                 Supervisor
                                                             </option>
+                                                            {customRoles && customRoles.length > 0 && (
+                                                                <optgroup label="Custom roles">
+                                                                    {customRoles.map((r: any) => (
+                                                                        <option
+                                                                            key={r.role_id}
+                                                                            value={`custom:${r.role_id}`}
+                                                                            disabled={
+                                                                                (data.status === 'inactive' || data.status === 'invited') &&
+                                                                                employee?.custom_role_id !== r.role_id
+                                                                            }
+                                                                        >
+                                                                            {r.name}
+                                                                        </option>
+                                                                    ))}
+                                                                </optgroup>
+                                                            )}
                                                         </select>
                                                         <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[hsl(var(--muted-foreground))]">
                                                             <Shield size={14} />
                                                         </div>
                                                     </div>
+                                                    {data.role === 'custom' && (
+                                                        <p className="text-[10px] text-[hsl(var(--muted-foreground))] ml-0.5">
+                                                            Module access for this role is set in{" "}
+                                                            <Link href="/owner/settings/roles" className="underline">
+                                                                Settings → Roles
+                                                            </Link>
+                                                            .
+                                                        </p>
+                                                    )}
                                                 </div>
                                                 <div className="space-y-1.5">
                                                     <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5">

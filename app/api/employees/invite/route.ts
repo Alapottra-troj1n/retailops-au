@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
@@ -31,7 +32,7 @@ interface InviteResult {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('employees', 'write', 'owner', 'manager');
         if (!authUser) {
             return errorResponse('Unauthorized', 401);
         }
@@ -140,13 +141,36 @@ export async function POST(request: NextRequest) {
                 phone,
                 employment_type,
                 invite_as = 'employee',
+                custom_role_id: inviteCustomRoleId,
                 employee_id: targetEmployeeId, // Added support for existing employee
             } = emp;
 
-            // Only owners can invite managers or supervisors
-            if ((invite_as === 'manager' || invite_as === 'supervisor') && authUser.role !== 'owner') {
-                results.push({ email, success: false, error: 'Only owners can invite managers or supervisors' });
+            // Only owners can invite into a privileged role. 'custom' is included:
+            // an owner-defined role can carry write access to payroll, so letting
+            // a manager hand one out would be an escalation path.
+            if (['manager', 'supervisor', 'custom'].includes(invite_as) && authUser.role !== 'owner') {
+                results.push({ email, success: false, error: 'Only owners can invite managers, supervisors or custom roles' });
                 continue;
+            }
+
+            // A custom invite must name a live role in the inviter's business.
+            let resolvedInviteRoleId: string | null = null;
+            if (invite_as === 'custom') {
+                if (!inviteCustomRoleId) {
+                    results.push({ email, success: false, error: 'custom_role_id is required when inviting into a custom role' });
+                    continue;
+                }
+                const { data: roleRow } = await adminClient
+                    .from('CustomRole')
+                    .select('role_id, business_id, is_active')
+                    .eq('role_id', inviteCustomRoleId)
+                    .maybeSingle();
+
+                if (!roleRow || roleRow.business_id !== authUser.business_id || !roleRow.is_active) {
+                    results.push({ email, success: false, error: 'That role does not exist in your business' });
+                    continue;
+                }
+                resolvedInviteRoleId = roleRow.role_id;
             }
 
             // Check if employee already exists (by email or ID)
@@ -305,7 +329,7 @@ export async function POST(request: NextRequest) {
                         employment_type: employment_type || null,
                         user_id: authUserId, status: 'invited', start_date: new Date().toISOString().split('T')[0],
                         dob: null, emergency_contact_name: null, emergency_contact_phone: null,
-                        role: invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee',
+                        role: ['manager', 'supervisor', 'custom'].includes(invite_as) ? invite_as : 'employee',
                     }
                 );
 
@@ -320,14 +344,26 @@ export async function POST(request: NextRequest) {
             // Skipping Rate History for now (Payroll Module)
 
             // Use stored role for existing employees, or the provided invite_as for new ones
-            const finalRole = existingEmployee?.role || (invite_as === 'manager' ? 'manager' : invite_as === 'supervisor' ? 'supervisor' : 'employee');
+            const finalRole = existingEmployee?.role ||
+                (['manager', 'supervisor', 'custom'].includes(invite_as) ? invite_as : 'employee');
 
-            // Both managers and supervisors get a User record (role lives in the User table).
-            if (finalRole === 'manager' || finalRole === 'supervisor') {
-                await supabase.from('User').insert({
+            // Managers, supervisors and custom roles all get a User record — the
+            // role lives in the User table, and 'custom' additionally carries the
+            // id of the owner-defined role it resolves against.
+            if (finalRole === 'manager' || finalRole === 'supervisor' || finalRole === 'custom') {
+                const userInsert: Record<string, any> = {
                     user_id: authUserId, business_id: authUser.business_id,
                     role: finalRole, first_name, last_name,
-                });
+                };
+                if (finalRole === 'custom') {
+                    // For an EXISTING employee already on 'custom', reuse their
+                    // stored role rather than the invite payload — inviting
+                    // someone to set a password should not silently re-scope them.
+                    userInsert.custom_role_id = existingEmployee?.role === 'custom'
+                        ? existingEmployee.custom_role_id
+                        : resolvedInviteRoleId;
+                }
+                await supabase.from('User').insert(userInsert);
             }
 
             results.push({ 

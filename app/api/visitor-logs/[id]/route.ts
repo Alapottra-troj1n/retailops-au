@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getBusinessTimezone, requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { getVisit, hydrateUserNames, updateVisit, voidVisit } from '@/lib/visitor-engine';
@@ -25,7 +26,7 @@ export async function GET(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('visitor_log', 'read', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -65,7 +66,7 @@ export async function PATCH(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('visitor_log', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -144,7 +145,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('visitor_log', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

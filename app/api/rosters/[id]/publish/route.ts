@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { errorResponse, successResponse } from '@/lib/api-helpers';
 import { notifyRosterPublished } from '@/lib/notifications';
 
@@ -12,7 +13,7 @@ type RouteParams = { params: Promise<{ id: string }> };
  */
 export async function POST(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('roster', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

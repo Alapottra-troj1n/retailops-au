@@ -13,7 +13,12 @@ import { usePathname } from "next/navigation";
 
 interface DashboardLayoutProps {
     children: React.ReactNode;
-    role: "owner" | "manager" | "supervisor" | "employee";
+    /**
+     * The nav to render. Pages pass this as a literal. For a user whose live
+     * auth role is "custom" the Sidebar and MobileNav ignore it and build from
+     * the permission matrix instead — see the note in sidebar.tsx.
+     */
+    role: "owner" | "manager" | "supervisor" | "employee" | "custom";
     pageTitle: React.ReactNode;
     pageDescription?: string;
     businessName?: string;

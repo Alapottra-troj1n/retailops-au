@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { fetchAllRows } from '@/lib/supabase-paginate';
@@ -25,7 +26,7 @@ import {
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized. Owner access required.', 401);
 
         const { searchParams } = new URL(request.url);
@@ -85,7 +86,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'write', 'owner');
         if (!authUser) return errorResponse('Unauthorized. Owner access required.', 401);
 
         const body = await request.json();

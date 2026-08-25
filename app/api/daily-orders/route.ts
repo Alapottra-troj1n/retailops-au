@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { format } from 'date-fns';
 
@@ -16,7 +17,7 @@ import { format } from 'date-fns';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('orders', 'read', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -583,7 +584,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('orders', 'write', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         return successResponse({ created: 0, skipped: 0 }, 'Dynamic checklist mode is active. No database pre-generation required.');
@@ -600,7 +601,7 @@ export async function POST(request: NextRequest) {
  */
 export async function DELETE(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('orders', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -679,7 +680,7 @@ export async function DELETE(request: NextRequest) {
  */
 export async function PUT(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('orders', 'write', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));

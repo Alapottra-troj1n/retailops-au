@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { verifyOrderingTaskCompleteness } from '@/lib/checklist-engine';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
@@ -16,7 +17,7 @@ export async function PATCH(
     { params }: { params: Promise<{ id: string; itemId: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner', 'manager', 'employee');
+        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id, itemId } = await params;
@@ -207,7 +208,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string; itemId: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner', 'manager');
+        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id, itemId } = await params;

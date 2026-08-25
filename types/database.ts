@@ -44,8 +44,21 @@ export type PaymentStatus = 'pending' | 'paid' | 'failed';
 
 export type AuditAction = 'INSERT' | 'UPDATE' | 'DELETE';
 
-export type UserRole = 'owner' | 'manager' | 'supervisor';
-export type EmployeeRole = 'employee' | 'manager' | 'supervisor';
+/**
+ * 'custom' is an owner-defined role. The value here is only the internal
+ * discriminator — the human-readable name ("Head Chef", "Bookkeeper") lives on
+ * the CustomRole row that User.custom_role_id points at, and what such a user
+ * may actually do comes from that row's `permissions` matrix rather than from
+ * any allow-list. See lib/permissions/.
+ */
+export type UserRole = 'owner' | 'manager' | 'supervisor' | 'custom';
+export type EmployeeRole = 'employee' | 'manager' | 'supervisor' | 'custom';
+
+/** Access a custom role has to one module. Absent key == 'none'. */
+export type AccessLevel = 'none' | 'read' | 'write';
+
+/** Module key -> access level. Keys are ModuleKey from lib/permissions/modules.ts. */
+export type PermissionMap = Record<string, AccessLevel>;
 
 
 // ==================== ORDER GUIDE ENUMS ====================
@@ -85,6 +98,32 @@ export interface User {
   updated_at: string;
   // Owner can grant this to specific managers for Liquor Key Items access
   can_order_liquor: boolean;
+  /** Set only when role === 'custom'. Points at the owner-defined CustomRole. */
+  custom_role_id: string | null;
+}
+
+/**
+ * An owner-defined role. Created and edited from /owner/settings/roles; the
+ * owner names it and ticks which modules it can read or write. Soft-deleted
+ * (is_active = false) rather than removed so AuditLog rows stay resolvable.
+ */
+export interface CustomRole {
+  role_id: string;
+  business_id: string;
+  /** Owner-supplied display name, e.g. "Head Chef". */
+  name: string;
+  /**
+   * First URL segment for this role, e.g. "head-chef" — derived from `name`.
+   * Null only on a pre-028 row; the middleware falls back to the canonical
+   * /owner and /manager paths when it is missing.
+   */
+  slug: string | null;
+  description: string | null;
+  permissions: PermissionMap;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Employee {

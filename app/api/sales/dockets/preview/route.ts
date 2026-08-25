@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { errorResponse } from '@/lib/api-helpers';
 import { createSignedUrl, type StorageBucket } from '@/lib/storage';
 
@@ -26,7 +27,7 @@ const PREVIEWABLE_BUCKETS: StorageBucket[] = ['sales-dockets'];
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized. Owner access required.', 401);
 
         const { searchParams } = new URL(request.url);

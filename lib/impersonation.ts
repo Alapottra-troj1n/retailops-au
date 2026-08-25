@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
+import type { PermissionMap } from '@/types/database';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -17,9 +18,26 @@ export interface ImpersonationSession {
     owner_last_name: string;
     /** The user/employee being impersonated */
     target_user_id: string;
-    target_role: 'manager' | 'supervisor' | 'employee';
+    target_role: 'manager' | 'supervisor' | 'employee' | 'custom';
     target_first_name: string;
     target_last_name: string;
+    /**
+     * The target's module matrix, present only when target_role is 'custom'.
+     *
+     * Carried on the cookie because the edge middleware gates pages against the
+     * IMPERSONATOR's metadata, and an owner's metadata has no matrix — without
+     * this, impersonating a custom role would deny every page. Safe to put in a
+     * cookie the owner already controls: it grants nothing on its own (the API
+     * still resolves the matrix from the row via getAuthUser), and every
+     * mutation is blocked outright while impersonating.
+     */
+    target_permissions?: PermissionMap;
+    /**
+     * The target's URL slug, present only when target_role is 'custom'. Carried
+     * for the same reason as target_permissions: the middleware builds the
+     * vanity URLs from the IMPERSONATOR's metadata, and an owner has none.
+     */
+    target_slug?: string;
     /** ISO timestamp when impersonation started */
     started_at: string;
 }

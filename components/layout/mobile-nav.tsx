@@ -29,9 +29,14 @@ import {
     UserCheck,
 } from "lucide-react";
 
+import { buildCustomNav } from "./sidebar";
+
 interface MobileNavProps {
-    role: "owner" | "manager" | "supervisor" | "employee";
+    role: "owner" | "manager" | "supervisor" | "employee" | "custom";
 }
+
+/** Bottom-bar capacity, excluding the "More" button itself. */
+const PRIMARY_TAB_LIMIT = 4;
 
 // Primary bottom-bar tabs (max 4, excluding "More")
 const primaryNav = {
@@ -104,8 +109,20 @@ export function MobileNav({ role }: MobileNavProps) {
     const { user } = useAuth();
     const [moreOpen, setMoreOpen] = useState(false);
 
-    const primary = primaryNav[role] || primaryNav.employee;
-    const more = moreNav[role] || moreNav.employee;
+    // Same reasoning as sidebar.tsx: pages pass `role` as a literal, so for a
+    // custom role the prop is wrong by construction and the live auth role wins.
+    // Built from buildCustomNav() — the SAME list the sidebar uses — because two
+    // nav components disagreeing is how a module hidden from the sidebar ends up
+    // still linked from the drawer.
+    const isCustom = user?.role === "custom";
+    const customNav = isCustom ? buildCustomNav(user?.permissions, user?.role_slug) : [];
+
+    const primary = isCustom
+        ? customNav.slice(0, PRIMARY_TAB_LIMIT)
+        : primaryNav[role as keyof typeof primaryNav] || primaryNav.employee;
+    const more = isCustom
+        ? customNav.slice(PRIMARY_TAB_LIMIT)
+        : moreNav[role as keyof typeof moreNav] || moreNav.employee;
 
     // Check if current page is in the "more" section to highlight the More button
     const isMoreActive = more.some(
