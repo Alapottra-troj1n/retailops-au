@@ -267,7 +267,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // Tracks whether this request changed anything that getAuthUser() caches in
         // auth metadata. If it did, the cache must be refreshed before the response
         // returns, or the user keeps their previous privileges.
-        const privilegesChanged = body.role !== undefined || body.can_order_liquor !== undefined;
+        // `status` counts as a privilege change: deactivation bans the auth user
+        // and stamps status into the metadata getAuthUser() checks, so
+        // REACTIVATION has to undo both or the person can never sign in again.
+        const statusChanged =
+            updateData.status !== undefined && updateData.status !== beforeValue.status;
+
+        const privilegesChanged =
+            body.role !== undefined || body.can_order_liquor !== undefined || statusChanged;
 
         // If 'role' was provided or can_order_liquor was changed, update it in the User table (restricted to employee/manager only)
         if (body.role !== undefined && targetUserId) {
@@ -388,6 +395,24 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // auth metadata. Without this refresh, a demotion or a revoked liquor
         // permission would not take effect until something else rewrote it.
         let privilegeSyncFailed = false;
+
+        // Lift the ban that deactivation applied. Done before the metadata sync
+        // below, which is what actually re-opens the door.
+        if (statusChanged && updateData.status === 'active' && targetUserId) {
+            const { error: unbanError } = await adminClient.auth.admin.updateUserById(
+                targetUserId,
+                { ban_duration: 'none' }
+            );
+
+            if (unbanError) {
+                privilegeSyncFailed = true;
+                console.error(
+                    `[employees/${id}] Reactivated but the auth unban FAILED for user ${targetUserId}: ` +
+                    `${unbanError.message}. They cannot sign in until it is lifted.`
+                );
+            }
+        }
+
         if (privilegesChanged && targetUserId) {
             const synced = await syncUserMetadata(targetUserId);
             if (!synced) {
@@ -659,6 +684,44 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                 return errorResponse('Failed to deactivate employee. Please try again.', 400);
             }
 
+            // Deactivating wrote a row and stopped. The person stayed signed in:
+            // their token was still valid, getAuthUser() served their cached
+            // metadata, and every protected route kept accepting them until the
+            // token happened to expire. Only /api/auth/login refused them — the
+            // one door someone already inside does not need.
+            //
+            // Two independent controls, because either alone has a gap:
+            //   ban  — kills the refresh token, so the session cannot be renewed,
+            //          but leaves an already-issued access token alive.
+            //   sync — flips `status` in the auth metadata, which getAuthUser()
+            //          re-reads on every request and now refuses.
+            let revocationFailed = false;
+
+            if (employee.user_id) {
+                const adminClient = createAdminClient();
+
+                const { error: banError } = await adminClient.auth.admin.updateUserById(
+                    employee.user_id,
+                    { ban_duration: '876000h' } // 100 years; lifted on reactivation
+                );
+
+                if (banError) {
+                    revocationFailed = true;
+                    console.error(
+                        `[employees/${id}] Deactivated but the auth ban FAILED for user ${employee.user_id}: ` +
+                        `${banError.message}. They can still refresh their session.`
+                    );
+                }
+
+                if (!(await syncUserMetadata(employee.user_id))) {
+                    revocationFailed = true;
+                    console.error(
+                        `[employees/${id}] Deactivated but the metadata refresh FAILED for user ` +
+                        `${employee.user_id}. Their existing session stays valid until it expires.`
+                    );
+                }
+            }
+
             await logAudit({
                 businessId: authUser.business_id,
                 tableName: 'Employee',
@@ -670,7 +733,12 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                 reason: 'Employee deactivated (soft delete)'
             });
 
-            return successResponse(updatedEmployee, 'Employee deactivated');
+            return successResponse(
+                updatedEmployee,
+                revocationFailed
+                    ? 'Employee deactivated, but their existing session could not be revoked. They may stay signed in until it expires.'
+                    : 'Employee deactivated'
+            );
         }
     } catch (error) {
         console.error('Delete employee error:', error);

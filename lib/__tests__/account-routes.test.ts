@@ -382,21 +382,74 @@ describe('POST /api/auth/register — the business ABN and state are validated',
 
 // ───────────────────────── public self-registration ─────────────────────────
 
-describe('POST /api/employees/join — public endpoint input checks', () => {
+describe('POST /api/employees/join — the code identifies the business', () => {
     const joinBody = (over: Record<string, unknown> = {}) => ({
         email: 'new@example.com',
         password: 'hunter2',
         first_name: 'Alex',
         last_name: 'Kim',
-        join_code: 'LETMEIN',
+        join_code: 'PUB7KMQX24',
         ...over,
     });
 
     beforeEach(() => {
-        process.env.EMPLOYEE_JOIN_CODE = 'LETMEIN';
-        tables.Business = { data: [{ business_id: 'biz-1', business_name: 'The Corner Pub' }], error: null };
-        tablesByOp.Employee = { insert: { data: null, error: null } };
+        // Deliberately unset: the per-business code must work without the old
+        // deployment-wide secret, which is what forced this route to refuse to
+        // run at all once a second business existed.
+        delete process.env.EMPLOYEE_JOIN_CODE;
+
+        tables.Business = {
+            data: {
+                business_id: 'biz-1',
+                business_name: 'The Corner Pub',
+                join_code_expires_at: '2099-01-01T00:00:00Z',
+            },
+            error: null,
+        };
+        tablesByOp.Employee = {
+            insert: { data: { employee_id: 'PUB0001', business_id: 'biz-1' }, error: null },
+        };
         tables.LeaveType = { data: [], error: null };
+    });
+
+    it('joins the business the code belongs to, with no shared secret configured', async () => {
+        const res = await call(JOIN, joinBody());
+
+        expect(res.status).toBe(200);
+        expect(opFor('Employee', 'insert')!.payload.business_id).toBe('biz-1');
+    });
+
+    it('refuses a code no business holds', async () => {
+        tables.Business = { data: null, error: null };
+
+        const res = await call(JOIN, joinBody({ join_code: 'WRONGCODE1' }));
+
+        expect(res.status).toBe(403);
+        expect(adminAuthCalls).toHaveLength(0);
+    });
+
+    it('refuses an EXPIRED code, and says so', async () => {
+        tables.Business = {
+            data: {
+                business_id: 'biz-1',
+                business_name: 'The Corner Pub',
+                join_code_expires_at: '2020-01-01T00:00:00Z',
+            },
+            error: null,
+        };
+
+        const res = await call(JOIN, joinBody());
+
+        expect(res.status).toBe(403);
+        expect(res.body.error).toMatch(/expired/i);
+        expect(adminAuthCalls).toHaveLength(0);
+    });
+
+    it('refuses a blank code without reaching the database', async () => {
+        const res = await call(JOIN, joinBody({ join_code: '   ' }));
+
+        expect(res.status).toBe(403);
+        expect(adminAuthCalls).toHaveLength(0);
     });
 
     it('rejects a short password before reaching the auth provider', async () => {
@@ -422,12 +475,5 @@ describe('POST /api/employees/join — public endpoint input checks', () => {
         expect(opFor('Employee', 'insert')!.payload).toMatchObject({
             bank_bsb: null, bank_account_number: null, tfn: null, abn: null,
         });
-    });
-
-    it('still refuses a wrong join code', async () => {
-        const res = await call(JOIN, joinBody({ join_code: 'NOPE' }));
-
-        expect(res.status).toBe(403);
-        expect(adminAuthCalls).toHaveLength(0);
     });
 });

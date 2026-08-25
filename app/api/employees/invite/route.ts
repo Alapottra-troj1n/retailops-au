@@ -7,6 +7,12 @@ import { logAudit } from '@/lib/audit';
 import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
 import { getSiteUrl } from '@/lib/utils/url';
 import { findAuthUserByEmail } from '@/lib/supabase/find-auth-user';
+import {
+    generateJoinCode,
+    joinCodeExpiry,
+    isMissingJoinCodeColumn,
+    DEFAULT_JOIN_CODE_DAYS,
+} from '@/lib/utils/join-code';
 
 interface InviteResult {
     email: string;
@@ -43,18 +49,65 @@ export async function POST(request: NextRequest) {
         // code is the deployment-wide EMPLOYEE_JOIN_CODE — so what is displayed
         // is the value that will actually be checked.
         if (body.action === 'generate_join_code') {
-            const configured = process.env.EMPLOYEE_JOIN_CODE;
-
-            if (!configured) {
-                return errorResponse(
-                    'Self-registration is not enabled. Set EMPLOYEE_JOIN_CODE to enable it, or invite staff by email below.',
-                    503
-                );
+            // Only an owner may open the door to self-registration.
+            if (authUser.role !== 'owner') {
+                return errorResponse('Only owners can issue a join code.', 403);
             }
 
+            const adminClient = createAdminClient();
+            const joinCode = generateJoinCode();
+            const expiresAt = joinCodeExpiry(DEFAULT_JOIN_CODE_DAYS);
+
+            // Rotating REPLACES the previous code, which is what revocation
+            // means here: the old one stops resolving to a business and the
+            // join route refuses it.
+            const { error: writeError } = await adminClient
+                .from('Business')
+                .update({ join_code: joinCode, join_code_expires_at: expiresAt })
+                .eq('business_id', authUser.business_id);
+
+            if (writeError) {
+                if (isMissingJoinCodeColumn(writeError)) {
+                    // ── Fallback: migration 017 not applied yet ──────────────
+                    // Show the deployment-wide secret, because that is what the
+                    // join route will actually check. Showing a fresh code here
+                    // that nothing validates is how this endpoint used to work,
+                    // and it implied a control that did not exist.
+                    const configured = process.env.EMPLOYEE_JOIN_CODE;
+
+                    if (!configured) {
+                        return errorResponse(
+                            'Self-registration is not enabled. Apply migration 017 to issue per-business join codes, ' +
+                            'or set EMPLOYEE_JOIN_CODE, or invite staff by email below.',
+                            503
+                        );
+                    }
+
+                    return successResponse(
+                        { join_code: configured.trim().toUpperCase(), expires_at: null },
+                        'Share this code with new staff. It does not expire — rotate EMPLOYEE_JOIN_CODE to revoke it.'
+                    );
+                }
+
+                console.error('[invite] Failed to store join code:', writeError.message);
+                return errorResponse('Could not issue a join code. Please try again.', 400);
+            }
+
+            await logAudit({
+                businessId: authUser.business_id,
+                tableName: 'Business',
+                recordId: authUser.business_id,
+                action: 'UPDATE',
+                changedBy: authUser.user_id,
+                // Deliberately NOT recording the code itself — the audit log is
+                // read by more people than should hold a live credential.
+                afterValue: { join_code: '[redacted]', join_code_expires_at: expiresAt },
+                reason: 'Join code issued or rotated',
+            });
+
             return successResponse(
-                { join_code: configured.trim().toUpperCase() },
-                'Share this code with new staff. It does not expire — rotate EMPLOYEE_JOIN_CODE to revoke it.'
+                { join_code: joinCode, expires_at: expiresAt },
+                `Share this code with new staff. It expires in ${DEFAULT_JOIN_CODE_DAYS} days, and issuing a new one revokes it.`
             );
         }
 

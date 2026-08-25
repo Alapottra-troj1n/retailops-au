@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 
 /**
  * Rate limiting for the endpoints anyone on the internet can reach:
@@ -8,18 +9,18 @@ import { NextResponse } from 'next/server';
  * fast as Supabase could reject them, and /employees/join is a public account
  * creator gated only by a shared secret — exactly the thing worth guessing.
  *
- * ⚠️ SCOPE — this counter lives in the process memory of one instance.
- *   On a single long-lived server (the usual `next start` deployment) that is
- *   the whole picture. On a platform that runs several instances or recycles
- *   them per request, an attacker's requests spread across instances and each
- *   one counts only its own share, so the effective limit is multiplied by the
- *   instance count and resets on cold start.
+ * WHERE THE COUNT LIVES
+ *   Preferably in Postgres (`consume_rate_limit`, migration 019), so every app
+ *   instance shares one counter and a restart does not reset it. An in-memory
+ *   counter is kept as a fallback for when that function is absent (migration
+ *   not yet applied) or the database is unreachable.
  *
- *   It is therefore a real control against naive scripted guessing and NOT a
- *   defence against a distributed attempt. Closing that gap needs a shared
- *   store — Postgres or Redis — which is an infrastructure decision rather
- *   than a code one. Supabase Auth applies its own limits underneath, which
- *   this sits in front of rather than replaces.
+ *   The fallback is per-process, so on a multi-instance deployment the
+ *   effective limit multiplies by the instance count. That is a degraded mode,
+ *   not the design — `rateLimitBackend()` reports which one answered.
+ *
+ *   Supabase Auth applies its own limits underneath; this sits in front of them
+ *   rather than replacing them.
  */
 
 export type RateLimitRule = {
@@ -119,6 +120,8 @@ export function checkRateLimit(
 /** Drop all counters. Exists for tests; nothing in the app should call it. */
 export function resetRateLimits(): void {
     store.clear();
+    sharedStoreUnavailable = false;
+    lastBackend = 'memory';
 }
 
 type HeaderCarrier = { headers: { get(name: string): string | null } };
@@ -183,6 +186,106 @@ export function enforceRateLimit(
 
     const who = identity ?? clientIdentifier(request);
     const result = checkRateLimit(bucket, who, rule.limit, rule.windowMs);
+
+    if (result.allowed) return null;
+
+    return NextResponse.json(
+        {
+            success: false,
+            error: `Too many attempts. Please try again in ${result.retryAfterSeconds} seconds.`,
+        },
+        { status: 429, headers: { 'Retry-After': String(result.retryAfterSeconds) } }
+    );
+}
+
+
+/**
+ * Which store answered the most recent check. Exists so a deployment can tell
+ * "shared counter" from "degraded to per-process" without reading logs.
+ */
+let lastBackend: 'database' | 'memory' = 'memory';
+
+export function rateLimitBackend(): 'database' | 'memory' {
+    return lastBackend;
+}
+
+/**
+ * True once the shared counter has failed, so every later call in this process
+ * goes straight to memory instead of paying a failing round trip per request.
+ * Reset by `resetRateLimits`.
+ */
+let sharedStoreUnavailable = false;
+
+/**
+ * Count one request against the SHARED counter, falling back to memory.
+ *
+ * FAILS OPEN on a database error, deliberately. If Postgres is unreachable then
+ * login is broken regardless, and refusing every sign-in because the limiter
+ * cannot be consulted would turn a database blip into a total outage. The
+ * in-memory counter still applies underneath, so the endpoint is not left
+ * completely uncounted.
+ */
+export async function consumeRateLimit(
+    bucket: string,
+    identity: string,
+    limit: number,
+    windowMs: number
+): Promise<RateLimitResult> {
+    const key = `${bucket}:${identity}`;
+
+    if (!sharedStoreUnavailable) {
+        try {
+            const admin = createAdminClient();
+            const { data, error } = await admin.rpc('consume_rate_limit', {
+                p_key: key,
+                p_limit: limit,
+                p_window_ms: windowMs,
+            });
+
+            if (error) throw new Error(error.message);
+
+            // Postgres returns a one-row table; supabase-js hands it back as an array.
+            const row = Array.isArray(data) ? data[0] : data;
+
+            if (row && typeof row.allowed === 'boolean') {
+                lastBackend = 'database';
+                return {
+                    allowed: row.allowed,
+                    remaining: row.allowed ? Math.max(0, limit - 1) : 0,
+                    retryAfterSeconds: row.retry_after_seconds ?? 0,
+                };
+            }
+
+            throw new Error('consume_rate_limit returned an unrecognised shape');
+        } catch (err) {
+            sharedStoreUnavailable = true;
+            console.error(
+                '[rate-limit] Shared counter unavailable, falling back to per-process counting. ' +
+                'Limits now multiply by the number of running instances. ' +
+                `Has migration 019 been applied? ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
+    }
+
+    lastBackend = 'memory';
+    return checkRateLimit(bucket, identity, limit, windowMs);
+}
+
+/**
+ * Apply `rule` to this request and return a 429 response if it is over the
+ * limit, or null to carry on. The async counterpart of `enforceRateLimit`, and
+ * the one the routes use — it consults the shared counter.
+ */
+export async function enforceRateLimitAsync(
+    request: HeaderCarrier,
+    bucket: string,
+    rule: RateLimitRule,
+    identity?: string
+): Promise<NextResponse | null> {
+    if (!isRateLimitEnabled()) return null;
+
+    const who = identity ?? clientIdentifier(request);
+    const result = await consumeRateLimit(bucket, who, rule.limit, rule.windowMs);
 
     if (result.allowed) return null;
 

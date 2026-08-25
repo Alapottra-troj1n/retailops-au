@@ -120,6 +120,18 @@ export async function getAuthUser(): Promise<AuthUser | null> {
 
     // 1. Check metadata cache first
     const meta = user.user_metadata;
+
+    // Deactivation has to be enforced HERE, not only at the login route.
+    // Soft-deleting an employee writes Employee.status and nothing else, so a
+    // manager who was already signed in kept a valid token and every protected
+    // route accepted it — /api/auth/login is the one door a deactivated person
+    // does not need. `status` is carried in the metadata so the check costs
+    // nothing on the hot path; `getUser()` re-reads it from the auth server on
+    // every request, so a deactivation takes effect on the caller's next one.
+    if (meta?.status === 'inactive') {
+        return null;
+    }
+
     if (meta && meta.role && meta.business_id && 'employee_id' in meta) {
         return {
             user_id: user.id,
@@ -136,7 +148,7 @@ export async function getAuthUser(): Promise<AuthUser | null> {
     // 2. Fetch employee and user records safely (cache miss)
     const empPromise = supabase
         .from('Employee')
-        .select('employee_id, business_id, first_name, last_name')
+        .select('employee_id, business_id, first_name, last_name, status')
         .eq('user_id', user.id)
         .maybeSingle();
 
@@ -157,6 +169,13 @@ export async function getAuthUser(): Promise<AuthUser | null> {
 
     const userRecord = userRes.data;
     const { data: employeeRecord } = await empPromise;
+
+    // Same refusal on the cache-miss path. Checked against the row rather than
+    // the metadata because this branch runs precisely when the metadata is not
+    // trustworthy — and it covers a manager, whose User row carries no status.
+    if (employeeRecord?.status === 'inactive') {
+        return null;
+    }
 
     let authUser: AuthUser | null = null;
 
@@ -194,7 +213,8 @@ export async function getAuthUser(): Promise<AuthUser | null> {
                 first_name: authUser.first_name,
                 last_name: authUser.last_name,
                 employee_id: authUser.employee_id || 'none',
-                can_order_liquor: authUser.can_order_liquor
+                can_order_liquor: authUser.can_order_liquor,
+                status: employeeRecord?.status ?? 'active',
             }
         }).catch((err: any) => {
             console.error('[Auth] Background metadata update failed:', err);
@@ -252,7 +272,7 @@ export async function syncUserMetadata(userId: string): Promise<boolean> {
 
         const { data: employeeRecord } = await admin
             .from('Employee')
-            .select('employee_id, business_id, first_name, last_name')
+            .select('employee_id, business_id, first_name, last_name, status')
             .eq('user_id', userId)
             .maybeSingle();
 
@@ -267,6 +287,9 @@ export async function syncUserMetadata(userId: string): Promise<boolean> {
                 last_name: userRecord.last_name,
                 employee_id: employeeRecord?.employee_id || 'none',
                 can_order_liquor: userRecord.can_order_liquor ?? false,
+                // A manager's User row has no status; theirs lives on the
+                // Employee row, which is what deactivation writes.
+                status: employeeRecord?.status ?? 'active',
             };
         } else if (employeeRecord) {
             // Demoted out of the User table — they are a plain employee again.
@@ -277,6 +300,7 @@ export async function syncUserMetadata(userId: string): Promise<boolean> {
                 last_name: employeeRecord.last_name ?? '',
                 employee_id: employeeRecord.employee_id,
                 can_order_liquor: false,
+                status: employeeRecord.status ?? 'active',
             };
         }
 

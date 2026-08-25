@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
-import { enforceRateLimit, LOGIN_IP_RULE, LOGIN_EMAIL_RULE } from '@/lib/rate-limit';
+import { enforceRateLimitAsync, LOGIN_IP_RULE, LOGIN_EMAIL_RULE } from '@/lib/rate-limit';
 
 /**
  * POST /api/auth/login
@@ -29,10 +29,10 @@ export async function POST(request: NextRequest) {
 
         // Throttle password guessing from both directions: one caller working
         // through many accounts, and many callers working on one account.
-        const limitedByIp = enforceRateLimit(request, 'login-ip', LOGIN_IP_RULE);
+        const limitedByIp = await enforceRateLimitAsync(request, 'login-ip', LOGIN_IP_RULE);
         if (limitedByIp) return limitedByIp;
 
-        const limitedByEmail = enforceRateLimit(
+        const limitedByEmail = await enforceRateLimitAsync(
             request, 'login-email', LOGIN_EMAIL_RULE, String(email).trim().toLowerCase()
         );
         if (limitedByEmail) return limitedByEmail;

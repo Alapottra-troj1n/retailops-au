@@ -4,7 +4,7 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { syncBusinessHolidays } from '@/lib/holiday-sync';
 import { validateAbn } from '@/lib/utils/tax-id';
 import { AU_STATES, normaliseAuState } from '@/lib/utils/au-states';
-import { enforceRateLimit, REGISTER_RULE } from '@/lib/rate-limit';
+import { enforceRateLimitAsync, REGISTER_RULE } from '@/lib/rate-limit';
 
 /**
  * Undo the Business row when a later step of registration fails.
@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
         const body = await request.json();
 
         // Validate required fields
-        const limited = enforceRateLimit(request, 'register', REGISTER_RULE);
+        const limited = await enforceRateLimitAsync(request, 'register', REGISTER_RULE);
         if (limited) return limited;
 
         const validationError = validateRequiredFields(body, [

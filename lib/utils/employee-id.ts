@@ -51,6 +51,71 @@ const UNIQUE_VIOLATION = '23505';
 type EmployeeIdClient = { from: (table: string) => any };
 
 /**
+ * True once the database allocator has failed in this process, so later calls
+ * do not pay a failing round trip each time.
+ */
+let allocatorUnavailable = false;
+
+/** Reset the allocator probe. Exists for tests. */
+export function resetAllocatorProbe(): void {
+    allocatorUnavailable = false;
+}
+
+/**
+ * Ask Postgres for the next serial, or work it out by reading the table.
+ *
+ * `next_employee_serial` (migration 018) increments and returns in a single
+ * statement, so two concurrent callers cannot be handed the same number — the
+ * race is removed rather than retried. Until that migration is applied the old
+ * read-the-maximum path still runs, which is why the retry loop above stays:
+ * it is what makes the fallback survivable, and it costs nothing once the
+ * allocator is answering.
+ *
+ * `attempt` only matters to the fallback, where it steps past ids this loop has
+ * already had taken from under it so a burst walks forward instead of retrying
+ * the same number until it runs out of attempts. The allocator hands out a
+ * fresh number every call and needs no such nudge.
+ */
+async function allocateSerial(
+    client: EmployeeIdClient,
+    businessId: string,
+    attempt: number
+): Promise<number> {
+    if (!allocatorUnavailable && typeof (client as any).rpc === 'function') {
+        try {
+            const { data, error } = await (client as any).rpc('next_employee_serial', {
+                p_business_id: businessId,
+            });
+
+            if (error) throw new Error(error.message);
+            if (typeof data === 'number' && data > 0) return data;
+
+            throw new Error(`next_employee_serial returned ${JSON.stringify(data)}`);
+        } catch (err) {
+            allocatorUnavailable = true;
+            console.error(
+                '[employee-id] Falling back to reading the highest serial — ids are now ' +
+                'allocated by check-then-act and rely on the retry loop. ' +
+                `Has migration 018 been applied? ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
+    }
+
+    const { data: allEmps } = await client
+        .from('Employee')
+        .select('employee_id')
+        .eq('business_id', businessId);
+
+    let maxSerial = 0;
+    for (const e of allEmps || []) {
+        const serial = getNumericSuffix(e.employee_id ?? '');
+        if (serial > maxSerial) maxSerial = serial;
+    }
+
+    return maxSerial + 1 + attempt;
+}
+
+/**
  * Allocate the next employee_id for a business and insert the row under it,
  * retrying if someone else takes that id first.
  *
@@ -78,21 +143,8 @@ export async function insertEmployeeWithGeneratedId(
     let lastError: { code?: string; message: string } | null = null;
 
     for (let attempt = 0; attempt < attempts; attempt++) {
-        const { data: allEmps } = await client
-            .from('Employee')
-            .select('employee_id')
-            .eq('business_id', businessId);
-
-        let maxSerial = 0;
-        for (const e of allEmps || []) {
-            const serial = getNumericSuffix(e.employee_id);
-            if (serial > maxSerial) maxSerial = serial;
-        }
-
-        // Step past the ids this loop has already had taken from under it, so a
-        // burst of concurrent creates walks forward instead of retrying the same
-        // number until it runs out of attempts.
-        const employeeId = `${prefix}${formatEmpSuffix(maxSerial + 1 + attempt)}`;
+        const serial = await allocateSerial(client, businessId, attempt);
+        const employeeId = `${prefix}${formatEmpSuffix(serial)}`;
 
         const { data, error } = await client
             .from('Employee')
