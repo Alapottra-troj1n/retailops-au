@@ -225,7 +225,7 @@ export default function OrderGuideDashboard() {
     return (
         <DashboardLayout
             role={user?.role === "owner" ? "owner" : "manager"}
-            pageTitle="Product Order Guide"
+            pageTitle="Order Management"
             pageDescription="Setup product catalogs, track stock counts, and monitor daily supplier ordering checklists."
         >
             <div className="space-y-8">

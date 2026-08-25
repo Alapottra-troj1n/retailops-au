@@ -12,13 +12,13 @@ import {
 import { ShiftFormPanel, type ShiftRecord } from "./shift-form-panel";
 
 /**
- * Add or correct one shift, in a dialog.
+ * Add a day's clerks, or correct one of them, in a dialog.
  *
  * Form only. Listing, editing and deleting live on the saved-shifts table on
  * the page behind it — putting them here meant saving a shift dropped you into
  * a management screen you had not asked for.
  *
- * Saving closes the dialog and returns you to the page, where the new row is
+ * Saving closes the dialog and returns you to the page, where the new rows are
  * already in the table.
  */
 
@@ -46,15 +46,23 @@ export function ShiftFormDialog({ tradingDate, shift, onClose }: ShiftFormDialog
 
     return (
         <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-            <DialogContent variant="sheet" className="sm:max-w-2xl">
+            {/* Wider while adding: that form is a row per clerk across six
+                columns, and squeezing it into the edit form's width turns the
+                money inputs into boxes too narrow to read a total in. */}
+            <DialogContent variant="sheet" className={editing ? "sm:max-w-2xl" : "sm:max-w-4xl"}>
                 <DialogHeader>
-                    <DialogTitle>{editing ? "Edit shift" : "Add shift"}</DialogTitle>
-                    <DialogDescription>
+                    <DialogTitle>{editing ? "Edit shift" : "Add shifts"}</DialogTitle>
+
+                    {/* When adding, the date is an editable field a few lines
+                        down — printing it here as well said the same thing
+                        twice, and the copy could not be changed while the field
+                        could. Kept for screen readers, which need a described-by
+                        target on the dialog. Editing still shows it: there the
+                        heading has to say WHICH saved shift is open. */}
+                    <DialogDescription className={editing ? undefined : "sr-only"}>
                         {shift
                             ? `${shift.operator_label} · ${humanDate(shift.trading_date)}`
-                            : tradingDate
-                                ? humanDate(tradingDate)
-                                : ""}
+                            : "Record each clerk's takings for one trading day."}
                     </DialogDescription>
                 </DialogHeader>
 

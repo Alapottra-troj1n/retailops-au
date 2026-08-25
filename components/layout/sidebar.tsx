@@ -1,43 +1,22 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
-import {
-    LayoutDashboard,
-    Users,
-    CalendarDays,
-    CalendarRange,
-    CalendarCheck,
-    Clock,
-    FileText,
-    Palmtree,
-    DollarSign,
-    BarChart3,
-    ScrollText,
-    Receipt,
-    ShieldCheck,
-    ChevronLeft,
-    ChevronRight,
-    MonitorSmartphone,
-    ClipboardList,
-    Package,
-    ClipboardCheck,
-    ShoppingCart,
-    Settings,
-    UserCheck,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
-import { MODULES, grantedModules, primaryPathFor, slugPathFor } from "@/lib/permissions/modules";
-
-export interface NavItem {
-    label: string;
-    href: string;
-    icon: React.ReactNode;
-    badge?: string | number;
-}
+import { moduleIcon } from "./module-icons";
+import {
+    buildCustomNavEntries,
+    buildSearchIndex,
+    isEntryActive,
+    navEntriesFor,
+    searchNav,
+    type NavEntry,
+    type SearchItem,
+} from "@/lib/nav/groups";
 
 interface SidebarProps {
     role: "owner" | "manager" | "supervisor" | "employee" | "custom";
@@ -47,132 +26,117 @@ interface SidebarProps {
 }
 
 /**
- * Resolves the `icon` name on a ModuleDef to a component. The registry stores a
- * name rather than JSX so lib/permissions/modules.ts stays importable by the
- * edge middleware.
- */
-const MODULE_ICONS: Record<string, React.ReactNode> = {
-    LayoutDashboard: <LayoutDashboard size={20} />,
-    Users: <Users size={20} />,
-    CalendarDays: <CalendarDays size={20} />,
-    CalendarRange: <CalendarRange size={20} />,
-    CalendarCheck: <CalendarCheck size={20} />,
-    Clock: <Clock size={20} />,
-    FileText: <FileText size={20} />,
-    Palmtree: <Palmtree size={20} />,
-    DollarSign: <DollarSign size={20} />,
-    BarChart3: <BarChart3 size={20} />,
-    ScrollText: <ScrollText size={20} />,
-    Receipt: <Receipt size={20} />,
-    ShieldCheck: <ShieldCheck size={20} />,
-    ClipboardList: <ClipboardList size={20} />,
-    ClipboardCheck: <ClipboardCheck size={20} />,
-    Package: <Package size={20} />,
-    ShoppingCart: <ShoppingCart size={20} />,
-    UserCheck: <UserCheck size={20} />,
-    Settings: <Settings size={20} />,
-};
-
-/**
- * Build the nav for an owner-defined custom role from its permission matrix.
+ * The nav entries for a user, grouped.
  *
- * Exported so mobile-nav.tsx builds from exactly the same list — two nav
- * components disagreeing about what a role can reach is how a "hidden" module
- * ends up linked from the drawer.
+ * Exported so mobile-nav.tsx and the tab strip build from exactly the same list
+ * — two nav surfaces disagreeing about what a role can reach is how a "hidden"
+ * module ends up linked from the drawer.
+ *
+ * Pages pass `role` as a literal — role="owner" in 29 of them, role="manager" in
+ * 19 — because until custom roles existed the prefix and the role were the same
+ * thing. A custom role reuses those same pages, so the prop is wrong for them by
+ * construction; the LIVE auth role wins in that one case, which is what lets
+ * every existing page work unmodified.
  */
-export function buildCustomNav(
-    permissions: Record<string, string> | null | undefined,
-    roleSlug?: string | null
-): NavItem[] {
-    return grantedModules(permissions as any).map((key) => ({
-        label: MODULES[key].label,
-        // Link to the role's own address — /business-developer/sales — which the
-        // middleware rewrites back onto the canonical page. Falls back to the
-        // canonical path when the role has no slug (a pre-028 row), so the nav
-        // still works, just with the plainer URL.
-        href: roleSlug ? slugPathFor(roleSlug, key) : primaryPathFor(key),
-        icon: MODULE_ICONS[MODULES[key].icon] ?? <LayoutDashboard size={20} />,
-    }));
+export function useNavEntries(role: string): NavEntry[] {
+    const { user } = useAuth();
+    const isCustom = user?.role === "custom";
+    const permissions = user?.permissions;
+    const roleSlug = user?.role_slug;
+
+    return useMemo(
+        () => (isCustom ? buildCustomNavEntries(permissions, roleSlug) : navEntriesFor(role)),
+        [isCustom, permissions, roleSlug, role]
+    );
 }
 
-/**
- * Every item within a nav list carries a DISTINCT icon — the icon is the only
- * thing visible when the sidebar is collapsed, so two entries sharing one are
- * indistinguishable. Previously Approvals and Audit Log were both ShieldCheck,
- * and Compliance Reports and Analytics were both BarChart3.
- *
- * Settings is deliberately absent: it lives in the profile dropdown
- * (components/layout/topnav.tsx) instead.
- */
-const ownerNav: NavItem[] = [
-    { label: "Dashboard", href: "/owner/dashboard", icon: <LayoutDashboard size={20} /> },
-    { label: "Employees", href: "/owner/employees", icon: <Users size={20} /> },
-    { label: "Roster", href: "/owner/roster", icon: <CalendarDays size={20} /> },
-    { label: "Checklists", href: "/owner/checklists", icon: <ClipboardList size={20} /> },
-    { label: "Compliance", href: "/owner/compliance", icon: <ClipboardCheck size={20} /> },
-    { label: "Visitor Log", href: "/owner/visitor-log", icon: <UserCheck size={20} /> },
-    { label: "Order Guide", href: "/owner/order-guide", icon: <Package size={20} /> },
-    { label: "Attendance", href: "/owner/attendance", icon: <Clock size={20} /> },
-    { label: "Approvals", href: "/owner/approvals", icon: <ShieldCheck size={20} /> },
-    { label: "Timesheets", href: "/owner/timesheets", icon: <FileText size={20} /> },
-    { label: "Leave", href: "/owner/leave", icon: <Palmtree size={20} /> },
-    { label: "Payroll", href: "/owner/payroll", icon: <DollarSign size={20} /> },
-    { label: "Sales", href: "/owner/sales", icon: <Receipt size={20} /> },
-    { label: "Analytics", href: "/owner/analytics", icon: <BarChart3 size={20} /> },
-    { label: "Audit Log", href: "/owner/audit", icon: <ScrollText size={20} /> },
-];
-
-const managerNav: NavItem[] = [
-    { label: "Dashboard", href: "/manager/dashboard", icon: <LayoutDashboard size={20} /> },
-    { label: "Team", href: "/manager/team", icon: <Users size={20} /> },
-    { label: "Roster", href: "/manager/roster", icon: <CalendarDays size={20} /> },
-    { label: "Checklists", href: "/manager/checklists", icon: <ClipboardList size={20} /> },
-    { label: "Compliance", href: "/manager/compliance", icon: <ClipboardCheck size={20} /> },
-    { label: "Visitor Log", href: "/manager/visitor-log", icon: <UserCheck size={20} /> },
-    { label: "My Shifts", href: "/manager/shifts", icon: <CalendarCheck size={20} /> },
-    { label: "Attendance", href: "/manager/attendance", icon: <Clock size={20} /> },
-    { label: "Timesheets", href: "/manager/timesheets", icon: <FileText size={20} /> },
-    { label: "Leave", href: "/manager/leave", icon: <Palmtree size={20} /> },
-    { label: "Approvals", href: "/manager/approvals", icon: <ShieldCheck size={20} /> },
-];
-
-const employeeNav: NavItem[] = [
-    { label: "Dashboard", href: "/employee/dashboard", icon: <LayoutDashboard size={20} /> },
-    { label: "Attendance", href: "/employee/attendance", icon: <Clock size={20} /> },
-    { label: "My Shifts", href: "/employee/shifts", icon: <CalendarCheck size={20} /> },
-    { label: "Availability", href: "/employee/availability", icon: <CalendarDays size={20} /> },
-    { label: "Visitor Log", href: "/employee/visitor-log", icon: <UserCheck size={20} /> },
-    { label: "Timesheets", href: "/employee/timesheets", icon: <FileText size={20} /> },
-    { label: "Leave", href: "/employee/leave", icon: <Palmtree size={20} /> },
-];
-
-const supervisorNav: NavItem[] = [
-    { label: "Dashboard", href: "/supervisor/dashboard", icon: <LayoutDashboard size={20} /> },
-    { label: "Roster", href: "/supervisor/roster", icon: <CalendarDays size={20} /> },
-    { label: "Attendance", href: "/supervisor/attendance", icon: <Clock size={20} /> },
-];
-
-const navMap = {
-    owner: ownerNav,
-    manager: managerNav,
-    supervisor: supervisorNav,
-    employee: employeeNav,
-};
+/** The role string the nav should be built for, after the custom-role override. */
+export function useNavRole(role: string): string {
+    const { user } = useAuth();
+    return user?.role === "custom" ? "custom" : role;
+}
 
 export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false, onToggleCollapse }: SidebarProps) {
     const pathname = usePathname();
-    const { user } = useAuth();
+    const router = useRouter();
 
-    // Pages pass `role` as a literal — role="owner" in 29 of them, role="manager"
-    // in 19 — because until now the prefix and the role were the same thing. A
-    // custom role reuses those same pages, so the prop is wrong for them by
-    // construction. Deferring to the LIVE auth role here makes every existing
-    // page work unmodified; the prop still decides for the four built-in roles,
-    // so nothing about their nav changes.
-    const items: NavItem[] =
-        user?.role === "custom"
-            ? buildCustomNav(user.permissions, user.role_slug)
-            : navMap[role as keyof typeof navMap] ?? navMap.employee;
+    const entries = useNavEntries(role);
+    const navRole = useNavRole(role);
+
+    const [query, setQuery] = useState("");
+    const [highlighted, setHighlighted] = useState(0);
+    const inputRef = useRef<HTMLInputElement>(null);
+
+    const index = useMemo(() => buildSearchIndex(entries, navRole), [entries, navRole]);
+    const results = useMemo(() => searchNav(index, query), [index, query]);
+    const isSearching = query.trim().length > 0;
+
+    // Derived, not stored: the result list shrinks as the user keeps typing, so
+    // the stored index can point past the end. Clamping here rather than in an
+    // effect keeps the render consistent with the results it is rendering —
+    // an effect would paint one frame with an out-of-range highlight first.
+    const activeIndex = highlighted < results.length ? highlighted : 0;
+
+    // Collapsing unmounts the input but not its state, so without this a query
+    // typed before collapsing would still be sitting there — with the nav
+    // replaced by its stale results — the next time the sidebar is opened.
+    // Adjusted during render (React's documented pattern for reacting to a prop
+    // change) rather than in an effect, which would render the stale list once.
+    const [wasCollapsed, setWasCollapsed] = useState(isCollapsed);
+    if (isCollapsed !== wasCollapsed) {
+        setWasCollapsed(isCollapsed);
+        if (isCollapsed && query) {
+            setQuery("");
+            setHighlighted(0);
+        }
+    }
+
+    // Ctrl/Cmd+K from anywhere. Expands the sidebar first when collapsed, since
+    // there is no input to focus at 72px.
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+                event.preventDefault();
+                if (isCollapsed) onToggleCollapse?.();
+                // Deferred: at 72px the input is still unmounted this tick.
+                requestAnimationFrame(() => inputRef.current?.focus());
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [isCollapsed, onToggleCollapse]);
+
+    const clearSearch = () => {
+        setQuery("");
+        setHighlighted(0);
+    };
+
+    const openResult = (item: SearchItem) => {
+        clearSearch();
+        inputRef.current?.blur();
+        router.push(item.href);
+    };
+
+    const onSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            if (isSearching) clearSearch();
+            else inputRef.current?.blur();
+            return;
+        }
+        if (!results.length) return;
+
+        if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setHighlighted((activeIndex + 1) % results.length);
+        } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setHighlighted((activeIndex - 1 + results.length) % results.length);
+        } else if (event.key === "Enter") {
+            event.preventDefault();
+            openResult(results[activeIndex]);
+        }
+    };
 
     return (
         <motion.aside
@@ -201,44 +165,126 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
                 </AnimatePresence>
             </div>
 
-            {/* Navigation Links */}
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-                {items.map((item) => {
-                    const isActive = pathname === item.href || pathname?.startsWith(item.href + "/");
-                    return (
-                        <Link
-                            key={item.label}
-                            href={item.href}
-                            className={cn(
-                                "flex items-center gap-3.5 rounded-xl px-4 py-3 text-sm font-medium transition-all duration-150",
-                                isActive
-                                    ? "bg-[hsl(var(--sidebar-accent))] text-white shadow-md shadow-[hsl(var(--sidebar-accent))/20]"
-                                    : "text-[hsl(var(--sidebar-foreground))]/60 hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))]"
-                            )}
+            {/*
+              Module search.
 
-                            title={isCollapsed ? item.label : undefined}
-                        >
-                            <span className="shrink-0">{item.icon}</span>
-                            <AnimatePresence>
-                                {!isCollapsed && (
-                                    <motion.span
-                                        initial={{ opacity: 0, width: 0 }}
-                                        animate={{ opacity: 1, width: "auto" }}
-                                        exit={{ opacity: 0, width: 0 }}
-                                        className="overflow-hidden whitespace-nowrap"
-                                    >
-                                        {item.label}
-                                    </motion.span>
+              Grouping put eleven modules one level down — there is no top-level
+              link to Leave, Compliance or Sales any more — so this is the direct
+              route to anything, including the sub-pages that were always buried.
+              Collapsed, it degrades to a button that expands and focuses, since
+              an input cannot fit in 72px.
+            */}
+            <div className="px-3 pt-3">
+                {isCollapsed ? (
+                    <button
+                        onClick={() => {
+                            onToggleCollapse?.();
+                            requestAnimationFrame(() => inputRef.current?.focus());
+                        }}
+                        title="Search modules (Ctrl+K)"
+                        aria-label="Search modules"
+                        className="flex w-full items-center justify-center rounded-xl py-2.5 text-[hsl(var(--sidebar-foreground))]/60 hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))] transition-colors"
+                    >
+                        <Search size={20} />
+                    </button>
+                ) : (
+                    <div className="relative">
+                        <Search
+                            size={16}
+                            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--sidebar-foreground))]/40"
+                        />
+                        <input
+                            ref={inputRef}
+                            type="text"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            onKeyDown={onSearchKeyDown}
+                            placeholder="Search modules..."
+                            aria-label="Search modules"
+                            className="w-full rounded-xl border border-[hsl(var(--sidebar-muted))] bg-[hsl(var(--sidebar-muted))]/40 py-2 pl-9 pr-8 text-sm text-[hsl(var(--sidebar-foreground))] placeholder:text-[hsl(var(--sidebar-foreground))]/40 outline-none transition-colors focus:border-[hsl(var(--sidebar-accent))] focus:bg-[hsl(var(--sidebar-muted))]"
+                        />
+                        {isSearching && (
+                            <button
+                                onClick={clearSearch}
+                                aria-label="Clear search"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-[hsl(var(--sidebar-foreground))]/40 hover:text-[hsl(var(--sidebar-foreground))] transition-colors"
+                            >
+                                <X size={14} />
+                            </button>
+                        )}
+                    </div>
+                )}
+            </div>
+
+            {/* Navigation — replaced in place by results while searching, so the
+                list does not jump and no overlay covers the page. */}
+            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+                {isSearching && !isCollapsed ? (
+                    results.length === 0 ? (
+                        <p className="px-4 py-3 text-sm text-[hsl(var(--sidebar-foreground))]/50">
+                            No modules match &ldquo;{query.trim()}&rdquo;
+                        </p>
+                    ) : (
+                        results.map((item, i) => (
+                            <button
+                                key={`${item.href}-${item.label}`}
+                                onClick={() => openResult(item)}
+                                onMouseEnter={() => setHighlighted(i)}
+                                className={cn(
+                                    "flex w-full flex-col items-start rounded-xl px-4 py-2.5 text-left transition-colors",
+                                    i === activeIndex
+                                        ? "bg-[hsl(var(--sidebar-accent))] text-white"
+                                        : "text-[hsl(var(--sidebar-foreground))]/70 hover:bg-[hsl(var(--sidebar-muted))]"
                                 )}
-                            </AnimatePresence>
-                            {!isCollapsed && item.badge && (
-                                <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-[hsl(var(--danger))] px-1.5 text-[10px] font-bold text-white">
-                                    {item.badge}
-                                </span>
-                            )}
-                        </Link>
-                    );
-                })}
+                            >
+                                <span className="text-sm font-medium">{item.label}</span>
+                                {item.group !== item.label && (
+                                    <span
+                                        className={cn(
+                                            "text-[11px]",
+                                            i === activeIndex
+                                                ? "text-white/70"
+                                                : "text-[hsl(var(--sidebar-foreground))]/40"
+                                        )}
+                                    >
+                                        {item.group}
+                                    </span>
+                                )}
+                            </button>
+                        ))
+                    )
+                ) : (
+                    entries.map((navEntry) => {
+                        const isActive = isEntryActive(navEntry, pathname);
+                        return (
+                            <Link
+                                key={navEntry.id}
+                                href={navEntry.href}
+                                className={cn(
+                                    "flex items-center gap-3.5 rounded-xl px-4 py-3 text-sm font-medium transition-all duration-150",
+                                    isActive
+                                        ? "bg-[hsl(var(--sidebar-accent))] text-white shadow-md shadow-[hsl(var(--sidebar-accent))/20]"
+                                        : "text-[hsl(var(--sidebar-foreground))]/60 hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))]"
+                                )}
+                                title={isCollapsed ? navEntry.label : undefined}
+                            >
+                                <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
+                                <AnimatePresence>
+                                    {!isCollapsed && (
+                                        <motion.span
+                                            initial={{ opacity: 0, width: 0 }}
+                                            animate={{ opacity: 1, width: "auto" }}
+                                            exit={{ opacity: 0, width: 0 }}
+                                            className="overflow-hidden whitespace-nowrap"
+                                        >
+                                            {navEntry.label}
+                                        </motion.span>
+                                    )}
+                                </AnimatePresence>
+                            </Link>
+                        );
+                    })
+                )}
             </nav>
 
             {/* Bottom Section — Collapse Toggle only */}
