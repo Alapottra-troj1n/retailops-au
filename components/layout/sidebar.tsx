@@ -16,6 +16,7 @@ import {
     DollarSign,
     BarChart3,
     ScrollText,
+    Receipt,
     ShieldCheck,
     ChevronLeft,
     ChevronRight,
@@ -62,6 +63,7 @@ const ownerNav: NavItem[] = [
     { label: "Timesheets", href: "/owner/timesheets", icon: <FileText size={20} /> },
     { label: "Leave", href: "/owner/leave", icon: <Palmtree size={20} /> },
     { label: "Payroll", href: "/owner/payroll", icon: <DollarSign size={20} /> },
+    { label: "Sales", href: "/owner/sales", icon: <Receipt size={20} /> },
     { label: "Analytics", href: "/owner/analytics", icon: <BarChart3 size={20} /> },
     { label: "Audit Log", href: "/owner/audit", icon: <ScrollText size={20} /> },
 ];

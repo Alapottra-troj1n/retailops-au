@@ -259,6 +259,9 @@ export interface AuditLog {
   created_at: string;
 }
 
+/** Who owns SalesData.total_sales for a given day. See migration 024 STEP 5. */
+export type SalesDataSource = 'manual' | 'shift_rollup';
+
 export interface SalesData {
   Sales_id: string;
   business_id: string;
@@ -267,8 +270,89 @@ export interface SalesData {
   cogs: number;
   gross_profit: number | null;
   top_skus: any | null;
+  /** 'shift_rollup' days are owned by the rollup; POST /api/sales refuses them. */
+  source: SalesDataSource;
   created_at: string;
+  updated_at: string | null;
 }
+
+/** How a shift record was captured. 'image' rows were extracted then confirmed. */
+export type ShiftSaleSource = 'manual' | 'image';
+
+/**
+ * One POS end-of-shift docket, stored as printed.
+ *
+ * Column names match `ShiftReportFigures` in lib/sales-engine.ts so the form,
+ * the engine and the table need no mapping layer between them. Nothing here is
+ * derived — `nett_sales` in particular is the PRINTED value, which is what lets
+ * `reconcileShift()` detect a misread. See migration 024.
+ */
+export interface ShiftSale {
+  shift_sale_id: string;
+  business_id: string;
+
+  trading_date: string;
+  register_number: string;
+  shift_number: number | null;
+  shift_identifier: string | null;
+  receipt_number: string | null;
+  z_report_label: string | null;
+  shift_start: string | null;
+  shift_end: string | null;
+
+  /**
+   * The operator VERBATIM as the docket prints it — "Clerk 2", or
+   * "Clerk 1 and 2" for a shared drawer. This string is the whole clerk
+   * dimension; there is deliberately no mapping to Employee (migration 025).
+   */
+  operator_label: string;
+  operator_code: string | null;
+
+  gross_sales: number;
+  rounding: number;
+  nett_sales: number;
+
+  cash_count: number;
+  cash_sales: number;
+  eftpos_count: number;
+  eftpos_sales: number;
+
+  opening_float: number;
+  safe_drop_count: number;
+  safe_drop_total: number;
+  cash_in_drawer: number | null;
+
+  eftpos_in_drawer: number | null;
+
+  gst_ex_sales: number | null;
+  gst_inc_sales: number | null;
+  gst_collected: number | null;
+
+  error_correct_count: number;
+  error_correct_total: number;
+  cancel_count: number;
+  cancel_total: number;
+  no_sale_count: number;
+
+  payouts: any;
+
+  source: ShiftSaleSource;
+  image_bucket: string | null;
+  image_path: string | null;
+  extraction_model: string | null;
+  extraction_payload: any | null;
+  /** Advisory only — trust comes from reconciliation, not from this. */
+  extraction_confidence: any | null;
+  reviewed_by: string | null;
+  reviewed_at: string;
+  notes: string | null;
+
+  created_at: string;
+  updated_at: string | null;
+}
+
+export type ShiftSaleInsert = Omit<ShiftSale, 'shift_sale_id' | 'created_at' | 'updated_at' | 'reviewed_at'>
+  & { shift_sale_id?: string; reviewed_at?: string };
 
 export interface ShiftSwapRequest {
   request_id: string;
@@ -603,8 +687,13 @@ export type PayrollLineInsert = Omit<PayrollLine, 'PayrollLine_id' | 'created_at
   updated_at?: string;
 };
 
-export type SalesDataInsert = Omit<SalesData, 'Sales_id' | 'created_at'> & {
+// `source` and `updated_at` are optional on insert: the column defaults to
+// 'manual', which is correct for the quick-entry form. The rollup sets both
+// explicitly.
+export type SalesDataInsert = Omit<SalesData, 'Sales_id' | 'created_at' | 'source' | 'updated_at'> & {
   Sales_id?: string;
+  source?: SalesDataSource;
+  updated_at?: string | null;
 };
 
 export type ShiftSwapRequestInsert = Omit<ShiftSwapRequest, 'request_id' | 'created_at' | 'updated_at'> & {
