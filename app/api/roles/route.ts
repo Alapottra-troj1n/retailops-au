@@ -4,68 +4,7 @@ import { requireRole } from '@/lib/auth';
 import { logAudit } from '@/lib/audit';
 import { getAuditChangedBy, assertNotImpersonating } from '@/lib/impersonation';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
-import { normalisePermissions, slugify, isValidSlug, RESERVED_SLUGS } from '@/lib/permissions/modules';
-
-/** Owner-supplied role names are shown in dropdowns and headers. */
-const MAX_NAME_LENGTH = 60;
-const MAX_DESCRIPTION_LENGTH = 200;
-
-/**
- * Validate an owner-submitted role payload.
- *
- * Hand-rolled rather than schema-based because this repo has no zod — see the
- * same note at lib/utils/docket.ts:4. Returns an error string, or the cleaned
- * values ready to write.
- */
-export function validateRolePayload(body: any): { error: string } | {
-    name: string;
-    slug: string;
-    description: string | null;
-    permissions: Record<string, string>;
-} {
-    const name = typeof body.name === 'string' ? body.name.trim() : '';
-    if (!name) return { error: 'Role name is required' };
-    if (name.length > MAX_NAME_LENGTH) {
-        return { error: `Role name must be ${MAX_NAME_LENGTH} characters or fewer` };
-    }
-
-    const description = typeof body.description === 'string' ? body.description.trim() : '';
-    if (description.length > MAX_DESCRIPTION_LENGTH) {
-        return { error: `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer` };
-    }
-
-    const { permissions, unknownModules, forbiddenModules, invalidLevels } =
-        normalisePermissions(body.permissions);
-
-    // Reject rather than silently drop: an owner who ticked something and was
-    // told "saved" must not later discover it was never stored.
-    if (unknownModules.length) {
-        return { error: `Unknown module(s): ${unknownModules.join(', ')}` };
-    }
-    if (forbiddenModules.length) {
-        return { error: `These modules cannot be granted to a custom role: ${forbiddenModules.join(', ')}` };
-    }
-    if (invalidLevels.length) {
-        return { error: `Invalid access level — must be none, read or write. Got ${invalidLevels.join('; ')}` };
-    }
-
-    // The slug is the first segment of this role's URLs, so a name that reduces
-    // to nothing ("!!!") or to a real route ("Owner", "API") has to be refused
-    // here — the alternative is a role whose pages are shadowed by a route that
-    // already exists, which looks like a permissions bug rather than a naming one.
-    const slug = slugify(name);
-    if (!slug) {
-        return { error: 'Give the role a name containing at least one letter or number' };
-    }
-    if (RESERVED_SLUGS.has(slug)) {
-        return { error: `"${name}" can't be used — it collides with a reserved address (/${slug}). Try a different name.` };
-    }
-    if (!isValidSlug(slug)) {
-        return { error: `"${name}" can't be turned into a web address. Try a different name.` };
-    }
-
-    return { name, slug, description: description || null, permissions };
-}
+import { validateRolePayload } from '@/lib/utils/roles';
 
 /**
  * GET /api/roles

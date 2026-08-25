@@ -4,7 +4,7 @@ import { requireRole, syncUsersWithCustomRole } from '@/lib/auth';
 import { logAudit } from '@/lib/audit';
 import { getAuditChangedBy, assertNotImpersonating } from '@/lib/impersonation';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { validateRolePayload } from '../route';
+import { validateRolePayload } from '@/lib/utils/roles';
 
 /**
  * Load a role and confirm it belongs to the caller's business.
