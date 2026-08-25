@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse, } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { validateTaxIds } from '@/lib/utils/tax-id';
+import { validatePassword } from '@/lib/utils/password';
 import { EMPLOYEE_SELF_SERVICE_FIELDS } from '@/lib/employee-columns';
 
 /**
@@ -49,9 +50,13 @@ export async function POST(request: NextRequest) {
             emergency_contact_phone,
         } = body;
 
-        // If password is provided, validate it
-        if (password && password.length < 6) {
-            return errorResponse('Password must be at least 6 characters', 400);
+        // Optional here: an invitee may be completing onboarding for an account
+        // that already has a login. Only validate what was actually supplied.
+        if (password) {
+            const passwordCheck = validatePassword(password);
+            if (!passwordCheck.valid) {
+                return errorResponse(passwordCheck.reason, 400);
+            }
         }
 
         const taxIdError = validateTaxIds({ tfn, abn });

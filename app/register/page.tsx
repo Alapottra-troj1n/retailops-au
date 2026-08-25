@@ -6,6 +6,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input, PasswordInput } from "@/components/ui";
+import { isValidPassword, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
 import { toast } from "sonner";
 import { ArrowRight, ArrowLeft, Building2, User, CheckCircle } from "lucide-react";
 
@@ -241,8 +242,8 @@ export default function RegisterPage() {
                                             toast.error("Please fill in all required fields");
                                             return;
                                         }
-                                        if (password.length < 6) {
-                                            toast.error("Password must be at least 6 characters");
+                                        if (!isValidPassword(password)) {
+                                            toast.error(PASSWORD_TOO_SHORT);
                                             return;
                                         }
                                         if (password !== confirmPassword) {

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui";
+import { isValidPassword, PASSWORD_TOO_SHORT, PASSWORD_RULE_TEXT } from "@/lib/utils/password";
 import { toast } from "sonner";
 import { CheckCircle2, Loader2, AlertTriangle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -174,8 +175,8 @@ export default function ResetPasswordPage() {
             return;
         }
 
-        if (password.length < 6) {
-            toast.error("Password must be at least 6 characters");
+        if (!isValidPassword(password)) {
+            toast.error(PASSWORD_TOO_SHORT);
             return;
         }
 
@@ -322,7 +323,7 @@ export default function ResetPasswordPage() {
                             <div className="space-y-2">
                                 <h1 className="text-3xl font-bold tracking-tight">Set new password</h1>
                                 <p className="text-[hsl(var(--muted-foreground))]">
-                                    Your new password must be at least 6 characters.
+                                    Your new password must be {PASSWORD_RULE_TEXT}.
                                 </p>
                                 {accountEmail && (
                                     <p className="text-sm text-[hsl(var(--muted-foreground))]">

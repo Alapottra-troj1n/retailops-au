@@ -123,12 +123,18 @@ import { POST as CREATE_EMPLOYEE } from '@/app/api/employees/route';
 import { POST as REGISTER } from '@/app/api/auth/register/route';
 import { POST as LOGIN } from '@/app/api/auth/login/route';
 import { POST as JOIN } from '@/app/api/employees/join/route';
+import { PASSWORD_MIN_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/utils/password';
 
 const OWNER: AuthUser = { user_id: 'u-owner', role: 'owner', business_id: 'biz-1' };
 
 /** The ATO's documented examples — see lib/utils/tax-id.ts. */
 const GOOD_TFN = '123456782';
 const GOOD_ABN = '51824753556';
+
+/** Meets the current rule. Derived, so raising the minimum cannot strand it. */
+const GOOD_PASSWORD = 'x'.repeat(PASSWORD_MIN_LENGTH);
+/** One character short of it, for the same reason. */
+const SHORT_PASSWORD = 'x'.repeat(PASSWORD_MIN_LENGTH - 1);
 
 async function call(handler: (r: NextRequest) => Promise<Response>, body: unknown) {
     const req = {
@@ -209,7 +215,7 @@ describe('POST /api/employees — the fields the form collects are the fields th
 
     it('rejects a bad TFN before any account or record is created', async () => {
         const res = await call(CREATE_EMPLOYEE, validEmployee({
-            tfn: '123456789', email: 'mia@example.com', password: 'hunter2',
+            tfn: '123456789', email: 'mia@example.com', password: GOOD_PASSWORD,
         }));
 
         expect(res.status).toBe(400);
@@ -227,16 +233,17 @@ describe('POST /api/employees — the fields the form collects are the fields th
     });
 
     it("marks an employee added WITH a login as 'active'", async () => {
-        await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com', password: 'hunter2' }));
+        await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com', password: GOOD_PASSWORD }));
 
         expect(opFor('Employee', 'insert')!.payload.status).toBe('active');
         expect(adminAuthCalls.map(c => c.method)).toContain('createUser');
     });
 
-    it('rejects a password under six characters without creating anything', async () => {
-        const res = await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com', password: 'abc' }));
+    it('rejects a password under the minimum without creating anything', async () => {
+        const res = await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com', password: SHORT_PASSWORD }));
 
         expect(res.status).toBe(400);
+        expect(res.body.error).toBe(PASSWORD_TOO_SHORT);
         expect(adminAuthCalls).toHaveLength(0);
     });
 });
@@ -244,7 +251,10 @@ describe('POST /api/employees — the fields the form collects are the fields th
 // ───────────────────────────── login ─────────────────────────────
 
 describe('POST /api/auth/login — deactivation must actually revoke access', () => {
-    const CREDS = { email: 'someone@example.com', password: 'hunter2' };
+    // Deliberately BELOW the current minimum. Raising PASSWORD_MIN_LENGTH must
+    // never lock out staff who already hold a shorter password — see the
+    // dedicated case at the end of this block.
+    const CREDS = { email: 'someone@example.com', password: SHORT_PASSWORD };
 
     beforeEach(() => {
         signInResult = {
@@ -304,6 +314,27 @@ describe('POST /api/auth/login — deactivation must actually revoke access', ()
         expect(res.status).toBe(403);
     });
 
+    it('lets an existing user in with a password BELOW the current minimum', async () => {
+        // The whole safety guarantee behind raising PASSWORD_MIN_LENGTH from 6 to 8.
+        // Supabase lets an existing user sign in with a password that no longer
+        // meets the requirements: auth-js attaches `data.weakPassword` as an
+        // advisory and leaves `error` null. This route turns any `error` into a
+        // 401 "Invalid email or password", so if a length check ever appeared on
+        // this path, every employee holding an older password would be told
+        // their credentials were wrong.
+        tables.User = { data: { user_id: 'u-mgr', role: 'manager', business_id: 'biz-1' }, error: null };
+        tables.Employee = { data: { status: 'active' }, error: null };
+        signInResult.data.weakPassword = {
+            message: 'Password is too short',
+            reasons: ['length'],
+        };
+
+        const res = await call(LOGIN, { ...CREDS, password: 'abc' });
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.user.role).toBe('manager');
+    });
+
     it('does not reveal which half of the credentials was wrong', async () => {
         signInResult = { data: { user: null }, error: { message: 'Password is incorrect for user@x' } };
 
@@ -319,7 +350,7 @@ describe('POST /api/auth/login — deactivation must actually revoke access', ()
 describe('POST /api/auth/register — the business ABN and state are validated', () => {
     const registration = (over: Record<string, unknown> = {}) => ({
         email: 'owner@example.com',
-        password: 'hunter2',
+        password: GOOD_PASSWORD,
         first_name: 'Sam',
         last_name: 'Doe',
         business_name: 'The Corner Pub',
@@ -385,7 +416,7 @@ describe('POST /api/auth/register — the business ABN and state are validated',
 describe('POST /api/employees/join — the code identifies the business', () => {
     const joinBody = (over: Record<string, unknown> = {}) => ({
         email: 'new@example.com',
-        password: 'hunter2',
+        password: GOOD_PASSWORD,
         first_name: 'Alex',
         last_name: 'Kim',
         join_code: 'PUB7KMQX24',
@@ -456,7 +487,7 @@ describe('POST /api/employees/join — the code identifies the business', () => 
         const res = await call(JOIN, joinBody({ password: 'abc' }));
 
         expect(res.status).toBe(400);
-        expect(res.body.error).toMatch(/at least 6 characters/);
+        expect(res.body.error).toBe(PASSWORD_TOO_SHORT);
         expect(adminAuthCalls).toHaveLength(0);
     });
 

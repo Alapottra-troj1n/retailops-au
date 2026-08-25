@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { validatePassword } from '@/lib/utils/password';
 
 interface RouteParams {
     params: Promise<{ id: string }>;
@@ -31,8 +32,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         if (!password) {
             return errorResponse('Password is required', 400);
         }
-        if (typeof password !== 'string' || password.length < 6) {
-            return errorResponse('Password must be at least 6 characters long', 400);
+        const passwordCheck = validatePassword(password);
+        if (!passwordCheck.valid) {
+            return errorResponse(passwordCheck.reason, 400);
         }
 
         const supabase = await createClient();

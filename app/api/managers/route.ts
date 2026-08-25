@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { EMPLOYEE_SELECT } from '@/lib/employee-columns';
+import { validatePassword } from '@/lib/utils/password';
 
 /**
  * GET /api/managers
@@ -124,8 +125,9 @@ export async function POST(request: NextRequest) {
             public_holiday_multiplier = 2.50,
         } = body;
 
-        if (password.length < 6) {
-            return errorResponse('Password must be at least 6 characters', 400);
+        const passwordCheck = validatePassword(password);
+        if (!passwordCheck.valid) {
+            return errorResponse(passwordCheck.reason, 400);
         }
 
         const adminClient = createAdminClient();

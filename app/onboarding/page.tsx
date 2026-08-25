@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input, PasswordInput } from "@/components/ui";
+import { isValidPassword, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
 import { toast } from "sonner";
 import { Loader2, Store, Fan } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -251,7 +252,7 @@ export default function OnboardingPage() {
     const handleJoin = async (e: React.FormEvent) => {
         e.preventDefault();
         if (password !== confirmPassword) return toast.error("Passwords do not match");
-        if (password.length < 6) return toast.error("Password must be at least 6 characters");
+        if (!isValidPassword(password)) return toast.error(PASSWORD_TOO_SHORT);
 
         setLoading(true);
         try {
@@ -291,7 +292,7 @@ export default function OnboardingPage() {
 
         if (!isExistingUser) {
             if (password !== confirmPassword) return toast.error("Passwords do not match");
-            if (password.length < 6) return toast.error("Password must be at least 6 characters");
+            if (!isValidPassword(password)) return toast.error(PASSWORD_TOO_SHORT);
         }
 
         setLoading(true);
