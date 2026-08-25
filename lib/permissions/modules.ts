@@ -56,6 +56,17 @@ export interface ModuleDef {
     /** API path prefixes this module covers. Used by moduleForApiPath(). */
     api: string[];
     /**
+     * Extra terms the sidebar search matches on, beyond the label.
+     *
+     * Two jobs. First, the former names survive the rename — staff will type
+     * "checklist" and "order guide" for years after the labels changed, and a
+     * search that answers "no results" to the name they have always used reads
+     * as the feature being gone. Second, the words people actually say for a
+     * thing rarely match the label we chose: "clock in" for Attendance,
+     * "holiday" for Leave, "staff" for Employees.
+     */
+    aliases?: string[];
+    /**
      * Never grantable to a custom role, at any level. Reserved for surfaces that
      * would let a non-owner see the whole business or escalate their own
      * privileges.
@@ -66,28 +77,30 @@ export interface ModuleDef {
 export const MODULES: Record<ModuleKey, ModuleDef> = {
     dashboard: {
         label: 'Dashboard',
-        description: 'Landing page with headline figures for the business.',
+        description: 'Headline figures for the whole venue.',
         icon: 'LayoutDashboard',
         paths: ['/manager/dashboard', '/owner/dashboard'],
         api: ['/api/dashboard'],
     },
     employees: {
         label: 'Employees',
-        description: 'Staff records, contact details and employment terms.',
+        description: 'Staff records and contact details. Full access can also change who is a manager.',
         icon: 'Users',
         paths: ['/manager/team', '/owner/employees'],
         api: ['/api/employees', '/api/managers'],
+        aliases: ['staff', 'people', 'team', 'workers', 'crew'],
     },
     roster: {
         label: 'Roster',
-        description: 'Build and publish the schedule.',
+        description: 'The schedule. Full access can create, edit and publish shifts.',
         icon: 'CalendarDays',
         paths: ['/manager/roster', '/owner/roster'],
         api: ['/api/rosters', '/api/shift-type-templates'],
+        aliases: ['schedule', 'rota', 'shifts', 'rostering'],
     },
     shifts: {
         label: 'My Shifts',
-        description: 'Their own upcoming shifts and swap requests.',
+        description: 'Their own shifts and swap requests.',
         icon: 'CalendarCheck',
         paths: ['/manager/shifts', '/employee/shifts'],
         api: ['/api/shifts', '/api/shift'],
@@ -101,38 +114,41 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     },
     attendance: {
         label: 'Attendance',
-        description: 'Clock-in and clock-out records.',
+        description: 'Clock-in and clock-out records for all staff.',
         icon: 'Clock',
         paths: ['/manager/attendance', '/owner/attendance'],
         api: ['/api/attendance'],
+        aliases: ['clock in', 'clock out', 'timeclock', 'time clock', 'sign in'],
     },
     timesheets: {
         label: 'Timesheets',
-        description: 'Worked hours awaiting review and approval.',
+        description: 'Worked hours. Full access can edit and approve them.',
         icon: 'FileText',
         paths: ['/manager/timesheets', '/owner/timesheets'],
         api: ['/api/timesheets'],
     },
     leave: {
         label: 'Leave',
-        description: 'Leave requests, balances and leave types.',
+        description: 'Leave requests and balances. Full access can approve them.',
         icon: 'Palmtree',
         paths: ['/manager/leave', '/owner/leave'],
         api: ['/api/leave'],
+        aliases: ['holiday', 'annual leave', 'sick', 'time off', 'absence'],
     },
     approvals: {
         label: 'Approvals',
-        description: 'Queue of items waiting on a decision.',
+        description: 'The queue of items waiting on a decision.',
         icon: 'ShieldCheck',
         paths: ['/manager/approvals', '/owner/approvals'],
         api: ['/api/checklist-review', '/api/compliance-submissions'],
     },
     payroll: {
         label: 'Payroll',
-        description: 'Pay runs, pay rates and the Xero export. Includes pay figures.',
+        description: 'Pay runs, pay rates and the Xero export — including what everyone earns.',
         icon: 'DollarSign',
         paths: ['/owner/payroll'],
         api: ['/api/payroll', '/api/payroller', '/api/xero'],
+        aliases: ['pay run', 'pay', 'wages', 'xero', 'stp', 'payslip'],
     },
     sales: {
         label: 'Sales',
@@ -140,24 +156,27 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         icon: 'Receipt',
         paths: ['/owner/sales'],
         api: ['/api/sales'],
+        aliases: ['takings', 'revenue', 'docket', 'dockets', 'till'],
     },
     analytics: {
         label: 'Analytics',
-        description: 'Labour cost and performance reporting across the business.',
+        description: 'Labour cost and performance reporting across the venue.',
         icon: 'BarChart3',
         paths: ['/owner/analytics'],
         api: ['/api/analytics'],
+        aliases: ['report', 'reports', 'insights', 'labour cost', 'reporting'],
     },
     checklists: {
-        label: 'Checklists',
-        description: 'Opening and closing checklists and their audit trail.',
+        label: 'Task Management',
+        description: 'Opening and closing task lists, and their audit trail.',
         icon: 'ClipboardList',
         paths: ['/manager/checklists', '/owner/checklists'],
         api: ['/api/checklist-items', '/api/checklist-templates'],
+        aliases: ['checklist', 'checklists', 'task', 'tasks', 'todo', 'prep', 'opening', 'closing'],
     },
     compliance: {
         label: 'Compliance',
-        description: 'Compliance log templates, submissions and reports.',
+        description: 'Compliance logs, submissions and reports.',
         icon: 'ClipboardCheck',
         paths: ['/manager/compliance', '/owner/compliance'],
         api: ['/api/compliance-templates', '/api/compliance-reports'],
@@ -168,20 +187,23 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         icon: 'UserCheck',
         paths: ['/manager/visitor-log', '/owner/visitor-log'],
         api: ['/api/visitor-logs'],
+        aliases: ['visitor', 'contractor', 'sign in book', 'guest'],
     },
     order_guide: {
-        label: 'Order Guide',
+        label: 'Order Management',
         description: 'Suppliers, product catalogue and order categories.',
         icon: 'Package',
         paths: ['/manager/order-guide', '/owner/order-guide'],
         api: ['/api/order-guide-items', '/api/order-categories', '/api/order-suppliers', '/api/order-reports'],
+        aliases: ['order guide', 'guide', 'catalogue', 'catalog', 'stock', 'supplier', 'suppliers', 'produce', 'products'],
     },
     orders: {
         label: 'Orders',
-        description: 'Placing the daily stock order.',
+        description: 'The daily stock order. Full access can place it.',
         icon: 'ShoppingCart',
         paths: ['/manager/orders', '/owner/orders'],
         api: ['/api/daily-orders'],
+        aliases: ['daily order', 'place order', 'purchase', 'ordering'],
     },
 
     // ── Never grantable ──────────────────────────────────────────────────────
@@ -209,6 +231,64 @@ export const MODULE_KEYS = Object.keys(MODULES) as ModuleKey[];
 export const GRANTABLE_MODULES = MODULE_KEYS.filter((k) => !MODULES[k].ownerOnly);
 
 export const ACCESS_LEVELS: AccessLevel[] = ['none', 'read', 'write'];
+
+/**
+ * What each level is CALLED in the UI.
+ *
+ * 'write' is labelled "Full access" because that is what it actually grants —
+ * hasAccess() treats write as satisfying read, so a "write" role can view the
+ * module as well as change it. Calling it "Write" implied a third, narrower
+ * thing that has never existed, and an owner reading the matrix had to know the
+ * implication to set it correctly.
+ *
+ * The STORED value stays 'write'. It is written in every CustomRole row, in
+ * every requirePermission() call across ~77 API routes, and in the tests —
+ * renaming it would be a migration and a breaking change to buy nothing but a
+ * different string in the database.
+ */
+export const ACCESS_LEVEL_LABELS: Record<AccessLevel, string> = {
+    none: 'No access',
+    read: 'View only',
+    write: 'Full access',
+};
+
+/** One-line explanation of each level, shown under the control. */
+export const ACCESS_LEVEL_HINTS: Record<AccessLevel, string> = {
+    none: 'Hidden from this person entirely',
+    read: 'Can open and read, cannot change anything',
+    write: 'Can open, read, and make changes',
+};
+
+// ── Grouping ─────────────────────────────────────────────────────────────────
+// Seventeen grantable modules in one flat list is the thing that makes the
+// matrix hard to read: nothing tells the owner where "Payroll" sits relative to
+// "Timesheets", so every row has to be read individually. Grouping them by what
+// they are ABOUT lets an owner scan to the right section and skip the rest.
+
+export type ModuleGroupKey = 'overview' | 'people' | 'time' | 'finance' | 'operations';
+
+export const MODULE_GROUPS: { key: ModuleGroupKey; label: string; description: string }[] = [
+    { key: 'overview',   label: 'Overview',            description: 'The landing page' },
+    { key: 'people',     label: 'People & scheduling', description: 'Who works, and when' },
+    { key: 'time',       label: 'Time & attendance',   description: 'Hours worked and time off' },
+    { key: 'finance',    label: 'Finance',             description: 'Pay, takings and reporting' },
+    { key: 'operations', label: 'Operations',          description: 'Day-to-day running of the venue' },
+];
+
+/**
+ * Which group each module belongs to, in the order it should appear.
+ *
+ * `roster` sits in operations rather than people so this matrix matches the
+ * sidebar, where Roster is the first tab of Operations — an owner ticking
+ * boxes here and an employee reading the nav should see the same shape.
+ */
+export const MODULES_BY_GROUP: Record<ModuleGroupKey, ModuleKey[]> = {
+    overview:   ['dashboard'],
+    people:     ['employees', 'shifts', 'availability'],
+    time:       ['attendance', 'timesheets', 'leave', 'approvals'],
+    finance:    ['payroll', 'sales', 'analytics'],
+    operations: ['roster', 'checklists', 'compliance', 'visitor_log', 'order_guide', 'orders'],
+};
 
 export function isModuleKey(value: unknown): value is ModuleKey {
     return typeof value === 'string' && Object.prototype.hasOwnProperty.call(MODULES, value);

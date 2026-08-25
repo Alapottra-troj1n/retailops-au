@@ -55,11 +55,18 @@ interface SectionSpec {
     fields: FieldSpec[];
 }
 
-/** The columns the store's spreadsheet actually holds. */
+/**
+ * The columns the store's spreadsheet actually holds.
+ *
+ * Safe drop is deliberately NOT here. It is not a sale and never changes the
+ * total — it is cash moved from the drawer to the safe mid-shift — so sitting
+ * beside cash and card it read as a third takings figure and invited the
+ * question "is that being deducted?". It lives in the cash reconciliation
+ * section below, which is the only calculation it belongs to.
+ */
 export const SUMMARY_FIELDS: FieldSpec[] = [
     { name: "cash_sales", label: "Cash sales", kind: "money" },
     { name: "eftpos_sales", label: "Card sales", kind: "money" },
-    { name: "safe_drop_total", label: "Safe drop", kind: "money", hint: "Leave blank if there was none." },
 ];
 
 /** Everything else the docket prints. Optional, and filled by the photo path. */
@@ -85,6 +92,12 @@ export const DOCKET_SECTIONS: SectionSpec[] = [
         fields: [
             { name: "opening_float", label: "Opening float", kind: "money" },
             { name: "safe_drop_count", label: "Number of safe drops", kind: "count" },
+            {
+                name: "safe_drop_total",
+                label: "Safe drop total",
+                kind: "money",
+                hint: "Cash moved to the safe. Sales are unchanged — only the drawer is lighter.",
+            },
             { name: "cash_in_drawer", label: "Cash counted in drawer", kind: "money" },
             { name: "eftpos_in_drawer", label: "Card settled", kind: "money" },
         ],
@@ -200,15 +213,7 @@ export function ShiftReviewForm({
     // that lets someone correct a misread digit and watch the docket balance.
     const figures = React.useMemo(() => readFigures(values), [values]);
     const reconciliation = React.useMemo(() => reconcileShift(figures), [figures]);
-    const detailed = hasDocketDetail(figures);
     const total = summaryTotal(figures);
-
-    // Opened automatically when a photograph has filled these in, so the owner
-    // can see what was read rather than having to go looking for it.
-    const [showDetail, setShowDetail] = React.useState(false);
-    React.useEffect(() => {
-        if (detailed) setShowDetail(true);
-    }, [detailed]);
 
     return (
         <div className="space-y-6">
@@ -219,7 +224,7 @@ export function ShiftReviewForm({
                     <CardTitle className="text-base">Takings</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         {SUMMARY_FIELDS.map((field) => (
                             <MoneyField
                                 key={field.name}
@@ -242,6 +247,45 @@ export function ShiftReviewForm({
                 </CardContent>
             </Card>
 
+            <DocketDetail
+                values={values}
+                onChange={onChange}
+                confidence={confidence}
+                disabled={disabled}
+            />
+        </div>
+    );
+}
+
+interface DocketDetailProps {
+    values: ShiftFormValues;
+    onChange: (name: string, value: string) => void;
+    confidence?: FieldConfidence;
+    disabled?: boolean;
+}
+
+/**
+ * Everything the docket prints beyond cash and card, plus the balance banner.
+ *
+ * Split out from the form above because it describes ONE docket — one drawer,
+ * one float, one GST split. When several clerks are being entered together
+ * there is no single drawer for these figures to belong to, so the caller
+ * leaves this out rather than asking which clerk the float was.
+ */
+export function DocketDetail({ values, onChange, confidence, disabled }: DocketDetailProps) {
+    const figures = React.useMemo(() => readFigures(values), [values]);
+    const reconciliation = React.useMemo(() => reconcileShift(figures), [figures]);
+    const detailed = hasDocketDetail(figures);
+
+    // Opened automatically when a photograph has filled these in, so the owner
+    // can see what was read rather than having to go looking for it.
+    const [showDetail, setShowDetail] = React.useState(false);
+    React.useEffect(() => {
+        if (detailed) setShowDetail(true);
+    }, [detailed]);
+
+    return (
+        <div className="space-y-6">
             {/* Only once there is a second figure to check the first against. */}
             {detailed && <ReconciliationBanner reconciliation={reconciliation} />}
 

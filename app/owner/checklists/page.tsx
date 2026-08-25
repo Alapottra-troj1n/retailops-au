@@ -716,7 +716,7 @@ export default function ChecklistsPage() {
     }, [selectedTemplate]);
 
     return (
-        <DashboardLayout role="owner" pageTitle="Checklists" pageDescription="Manage shift task templates">
+        <DashboardLayout role="owner" pageTitle="Task Management" pageDescription="Manage shift task templates">
             <div className="flex flex-col md:flex-row md:h-[calc(100vh-180px)] gap-6 min-h-0 flex-1">
 
                 {/* Left Panel: Template List */}

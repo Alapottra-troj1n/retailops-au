@@ -635,7 +635,7 @@ export default function CategoryManagement() {
                             </div>
                         ) : !hasActiveTemplates ? (
                             <div className="py-6 text-center text-xs text-muted-foreground italic">
-                                No active ordering checklist templates found. Create one in the Checklists settings.
+                                No active ordering checklist templates found. Create one in Task Management.
                             </div>
                         ) : (
                             <div className="space-y-3 max-h-75 overflow-y-auto pr-1">

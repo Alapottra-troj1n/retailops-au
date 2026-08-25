@@ -137,6 +137,9 @@ import {
     moduleSuffix,
     RESERVED_SLUGS,
     MODULE_KEYS,
+    MODULE_GROUPS,
+    MODULES_BY_GROUP,
+    ACCESS_LEVEL_LABELS,
     type PermissionMap,
 } from '@/lib/permissions';
 import { GET as LIST_ROLES, POST as CREATE_ROLE } from '@/app/api/roles/route';
@@ -743,6 +746,67 @@ describe('grantedModules drives the landing page — never /login', () => {
         for (const mod of grantedModules(REAL_MATRIX)) {
             const resolved = resolveSlugPath('business-develeoper', slugPathFor('business-develeoper', mod));
             expect(resolved?.module).toBe(mod);
+        }
+    });
+});
+
+// ───────────────── the permission matrix UI contract ──────────────────────
+
+describe('module grouping covers every grantable module exactly once', () => {
+    it('groups every grantable module', () => {
+        // The matrix renders group by group. A module missing from
+        // MODULES_BY_GROUP would silently vanish from the dialog — the owner
+        // could never grant it and would have no way to tell why.
+        const grouped = MODULE_GROUPS.flatMap((g) => MODULES_BY_GROUP[g.key]);
+        const grantable = [...GRANTABLE_MODULES].sort();
+
+        expect([...grouped].filter((m) => !MODULES[m].ownerOnly).sort()).toEqual(grantable);
+    });
+
+    it('never lists a module in two groups', () => {
+        const grouped = MODULE_GROUPS.flatMap((g) => MODULES_BY_GROUP[g.key]);
+        expect(new Set(grouped).size).toBe(grouped.length);
+    });
+
+    it('never groups an ownerOnly module', () => {
+        // settings and audit must not appear in the dialog at all.
+        const grouped = MODULE_GROUPS.flatMap((g) => MODULES_BY_GROUP[g.key]);
+        expect(grouped.filter((m) => MODULES[m].ownerOnly)).toEqual([]);
+    });
+
+    it('has a group entry for every key used in MODULES_BY_GROUP', () => {
+        const declared = MODULE_GROUPS.map((g) => g.key).sort();
+        expect(Object.keys(MODULES_BY_GROUP).sort()).toEqual(declared);
+    });
+});
+
+describe('access level labels', () => {
+    it('calls write "Full access" while still storing write', () => {
+        // The label changed; the stored value did not. Every CustomRole row and
+        // ~77 requirePermission() call sites use 'write', so a rename would be a
+        // migration and a breaking change for a different string in the DB.
+        expect(ACCESS_LEVEL_LABELS.write).toBe('Full access');
+        expect(ACCESS_LEVEL_LABELS.read).toBe('View only');
+        expect(ACCESS_LEVEL_LABELS.none).toBe('No access');
+
+        // The value the matrix stores is unchanged, and still means read+write.
+        const perms: PermissionMap = { payroll: 'write' };
+        expect(hasAccess(perms, 'payroll', 'read')).toBe(true);
+        expect(hasAccess(perms, 'payroll', 'write')).toBe(true);
+    });
+
+    it('labels every level that can be stored', () => {
+        for (const level of ['none', 'read', 'write'] as const) {
+            expect(ACCESS_LEVEL_LABELS[level]).toBeTruthy();
+        }
+    });
+
+    it('gives every module a non-empty description for the matrix', () => {
+        // The description is the main thing an owner reads when choosing a
+        // level, so a blank one is a real gap rather than cosmetic.
+        for (const mod of MODULE_KEYS) {
+            expect(MODULES[mod].description.length).toBeGreaterThan(10);
+            expect(MODULES[mod].label.length).toBeGreaterThan(1);
         }
     });
 });
