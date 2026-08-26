@@ -159,7 +159,7 @@ export function SalesGrid({ summary, onOpenDay }: SalesGridProps) {
                                             className="border-b border-border px-4 py-3 text-right"
                                         >
                                             <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                                                <Plus size={14} /> Add shift
+                                                <Plus size={14} /> Add sales
                                             </span>
                                         </td>
                                     ) : (

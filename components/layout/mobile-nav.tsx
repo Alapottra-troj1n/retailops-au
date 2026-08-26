@@ -10,7 +10,15 @@ import { LogOut, Menu, Search, X } from "lucide-react";
 
 import { useNavEntries, useNavRole } from "./sidebar";
 import { moduleIcon } from "./module-icons";
-import { buildSearchIndex, isEntryActive, searchNav } from "@/lib/nav/groups";
+import {
+    buildSearchIndex,
+    flattenNavEntries,
+    isEntryActive,
+    isGroup,
+    isMemberActive,
+    searchNav,
+    visibleChildren,
+} from "@/lib/nav/groups";
 
 interface MobileNavProps {
     role: "owner" | "manager" | "supervisor" | "employee" | "custom";
@@ -26,25 +34,39 @@ export function MobileNav({ role }: MobileNavProps) {
     const [moreOpen, setMoreOpen] = useState(false);
     const [query, setQuery] = useState("");
 
-    // Built from the SAME grouped entries the sidebar renders. The two lists
-    // used to be independent literals, which is how a module hidden from the
-    // sidebar could still end up linked from this drawer.
-    //
-    // Grouping also made the split honest: at five to seven entries the bottom
-    // bar covers most of the nav, where fifteen flat modules never could.
+    // Built from the SAME entries the sidebar renders. The two lists used to be
+    // independent literals, which is how a module hidden from the sidebar could
+    // still end up linked from this drawer.
     const entries = useNavEntries(role);
     const navRole = useNavRole(role);
 
-    const primary = entries.slice(0, PRIMARY_TAB_LIMIT);
-    const more = entries.slice(PRIMARY_TAB_LIMIT);
+    /**
+     * The bottom bar takes individual MODULES, not groups.
+     *
+     * A group in a four-slot bar is a dead end: tapping it either guesses which
+     * child you meant or opens something else to choose from, and both are worse
+     * than the direct link a bar like this exists to give. The drawer below
+     * still groups, because there the nesting is what keeps a long list
+     * readable.
+     */
+    const primary = useMemo(
+        () => flattenNavEntries(entries).slice(0, PRIMARY_TAB_LIMIT),
+        [entries]
+    );
+
+    /** The drawer is the full map, grouped — not the leftovers from the bar. */
+    const more = entries;
 
     const index = useMemo(() => buildSearchIndex(entries, navRole), [entries, navRole]);
     const results = useMemo(() => searchNav(index, query, 12), [index, query]);
     const isSearching = query.trim().length > 0;
 
-    // Highlight More when the open page lives behind it — including a page whose
-    // group is in `more`, not just an exact href match.
-    const isMoreActive = more.some((navEntry) => isEntryActive(navEntry, pathname));
+    // Highlight More only for a page you cannot already reach from the bar —
+    // the drawer holds everything, so "is it in the drawer" is always true and
+    // would leave More permanently lit.
+    const isMoreActive =
+        !primary.some((item) => isMemberActive(item, pathname)) &&
+        entries.some((navEntry) => isEntryActive(navEntry, pathname));
 
     const closeDrawer = () => {
         setMoreOpen(false);
@@ -80,12 +102,12 @@ export function MobileNav({ role }: MobileNavProps) {
                     style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
                 >
                     {/* Primary nav items */}
-                    {primary.map((navEntry) => {
-                        const isActive = isEntryActive(navEntry, pathname);
+                    {primary.map((item) => {
+                        const isActive = isMemberActive(item, pathname);
                         return (
                             <Link
-                                key={navEntry.id}
-                                href={navEntry.href}
+                                key={item.key}
+                                href={item.href}
                                 className={cn(
                                     // flex-1 so the tabs divide the full width evenly
                                     // now that the bar spans the screen.
@@ -101,10 +123,10 @@ export function MobileNav({ role }: MobileNavProps) {
                                         isActive && "scale-110"
                                     )}
                                 >
-                                    {moduleIcon(navEntry.icon)}
+                                    {moduleIcon(item.icon)}
                                 </span>
-                                <span className="text-[10px] font-medium leading-none">
-                                    {navEntry.label}
+                                <span className="w-full truncate px-0.5 text-center text-[10px] font-medium leading-none">
+                                    {item.label}
                                 </span>
                             </Link>
                         );
@@ -218,6 +240,43 @@ export function MobileNav({ role }: MobileNavProps) {
                                     ) : (
                                         more.map((navEntry) => {
                                             const isActive = isEntryActive(navEntry, pathname);
+                                            const children = isGroup(navEntry) ? visibleChildren(navEntry) : [];
+
+                                            // A group reads as a heading with its
+                                            // modules listed under it. No expand
+                                            // toggle here: the drawer is already a
+                                            // deliberate detour, and burying a
+                                            // second level inside it would be one
+                                            // tap too many.
+                                            if (children.length > 0) {
+                                                return (
+                                                    <div key={navEntry.id} className="py-1">
+                                                        <div className="flex items-center gap-4 px-4 pb-1 pt-2 text-[11px] font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+                                                            <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
+                                                            {navEntry.label}
+                                                        </div>
+                                                        {children.map((child) => {
+                                                            const childActive = isMemberActive(child, pathname);
+                                                            return (
+                                                                <Link
+                                                                    key={child.key}
+                                                                    href={child.href}
+                                                                    onClick={closeDrawer}
+                                                                    className={cn(
+                                                                        "block py-3 pl-14 pr-4 text-sm font-medium transition-colors",
+                                                                        childActive
+                                                                            ? "text-[hsl(var(--brand))]"
+                                                                            : "text-[hsl(var(--foreground))] hover:text-[hsl(var(--brand))]"
+                                                                    )}
+                                                                >
+                                                                    {child.label}
+                                                                </Link>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                );
+                                            }
+
                                             return (
                                                 <Link
                                                     key={navEntry.id}

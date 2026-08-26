@@ -9,7 +9,6 @@ import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 
 import { MobileNav } from "./mobile-nav";
-import { ModuleTabs } from "./module-tabs";
 import { usePathname } from "next/navigation";
 
 interface DashboardLayoutProps {
@@ -91,18 +90,7 @@ export function DashboardLayout({
                 )}
             >
                 <ImpersonationBanner />
-                <TopNav />
-
-                {/*
-                  Second-level nav for the current sidebar group — Attendance /
-                  Timesheets / Leave / Approvals and friends.
-
-                  Sits OUTSIDE <main> deliberately: it is chrome, so its position
-                  must not depend on whether the page below it renders a title
-                  block or actions, and it must not re-fade on every navigation.
-                  Renders nothing when the group has fewer than two tabs.
-                */}
-                <ModuleTabs role={role} />
+                <TopNav isSidebarCollapsed={isCollapsed} onToggleSidebar={handleToggleCollapse} />
 
                 {/* Page Content with fade-in animation */}
                 <motion.main
@@ -112,9 +100,9 @@ export function DashboardLayout({
                     /*
                       Reserve the scrollbar gutter permanently. Scrollbars here
                       take layout width (6px, see app/globals.css) rather than
-                      overlaying, so a short tab page and a long one rendered at
-                      two different content widths — everything jumped sideways
-                      as you moved between tabs.
+                      overlaying, so a short page and a long one rendered at two
+                      different content widths — everything jumped sideways as
+                      you moved between modules.
                     */
                     style={{ scrollbarGutter: "stable" }}
                     className="flex-1 flex flex-col overflow-y-auto px-4 lg:px-6 pt-0 lg:pt-6 pb-28 lg:pb-6"

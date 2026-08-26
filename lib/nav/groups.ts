@@ -1,11 +1,11 @@
 /**
- * The navigation registry — which modules are grouped behind one sidebar entry,
- * and what the tab strip under the header shows once you are inside a group.
+ * The navigation registry — which modules nest under which sidebar group.
  *
  * The nav used to be one flat list per role: fifteen entries for an owner, each
  * a separate module. That list grew past what anyone can scan, and the collapsed
  * 72px sidebar made it worse — the icon is the only thing left, so every entry
- * needed a distinct one. Grouping related modules cuts an owner to seven.
+ * needed a distinct one. Grouping related modules collapses that to nine rows,
+ * three of which expand.
  *
  * NOTHING here changes routing. Every module keeps the exact path it always had;
  * a group is only a label, an icon, and the set of paths that light it up. That
@@ -27,10 +27,10 @@ import {
 
 export type NavRole = 'owner' | 'manager' | 'supervisor' | 'employee';
 
-/** One tab within a group — and, for a solo group, the destination itself. */
+/** One child within a group — and, for a solo group, the destination itself. */
 export interface NavMember {
     /**
-     * The module this tab belongs to. Every permission decision keys off this;
+     * The module this child belongs to. Every permission decision keys off this;
      * the label and href are presentation.
      */
     key: ModuleKey;
@@ -38,14 +38,13 @@ export interface NavMember {
     href: string;
     /**
      * Belongs to the group — lights its sidebar entry up, appears in search —
-     * but renders no tab of its own.
+     * but renders no row of its own.
      *
      * This is for a page that is genuinely part of a module rather than a peer
      * of it. /owner/orders is where you place the daily order FROM the order
-     * guide; giving it a sibling tab implied two separate things to learn. It
-     * still has to highlight Order Management when open, and still has to be
-     * findable, which is the whole reason it is listed at all rather than
-     * dropped.
+     * guide; giving it a sibling row implied two separate things to learn. It
+     * still has to highlight its group when open, and still has to be findable,
+     * which is the whole reason it is listed at all rather than dropped.
      */
     hidden?: boolean;
 }
@@ -59,26 +58,63 @@ export interface NavEntry {
     /** Where the sidebar entry lands — always the first visible member. */
     href: string;
     /**
-     * Always at least one. A single member means a plain link with no tab strip;
-     * modelling solo entries the same way as groups keeps search, permission
-     * filtering and active-state matching down to one code path.
+     * Always at least one. A single member means a plain link that never
+     * expands; modelling solo entries the same way as groups keeps search,
+     * permission filtering and active-state matching down to one code path.
      */
     members: NavMember[];
 }
 
 const m = (key: ModuleKey, label: string, href: string): NavMember => ({ key, label, href });
 
-/** A member that is reachable and searchable but renders no tab. */
-const hiddenMember = (key: ModuleKey, label: string, href: string): NavMember => ({
+/** A member that is reachable and searchable but renders no row. */
+const hiddenChild = (key: ModuleKey, label: string, href: string): NavMember => ({
     key,
     label,
     href,
     hidden: true,
 });
 
-/** The members that actually render as tabs. */
-export function visibleTabs(navEntry: NavEntry): NavMember[] {
+/** The members that actually render as nested rows. */
+export function visibleChildren(navEntry: NavEntry): NavMember[] {
     return navEntry.members.filter((member) => !member.hidden);
+}
+
+/** Does this entry expand, or is it a plain one-shot link? */
+export function isGroup(navEntry: NavEntry): boolean {
+    return visibleChildren(navEntry).length > 1;
+}
+
+/** A single module with somewhere to go and something to draw. */
+export interface FlatNavItem {
+    key: ModuleKey;
+    label: string;
+    href: string;
+    /** lucide-react icon name — taken from the module registry, not the group. */
+    icon: string;
+}
+
+/**
+ * Every reachable module as one flat list, groups dissolved.
+ *
+ * For the mobile nav. Grouping earns its keep on a desktop sidebar, where the
+ * rows are always on screen and the list has to stay scannable — but the phone
+ * nav is a five-slot bottom bar plus a drawer you have already chosen to open.
+ * Nesting there would add a level to something already two taps deep, so mobile
+ * gets the modules themselves and skips the grouping entirely.
+ *
+ * Hidden members stay hidden: dissolving the groups must not surface a page the
+ * sidebar deliberately does not list.
+ */
+export function flattenNavEntries(entries: NavEntry[]): FlatNavItem[] {
+    return entries.flatMap((navEntry) =>
+        visibleChildren(navEntry).map((member) => ({
+            key: member.key,
+            label: member.label,
+            href: member.href,
+            icon: MODULES[member.key].icon,
+        }))
+    );
 }
 
 const entry = (id: string, label: string, icon: string, members: NavMember[]): NavEntry => ({
@@ -97,9 +133,8 @@ const entry = (id: string, label: string, icon: string, members: NavMember[]): N
  * (components/layout/topnav.tsx). Audit Log now sits under Settings too — it is
  * owner-only, read-only and opened rarely, which does not earn a permanent slot.
  *
- * Roster leads Operations rather than sitting inside it alphabetically, because
- * the group entry links to its FIRST member: Roster is the most-opened page in
- * the app, so it has to stay one click away.
+ * A group entry links to its FIRST visible member, so the member listed first is
+ * the one a click on the parent lands on.
  */
 export const NAV: Record<NavRole, NavEntry[]> = {
     owner: [
@@ -109,30 +144,31 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('employees', 'Employees', 'Users', [
             m('employees', 'Employees', '/owner/employees'),
         ]),
-        entry('operations', 'Operations', 'CalendarDays', [
+        entry('roster', 'Roster', 'CalendarDays', [
             m('roster', 'Roster', '/owner/roster'),
+        ]),
+        entry('ordering', 'Order & Task Management', 'Package', [
             m('checklists', 'Task Management', '/owner/checklists'),
-            m('compliance', 'Compliance', '/owner/compliance'),
-            m('visitor_log', 'Visitor Log', '/owner/visitor-log'),
-        ]),
-        // One entry, no tabs: Order Management IS the renamed order guide, and
-        // placing the daily order is something you do from inside it rather
-        // than a separate destination.
-        entry('ordering', 'Order Management', 'Package', [
             m('order_guide', 'Order Management', '/owner/order-guide'),
-            hiddenMember('orders', 'Orders', '/owner/orders'),
+            hiddenChild('orders', 'Orders', '/owner/orders'),
         ]),
-        entry('time', 'Time & Attendance', 'Clock', [
+        entry('compliance', 'Compliance & Logs', 'ClipboardCheck', [
+            m('compliance', 'Compliance', '/owner/compliance'),
+            m('visitor_log', 'Visitor Logs', '/owner/visitor-log'),
+        ]),
+        entry('time', 'Timesheet & Attendance', 'Clock', [
+            m('timesheets', 'Timesheet', '/owner/timesheets'),
             m('attendance', 'Attendance', '/owner/attendance'),
-            m('timesheets', 'Timesheets', '/owner/timesheets'),
-            m('leave', 'Leave', '/owner/leave'),
-            m('approvals', 'Approvals', '/owner/approvals'),
+            m('leave', 'Leaves', '/owner/leave'),
+            m('approvals', 'Approval', '/owner/approvals'),
         ]),
         entry('payroll', 'Payroll', 'DollarSign', [
             m('payroll', 'Payroll', '/owner/payroll'),
         ]),
-        entry('insights', 'Insights', 'BarChart3', [
+        entry('sales', 'Sales', 'Receipt', [
             m('sales', 'Sales', '/owner/sales'),
+        ]),
+        entry('analytics', 'Analytics', 'BarChart3', [
             m('analytics', 'Analytics', '/owner/analytics'),
         ]),
     ],
@@ -144,29 +180,32 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('employees', 'Team', 'Users', [
             m('employees', 'Team', '/manager/team'),
         ]),
-        entry('operations', 'Operations', 'CalendarDays', [
+        entry('roster', 'Roster', 'CalendarDays', [
             m('roster', 'Roster', '/manager/roster'),
+        ]),
+        // Order Management and Orders were both missing from the manager
+        // sidebar entirely, despite app/manager/order-guide/ having six pages
+        // and app/manager/orders/ existing. Both were deep-link only.
+        entry('ordering', 'Order & Task Management', 'Package', [
             m('checklists', 'Task Management', '/manager/checklists'),
-            m('compliance', 'Compliance', '/manager/compliance'),
-            m('visitor_log', 'Visitor Log', '/manager/visitor-log'),
-        ]),
-        // Previously missing from the manager sidebar entirely, despite
-        // app/manager/order-guide/ having six pages and app/manager/orders/
-        // existing. Both were reachable only by deep link.
-        entry('ordering', 'Order Management', 'Package', [
             m('order_guide', 'Order Management', '/manager/order-guide'),
-            hiddenMember('orders', 'Orders', '/manager/orders'),
+            hiddenChild('orders', 'Orders', '/manager/orders'),
         ]),
-        // Personal scope — kept out of Time & Attendance, which for a manager is
-        // their TEAM's hours. Mixing the two makes it unclear whose data is shown.
+        entry('compliance', 'Compliance & Logs', 'ClipboardCheck', [
+            m('compliance', 'Compliance', '/manager/compliance'),
+            m('visitor_log', 'Visitor Logs', '/manager/visitor-log'),
+        ]),
+        // Personal scope — kept out of Timesheet & Attendance, which for a
+        // manager is their TEAM's hours. Mixing the two makes it unclear whose
+        // data is on screen.
         entry('my_shifts', 'My Shifts', 'CalendarCheck', [
             m('shifts', 'My Shifts', '/manager/shifts'),
         ]),
-        entry('time', 'Time & Attendance', 'Clock', [
+        entry('time', 'Timesheet & Attendance', 'Clock', [
+            m('timesheets', 'Timesheet', '/manager/timesheets'),
             m('attendance', 'Attendance', '/manager/attendance'),
-            m('timesheets', 'Timesheets', '/manager/timesheets'),
-            m('leave', 'Leave', '/manager/leave'),
-            m('approvals', 'Approvals', '/manager/approvals'),
+            m('leave', 'Leaves', '/manager/leave'),
+            m('approvals', 'Approval', '/manager/approvals'),
         ]),
     ],
 
@@ -175,26 +214,30 @@ export const NAV: Record<NavRole, NavEntry[]> = {
             m('dashboard', 'Dashboard', '/employee/dashboard'),
         ]),
         // Availability is "when I can work" — it belongs beside the shifts it
-        // feeds, not as a peer of Leave.
+        // feeds, not as a peer of Leaves.
         entry('my_shifts', 'My Shifts', 'CalendarCheck', [
             m('shifts', 'My Shifts', '/employee/shifts'),
             m('availability', 'Availability', '/employee/availability'),
         ]),
-        entry('my_time', 'My Time', 'Clock', [
+        // No approvals for an employee — they raise requests, they do not
+        // decide them — so this group is three deep rather than four.
+        entry('time', 'Timesheet & Attendance', 'Clock', [
+            m('timesheets', 'Timesheet', '/employee/timesheets'),
             m('attendance', 'Attendance', '/employee/attendance'),
-            m('timesheets', 'Timesheets', '/employee/timesheets'),
-            m('leave', 'Leave', '/employee/leave'),
+            m('leave', 'Leaves', '/employee/leave'),
         ]),
-        entry('visitor_log', 'Visitor Log', 'UserCheck', [
-            m('visitor_log', 'Visitor Log', '/employee/visitor-log'),
+        // Employees have no compliance pages, so Logs stands alone rather than
+        // as a group of one.
+        entry('visitor_log', 'Visitor Logs', 'UserCheck', [
+            m('visitor_log', 'Visitor Logs', '/employee/visitor-log'),
         ]),
-        // Employees have no order guide — placing the order IS the module here.
+        // No order guide either — placing the order IS the module here.
         entry('ordering', 'Order Management', 'Package', [
             m('orders', 'Order Management', '/employee/orders'),
         ]),
     ],
 
-    // Three entries is not a problem to solve. Grouping here would produce
+    // Three entries is not a problem to solve. Nesting here would produce
     // groups of one, which cost a click and give nothing back.
     supervisor: [
         entry('dashboard', 'Dashboard', 'LayoutDashboard', [
@@ -209,14 +252,6 @@ export const NAV: Record<NavRole, NavEntry[]> = {
     ],
 };
 
-/**
- * The group shape for owner-defined custom roles, covering every grantable
- * module rather than any one built-in role's subset.
- *
- * Hrefs are derived (not literal) because a custom role browses under its own
- * slug — /business-developer/leave — which the middleware rewrites back onto the
- * canonical page. See slugPathFor in lib/permissions/modules.ts.
- */
 const CUSTOM_GROUPS: {
     id: string;
     label: string;
@@ -225,20 +260,20 @@ const CUSTOM_GROUPS: {
 }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: 'LayoutDashboard', members: [{ key: 'dashboard', label: 'Dashboard' }] },
     { id: 'employees', label: 'Employees', icon: 'Users', members: [{ key: 'employees', label: 'Employees' }] },
+    { id: 'roster', label: 'Roster', icon: 'CalendarDays', members: [{ key: 'roster', label: 'Roster' }] },
     {
-        id: 'operations', label: 'Operations', icon: 'CalendarDays', members: [
-            { key: 'roster', label: 'Roster' },
+        id: 'ordering', label: 'Order & Task Management', icon: 'Package', members: [
             { key: 'checklists', label: 'Task Management' },
-            { key: 'compliance', label: 'Compliance' },
-            { key: 'visitor_log', label: 'Visitor Log' },
+            { key: 'order_guide', label: 'Order Management' },
+            // No row of its own — see NavMember.hidden. A role granted `orders`
+            // but neither sibling still gets the entry, landing here.
+            { key: 'orders', label: 'Orders', hidden: true },
         ],
     },
     {
-        id: 'ordering', label: 'Order Management', icon: 'Package', members: [
-            { key: 'order_guide', label: 'Order Management' },
-            // No tab of its own — see NavMember.hidden. A role granted `orders`
-            // but not `order_guide` still gets the entry, landing here.
-            { key: 'orders', label: 'Orders', hidden: true },
+        id: 'compliance', label: 'Compliance & Logs', icon: 'ClipboardCheck', members: [
+            { key: 'compliance', label: 'Compliance' },
+            { key: 'visitor_log', label: 'Visitor Logs' },
         ],
     },
     {
@@ -248,20 +283,16 @@ const CUSTOM_GROUPS: {
         ],
     },
     {
-        id: 'time', label: 'Time & Attendance', icon: 'Clock', members: [
+        id: 'time', label: 'Timesheet & Attendance', icon: 'Clock', members: [
+            { key: 'timesheets', label: 'Timesheet' },
             { key: 'attendance', label: 'Attendance' },
-            { key: 'timesheets', label: 'Timesheets' },
-            { key: 'leave', label: 'Leave' },
-            { key: 'approvals', label: 'Approvals' },
+            { key: 'leave', label: 'Leaves' },
+            { key: 'approvals', label: 'Approval' },
         ],
     },
     { id: 'payroll', label: 'Payroll', icon: 'DollarSign', members: [{ key: 'payroll', label: 'Payroll' }] },
-    {
-        id: 'insights', label: 'Insights', icon: 'BarChart3', members: [
-            { key: 'sales', label: 'Sales' },
-            { key: 'analytics', label: 'Analytics' },
-        ],
-    },
+    { id: 'sales', label: 'Sales', icon: 'Receipt', members: [{ key: 'sales', label: 'Sales' }] },
+    { id: 'analytics', label: 'Analytics', icon: 'BarChart3', members: [{ key: 'analytics', label: 'Analytics' }] },
 ];
 
 /**
@@ -341,6 +372,104 @@ export function findEntryForPath(
 /** Does any page inside this group match the current path? */
 export function isEntryActive(navEntry: NavEntry, pathname: string | null | undefined): boolean {
     return navEntry.members.some((member) => matchesPath(member.href, pathname));
+}
+
+// ── User ordering ────────────────────────────────────────────────────────────
+// The sidebar rows are draggable, and the arrangement is remembered per browser
+// (see NAV_ORDER_STORAGE_KEY). Everything about that is presentation, so it
+// lives out here rather than in the component.
+
+/**
+ * localStorage key holding an array of NavEntry ids in the user's chosen order.
+ *
+ * Same shape and same approach as the existing `roster_employee_order` key, so
+ * there is one way this app remembers a drag order rather than two.
+ */
+export const NAV_ORDER_STORAGE_KEY = 'sidebar-nav-order';
+
+/**
+ * Apply a saved drag order to the entries a user can actually see.
+ *
+ * Deliberately tolerant in both directions, because the saved list and the live
+ * nav drift apart on their own:
+ *   - ids in storage that no longer exist (a module was removed, or the user's
+ *     permissions changed) are dropped;
+ *   - entries missing from storage — anything shipped after the order was saved
+ *     — are appended in their registry order rather than vanishing.
+ *
+ * That second rule is the important one: without it, adding a module to NAV
+ * would make it invisible to every existing user, which is a bug nobody would
+ * think to look for in a drag handler.
+ */
+export function applyNavOrder(entries: NavEntry[], savedOrder: string[] | null): NavEntry[] {
+    if (!savedOrder?.length) return entries;
+
+    const byId = new Map(entries.map((navEntry) => [navEntry.id, navEntry]));
+    const ordered: NavEntry[] = [];
+
+    for (const id of savedOrder) {
+        const navEntry = byId.get(id);
+        if (navEntry) {
+            ordered.push(navEntry);
+            byId.delete(id);
+        }
+    }
+
+    // Whatever storage did not mention, in registry order.
+    for (const navEntry of entries) {
+        if (byId.has(navEntry.id)) ordered.push(navEntry);
+    }
+
+    return ordered;
+}
+
+/** Read the saved order, tolerating absent, unparsable or malformed values. */
+export function readNavOrder(): string[] | null {
+    try {
+        const raw = localStorage.getItem(NAV_ORDER_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) && parsed.every((v) => typeof v === 'string') ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Persist a new order. Storage can throw (private mode, quota) — never fatal. */
+export function writeNavOrder(ids: string[]): void {
+    try {
+        localStorage.setItem(NAV_ORDER_STORAGE_KEY, JSON.stringify(ids));
+    } catch {
+        // A sidebar that forgets its arrangement is a far smaller problem than
+        // one that throws while you are dragging.
+    }
+}
+
+/** Which groups the user has explicitly opened or closed, by entry id. */
+export const NAV_EXPANDED_STORAGE_KEY = 'sidebar-nav-expanded';
+
+/** Read the saved open/closed groups, tolerating absent or corrupt values. */
+export function readNavExpanded(): Record<string, boolean> | null {
+    try {
+        const raw = localStorage.getItem(NAV_EXPANDED_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        return Object.fromEntries(
+            Object.entries(parsed).filter(([, v]) => typeof v === 'boolean')
+        ) as Record<string, boolean>;
+    } catch {
+        return null;
+    }
+}
+
+/** Persist the open/closed groups. Never fatal — see writeNavOrder. */
+export function writeNavExpanded(state: Record<string, boolean>): void {
+    try {
+        localStorage.setItem(NAV_EXPANDED_STORAGE_KEY, JSON.stringify(state));
+    } catch {
+        // Not remembering which groups were open is survivable.
+    }
 }
 
 // ── Search ───────────────────────────────────────────────────────────────────
