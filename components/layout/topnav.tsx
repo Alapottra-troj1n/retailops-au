@@ -2,8 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
-import { User, Settings, LogOut, Clock } from "lucide-react";
+import { User, Settings, Clock, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
 import { NotificationBell } from "@/components/ui/notification-bell";
@@ -77,9 +76,18 @@ function BusinessClock() {
     );
 }
 
-export function TopNav() {
+interface TopNavProps {
+    /** Whether the desktop sidebar is currently collapsed. */
+    isSidebarCollapsed?: boolean;
+    /**
+     * Toggles the sidebar. Owned by DashboardLayout, which holds the state and
+     * persists it — the button lives here, the state does not.
+     */
+    onToggleSidebar?: () => void;
+}
+
+export function TopNav({ isSidebarCollapsed = false, onToggleSidebar }: TopNavProps) {
     const router = useRouter();
-    const queryClient = useQueryClient();
     const { user, fullName, initials, isLoading } = useAuth();
     const [profileOpen, setProfileOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
@@ -94,21 +102,6 @@ export function TopNav() {
         document.addEventListener("mousedown", handleClickOutside);
         return () => document.removeEventListener("mousedown", handleClickOutside);
     }, []);
-
-    const handleLogout = async () => {
-        setProfileOpen(false);
-        try {
-            await fetch("/api/auth/logout", { method: "POST" });
-            // Clear ALL cached query data so the next user never sees stale profile/data
-            queryClient.clear();
-            router.push("/login");
-        } catch (err) {
-            console.error("Logout failed:", err);
-            // Still clear the cache even if logout API fails
-            queryClient.clear();
-            router.push("/login");
-        }
-    };
 
     const handleProfileClick = () => {
         setProfileOpen(false);
@@ -137,6 +130,28 @@ export function TopNav() {
 
     return (
         <header className="sticky top-0 z-50 flex h-16 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))]/80 px-6 backdrop-blur-md">
+            {/*
+              Left — Sidebar toggle (desktop only).
+
+              Anchored here rather than inside the sidebar so it never moves:
+              collapsing the sidebar would otherwise slide the control that
+              undoes it from 260px to 72px, leaving you to hunt for the way
+              back. PanelLeftClose / PanelLeftOpen show the state the click
+              produces, which reads far more plainly than a bare chevron.
+              Desktop only — the sidebar itself is hidden below lg.
+            */}
+            {onToggleSidebar && (
+                <button
+                    onClick={onToggleSidebar}
+                    title={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                    aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                    aria-expanded={!isSidebarCollapsed}
+                    className="mr-1 hidden rounded-lg p-2 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] lg:flex"
+                >
+                    {isSidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+                </button>
+            )}
+
             {/* Left — Business Brand (mobile only) */}
             <div className="flex items-center lg:hidden">
                 <span className="text-sm font-bold tracking-tight text-[hsl(var(--foreground))]">
@@ -211,17 +226,9 @@ export function TopNav() {
                                         </button>
                                     )}
                                 </div>
-
-                                {/* Sign Out */}
-                                <div className="border-t border-[hsl(var(--border))] py-1.5">
-                                    <button
-                                        onClick={handleLogout}
-                                        className="flex w-full items-center gap-3 px-4 py-2.5 text-sm text-red-500 hover:bg-red-500/10 transition-colors"
-                                    >
-                                        <LogOut size={16} />
-                                        <span>Sign out</span>
-                                    </button>
-                                </div>
+                                {/* Sign out is not here — it lives at the foot
+                                    of the sidebar nav panel (sidebar.tsx), where
+                                    it is visible rather than behind this menu. */}
                             </motion.div>
                         )}
                     </AnimatePresence>

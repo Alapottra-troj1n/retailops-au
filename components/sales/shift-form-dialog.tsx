@@ -51,7 +51,7 @@ export function ShiftFormDialog({ tradingDate, shift, onClose }: ShiftFormDialog
                 money inputs into boxes too narrow to read a total in. */}
             <DialogContent variant="sheet" className={editing ? "sm:max-w-2xl" : "sm:max-w-4xl"}>
                 <DialogHeader>
-                    <DialogTitle>{editing ? "Edit shift" : "Add shifts"}</DialogTitle>
+                    <DialogTitle>{editing ? "Edit sales" : "Add Daily Sales"}</DialogTitle>
 
                     {/* When adding, the date is an editable field a few lines
                         down — printing it here as well said the same thing

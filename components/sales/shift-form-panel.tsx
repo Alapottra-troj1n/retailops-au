@@ -77,10 +77,16 @@ function money(value: string): number {
     return value.trim() !== "" && Number.isFinite(n) ? n : 0;
 }
 
-/** A row nobody has touched — skipped on save rather than rejected. */
+/**
+ * A row nobody has entered figures into — skipped on save rather than rejected.
+ *
+ * Deliberately ignores the clerk name. Names now arrive pre-filled as "Clerk 1",
+ * "Clerk 2", … so the label no longer signals whether anyone touched the row —
+ * counting it would make every freshly added row look filled-in and then fail
+ * validation for having no takings, blocking the save.
+ */
 function isBlankRow(row: ClerkRow): boolean {
     return (
-        row.operator_label.trim() === "" &&
         row.cash_sales.trim() === "" &&
         row.eftpos_sales.trim() === "" &&
         row.notes.trim() === ""
@@ -133,10 +139,27 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
     const uid = React.useId();
     const nextRowKey = React.useRef(0);
 
-    const makeRow = React.useCallback((): ClerkRow => {
+    /**
+     * `position` is the row's place in the list, and only decides its default
+     * name: the first row arrives as "Clerk 1", the second as "Clerk 2", and so
+     * on. Most venues number their drawers rather than naming them, so typing
+     * the same two words on every entry was pure friction — and it is a real
+     * value, not a placeholder, so an untouched row still saves correctly.
+     *
+     * Kept separate from `key`, which counts every row ever minted and must
+     * never be reused; two rows can legitimately hold the same default name
+     * after one in the middle is removed.
+     */
+    const makeRow = React.useCallback((position: number): ClerkRow => {
         const key = `${uid}-${nextRowKey.current}`;
         nextRowKey.current += 1;
-        return { key, operator_label: "", cash_sales: "", eftpos_sales: "", notes: "" };
+        return {
+            key,
+            operator_label: `Clerk ${position + 1}`,
+            cash_sales: "",
+            eftpos_sales: "",
+            notes: "",
+        };
     }, [uid]);
 
     // Editing drives one record through `values`; adding drives N through
@@ -147,7 +170,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
     );
     const [operatorLabel, setOperatorLabel] = React.useState(shift?.operator_label ?? "");
     const [notes, setNotes] = React.useState(shift?.notes ?? "");
-    const [rows, setRows] = React.useState<ClerkRow[]>(() => [makeRow()]);
+    const [rows, setRows] = React.useState<ClerkRow[]>(() => [makeRow(0)]);
 
     const [confidence, setConfidence] = React.useState<FieldConfidence | undefined>();
     const [docket, setDocket] = React.useState<DocketDraft | undefined>();
@@ -165,14 +188,16 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
     // updaters precisely to catch impure ones — a replay would have burned a
     // second key for a row that only gets added once.
     const addRow = () => {
-        const row = makeRow();
+        const row = makeRow(rows.length);
         setRows((prev) => [...prev, row]);
     };
 
     // Never below one row: an empty list leaves nothing to type into and no
     // obvious way back, and "add a clerk" is the only thing this dialog does.
     const removeRow = (key: string) => {
-        const replacement = makeRow();
+        // The replacement only ever stands in for a cleared first row, so it is
+        // always position 0 — "Clerk 1".
+        const replacement = makeRow(0);
         setRows((prev) =>
             prev.length === 1 ? [replacement] : prev.filter((row) => row.key !== key),
         );
@@ -241,11 +266,11 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
         mutationFn: (payload: Record<string, unknown>) =>
             apiPut(`/sales/shifts/${shift!.shift_sale_id}`, payload),
         onSuccess: () => {
-            toast.success("Shift updated");
+            toast.success("Sales updated");
             invalidate();
             onSaved();
         },
-        onError: (err: Error) => toast.error(err.message || "Could not update the shift"),
+        onError: (err: Error) => toast.error(err.message || "Could not update the sales"),
     });
 
     const create = useMutation({
@@ -261,7 +286,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                     await apiPost("/sales/shifts", payload);
                     saved += 1;
                 } catch (err) {
-                    const message = err instanceof Error ? err.message : "Could not record the shift";
+                    const message = err instanceof Error ? err.message : "Could not record the sales";
                     // Say what DID save. Silently reporting only the failure
                     // invites the owner to retype rows that are already in.
                     throw new Error(
@@ -275,7 +300,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
             return saved;
         },
         onSuccess: (saved) => {
-            toast.success(saved === 1 ? "Shift recorded" : `${saved} shifts recorded`);
+            toast.success(saved === 1 ? "Daily sales recorded" : `${saved} clerk sales recorded`);
             invalidate();
             onSaved();
         },
@@ -283,7 +308,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
             // Some rows may have landed before the failure, so the tables behind
             // the dialog are stale either way.
             invalidate();
-            toast.error(err.message || "Could not record the shifts");
+            toast.error(err.message || "Could not record the sales");
         },
     });
 
@@ -403,8 +428,8 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                         : editing
                             ? "Save changes"
                             : filledRows.length > 1
-                                ? `Save ${filledRows.length} shifts`
-                                : "Save shift"}
+                                ? `Save ${filledRows.length} clerks`
+                                : "Save sales"}
                 </Button>
             </div>
         </div>
@@ -422,7 +447,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                     header={
                         <Card>
                             <CardHeader>
-                                <CardTitle className="text-base">Shift</CardTitle>
+                                <CardTitle className="text-base">Sales</CardTitle>
                             </CardHeader>
                             <CardContent className="space-y-4">
                                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -523,11 +548,12 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
 
             <Card>
                 <CardHeader>
-                    <CardTitle className="text-base">Clerks</CardTitle>
+                    <CardTitle className="text-base">Sales per Clerk</CardTitle>
                     <p className="text-sm text-muted-foreground">
-                        One row per clerk. For a shared drawer type it as one clerk —
-                        &ldquo;Clerk 1 and 2&rdquo; then gets its own column in the sales
-                        view.
+                        One row per clerk, named Clerk 1, Clerk 2 and so on — rename any
+                        of them if your venue uses names. For a shared drawer type it as
+                        one clerk; &ldquo;Clerk 1 and 2&rdquo; then gets its own column in
+                        the sales view.
                     </p>
                 </CardHeader>
                 <CardContent className="space-y-4">

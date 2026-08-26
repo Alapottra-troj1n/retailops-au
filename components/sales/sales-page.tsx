@@ -125,7 +125,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                         <Download size={16} /> Export
                     </Button>
                     <Button onClick={() => openAdd(period === "day" ? anchor : todayKey())}>
-                        <Plus size={16} /> Add shift
+                        <Plus size={16} /> Add daily sales
                     </Button>
                 </div>
             }
@@ -199,7 +199,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                     value={formatCurrency(summary?.total_sales ?? null)}
                     description={
                         summary
-                            ? `${summary.shift_count} ${summary.shift_count === 1 ? "shift" : "shifts"}`
+                            ? `${summary.shift_count} ${summary.shift_count === 1 ? "sale" : "sales"}`
                             : ""
                     }
                     icon={<Receipt size={24} />}
@@ -213,17 +213,17 @@ export function SalesPage({ role }: { role: "owner" }) {
             {!isLoading && !hasShifts && (
                 <div className="rounded-lg border border-dashed border-border px-6 py-12 text-center">
                     <p className="font-medium">
-                        No shifts recorded {period === "day" ? "on this day" : `this ${period}`}
+                        No sales recorded {period === "day" ? "on this day" : `this ${period}`}
                     </p>
                     <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-                        Add a shift and the daily, weekly and monthly totals all fill in
+                        Add a day&rsquo;s sales and the daily, weekly and monthly totals all fill in
                         on their own.
                     </p>
                     <Button
                         className="mt-4"
                         onClick={() => openAdd(period === "day" ? anchor : todayKey())}
                     >
-                        <Plus size={16} /> Add shift
+                        <Plus size={16} /> Add daily sales
                     </Button>
                 </div>
             )}

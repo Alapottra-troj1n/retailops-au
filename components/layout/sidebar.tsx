@@ -4,16 +4,26 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
-import { motion, AnimatePresence } from "framer-motion";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { motion, AnimatePresence, Reorder, useDragControls } from "framer-motion";
+import { ChevronDown, GripVertical, LogOut, Search, X } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { moduleIcon } from "./module-icons";
 import {
+    applyNavOrder,
     buildCustomNavEntries,
     buildSearchIndex,
+    findEntryForPath,
     isEntryActive,
+    isGroup,
+    isMemberActive,
     navEntriesFor,
+    readNavExpanded,
+    readNavOrder,
     searchNav,
+    visibleChildren,
+    writeNavExpanded,
+    writeNavOrder,
     type NavEntry,
     type SearchItem,
 } from "@/lib/nav/groups";
@@ -25,12 +35,13 @@ interface SidebarProps {
     onToggleCollapse?: () => void;
 }
 
+
 /**
  * The nav entries for a user, grouped.
  *
- * Exported so mobile-nav.tsx and the tab strip build from exactly the same list
- * — two nav surfaces disagreeing about what a role can reach is how a "hidden"
- * module ends up linked from the drawer.
+ * Exported so mobile-nav.tsx builds from exactly the same list — two nav
+ * surfaces disagreeing about what a role can reach is how a "hidden" module ends
+ * up linked from the drawer.
  *
  * Pages pass `role` as a literal — role="owner" in 29 of them, role="manager" in
  * 19 — because until custom roles existed the prefix and the role were the same
@@ -56,16 +67,188 @@ export function useNavRole(role: string): string {
     return user?.role === "custom" ? "custom" : role;
 }
 
+/**
+ * One top-level row: a draggable group that expands, or a draggable plain link.
+ *
+ * Split into its own component because useDragControls has to be called per
+ * item — the handle needs a controls object belonging to just this row.
+ */
+function NavRow({
+    navEntry,
+    isCollapsed,
+    pathname,
+    isOpen,
+    onToggle,
+}: {
+    navEntry: NavEntry;
+    isCollapsed: boolean;
+    pathname: string | null;
+    isOpen: boolean;
+    onToggle: () => void;
+}) {
+    const dragControls = useDragControls();
+    const children = visibleChildren(navEntry);
+    const expandable = isGroup(navEntry) && !isCollapsed;
+    const isActive = isEntryActive(navEntry, pathname);
+
+    // px-3/gap-3 rather than px-4/gap-3.5: buys ~14px of label width, which is
+    // the difference between "Timesheet & Attendance" fitting and not.
+    const rowClass = cn(
+        "flex flex-1 items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium transition-all duration-150 min-w-0",
+        isActive
+            ? "bg-[hsl(var(--sidebar-accent))] text-white shadow-md shadow-[hsl(var(--sidebar-accent))/20]"
+            : "text-[hsl(var(--sidebar-foreground))]/60 hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))]"
+    );
+
+    return (
+        <Reorder.Item
+            value={navEntry.id}
+            // Handle-only dragging. Without this the whole row is a drag target,
+            // and every click meant to expand a group risks registering as a
+            // two-pixel drag instead.
+            dragListener={false}
+            dragControls={dragControls}
+            className="list-none"
+        >
+            <div className="flex items-center gap-0.5">
+                {expandable ? (
+                    // title on every row, not just the truncated ones: group
+                    // names like "Order & Task Management" are wider than the
+                    // 260px rail can show, so the full name has to be one hover
+                    // away rather than guessable from an ellipsis.
+                    <button
+                        onClick={onToggle}
+                        aria-expanded={isOpen}
+                        title={navEntry.label}
+                        className={rowClass}
+                    >
+                        <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
+                        <span className="flex-1 truncate text-left">{navEntry.label}</span>
+                        <ChevronDown
+                            size={16}
+                            className={cn(
+                                "shrink-0 transition-transform duration-200",
+                                isOpen ? "rotate-0" : "-rotate-90"
+                            )}
+                        />
+                    </button>
+                ) : (
+                    // Collapsed, a group has nowhere to expand into, so it acts
+                    // as a link to its first child instead.
+                    <Link href={navEntry.href} className={rowClass} title={navEntry.label}>
+                        <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
+                        {!isCollapsed && <span className="flex-1 truncate">{navEntry.label}</span>}
+                    </Link>
+                )}
+
+                {/*
+                  Drag handle — hidden while collapsed, where the rail is only
+                  wide enough for the icon itself.
+
+                  Colour is --muted-foreground at FULL opacity, not a faded tint
+                  of --sidebar-foreground. The sidebar sits at 98% lightness, so
+                  35% of a near-black token landed around #a8adb8 and the grip's
+                  six small dots simply vanished into the white. --muted-foreground
+                  (215 16% 47%) is the token built to stay legible on this
+                  surface, and it carries its own value in dark mode too.
+
+                  The active row is filled with the accent blue, where a grey
+                  reads worse than the white the rest of that row already uses.
+                */}
+                {!isCollapsed && (
+                    <span
+                        onPointerDown={(event) => dragControls.start(event)}
+                        role="button"
+                        aria-label={`Reorder ${navEntry.label}`}
+                        title="Drag to reorder"
+                        className={cn(
+                            "shrink-0 cursor-grab touch-none rounded-md p-1 transition-colors active:cursor-grabbing",
+                            isActive
+                                ? "text-white/70 hover:bg-white/20 hover:text-white"
+                                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))]"
+                        )}
+                    >
+                        <GripVertical size={18} />
+                    </span>
+                )}
+            </div>
+
+            {/* Nested children */}
+            <AnimatePresence initial={false}>
+                {expandable && isOpen && (
+                    <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
+                        className="overflow-hidden"
+                    >
+                        {/* The rule traces the nesting, so a child row reads as
+                            belonging to the group above rather than floating. */}
+                        <div className="ml-6 mt-1 space-y-0.5 border-l border-[hsl(var(--sidebar-muted))] pl-3">
+                            {children.map((child) => {
+                                const childActive = isMemberActive(child, pathname);
+                                return (
+                                    <Link
+                                        key={child.key}
+                                        href={child.href}
+                                        className={cn(
+                                            "block truncate rounded-lg px-3 py-2 text-[13px] transition-colors",
+                                            childActive
+                                                ? "bg-[hsl(var(--sidebar-muted))] font-medium text-[hsl(var(--sidebar-foreground))]"
+                                                : "text-[hsl(var(--sidebar-foreground))]/50 hover:bg-[hsl(var(--sidebar-muted))]/60 hover:text-[hsl(var(--sidebar-foreground))]"
+                                        )}
+                                    >
+                                        {child.label}
+                                    </Link>
+                                );
+                            })}
+                        </div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+        </Reorder.Item>
+    );
+}
+
 export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false, onToggleCollapse }: SidebarProps) {
     const pathname = usePathname();
     const router = useRouter();
+    const queryClient = useQueryClient();
 
     const entries = useNavEntries(role);
     const navRole = useNavRole(role);
 
     const [query, setQuery] = useState("");
     const [highlighted, setHighlighted] = useState(0);
+    /**
+     * The two remembered arrangements, held as ONE piece of state.
+     *
+     * They are restored together from a single effect, and two separate
+     * setStates there would cascade an extra render on every mount — so they
+     * travel together rather than as two hooks that always change at once.
+     */
+    const [prefs, setPrefs] = useState<{
+        order: string[] | null;
+        expanded: Record<string, boolean>;
+    }>({ order: null, expanded: {} });
     const inputRef = useRef<HTMLInputElement>(null);
+
+    // Restore the drag order and the open/closed groups. Deliberately after
+    // mount rather than in a lazy initialiser: localStorage does not exist
+    // during SSR, and reading it while rendering would desync server and client.
+    useEffect(() => {
+        const savedOrder = readNavOrder();
+        const savedExpanded = readNavExpanded();
+        if (savedOrder || savedExpanded) {
+            setPrefs({ order: savedOrder, expanded: savedExpanded ?? {} });
+        }
+    }, []);
+
+    const { order, expanded } = prefs;
+
+    const orderedEntries = useMemo(() => applyNavOrder(entries, order), [entries, order]);
+    const orderIds = useMemo(() => orderedEntries.map((e) => e.id), [orderedEntries]);
 
     const index = useMemo(() => buildSearchIndex(entries, navRole), [entries, navRole]);
     const results = useMemo(() => searchNav(index, query), [index, query]);
@@ -73,8 +256,7 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
 
     // Derived, not stored: the result list shrinks as the user keeps typing, so
     // the stored index can point past the end. Clamping here rather than in an
-    // effect keeps the render consistent with the results it is rendering —
-    // an effect would paint one frame with an out-of-range highlight first.
+    // effect keeps the render consistent with the results it is rendering.
     const activeIndex = highlighted < results.length ? highlighted : 0;
 
     // Collapsing unmounts the input but not its state, so without this a query
@@ -105,6 +287,43 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
     }, [isCollapsed, onToggleCollapse]);
+
+    const activeGroupId = findEntryForPath(entries, pathname)?.id;
+
+    /**
+     * A group is open if the user said so, and otherwise if it holds the page
+     * being viewed — so you can always see where you are without hunting, but an
+     * explicit close is never undone behind your back.
+     */
+    const isOpen = (navEntry: NavEntry) => expanded[navEntry.id] ?? navEntry.id === activeGroupId;
+
+    const toggleGroup = (navEntry: NavEntry) => {
+        const next = { ...expanded, [navEntry.id]: !isOpen(navEntry) };
+        setPrefs((current) => ({ ...current, expanded: next }));
+        writeNavExpanded(next);
+    };
+
+    const handleReorder = (ids: string[]) => {
+        setPrefs((current) => ({ ...current, order: ids }));
+        writeNavOrder(ids);
+    };
+
+    /**
+     * Clear every cached query before leaving, so the next person to sign in on
+     * this machine never sees the previous one's profile or figures flash up.
+     * The cache is cleared even when the API call fails — a failed logout must
+     * not leave the old user's data sitting in memory.
+     */
+    const handleLogout = async () => {
+        try {
+            await fetch("/api/auth/logout", { method: "POST" });
+        } catch (err) {
+            console.error("Logout failed:", err);
+        } finally {
+            queryClient.clear();
+            router.push("/login");
+        }
+    };
 
     const clearSearch = () => {
         setQuery("");
@@ -146,9 +365,11 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
             className="fixed left-0 top-0 z-40 flex h-screen flex-col border-r border-[hsl(var(--sidebar-muted))] bg-[hsl(var(--sidebar))] text-[hsl(var(--sidebar-foreground))] shadow-[1px_0_0_0_hsl(var(--sidebar-muted))]"
         >
 
-            {/* Logo / Business Name */}
+            {/* Logo / Business Name. The collapse toggle is NOT here — it lives
+                in the top nav of the right-hand panel (topnav.tsx), so it stays
+                in one fixed place whether the sidebar is open or shut. */}
             <div className="flex h-16 items-center gap-3 border-b border-[hsl(var(--sidebar-muted))] px-4">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--sidebar-accent))] text-white font-bold text-sm">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--sidebar-accent))] text-sm font-bold text-white">
                     {(businessName || "A").charAt(0).toUpperCase()}
                 </div>
                 <AnimatePresence>
@@ -157,7 +378,7 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
                             initial={{ opacity: 0, width: 0 }}
                             animate={{ opacity: 1, width: "auto" }}
                             exit={{ opacity: 0, width: 0 }}
-                            className="truncate text-sm font-semibold overflow-hidden whitespace-nowrap"
+                            className="truncate overflow-hidden whitespace-nowrap text-sm font-semibold"
                         >
                             {businessName || "AU Payroll"}
                         </motion.span>
@@ -168,11 +389,11 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
             {/*
               Module search.
 
-              Grouping put eleven modules one level down — there is no top-level
-              link to Leave, Compliance or Sales any more — so this is the direct
-              route to anything, including the sub-pages that were always buried.
-              Collapsed, it degrades to a button that expands and focuses, since
-              an input cannot fit in 72px.
+              Nesting puts most modules one level down — there is no top-level
+              row for Leaves, Compliance or Timesheet any more — so this is the
+              direct route to anything, including the sub-pages that were always
+              buried. Collapsed, it degrades to a button that expands and
+              focuses, since an input cannot fit in 72px.
             */}
             <div className="px-3 pt-3">
                 {isCollapsed ? (
@@ -218,93 +439,81 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
 
             {/* Navigation — replaced in place by results while searching, so the
                 list does not jump and no overlay covers the page. */}
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+            <nav className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4">
                 {isSearching && !isCollapsed ? (
-                    results.length === 0 ? (
-                        <p className="px-4 py-3 text-sm text-[hsl(var(--sidebar-foreground))]/50">
-                            No modules match &ldquo;{query.trim()}&rdquo;
-                        </p>
-                    ) : (
-                        results.map((item, i) => (
-                            <button
-                                key={`${item.href}-${item.label}`}
-                                onClick={() => openResult(item)}
-                                onMouseEnter={() => setHighlighted(i)}
-                                className={cn(
-                                    "flex w-full flex-col items-start rounded-xl px-4 py-2.5 text-left transition-colors",
-                                    i === activeIndex
-                                        ? "bg-[hsl(var(--sidebar-accent))] text-white"
-                                        : "text-[hsl(var(--sidebar-foreground))]/70 hover:bg-[hsl(var(--sidebar-muted))]"
-                                )}
-                            >
-                                <span className="text-sm font-medium">{item.label}</span>
-                                {item.group !== item.label && (
-                                    <span
-                                        className={cn(
-                                            "text-[11px]",
-                                            i === activeIndex
-                                                ? "text-white/70"
-                                                : "text-[hsl(var(--sidebar-foreground))]/40"
-                                        )}
-                                    >
-                                        {item.group}
-                                    </span>
-                                )}
-                            </button>
-                        ))
-                    )
-                ) : (
-                    entries.map((navEntry) => {
-                        const isActive = isEntryActive(navEntry, pathname);
-                        return (
-                            <Link
-                                key={navEntry.id}
-                                href={navEntry.href}
-                                className={cn(
-                                    "flex items-center gap-3.5 rounded-xl px-4 py-3 text-sm font-medium transition-all duration-150",
-                                    isActive
-                                        ? "bg-[hsl(var(--sidebar-accent))] text-white shadow-md shadow-[hsl(var(--sidebar-accent))/20]"
-                                        : "text-[hsl(var(--sidebar-foreground))]/60 hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))]"
-                                )}
-                                title={isCollapsed ? navEntry.label : undefined}
-                            >
-                                <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
-                                <AnimatePresence>
-                                    {!isCollapsed && (
-                                        <motion.span
-                                            initial={{ opacity: 0, width: 0 }}
-                                            animate={{ opacity: 1, width: "auto" }}
-                                            exit={{ opacity: 0, width: 0 }}
-                                            className="overflow-hidden whitespace-nowrap"
-                                        >
-                                            {navEntry.label}
-                                        </motion.span>
+                    <div className="space-y-1">
+                        {results.length === 0 ? (
+                            <p className="px-4 py-3 text-sm text-[hsl(var(--sidebar-foreground))]/50">
+                                No modules match &ldquo;{query.trim()}&rdquo;
+                            </p>
+                        ) : (
+                            results.map((item, i) => (
+                                <button
+                                    key={`${item.href}-${item.label}`}
+                                    onClick={() => openResult(item)}
+                                    onMouseEnter={() => setHighlighted(i)}
+                                    className={cn(
+                                        "flex w-full flex-col items-start rounded-xl px-4 py-2.5 text-left transition-colors",
+                                        i === activeIndex
+                                            ? "bg-[hsl(var(--sidebar-accent))] text-white"
+                                            : "text-[hsl(var(--sidebar-foreground))]/70 hover:bg-[hsl(var(--sidebar-muted))]"
                                     )}
-                                </AnimatePresence>
-                            </Link>
-                        );
-                    })
+                                >
+                                    <span className="text-sm font-medium">{item.label}</span>
+                                    {item.group !== item.label && (
+                                        <span
+                                            className={cn(
+                                                "text-[11px]",
+                                                i === activeIndex
+                                                    ? "text-white/70"
+                                                    : "text-[hsl(var(--sidebar-foreground))]/40"
+                                            )}
+                                        >
+                                            {item.group}
+                                        </span>
+                                    )}
+                                </button>
+                            ))
+                        )}
+                    </div>
+                ) : (
+                    <Reorder.Group
+                        as="ul"
+                        axis="y"
+                        values={orderIds}
+                        onReorder={handleReorder}
+                        className="space-y-1"
+                    >
+                        {orderedEntries.map((navEntry) => (
+                            <NavRow
+                                key={navEntry.id}
+                                navEntry={navEntry}
+                                isCollapsed={isCollapsed}
+                                pathname={pathname}
+                                isOpen={isOpen(navEntry)}
+                                onToggle={() => toggleGroup(navEntry)}
+                            />
+                        ))}
+                    </Reorder.Group>
                 )}
             </nav>
 
-            {/* Bottom Section — Collapse Toggle only */}
-            {onToggleCollapse && (
-                <div className="border-t border-[hsl(var(--sidebar-muted))] p-3">
-                    <button
-                        onClick={onToggleCollapse}
-                        className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-[hsl(var(--sidebar-foreground))]/70 hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))] transition-colors"
-                    >
-                        {isCollapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
-                        <AnimatePresence>
-                            {!isCollapsed && (
-                                <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                                    Collapse
-                                </motion.span>
-                            )}
-                        </AnimatePresence>
-                    </button>
-                </div>
-            )}
+            {/* Bottom Section — Sign Out. Moved here from the profile dropdown
+                in topnav.tsx so it is always one click away rather than behind
+                a menu, and so it reads as the end of the nav panel. */}
+            <div className="border-t border-[hsl(var(--sidebar-muted))] p-3">
+                <button
+                    onClick={handleLogout}
+                    title={isCollapsed ? "Sign out" : undefined}
+                    className={cn(
+                        "flex w-full items-center gap-3 rounded-lg py-2 text-sm font-medium text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300",
+                        isCollapsed ? "justify-center px-0" : "px-3"
+                    )}
+                >
+                    <LogOut size={18} className="shrink-0" />
+                    {!isCollapsed && <span>Sign Out</span>}
+                </button>
+            </div>
         </motion.aside>
     );
 }
