@@ -225,8 +225,19 @@ export function DataTable<T extends Record<string, any>>({
                             )}
                         </div>
                     ) : (
-                        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 w-full">
-                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 lg:gap-3 w-full sm:w-auto flex-1">
+                        /*
+                          flex-wrap on both rows, and min-w-0 on the left group.
+
+                          Every child here was shrink-0 inside a nowrap row, so a
+                          page with a full set of filters had nowhere to put the
+                          overflow and its controls ran into the action buttons
+                          on the right — visitor log did exactly that on a
+                          laptop. Wrapping costs nothing when the row fits and is
+                          the difference between two tidy lines and a collision
+                          when it does not.
+                        */
+                        <div className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center justify-between gap-4 w-full">
+                            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 lg:gap-3 w-full sm:w-auto flex-1 min-w-0">
                                 {searchable && (
                                     <div className="relative w-full sm:max-w-sm shrink-0">
                                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[hsl(var(--muted-foreground))]" />

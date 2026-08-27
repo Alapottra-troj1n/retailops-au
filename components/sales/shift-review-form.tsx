@@ -4,6 +4,7 @@ import React from "react";
 import { ChevronDown } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RequiredMark } from "@/components/ui/required-mark";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn, formatCurrency } from "@/lib/utils";
 import {
@@ -47,6 +48,13 @@ interface FieldSpec {
     label: string;
     kind: "money" | "count";
     hint?: string;
+    /**
+     * Carries the red asterisk. Cash and card are marked as a PAIR — a shift
+     * needs one tender or the other, not both — so `MoneyField` is told whether
+     * the requirement is satisfied rather than working it out from its own
+     * value, which would leave one of the two red forever.
+     */
+    required?: boolean;
 }
 
 interface SectionSpec {
@@ -65,9 +73,16 @@ interface SectionSpec {
  * section below, which is the only calculation it belongs to.
  */
 export const SUMMARY_FIELDS: FieldSpec[] = [
-    { name: "cash_sales", label: "Cash sales", kind: "money" },
-    { name: "eftpos_sales", label: "Card sales", kind: "money" },
+    { name: "cash_sales", label: "Cash sales", kind: "money", required: true },
+    { name: "eftpos_sales", label: "Card sales", kind: "money", required: true },
 ];
+
+/** Has the "cash, card, or both" requirement been met? */
+export function hasTender(values: ShiftFormValues): boolean {
+    return (
+        (values.cash_sales ?? "").trim() !== "" || (values.eftpos_sales ?? "").trim() !== ""
+    );
+}
 
 /** Everything else the docket prints. Optional, and filled by the photo path. */
 export const DOCKET_SECTIONS: SectionSpec[] = [
@@ -164,12 +179,17 @@ interface MoneyFieldProps {
     state: FieldState;
     disabled?: boolean;
     onChange: (name: string, value: string) => void;
+    /** For a required field: is the requirement satisfied? See FieldSpec. */
+    requirementMet?: boolean;
 }
 
-function MoneyField({ field, value, state, disabled, onChange }: MoneyFieldProps) {
+function MoneyField({ field, value, state, disabled, onChange, requirementMet }: MoneyFieldProps) {
     return (
         <div>
-            <Label htmlFor={field.name}>{field.label}</Label>
+            <Label htmlFor={field.name}>
+                {field.label}
+                {field.required && <> <RequiredMark filled={!!requirementMet} /></>}
+            </Label>
             <Input
                 id={field.name}
                 name={field.name}
@@ -214,6 +234,7 @@ export function ShiftReviewForm({
     const figures = React.useMemo(() => readFigures(values), [values]);
     const reconciliation = React.useMemo(() => reconcileShift(figures), [figures]);
     const total = summaryTotal(figures);
+    const tenderEntered = hasTender(values);
 
     return (
         <div className="space-y-6">
@@ -233,9 +254,17 @@ export function ShiftReviewForm({
                                 state={fieldState(field.name, values[field.name] ?? "", reconciliation, confidence)}
                                 disabled={disabled}
                                 onChange={onChange}
+                                requirementMet={tenderEntered}
                             />
                         ))}
                     </div>
+
+                    {/* Both asterisks above answer to this one line. Marking two
+                        fields required when only one of them is needed would be a
+                        lie the marks alone cannot correct. */}
+                    <p className="text-xs text-muted-foreground">
+                        Enter cash, card, or both — at least one is needed.
+                    </p>
 
                     {/* The spreadsheet's Total column, computed rather than typed. */}
                     <div className="flex items-center justify-between rounded-lg bg-muted/50 px-4 py-3">

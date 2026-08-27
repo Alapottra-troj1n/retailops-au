@@ -428,28 +428,42 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
         </div>
     );
 
+    /*
+      One Filters button at every width, rather than the whole control bar
+      inline above 1024px.
+
+      Laid out inline, the bar wanted the view toggle, two date boxes, two
+      selects, Today and Clear — about 840px — beside a 384px search field and
+      two action buttons. That needs ~1550px of CONTENT width, which a laptop
+      does not have once the sidebar has taken its share, so the controls ran
+      into the buttons on the right. There was no width at which the inline
+      version fitted and a laptop did not: it only ever looked right on a very
+      wide monitor.
+
+      The controls themselves are unchanged and still defined once — the sheet
+      they open is where they now live on every screen, which also makes the
+      desktop and phone versions of this page the same page.
+    */
     const filters = (
         <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
             {viewToggle}
             {/* The date range, type and status all belong to the list. The
-                calendar carries its own period control, so showing these beside
+                calendar carries its own period control, so offering these beside
                 it would put two competing date pickers on one screen. */}
             {viewMode === "list" && (
-                isMobile ? (
-                    <Button
-                        variant="outline"
-                        onClick={() => setFiltersOpen(true)}
-                        className="h-11 flex-1 justify-center gap-2"
-                    >
-                        <SlidersHorizontal size={16} />
-                        Filters
-                        {activeFilterCount > 0 && (
-                            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1.5 text-[10px] font-bold text-white">
-                                {activeFilterCount}
-                            </span>
-                        )}
-                    </Button>
-                ) : filterControls
+                <Button
+                    variant="outline"
+                    onClick={() => setFiltersOpen(true)}
+                    className="h-11 flex-1 justify-center gap-2 lg:h-10 lg:flex-none"
+                >
+                    <SlidersHorizontal size={16} />
+                    Filters
+                    {activeFilterCount > 0 && (
+                        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1.5 text-[10px] font-bold text-white">
+                            {activeFilterCount}
+                        </span>
+                    )}
+                </Button>
             )}
         </div>
     );
@@ -698,11 +712,10 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                 </DialogContent>
             </Dialog>
 
-            {/* Mobile filter sheet — holds the same controls the desktop bar
-                shows inline, so there is only one definition of them. Mounted
-                only on mobile, where it is the only way in: above the
-                breakpoint the controls are already on the page. */}
-            <Dialog open={isMobile && filtersOpen} onOpenChange={setFiltersOpen}>
+            {/* The filter controls, at every width — see the note on `filters`.
+                `variant="sheet"` is already responsive: a bottom sheet below
+                640px, an ordinary centred dialog above it. */}
+            <Dialog open={filtersOpen} onOpenChange={setFiltersOpen}>
                 <DialogContent variant="sheet">
                     <DialogHeader className={sheetHeaderClass}>
                         <DialogTitle>Filter the register</DialogTitle>

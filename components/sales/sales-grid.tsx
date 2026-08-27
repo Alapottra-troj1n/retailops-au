@@ -1,12 +1,15 @@
 "use client";
 
 import React from "react";
-import { Plus, AlertTriangle } from "lucide-react";
+import { ChevronRight, Pencil, Plus, Trash2, AlertTriangle } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { formatCurrency, cn } from "@/lib/utils";
 import type { PeriodSales } from "@/lib/sales-engine";
+import { money, recordTotal } from "./use-sales-records";
+import type { ShiftRecord } from "./shift-form-panel";
 
 /**
- * The sales grid, for a day, a week or a month.
+ * The sales grid, for a week, a fortnight or a month.
  *
  * Reproduces the store's spreadsheet — a row per day, a column per clerk, then
  * the daily total — with these deliberate departures:
@@ -33,7 +36,17 @@ import type { PeriodSales } from "@/lib/sales-engine";
  *     off-screen and take the column headings with them, so by row 20 you are
  *     reading unlabelled numbers.
  *
- * A day with no shifts offers "Add shift" rather than showing zeros: a real
+ *  5. EVERY ROW IS EDITABLE HERE. Correcting an entry used to mean scrolling
+ *     past this grid to a second table that listed the same days again — you
+ *     spotted the typo in one place and fixed it in another. A day now carries
+ *     its own Edit and Delete.
+ *
+ *     A day with one clerk acts on that record directly. A day with several
+ *     expands, because a day's total is a sum of separate records and is the
+ *     wrong thing to hang an edit off — but Delete still works at the day level,
+ *     where "remove what I entered for Tuesday" is a thing people actually mean.
+ *
+ * A day with no shifts offers "Add sales" rather than showing zeros: a real
  * zero-trade day and a day nobody has entered are different facts.
  */
 
@@ -46,10 +59,23 @@ function dayLabel(dateKey: string): string {
     return `${weekday} ${d}/${m}`;
 }
 
+/** What the footer row is called, per window. */
+const TOTAL_LABELS: Record<PeriodSales["period"], string> = {
+    week: "Week total",
+    fortnight: "Fortnight total",
+    month: "Month total",
+};
+
 interface SalesGridProps {
     summary: PeriodSales;
-    /** Opens the add-shift form for that date. */
-    onOpenDay: (tradingDate: string) => void;
+    /** The records behind each trading date — see use-sales-records.ts. */
+    recordsByDate: Map<string, ShiftRecord[]>;
+    /** Opens the add-sales form for a date with nothing on it. */
+    onAdd: (tradingDate: string) => void;
+    /** Opens one record for correction. */
+    onEdit: (shift: ShiftRecord) => void;
+    /** Asks the page to confirm removing these records. */
+    onDelete: (records: ShiftRecord[]) => void;
 }
 
 /**
@@ -58,15 +84,33 @@ interface SalesGridProps {
  */
 const STUCK = "bg-[hsl(var(--muted))]";
 
-export function SalesGrid({ summary, onOpenDay }: SalesGridProps) {
+export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: SalesGridProps) {
     const columns = summary.clerk_columns;
     const hasVariance = Math.abs(summary.cash_variance) > 0.005;
 
-    // A single day needs no total row restating the one row above it.
-    const showFooter = summary.days.length > 1;
+    const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
 
-    // Date + (cash, card) per clerk + total.
-    const spanAcross = 1 + columns.length * 2 + 1;
+    // A date from last month is not a date in this one, so the open rows reset
+    // when the window moves. Adjusted during render — React's documented way to
+    // react to a prop change, and one render cheaper than an effect.
+    const windowKey = `${summary.period}|${summary.start_date}`;
+    const [lastWindow, setLastWindow] = React.useState(windowKey);
+    if (windowKey !== lastWindow) {
+        setLastWindow(windowKey);
+        if (expanded.size > 0) setExpanded(new Set());
+    }
+
+    const toggleExpanded = (date: string) => {
+        setExpanded((prev) => {
+            const next = new Set(prev);
+            if (next.has(date)) next.delete(date);
+            else next.add(date);
+            return next;
+        });
+    };
+
+    // Date + (cash, card) per clerk + total + actions.
+    const spanAcross = 1 + columns.length * 2 + 2;
 
     return (
         <div className="rounded-lg border border-border">
@@ -121,103 +165,221 @@ export function SalesGrid({ summary, onOpenDay }: SalesGridProps) {
                                 <span className="block text-xs font-normal text-transparent">.</span>
                                 Total
                             </th>
+                            <th
+                                scope="col"
+                                className={cn(
+                                    "sticky top-0 z-20 w-24 border-b border-l border-border px-4 py-3 align-bottom font-medium",
+                                    STUCK,
+                                )}
+                            >
+                                <span className="sr-only">Actions</span>
+                            </th>
                         </tr>
                     </thead>
 
                     <tbody>
                         {summary.days.map((day) => {
-                            const empty = day.shift_count === 0;
+                            const records = recordsByDate.get(day.trading_date) ?? [];
+                            const empty = day.shift_count === 0 || records.length === 0;
+                            const single = records.length === 1;
+                            const isOpen = expanded.has(day.trading_date);
 
                             return (
-                                <tr
-                                    key={day.trading_date}
-                                    onClick={() => onOpenDay(day.trading_date)}
-                                    tabIndex={0}
-                                    role="button"
-                                    aria-label={`Shifts for ${day.trading_date}`}
-                                    onKeyDown={(e) => {
-                                        if (e.key === "Enter" || e.key === " ") {
-                                            e.preventDefault();
-                                            onOpenDay(day.trading_date);
+                                <React.Fragment key={day.trading_date}>
+                                    <tr
+                                        className={cn(
+                                            "hover:bg-muted/50",
+                                            empty && "cursor-pointer text-muted-foreground",
+                                        )}
+                                        // Only the empty row is click-to-add. A row
+                                        // with figures on it has Edit and Delete of
+                                        // its own, and a whole-row click there would
+                                        // be ambiguous about which it meant.
+                                        onClick={empty ? () => onAdd(day.trading_date) : undefined}
+                                        tabIndex={empty ? 0 : undefined}
+                                        role={empty ? "button" : undefined}
+                                        aria-label={empty ? `Add sales for ${day.trading_date}` : undefined}
+                                        onKeyDown={
+                                            empty
+                                                ? (e) => {
+                                                      if (e.key === "Enter" || e.key === " ") {
+                                                          e.preventDefault();
+                                                          onAdd(day.trading_date);
+                                                      }
+                                                  }
+                                                : undefined
                                         }
-                                    }}
-                                    className={cn(
-                                        "cursor-pointer hover:bg-muted/50 focus:bg-muted/50 focus:outline-none",
-                                        empty && "text-muted-foreground",
-                                    )}
-                                >
-                                    <th
-                                        scope="row"
-                                        className="border-b border-border px-4 py-3 text-left font-normal whitespace-nowrap"
                                     >
-                                        {dayLabel(day.trading_date)}
-                                    </th>
-
-                                    {empty ? (
-                                        <td
-                                            colSpan={spanAcross - 1}
-                                            className="border-b border-border px-4 py-3 text-right"
+                                        <th
+                                            scope="row"
+                                            className="border-b border-border px-4 py-3 text-left font-normal whitespace-nowrap"
                                         >
-                                            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                                                <Plus size={14} /> Add sales
-                                            </span>
-                                        </td>
-                                    ) : (
-                                        <>
-                                            {columns.map((column) => {
-                                                const clerk = day.by_clerk.find((c) => c.bucket_key === column.bucket_key);
-                                                return (
-                                                    <React.Fragment key={column.bucket_key}>
-                                                        <td className="border-b border-l border-border px-4 py-3 text-right tabular-nums">
-                                                            {clerk ? formatCurrency(clerk.cash_sales) : "—"}
-                                                        </td>
-                                                        <td className="border-b border-border px-4 py-3 text-right tabular-nums">
-                                                            {clerk ? formatCurrency(clerk.card_sales) : "—"}
-                                                        </td>
-                                                    </React.Fragment>
-                                                );
-                                            })}
-                                            <td className="border-b border-l border-border px-4 py-3 text-right font-medium tabular-nums">
-                                                {formatCurrency(day.total_sales)}
+                                            {!empty && !single ? (
+                                                <button
+                                                    onClick={() => toggleExpanded(day.trading_date)}
+                                                    aria-expanded={isOpen}
+                                                    className="flex items-center gap-1.5 hover:text-[hsl(var(--brand))]"
+                                                >
+                                                    <ChevronRight
+                                                        size={14}
+                                                        className={cn(
+                                                            "shrink-0 transition-transform",
+                                                            isOpen && "rotate-90",
+                                                        )}
+                                                    />
+                                                    {dayLabel(day.trading_date)}
+                                                    <span className="text-xs text-muted-foreground">
+                                                        ({records.length})
+                                                    </span>
+                                                </button>
+                                            ) : (
+                                                dayLabel(day.trading_date)
+                                            )}
+                                        </th>
+
+                                        {empty ? (
+                                            <td
+                                                colSpan={spanAcross - 1}
+                                                className="border-b border-border px-4 py-3 text-right"
+                                            >
+                                                <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                                                    <Plus size={14} /> Add sales
+                                                </span>
                                             </td>
-                                        </>
-                                    )}
-                                </tr>
+                                        ) : (
+                                            <>
+                                                {columns.map((column) => {
+                                                    const clerk = day.by_clerk.find((c) => c.bucket_key === column.bucket_key);
+                                                    return (
+                                                        <React.Fragment key={column.bucket_key}>
+                                                            <td className="border-b border-l border-border px-4 py-3 text-right tabular-nums">
+                                                                {clerk ? formatCurrency(clerk.cash_sales) : "—"}
+                                                            </td>
+                                                            <td className="border-b border-border px-4 py-3 text-right tabular-nums">
+                                                                {clerk ? formatCurrency(clerk.card_sales) : "—"}
+                                                            </td>
+                                                        </React.Fragment>
+                                                    );
+                                                })}
+                                                <td className="border-b border-l border-border px-4 py-3 text-right font-medium tabular-nums">
+                                                    {formatCurrency(day.total_sales)}
+                                                </td>
+                                                <td className="border-b border-l border-border px-2 py-2">
+                                                    <div className="flex items-center justify-end gap-0.5">
+                                                        {/* Edit is offered at day level only when
+                                                            there is one record to mean. With
+                                                            several, the chevron on the date opens
+                                                            them and each carries its own. */}
+                                                        {single && (
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                aria-label={`Edit ${records[0].operator_label} on ${dayLabel(day.trading_date)}`}
+                                                                onClick={() => onEdit(records[0])}
+                                                            >
+                                                                <Pencil size={16} />
+                                                            </Button>
+                                                        )}
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            aria-label={`Delete sales for ${dayLabel(day.trading_date)}`}
+                                                            onClick={() => onDelete(records)}
+                                                        >
+                                                            <Trash2 size={16} />
+                                                        </Button>
+                                                    </div>
+                                                </td>
+                                            </>
+                                        )}
+                                    </tr>
+
+                                    {/* The day's own records, one per clerk. Laid
+                                        out inside a single spanning cell rather
+                                        than against the clerk columns: a record
+                                        belongs to one clerk, so spreading it
+                                        across all of their columns would leave
+                                        every other column blank and the row
+                                        unreadable. */}
+                                    {!empty && !single && isOpen &&
+                                        records.map((record) => (
+                                            <tr key={record.shift_sale_id} className="bg-muted/20">
+                                                <td colSpan={spanAcross} className="border-b border-border px-4 py-2">
+                                                    <div className="flex items-center gap-3 pl-6 text-sm">
+                                                        <span className="min-w-32 flex-1 truncate">
+                                                            {record.operator_label}
+                                                            {typeof record.notes === "string" && record.notes && (
+                                                                <span className="block truncate text-xs text-muted-foreground">
+                                                                    {record.notes}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                        <span className="w-24 text-right tabular-nums text-muted-foreground">
+                                                            {formatCurrency(money(record.cash_sales))}
+                                                        </span>
+                                                        <span className="w-24 text-right tabular-nums text-muted-foreground">
+                                                            {formatCurrency(money(record.eftpos_sales))}
+                                                        </span>
+                                                        <span className="w-24 text-right font-medium tabular-nums">
+                                                            {formatCurrency(recordTotal(record))}
+                                                        </span>
+                                                        <span className="flex items-center gap-0.5">
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                aria-label={`Edit ${record.operator_label} on ${dayLabel(record.trading_date)}`}
+                                                                onClick={() => onEdit(record)}
+                                                            >
+                                                                <Pencil size={16} />
+                                                            </Button>
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                aria-label={`Delete ${record.operator_label} on ${dayLabel(record.trading_date)}`}
+                                                                onClick={() => onDelete([record])}
+                                                            >
+                                                                <Trash2 size={16} />
+                                                            </Button>
+                                                        </span>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                </React.Fragment>
                             );
                         })}
                     </tbody>
 
-                    {showFooter && (
-                        <tfoot>
-                            <tr className="font-medium">
-                                <th
-                                    scope="row"
-                                    className={cn(
-                                        "sticky bottom-0 z-20 border-t-2 border-border px-4 py-3 text-left whitespace-nowrap",
-                                        STUCK,
-                                    )}
-                                >
-                                    {summary.period === "month" ? "Month total" : "Week total"}
-                                </th>
-                                {columns.map((column) => {
-                                    const clerk = summary.by_clerk.find((c) => c.bucket_key === column.bucket_key);
-                                    return (
-                                        <React.Fragment key={column.bucket_key}>
-                                            <td className={cn("sticky bottom-0 z-20 border-t-2 border-l border-border px-4 py-3 text-right tabular-nums", STUCK)}>
-                                                {formatCurrency(clerk?.cash_sales ?? 0)}
-                                            </td>
-                                            <td className={cn("sticky bottom-0 z-20 border-t-2 border-border px-4 py-3 text-right tabular-nums", STUCK)}>
-                                                {formatCurrency(clerk?.card_sales ?? 0)}
-                                            </td>
-                                        </React.Fragment>
-                                    );
-                                })}
-                                <td className={cn("sticky bottom-0 z-20 border-t-2 border-l border-border px-4 py-3 text-right tabular-nums", STUCK)}>
-                                    {formatCurrency(summary.total_sales)}
-                                </td>
-                            </tr>
-                        </tfoot>
-                    )}
+                    <tfoot>
+                        <tr className="font-medium">
+                            <th
+                                scope="row"
+                                className={cn(
+                                    "sticky bottom-0 z-20 border-t-2 border-border px-4 py-3 text-left whitespace-nowrap",
+                                    STUCK,
+                                )}
+                            >
+                                {TOTAL_LABELS[summary.period]}
+                            </th>
+                            {columns.map((column) => {
+                                const clerk = summary.by_clerk.find((c) => c.bucket_key === column.bucket_key);
+                                return (
+                                    <React.Fragment key={column.bucket_key}>
+                                        <td className={cn("sticky bottom-0 z-20 border-t-2 border-l border-border px-4 py-3 text-right tabular-nums", STUCK)}>
+                                            {formatCurrency(clerk?.cash_sales ?? 0)}
+                                        </td>
+                                        <td className={cn("sticky bottom-0 z-20 border-t-2 border-border px-4 py-3 text-right tabular-nums", STUCK)}>
+                                            {formatCurrency(clerk?.card_sales ?? 0)}
+                                        </td>
+                                    </React.Fragment>
+                                );
+                            })}
+                            <td className={cn("sticky bottom-0 z-20 border-t-2 border-l border-border px-4 py-3 text-right tabular-nums", STUCK)}>
+                                {formatCurrency(summary.total_sales)}
+                            </td>
+                            <td className={cn("sticky bottom-0 z-20 border-t-2 border-l border-border px-4 py-3", STUCK)} />
+                        </tr>
+                    </tfoot>
                 </table>
             </div>
 
@@ -246,8 +408,7 @@ export function SalesGrid({ summary, onOpenDay }: SalesGridProps) {
                         <span className="font-medium tabular-nums">
                             {formatCurrency(Math.abs(summary.cash_variance))}
                         </span>{" "}
-                        {summary.cash_variance < 0 ? "short" : "over"} across this{" "}
-                        {summary.period === "day" ? "day" : summary.period}.
+                        {summary.cash_variance < 0 ? "short" : "over"} across this {summary.period}.
                     </span>
                 </div>
             )}

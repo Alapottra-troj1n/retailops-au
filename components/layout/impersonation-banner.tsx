@@ -1,11 +1,10 @@
 "use client";
 
 import React, { useState } from "react";
-import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { Eye, X, LogOut, AlertTriangle } from "lucide-react";
+import { Eye, LogOut, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { useExitImpersonation } from "@/hooks/use-exit-impersonation";
 import { cn } from "@/lib/utils";
 
 /**
@@ -17,9 +16,7 @@ import { cn } from "@/lib/utils";
  */
 export function ImpersonationBanner() {
     const { user } = useAuth();
-    const router = useRouter();
-    const queryClient = useQueryClient();
-    const [isExiting, setIsExiting] = useState(false);
+    const { exitImpersonation, isExiting } = useExitImpersonation();
     const [showTooltip, setShowTooltip] = useState(false);
 
     // Only render if we're in an impersonation session
@@ -33,20 +30,6 @@ export function ImpersonationBanner() {
             : user.role === "supervisor"
             ? "Supervisor"
             : "Employee";
-
-    const handleExit = async () => {
-        setIsExiting(true);
-        try {
-            await fetch("/api/impersonate/stop", { method: "POST" });
-        } catch {
-            // best-effort
-        } finally {
-            // Flush all cached query data so owner doesn't see stale impersonated data
-            queryClient.clear();
-            router.push("/owner/dashboard");
-            router.refresh();
-        }
-    };
 
     return (
         <AnimatePresence>
@@ -131,7 +114,7 @@ export function ImpersonationBanner() {
 
                         {/* Exit button */}
                         <button
-                            onClick={handleExit}
+                            onClick={exitImpersonation}
                             disabled={isExiting}
                             className={cn(
                                 "flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full transition-all",

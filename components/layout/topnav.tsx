@@ -2,9 +2,11 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { User, Settings, Clock, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { User, Settings, Clock, LogOut, Eye } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
+import { useExitImpersonation } from "@/hooks/use-exit-impersonation";
 import { NotificationBell } from "@/components/ui/notification-bell";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -76,21 +78,15 @@ function BusinessClock() {
     );
 }
 
-interface TopNavProps {
-    /** Whether the desktop sidebar is currently collapsed. */
-    isSidebarCollapsed?: boolean;
-    /**
-     * Toggles the sidebar. Owned by DashboardLayout, which holds the state and
-     * persists it — the button lives here, the state does not.
-     */
-    onToggleSidebar?: () => void;
-}
-
-export function TopNav({ isSidebarCollapsed = false, onToggleSidebar }: TopNavProps) {
+export function TopNav() {
     const router = useRouter();
+    const queryClient = useQueryClient();
     const { user, fullName, initials, isLoading } = useAuth();
+    const { exitImpersonation, isExiting } = useExitImpersonation();
     const [profileOpen, setProfileOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
+
+    const isImpersonating = !!user?.is_impersonating;
 
     // Close dropdown when clicking outside
     useEffect(() => {
@@ -128,29 +124,28 @@ export function TopNav({ isSidebarCollapsed = false, onToggleSidebar }: TopNavPr
         }
     };
 
+    /**
+     * Clear every cached query before leaving, so the next person to sign in on
+     * this machine never sees the previous one's profile or figures flash up.
+     * The cache is cleared even when the API call fails — a failed logout must
+     * not leave the old user's data sitting in memory.
+     */
+    const handleLogout = async () => {
+        setProfileOpen(false);
+        try {
+            await fetch("/api/auth/logout", { method: "POST" });
+        } catch (err) {
+            console.error("Logout failed:", err);
+        } finally {
+            queryClient.clear();
+            router.push("/login");
+        }
+    };
+
     return (
         <header className="sticky top-0 z-50 flex h-16 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))]/80 px-6 backdrop-blur-md">
-            {/*
-              Left — Sidebar toggle (desktop only).
-
-              Anchored here rather than inside the sidebar so it never moves:
-              collapsing the sidebar would otherwise slide the control that
-              undoes it from 260px to 72px, leaving you to hunt for the way
-              back. PanelLeftClose / PanelLeftOpen show the state the click
-              produces, which reads far more plainly than a bare chevron.
-              Desktop only — the sidebar itself is hidden below lg.
-            */}
-            {onToggleSidebar && (
-                <button
-                    onClick={onToggleSidebar}
-                    title={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-                    aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-                    aria-expanded={!isSidebarCollapsed}
-                    className="mr-1 hidden rounded-lg p-2 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] lg:flex"
-                >
-                    {isSidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-                </button>
-            )}
+            {/* The sidebar collapse toggle is not here — it sits at the foot of
+                the sidebar itself (sidebar.tsx). */}
 
             {/* Left — Business Brand (mobile only) */}
             <div className="flex items-center lg:hidden">
@@ -226,9 +221,41 @@ export function TopNav({ isSidebarCollapsed = false, onToggleSidebar }: TopNavPr
                                         </button>
                                     )}
                                 </div>
-                                {/* Sign out is not here — it lives at the foot
-                                    of the sidebar nav panel (sidebar.tsx), where
-                                    it is visible rather than behind this menu. */}
+
+                                {/*
+                                  While impersonating this is Exit Impersonation
+                                  rather than Sign Out, and deliberately not
+                                  both. Signing out here would end the OWNER's
+                                  session in order to leave a session that is not
+                                  theirs — never the thing anyone meant by
+                                  clicking it. The way out of impersonation is to
+                                  stop impersonating, and Sign Out returns the
+                                  moment they are back in their own role.
+                                */}
+                                <div className="border-t border-[hsl(var(--border))] py-1.5">
+                                    {isImpersonating ? (
+                                        <button
+                                            onClick={exitImpersonation}
+                                            disabled={isExiting}
+                                            className="flex w-full items-center gap-3 px-4 py-2.5 text-sm font-medium text-amber-600 transition-colors hover:bg-amber-500/10 disabled:cursor-not-allowed disabled:opacity-60 dark:text-amber-400"
+                                        >
+                                            {isExiting ? (
+                                                <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-amber-500/40 border-t-amber-500" />
+                                            ) : (
+                                                <Eye size={16} className="shrink-0" />
+                                            )}
+                                            <span>{isExiting ? "Exiting…" : "Exit Impersonation"}</span>
+                                        </button>
+                                    ) : (
+                                        <button
+                                            onClick={handleLogout}
+                                            className="flex w-full items-center gap-3 px-4 py-2.5 text-sm font-medium text-red-500 transition-colors hover:bg-red-500/10 hover:text-red-600"
+                                        >
+                                            <LogOut size={16} className="shrink-0" />
+                                            <span>Sign Out</span>
+                                        </button>
+                                    )}
+                                </div>
                             </motion.div>
                         )}
                     </AnimatePresence>

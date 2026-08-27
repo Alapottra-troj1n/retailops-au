@@ -6,8 +6,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { LogOut, Menu, Search, X } from "lucide-react";
+import { Eye, LogOut, Menu, Search, X } from "lucide-react";
 
+import { useAuth } from "@/hooks/use-auth";
+import { useExitImpersonation } from "@/hooks/use-exit-impersonation";
 import { useNavEntries, useNavRole } from "./sidebar";
 import { moduleIcon } from "./module-icons";
 import {
@@ -31,8 +33,12 @@ export function MobileNav({ role }: MobileNavProps) {
     const pathname = usePathname();
     const router = useRouter();
     const queryClient = useQueryClient();
+    const { user } = useAuth();
+    const { exitImpersonation, isExiting } = useExitImpersonation();
     const [moreOpen, setMoreOpen] = useState(false);
     const [query, setQuery] = useState("");
+
+    const isImpersonating = !!user?.is_impersonating;
 
     // Built from the SAME entries the sidebar renders. The two lists used to be
     // independent literals, which is how a module hidden from the sidebar could
@@ -83,6 +89,11 @@ export function MobileNav({ role }: MobileNavProps) {
             queryClient.clear();
             router.push("/login");
         }
+    };
+
+    const handleExitImpersonation = async () => {
+        closeDrawer();
+        await exitImpersonation();
     };
 
     return (
@@ -263,10 +274,10 @@ export function MobileNav({ role }: MobileNavProps) {
                                                                     href={child.href}
                                                                     onClick={closeDrawer}
                                                                     className={cn(
-                                                                        "block py-3 pl-14 pr-4 text-sm font-medium transition-colors",
+                                                                        "block py-3 pl-14 pr-4 text-sm transition-colors",
                                                                         childActive
-                                                                            ? "text-[hsl(var(--brand))]"
-                                                                            : "text-[hsl(var(--foreground))] hover:text-[hsl(var(--brand))]"
+                                                                            ? "font-bold text-[hsl(var(--brand))]"
+                                                                            : "font-normal text-[hsl(var(--foreground))] hover:text-[hsl(var(--brand))]"
                                                                     )}
                                                                 >
                                                                     {child.label}
@@ -283,10 +294,10 @@ export function MobileNav({ role }: MobileNavProps) {
                                                     href={navEntry.href}
                                                     onClick={closeDrawer}
                                                     className={cn(
-                                                        "flex items-center gap-4 px-4 py-3.5 text-sm font-medium transition-colors",
+                                                        "flex items-center gap-4 px-4 py-3.5 text-sm transition-colors",
                                                         isActive
-                                                            ? "text-[hsl(var(--brand))]"
-                                                            : "text-[hsl(var(--foreground))] hover:text-[hsl(var(--brand))]"
+                                                            ? "font-bold text-[hsl(var(--brand))]"
+                                                            : "font-normal text-[hsl(var(--foreground))] hover:text-[hsl(var(--brand))]"
                                                     )}
                                                 >
                                                     <span className={cn(
@@ -305,15 +316,34 @@ export function MobileNav({ role }: MobileNavProps) {
                                 </div>
                             </div>
 
-                            {/* Sign out */}
+                            {/* Sign out — or, while impersonating, the way back
+                                out of it. Not both: signing out here would end
+                                the OWNER's session in order to leave a session
+                                that is not theirs. Mirrors the profile menu in
+                                topnav.tsx. */}
                             <div className="px-4 pb-8 pt-2 border-t border-[hsl(var(--border))]">
-                                <button
-                                    onClick={handleLogout}
-                                    className="flex w-full items-center gap-4 px-4 py-3.5 text-sm font-semibold text-red-500 hover:text-red-600 transition-colors"
-                                >
-                                    <LogOut size={18} />
-                                    Sign Out
-                                </button>
+                                {isImpersonating ? (
+                                    <button
+                                        onClick={handleExitImpersonation}
+                                        disabled={isExiting}
+                                        className="flex w-full items-center gap-4 px-4 py-3.5 text-sm font-semibold text-amber-600 transition-colors hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-60 dark:text-amber-400"
+                                    >
+                                        {isExiting ? (
+                                            <span className="h-[18px] w-[18px] shrink-0 animate-spin rounded-full border-2 border-amber-500/40 border-t-amber-500" />
+                                        ) : (
+                                            <Eye size={18} />
+                                        )}
+                                        {isExiting ? "Exiting…" : "Exit Impersonation"}
+                                    </button>
+                                ) : (
+                                    <button
+                                        onClick={handleLogout}
+                                        className="flex w-full items-center gap-4 px-4 py-3.5 text-sm font-semibold text-red-500 hover:text-red-600 transition-colors"
+                                    >
+                                        <LogOut size={18} />
+                                        Sign Out
+                                    </button>
+                                )}
                             </div>
                         </motion.div>
                     </>

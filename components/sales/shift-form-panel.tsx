@@ -7,6 +7,7 @@ import { Save, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RequiredMark } from "@/components/ui/required-mark";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiPost, apiPut } from "@/lib/api-client";
 import { readFigures, roundMoney } from "@/lib/sales-engine";
@@ -331,10 +332,34 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
         return null;
     })();
 
-    const canSave = editing
-        ? operatorLabel.trim() !== "" &&
-          (values.cash_sales !== "" || values.eftpos_sales !== "")
-        : filledRows.length > 0 && !rowError;
+    /*
+      What the red asterisks answer to.
+
+      Each one is derived from the SAME predicate that decides whether Save is
+      enabled, rather than restated beside the label — an asterisk that stays red
+      on a field the form is happy with, or goes black on one it is not, is worse
+      than no asterisk at all.
+
+      Cash and card are a pair: a shift needs one tender or the other, so both
+      marks clear together and one line under them says so.
+    */
+    const clerkOk = editing
+        ? operatorLabel.trim() !== ""
+        : filledRows.length > 0 && filledRows.every((row) => row.operator_label.trim() !== "");
+
+    const tenderOk = editing
+        ? values.cash_sales !== "" || values.eftpos_sales !== ""
+        : filledRows.length > 0 &&
+          filledRows.every(
+              (row) => row.cash_sales.trim() !== "" || row.eftpos_sales.trim() !== "",
+          );
+
+    // The date carries an asterisk, so it has to be able to block the save —
+    // it was not checked at all before, and a cleared date field went to the API
+    // as an empty trading_date.
+    const canSave =
+        date.trim() !== "" &&
+        (editing ? clerkOk && tenderOk : filledRows.length > 0 && !rowError);
 
     const rowsTotal = roundMoney(
         filledRows.reduce((sum, row) => sum + money(row.cash_sales) + money(row.eftpos_sales), 0),
@@ -452,7 +477,9 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                             <CardContent className="space-y-4">
                                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                     <div>
-                                        <Label htmlFor="trading_date">Date</Label>
+                                        <Label htmlFor="trading_date">
+                                            Date <RequiredMark filled={date.trim() !== ""} />
+                                        </Label>
                                         <Input
                                             id="trading_date"
                                             type="date"
@@ -463,7 +490,9 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                                         />
                                     </div>
                                     <div>
-                                        <Label htmlFor="operator_label">Clerk</Label>
+                                        <Label htmlFor="operator_label">
+                                            Clerk <RequiredMark filled={clerkOk} />
+                                        </Label>
                                         <Input
                                             id="operator_label"
                                             className="mt-1.5"
@@ -530,7 +559,9 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
             <Card>
                 <CardContent className="pt-6">
                     <div className="sm:max-w-xs">
-                        <Label htmlFor="trading_date">Date</Label>
+                        <Label htmlFor="trading_date">
+                            Date <RequiredMark filled={date.trim() !== ""} />
+                        </Label>
                         <Input
                             id="trading_date"
                             type="date"
@@ -561,9 +592,14 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                         own label below that, so the narrow layout is still
                         readable rather than four unlabelled boxes. */}
                     <div className="hidden gap-3 px-1 text-xs font-medium text-muted-foreground sm:grid sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.2fr)_5rem_2rem]">
-                        <span>Clerk</span>
-                        <span>Cash sales</span>
-                        <span>Card sales</span>
+                        {/* One heading covers every row, so these marks answer
+                            for all of them: red while ANY filled row still owes
+                            the field. The per-row labels below carry the same
+                            marks per row, for the narrow layout where the
+                            headings are hidden. */}
+                        <span>Clerk <RequiredMark filled={clerkOk} /></span>
+                        <span>Cash sales <RequiredMark filled={tenderOk} /></span>
+                        <span>Card sales <RequiredMark filled={tenderOk} /></span>
                         <span>Notes</span>
                         <span className="text-right">Total</span>
                         <span className="sr-only">Remove</span>
@@ -572,6 +608,12 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                     {rows.map((row, index) => {
                         const rowTotal = roundMoney(money(row.cash_sales) + money(row.eftpos_sales));
                         const blank = isBlankRow(row);
+                        // A row nobody has touched owes nothing yet — it is
+                        // skipped on save rather than rejected — so its marks sit
+                        // quiet until the row is in play.
+                        const rowClerkOk = blank || row.operator_label.trim() !== "";
+                        const rowTenderOk =
+                            blank || row.cash_sales.trim() !== "" || row.eftpos_sales.trim() !== "";
 
                         return (
                             <div
@@ -583,7 +625,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                             >
                                 <div>
                                     <Label htmlFor={`${row.key}-clerk`} className="sm:sr-only">
-                                        Clerk
+                                        Clerk <RequiredMark filled={rowClerkOk} />
                                     </Label>
                                     <Input
                                         id={`${row.key}-clerk`}
@@ -597,7 +639,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
 
                                 <div>
                                     <Label htmlFor={`${row.key}-cash`} className="sm:sr-only">
-                                        Cash sales
+                                        Cash sales <RequiredMark filled={rowTenderOk} />
                                     </Label>
                                     <Input
                                         id={`${row.key}-cash`}
@@ -613,7 +655,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
 
                                 <div>
                                     <Label htmlFor={`${row.key}-card`} className="sm:sr-only">
-                                        Card sales
+                                        Card sales <RequiredMark filled={rowTenderOk} />
                                     </Label>
                                     <Input
                                         id={`${row.key}-card`}
@@ -667,6 +709,11 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                             </div>
                         );
                     })}
+
+                    <p className="text-xs text-muted-foreground">
+                        Each clerk needs a name and cash, card, or both. Rows you leave
+                        empty are ignored.
+                    </p>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
                         <Button variant="outline" size="sm" onClick={addRow} disabled={saving}>

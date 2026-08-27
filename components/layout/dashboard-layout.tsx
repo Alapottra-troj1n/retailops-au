@@ -11,6 +11,31 @@ import { cn } from "@/lib/utils";
 import { MobileNav } from "./mobile-nav";
 import { usePathname } from "next/navigation";
 
+/**
+ * The remembered sidebar width, cached at module scope.
+ *
+ * DashboardLayout is rendered by each PAGE rather than by a layout.tsx, so it
+ * remounts on every navigation. State that starts at `defaultCollapsed` and is
+ * corrected from localStorage in an effect therefore replayed that correction
+ * every single time: click a module, the rail mounts at 72px, the effect flips
+ * it, and the sidebar and the page margin animate open again. The width
+ * appeared to lurch on every click.
+ *
+ * Holding the last read here survives the remount, so from the second
+ * navigation on the correct width IS the initial state and nothing animates.
+ *
+ * Deliberately not read during render: localStorage does not exist during SSR,
+ * and reading it while rendering would desync the one hydration pass. The
+ * effect below fills it in.
+ */
+let rememberedCollapsed: boolean | null = null;
+
+/** Cache and pass through, so nothing reassigns the binding from inside a component. */
+function rememberCollapsed(next: boolean): boolean {
+    rememberedCollapsed = next;
+    return next;
+}
+
 interface DashboardLayoutProps {
     children: React.ReactNode;
     /**
@@ -42,19 +67,28 @@ export function DashboardLayout({
     // Check if we're on a roster route
     const isRosterRoute = pathname?.includes('/roster');
 
-    // Use localStorage to persist the user's preference
-    const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed || isRosterRoute);
+    // The roster needs the width, so it always opens shut. Otherwise: the value
+    // remembered from earlier in this session, and only failing that the prop.
+    const [isCollapsed, setIsCollapsed] = useState(
+        isRosterRoute ? true : rememberedCollapsed ?? defaultCollapsed
+    );
 
     React.useEffect(() => {
+        // Only the first mount of the session needs to read storage; after that
+        // the cache above already held the answer before the first paint.
+        if (rememberedCollapsed !== null) return;
+
         const saved = localStorage.getItem('sidebar-collapsed');
         if (saved !== null) {
-            setIsCollapsed(saved === 'true');
+            const savedCollapsed = rememberCollapsed(saved === 'true');
+            // Do not undo the roster force-collapse.
+            if (!isRosterRoute) setIsCollapsed(savedCollapsed);
         }
-    }, []);
+    }, [isRosterRoute]);
 
     // Save preference when manually changed
     const handleToggleCollapse = () => {
-        const newState = !isCollapsed;
+        const newState = rememberCollapsed(!isCollapsed);
         setIsCollapsed(newState);
         localStorage.setItem('sidebar-collapsed', newState.toString());
     };
@@ -90,7 +124,7 @@ export function DashboardLayout({
                 )}
             >
                 <ImpersonationBanner />
-                <TopNav isSidebarCollapsed={isCollapsed} onToggleSidebar={handleToggleCollapse} />
+                <TopNav />
 
                 {/* Page Content with fade-in animation */}
                 <motion.main

@@ -340,8 +340,11 @@ describe('rollUpDaily', () => {
 });
 
 describe('periodDateKeys', () => {
-    it('returns just the one date for a day', () => {
-        expect(periodDateKeys('2026-08-23', 'day')).toEqual(['2026-08-23']);
+    it('returns fourteen dates for a fortnight, from the same Monday as the week', () => {
+        const keys = periodDateKeys('2026-08-23', 'fortnight');
+        expect(keys).toHaveLength(14);
+        expect(keys[0]).toBe('2026-08-17');
+        expect(keys[13]).toBe('2026-08-30');
     });
 
     it('starts weeks on Monday, matching the rostering convention', () => {
@@ -441,26 +444,41 @@ describe('rollUpPeriod — a week', () => {
     });
 });
 
-describe('rollUpPeriod — a day', () => {
-    it('returns exactly one row', () => {
-        const d = rollUpPeriod(
+describe('rollUpPeriod — a fortnight', () => {
+    it('returns fourteen rows spanning both weeks', () => {
+        const f = rollUpPeriod(
             rollUpDaily([shift({ trading_date: '2026-08-23', cash_sales: 33.65, eftpos_sales: 372.30 })]),
-            'day',
+            'fortnight',
             '2026-08-23',
         );
 
-        expect(d.days).toHaveLength(1);
-        expect(d.start_date).toBe('2026-08-23');
-        expect(d.end_date).toBe('2026-08-23');
-        expect(d.total_sales).toBe(405.95);
+        expect(f.days).toHaveLength(14);
+        expect(f.start_date).toBe('2026-08-17');
+        expect(f.end_date).toBe('2026-08-30');
+        expect(f.total_sales).toBe(405.95);
     });
 
-    it('reports a day with no trade as an empty row, not an absent one', () => {
-        const d = rollUpPeriod([], 'day', '2026-08-23');
+    it('picks up trade in the SECOND week, not just the anchor week', () => {
+        // The bug a fortnight invites: snapping to the anchor's week and then
+        // reporting seven days of it under a fourteen-day heading.
+        const f = rollUpPeriod(
+            rollUpDaily([
+                shift({ shift_sale_id: 'a', trading_date: '2026-08-18', cash_sales: 100, eftpos_sales: 0 }),
+                shift({ shift_sale_id: 'b', trading_date: '2026-08-27', cash_sales: 50, eftpos_sales: 0 }),
+            ]),
+            'fortnight',
+            '2026-08-17',
+        );
 
-        expect(d.days).toHaveLength(1);
-        expect(d.shift_count).toBe(0);
-        expect(d.total_sales).toBe(0);
+        expect(f.total_sales).toBe(150);
+    });
+
+    it('reports days with no trade as empty rows, not absent ones', () => {
+        const f = rollUpPeriod([], 'fortnight', '2026-08-23');
+
+        expect(f.days).toHaveLength(14);
+        expect(f.shift_count).toBe(0);
+        expect(f.total_sales).toBe(0);
     });
 });
 
@@ -529,10 +547,7 @@ describe('rollUpPeriod — a month', () => {
         ]);
 
         const monthTotal = rollUpPeriod(days, 'month', '2026-08-15').total_sales;
-        const dayTotal = days.reduce(
-            (sum, d) => sum + rollUpPeriod(days, 'day', d.trading_date).total_sales,
-            0,
-        );
+        const dayTotal = days.reduce((sum, d) => sum + d.total_sales, 0);
 
         expect(monthTotal).toBe(210);
         expect(dayTotal).toBe(210);
