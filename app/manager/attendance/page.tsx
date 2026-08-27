@@ -21,6 +21,7 @@ import {
 } from "@/lib/attendance-grouper";
 import { ManualEntryModal } from "@/components/attendance/manual-entry-modal";
 import { AttendanceCalendar, getStartOfWeek } from "@/components/attendance/attendance-calendar";
+import { shiftDateKey } from "@/lib/calendar-period";
 import {
     Clock,
     ArrowDownCircle,
@@ -30,6 +31,7 @@ import {
     X,
     Layers,
     Timer,
+    ChevronLeft,
     ChevronRight,
     ChevronDown,
     ChevronUp,
@@ -161,6 +163,26 @@ function ManagerAttendanceContent() {
     }, [businessTimezone]);
 
     const today = useMemo(() => todayDateString(businessTimezone), [businessTimezone]);
+
+    /**
+     * Step the list-view window a day at a time.
+     *
+     * Moves BOTH ends together, so a range keeps its width — a week-long window
+     * stepped forward is the next week, not a window that grows a day per click.
+     * With From and To both on today (the default), that is exactly "previous
+     * day / next day".
+     *
+     * Disabled while the filter is cleared to All Time: there is no anchor to
+     * step from, and picking one arbitrarily would silently narrow the list.
+     */
+    const canStepDays = !!fromDate || !!toDate;
+
+    const stepDays = (direction: 1 | -1) => {
+        if (!canStepDays) return;
+        if (fromDate) setFromDate(shiftDateKey(fromDate, direction));
+        if (toDate) setToDate(shiftDateKey(toDate, direction));
+    };
+
     const [detailRow, setDetailRow] = useState<GroupedAttendance | null>(null);
     const [isManualEntryModalOpen, setIsManualEntryModalOpen] = useState(false);
     const [editingLog, setEditingLog] = useState<any | null>(null);
@@ -840,6 +862,15 @@ function ManagerAttendanceContent() {
 
                     {viewMode === "list" && (
                         <>
+                            <button
+                                onClick={() => stepDays(-1)}
+                                disabled={!canStepDays}
+                                aria-label="Previous day"
+                                title={canStepDays ? "Previous day" : "Pick a date first"}
+                                className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 text-[hsl(var(--muted-foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--brand-light))] hover:text-[hsl(var(--brand))] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[hsl(var(--card))] disabled:hover:text-[hsl(var(--muted-foreground))]"
+                            >
+                                <ChevronLeft size={16} />
+                            </button>
                             <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 shadow-sm">
                                 <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">From</span>
                                 <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="bg-transparent text-sm focus:outline-none" />
@@ -848,6 +879,15 @@ function ManagerAttendanceContent() {
                                 <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">To</span>
                                 <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="bg-transparent text-sm focus:outline-none" />
                             </div>
+                            <button
+                                onClick={() => stepDays(1)}
+                                disabled={!canStepDays}
+                                aria-label="Next day"
+                                title={canStepDays ? "Next day" : "Pick a date first"}
+                                className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 text-[hsl(var(--muted-foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--brand-light))] hover:text-[hsl(var(--brand))] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[hsl(var(--card))] disabled:hover:text-[hsl(var(--muted-foreground))]"
+                            >
+                                <ChevronRight size={16} />
+                            </button>
                             <button onClick={() => { setFromDate(today); setToDate(today); }} className={cn("text-xs font-medium px-3 py-1.5 rounded-lg transition-colors", fromDate === today && toDate === today ? "bg-[hsl(var(--brand))] text-white" : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--brand-light))] hover:text-[hsl(var(--brand))]")}>Today</button>
                             {(fromDate !== today || toDate !== today) && (
                                 <button onClick={() => { setFromDate(""); setToDate(""); }} className="text-xs font-medium text-[hsl(var(--brand))] hover:underline underline-offset-4">All Time</button>

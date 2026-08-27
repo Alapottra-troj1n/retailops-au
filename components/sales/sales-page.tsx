@@ -2,7 +2,17 @@
 
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Download, Plus, Receipt, Banknote, CreditCard } from "lucide-react";
+import {
+    ChevronLeft,
+    ChevronRight,
+    Download,
+    Plus,
+    Receipt,
+    Banknote,
+    CreditCard,
+    CalendarDays,
+    List,
+} from "lucide-react";
 import { DashboardLayout } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/ui/card";
@@ -16,6 +26,7 @@ import {
     type SalesPeriod,
 } from "@/lib/sales-engine";
 import { SalesGrid, downloadSummaryCsv } from "./sales-grid";
+import { SalesCalendar } from "./sales-calendar";
 import { ShiftsTable } from "./shifts-table";
 import { ShiftFormDialog } from "./shift-form-dialog";
 import type { ShiftRecord } from "./shift-form-panel";
@@ -53,9 +64,24 @@ function todayKey(): string {
     return toDateKey(new Date());
 }
 
+/** Which of the two views of the same period is on screen. */
+type ViewMode = "table" | "calendar";
+
 export function SalesPage({ role }: { role: "owner" }) {
     const [period, setPeriod] = React.useState<SalesPeriod>("week");
     const [anchor, setAnchor] = React.useState(todayKey);
+    const [viewMode, setViewMode] = React.useState<ViewMode>("table");
+
+    /**
+     * A one-column calendar is not a calendar. Switching to it from the Day
+     * period widens the window to the week that day sits in rather than showing
+     * a single stripe — and the Day tab is disabled while the calendar is up,
+     * so the state cannot be re-entered from the other direction.
+     */
+    const showCalendar = (next: ViewMode) => {
+        setViewMode(next);
+        if (next === "calendar" && period === "day") setPeriod("week");
+    };
 
     // Non-null while the form dialog is open. `editing` distinguishes correcting
     // an existing shift from adding a new one on that date.
@@ -131,32 +157,72 @@ export function SalesPage({ role }: { role: "owner" }) {
             }
         >
             <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-                <div
-                    role="tablist"
-                    aria-label="Reporting period"
-                    className="inline-flex rounded-lg border border-border p-1"
-                >
-                    {PERIODS.map((option) => {
-                        const active = period === option;
-                        return (
-                            <button
-                                key={option}
-                                role="tab"
-                                aria-selected={active}
-                                onClick={() => setPeriod(option)}
-                                className={cn(
-                                    "rounded-md px-4 py-1.5 text-sm font-medium transition-colors",
-                                    // This project has no --primary token; brand is
-                                    // the accent everything else uses.
-                                    active
-                                        ? "bg-[hsl(var(--brand))] text-white shadow-sm"
-                                        : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                                )}
-                            >
-                                {SALES_PERIOD_LABELS[option]}
-                            </button>
-                        );
-                    })}
+                <div className="flex flex-wrap items-center gap-3">
+                    {/* View toggle — same control, icons and placement as the
+                        attendance page, so the two screens are switched the
+                        same way. */}
+                    <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5">
+                        <button
+                            onClick={() => showCalendar("table")}
+                            aria-pressed={viewMode === "table"}
+                            className={cn(
+                                "rounded-md p-2 transition-all",
+                                viewMode === "table"
+                                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                            )}
+                            title="Table view"
+                        >
+                            <List size={16} />
+                        </button>
+                        <button
+                            onClick={() => showCalendar("calendar")}
+                            aria-pressed={viewMode === "calendar"}
+                            className={cn(
+                                "rounded-md p-2 transition-all",
+                                viewMode === "calendar"
+                                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                            )}
+                            title="Calendar view"
+                        >
+                            <CalendarDays size={16} />
+                        </button>
+                    </div>
+
+                    <div
+                        role="tablist"
+                        aria-label="Reporting period"
+                        className="inline-flex rounded-lg border border-border p-1"
+                    >
+                        {PERIODS.map((option) => {
+                            const active = period === option;
+                            // See showCalendar: a single day makes no calendar.
+                            const disabled = viewMode === "calendar" && option === "day";
+                            return (
+                                <button
+                                    key={option}
+                                    role="tab"
+                                    aria-selected={active}
+                                    disabled={disabled}
+                                    title={disabled ? "Pick a week or month to see a calendar" : undefined}
+                                    onClick={() => setPeriod(option)}
+                                    className={cn(
+                                        "rounded-md px-4 py-1.5 text-sm font-medium transition-colors",
+                                        // This project has no --primary token; brand is
+                                        // the accent everything else uses.
+                                        active
+                                            ? "bg-[hsl(var(--brand))] text-white shadow-sm"
+                                            : disabled
+                                                ? "cursor-not-allowed text-muted-foreground/40"
+                                                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                                    )}
+                                >
+                                    {SALES_PERIOD_LABELS[option]}
+                                </button>
+                            );
+                        })}
+                    </div>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -230,7 +296,16 @@ export function SalesPage({ role }: { role: "owner" }) {
 
             {!isLoading && summary && hasShifts && (
                 <div className="space-y-6">
-                    <SalesGrid summary={summary} onOpenDay={openAdd} />
+                    {viewMode === "calendar" ? (
+                        <SalesCalendar summary={summary} onOpenDay={openAdd} />
+                    ) : (
+                        <SalesGrid summary={summary} onOpenDay={openAdd} />
+                    )}
+
+                    {/* The saved-records table stays under BOTH views. It is
+                        where correcting an entry happens, and hiding it in
+                        calendar mode would mean switching view to fix a typo
+                        you just spotted in the calendar. */}
                     <ShiftsTable from={bounds.from} to={bounds.to} onEdit={openEdit} />
                 </div>
             )}

@@ -1,9 +1,13 @@
 "use client";
 
 import React from "react";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { UserCheck, Plus, SlidersHorizontal, PenLine, Building2, Clock } from "lucide-react";
+import {
+    UserCheck, Plus, SlidersHorizontal, PenLine, Building2, Clock, MonitorSmartphone,
+    List, CalendarDays,
+} from "lucide-react";
 
 import { DashboardLayout } from "@/components/layout";
 import {
@@ -20,6 +24,8 @@ import { useAuth } from "@/hooks/use-auth";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { formatInTimezone, getDateInTimezone } from "@/lib/timezone-utils";
 import { VISITOR_TYPES, VISITOR_TYPE_LABELS } from "@/lib/visitor-utils";
+import { generateDateRange, getStartOfWeek, type CalendarPeriod } from "@/lib/calendar-period";
+import { VisitorCalendar } from "./visitor-calendar";
 import { VisitorLog } from "@/types/database";
 
 type VisitorRow = VisitorLog & {
@@ -55,6 +61,7 @@ const ARRIVED_FORMAT: Intl.DateTimeFormatOptions = {
 };
 
 export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee" }) {
+    const router = useRouter();
     const queryClient = useQueryClient();
     const { fullName } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
@@ -72,6 +79,14 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
     const [visitorType, setVisitorType] = React.useState("");
     const [recordStatus, setRecordStatus] = React.useState("active");
     const [sort, setSort] = React.useState({ by: "arrived_at", dir: "desc" as "asc" | "desc" });
+
+    // Calendar owns its own window: the list's From/To is a free range, but a
+    // calendar has to be whole weeks or months. Picking a day in the calendar
+    // writes that date back into From/To and returns to the list, so the two
+    // never sit on screen showing contradictory windows.
+    const [viewMode, setViewMode] = React.useState<"list" | "calendar">("list");
+    const [calendarAnchor, setCalendarAnchor] = React.useState<Date>(() => getStartOfWeek(new Date()));
+    const [calendarPeriod, setCalendarPeriod] = React.useState<CalendarPeriod>("week");
 
     const [recordOpen, setRecordOpen] = React.useState(false);
     const [detailId, setDetailId] = React.useState<string | null>(null);
@@ -103,6 +118,47 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
 
     const visits = data?.visits ?? [];
     const counts = data?.meta?.counts;
+
+    /*
+     * The calendar's own fetch — the whole period, unpaginated.
+     *
+     * It cannot reuse the list query: that one is 20 rows a page, so a month
+     * view would silently draw only the newest twenty visits and read as a quiet
+     * month rather than a truncated one. `enabled` keeps it from running at all
+     * while the list is on screen.
+     *
+     * Unpaginated is safe at register volumes — a venue signs in a handful of
+     * contractors a day, not thousands — and the response is trimmed to the two
+     * fields a cell needs before it reaches the component.
+     */
+    const calendarRange = React.useMemo(() => {
+        const dates = generateDateRange(calendarAnchor, calendarPeriod);
+        return { from: dates[0], to: dates[dates.length - 1] };
+    }, [calendarAnchor, calendarPeriod]);
+
+    const { data: calendarVisits, isLoading: calendarLoading } = useQuery<VisitorRow[]>({
+        queryKey: ["visitor-logs", "calendar", calendarRange.from, calendarRange.to, recordStatus],
+        queryFn: () => apiGet<VisitorRow[]>(
+            `/visitor-logs?date_from=${calendarRange.from}&date_to=${calendarRange.to}` +
+            (recordStatus !== "active" ? `&record_status=${recordStatus}` : "")
+        ),
+        enabled: viewMode === "calendar",
+    });
+
+    const calendarEntries = React.useMemo(
+        () => (calendarVisits ?? []).map((v) => ({
+            visit_date: v.visit_date,
+            visitor_type: v.visitor_type,
+        })),
+        [calendarVisits],
+    );
+
+    /** Calendar day -> the list, filtered to that one day. */
+    const openDateInList = (dateKey: string) => {
+        setDateFrom(dateKey);
+        setDateTo(dateKey);
+        setViewMode("list");
+    };
 
     const voidMutation = useMutation({
         mutationFn: (opts: { id: string; reason: string }) =>
@@ -249,31 +305,58 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
 
     /*
      * One definition of the controls, rendered inline on desktop and inside the
-     * filter sheet on a phone. The wrapper decides the axis — a grid that is one
-     * column on a phone and an auto-flow row on desktop — so the controls
-     * themselves carry no layout assumptions and cannot drift apart.
+     * filter sheet on a phone.
+     *
+     * On desktop every control is EXACTLY h-10 and carries its label INSIDE its
+     * own bordered box, the way the attendance filters do. The previous version
+     * stacked a label above From and To but hid the labels on the selects, so
+     * those two boxes were ~16px taller than everything beside them and the
+     * whole row sat off-centre against the h-10 search field. Labels inside the
+     * control mean one height for the row and nothing to align.
+     *
+     * The phone keeps stacked labels — inside a sheet there is width to spare
+     * and no neighbouring row to line up with.
      */
-    const filterControls = (
-        <div className="grid grid-cols-2 gap-3 lg:flex lg:flex-wrap lg:items-end lg:gap-2">
-            <div className="space-y-1">
-                <label className="text-[11px] text-[hsl(var(--muted-foreground))]">From</label>
-                <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)}
-                    className="lg:h-9 lg:w-37.5" />
-            </div>
-            <div className="space-y-1">
-                <label className="text-[11px] text-[hsl(var(--muted-foreground))]">To</label>
-                <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)}
-                    className="lg:h-9 lg:w-37.5" />
+    const dateField = (
+        label: string,
+        value: string,
+        onChange: (next: string) => void,
+    ) => (
+        <>
+            {/* Phone: label above, full-width control. */}
+            <div className="space-y-1 lg:hidden">
+                <label className="text-[11px] text-[hsl(var(--muted-foreground))]">{label}</label>
+                <Input type="date" value={value} onChange={(e) => onChange(e.target.value)} />
             </div>
 
-            <div className="col-span-2 space-y-1 lg:col-span-1">
+            {/* Desktop: label inside the box, so the row is one height. */}
+            <div className="hidden h-10 items-center gap-2 rounded-lg border border-[hsl(var(--input))] px-3 lg:flex">
+                <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
+                    {label}
+                </span>
+                <input
+                    type="date"
+                    value={value}
+                    onChange={(e) => onChange(e.target.value)}
+                    className="bg-transparent text-sm focus:outline-none"
+                />
+            </div>
+        </>
+    );
+
+    const filterControls = (
+        <div className="grid grid-cols-2 gap-3 lg:flex lg:flex-wrap lg:items-center lg:gap-2">
+            {dateField("From", dateFrom, setDateFrom)}
+            {dateField("To", dateTo, setDateTo)}
+
+            <div className="col-span-2 space-y-1 lg:col-span-1 lg:space-y-0">
                 <label className="text-[11px] text-[hsl(var(--muted-foreground))] lg:hidden">
                     Visitor type
                 </label>
                 <NativeSelect
                     value={visitorType}
                     onChange={(e) => setVisitorType(e.target.value)}
-                    className="lg:w-auto"
+                    className="lg:h-10 lg:w-auto"
                 >
                     <option value="">All types</option>
                     {VISITOR_TYPES.map(t => (
@@ -283,14 +366,14 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
             </div>
 
             {isOwner && (
-                <div className="col-span-2 space-y-1 lg:col-span-1">
+                <div className="col-span-2 space-y-1 lg:col-span-1 lg:space-y-0">
                     <label className="text-[11px] text-[hsl(var(--muted-foreground))] lg:hidden">
                         Record status
                     </label>
                     <NativeSelect
                         value={recordStatus}
                         onChange={(e) => setRecordStatus(e.target.value)}
-                        className="lg:w-auto"
+                        className="lg:h-10 lg:w-auto"
                     >
                         <option value="active">Active</option>
                         <option value="voided">Voided</option>
@@ -302,7 +385,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
             <Button
                 variant="outline"
                 onClick={today}
-                className="col-span-2 h-11 lg:col-span-1 lg:h-9"
+                className="col-span-2 h-11 lg:col-span-1 lg:h-10"
             >
                 <Clock size={15} className="mr-1.5 lg:hidden" />
                 Today
@@ -312,7 +395,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                 <Button
                     variant="ghost"
                     onClick={clearFilters}
-                    className="col-span-2 h-11 text-[hsl(var(--muted-foreground))] lg:col-span-1 lg:h-9"
+                    className="col-span-2 h-11 text-[hsl(var(--muted-foreground))] lg:col-span-1 lg:h-10"
                 >
                     Clear
                 </Button>
@@ -320,21 +403,80 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
         </div>
     );
 
-    const filters = isMobile ? (
-        <Button
-            variant="outline"
-            onClick={() => setFiltersOpen(true)}
-            className="h-11 w-full justify-center gap-2"
-        >
-            <SlidersHorizontal size={16} />
-            Filters
-            {activeFilterCount > 0 && (
-                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1.5 text-[10px] font-bold text-white">
-                    {activeFilterCount}
-                </span>
+    /* Same control, icons and placement as the attendance page. */
+    const viewToggle = (
+        <div className="flex shrink-0 items-center rounded-lg bg-[hsl(var(--muted))] p-0.5">
+            {([
+                ["list", List, "List view"],
+                ["calendar", CalendarDays, "Calendar view"],
+            ] as const).map(([mode, Icon, title]) => (
+                <button
+                    key={mode}
+                    onClick={() => setViewMode(mode)}
+                    aria-pressed={viewMode === mode}
+                    title={title}
+                    className={cn(
+                        "rounded-md p-2 transition-all",
+                        viewMode === mode
+                            ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                            : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                    )}
+                >
+                    <Icon size={16} />
+                </button>
+            ))}
+        </div>
+    );
+
+    const filters = (
+        <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
+            {viewToggle}
+            {/* The date range, type and status all belong to the list. The
+                calendar carries its own period control, so showing these beside
+                it would put two competing date pickers on one screen. */}
+            {viewMode === "list" && (
+                isMobile ? (
+                    <Button
+                        variant="outline"
+                        onClick={() => setFiltersOpen(true)}
+                        className="h-11 flex-1 justify-center gap-2"
+                    >
+                        <SlidersHorizontal size={16} />
+                        Filters
+                        {activeFilterCount > 0 && (
+                            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1.5 text-[10px] font-bold text-white">
+                                {activeFilterCount}
+                            </span>
+                        )}
+                    </Button>
+                ) : filterControls
             )}
-        </Button>
-    ) : filterControls;
+        </div>
+    );
+
+    const pageActions = (
+        <div className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto">
+            {/*
+              Hands the screen to the visitor rather than the staff member:
+              full-screen form, no register behind it, resets itself after each
+              sign-in. Staff still have Record Visitor for the times they take
+              the details themselves.
+            */}
+            <Button
+                variant="outline"
+                onClick={() => router.push(`/${role}/visitor-log/kiosk`)}
+                className="h-11 w-full gap-1.5 lg:h-10 lg:w-auto"
+            >
+                <MonitorSmartphone size={16} /> Kiosk Mode
+            </Button>
+            <Button
+                onClick={() => setRecordOpen(true)}
+                className="h-11 w-full gap-1.5 lg:h-10 lg:w-auto"
+            >
+                <Plus size={16} /> Record Visitor
+            </Button>
+        </div>
+    );
 
     return (
         <DashboardLayout
@@ -358,6 +500,28 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                     </Card>
                 </div>
 
+                {viewMode === "calendar" && (
+                    <>
+                        {/* The toggle and the page actions still need somewhere
+                            to live when the DataTable is not rendering them. */}
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            {filters}
+                            {pageActions}
+                        </div>
+
+                        <VisitorCalendar
+                            entries={calendarEntries}
+                            loading={calendarLoading}
+                            anchor={calendarAnchor}
+                            onAnchorChange={setCalendarAnchor}
+                            period={calendarPeriod}
+                            onPeriodChange={setCalendarPeriod}
+                            onSelectDate={openDateInList}
+                        />
+                    </>
+                )}
+
+                {viewMode === "list" && (
                 <DataTable<VisitorRow>
                     columns={columns}
                     data={visits}
@@ -368,14 +532,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                         : "Search name, company, time (14:30) or date..."}
                     onSearch={setSearch}
                     filters={filters}
-                    actions={
-                        <Button
-                            onClick={() => setRecordOpen(true)}
-                            className="h-11 w-full gap-1.5 lg:h-10 lg:w-auto"
-                        >
-                            <Plus size={16} /> Record Visitor
-                        </Button>
-                    }
+                    actions={pageActions}
                     serverPagination
                     totalItems={data?.meta?.total_count ?? 0}
                     pageSize={PAGE_SIZE}
@@ -470,6 +627,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                         );
                     }}
                 />
+                )}
             </div>
 
             <RecordVisitorDialog

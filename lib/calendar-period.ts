@@ -41,6 +41,20 @@ export function toDateKey(d: Date): string {
     return `${yyyy}-${mm}-${dd}`;
 }
 
+/**
+ * Steps a `YYYY-MM-DD` key by whole days.
+ *
+ * Goes through local date PARTS rather than `new Date(dateKey)`, which parses a
+ * bare key as UTC midnight and so lands on the previous day for anyone behind
+ * UTC — which in Australia is every user. The Date constructor normalises
+ * out-of-range days on its own, so month and year rollover need no special case:
+ * 31 Jan + 1 is 1 Feb, 31 Dec + 1 is 1 Jan.
+ */
+export function shiftDateKey(dateKey: string, days: number): string {
+    const [y, m, d] = dateKey.split("-").map(Number);
+    return toDateKey(new Date(y, m - 1, d + days));
+}
+
 /** Every date in the period containing `anchor`, as `YYYY-MM-DD`. */
 export function generateDateRange(anchor: Date, period: CalendarPeriod): string[] {
     let start: Date;

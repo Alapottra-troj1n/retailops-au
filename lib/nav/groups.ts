@@ -117,13 +117,29 @@ export function flattenNavEntries(entries: NavEntry[]): FlatNavItem[] {
     );
 }
 
-const entry = (id: string, label: string, icon: string, members: NavMember[]): NavEntry => ({
-    id,
-    label,
-    icon,
-    href: members[0].href,
-    members,
-});
+/**
+ * `defaultKey` picks which child the group LANDS on, without moving it in the
+ * list. Timesheet & Attendance reads best in workflow order — timesheet,
+ * attendance, leaves, approval — but attendance is the page opened all day, so
+ * it is where the group should go. Defaults to the first visible child.
+ *
+ * This is what a collapsed sidebar and the mobile bar link to, and where a click
+ * on the group lands anywhere the group is not expandable.
+ */
+const entry = (
+    id: string,
+    label: string,
+    icon: string,
+    members: NavMember[],
+    defaultKey?: ModuleKey,
+): NavEntry => {
+    const landing =
+        (defaultKey && members.find((m) => m.key === defaultKey && !m.hidden)) ??
+        members.find((m) => !m.hidden) ??
+        members[0];
+
+    return { id, label, icon, href: landing.href, members };
+};
 
 /**
  * Icons must stay distinct WITHIN each role's list — collapsed, the icon is the
@@ -133,8 +149,8 @@ const entry = (id: string, label: string, icon: string, members: NavMember[]): N
  * (components/layout/topnav.tsx). Audit Log now sits under Settings too — it is
  * owner-only, read-only and opened rarely, which does not earn a permanent slot.
  *
- * A group entry links to its FIRST visible member, so the member listed first is
- * the one a click on the parent lands on.
+ * A group lands on its first visible member unless `entry` is given a
+ * `defaultKey` — see the note there.
  */
 export const NAV: Record<NavRole, NavEntry[]> = {
     owner: [
@@ -161,7 +177,7 @@ export const NAV: Record<NavRole, NavEntry[]> = {
             m('attendance', 'Attendance', '/owner/attendance'),
             m('leave', 'Leaves', '/owner/leave'),
             m('approvals', 'Approval', '/owner/approvals'),
-        ]),
+        ], 'attendance'),
         entry('payroll', 'Payroll', 'DollarSign', [
             m('payroll', 'Payroll', '/owner/payroll'),
         ]),
@@ -206,7 +222,7 @@ export const NAV: Record<NavRole, NavEntry[]> = {
             m('attendance', 'Attendance', '/manager/attendance'),
             m('leave', 'Leaves', '/manager/leave'),
             m('approvals', 'Approval', '/manager/approvals'),
-        ]),
+        ], 'attendance'),
     ],
 
     employee: [
@@ -225,7 +241,7 @@ export const NAV: Record<NavRole, NavEntry[]> = {
             m('timesheets', 'Timesheet', '/employee/timesheets'),
             m('attendance', 'Attendance', '/employee/attendance'),
             m('leave', 'Leaves', '/employee/leave'),
-        ]),
+        ], 'attendance'),
         // Employees have no compliance pages, so Logs stands alone rather than
         // as a group of one.
         entry('visitor_log', 'Visitor Logs', 'UserCheck', [
@@ -257,6 +273,8 @@ const CUSTOM_GROUPS: {
     label: string;
     icon: string;
     members: { key: ModuleKey; label: string; hidden?: boolean }[];
+    /** Same meaning as `entry`'s — which child the group lands on. */
+    defaultKey?: ModuleKey;
 }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: 'LayoutDashboard', members: [{ key: 'dashboard', label: 'Dashboard' }] },
     { id: 'employees', label: 'Employees', icon: 'Users', members: [{ key: 'employees', label: 'Employees' }] },
@@ -289,6 +307,7 @@ const CUSTOM_GROUPS: {
             { key: 'leave', label: 'Leaves' },
             { key: 'approvals', label: 'Approval' },
         ],
+        defaultKey: 'attendance',
     },
     { id: 'payroll', label: 'Payroll', icon: 'DollarSign', members: [{ key: 'payroll', label: 'Payroll' }] },
     { id: 'sales', label: 'Sales', icon: 'Receipt', members: [{ key: 'sales', label: 'Sales' }] },
@@ -320,8 +339,12 @@ export function buildCustomNavEntries(
 
         // A group whose only surviving member is a hidden one still gets an
         // entry — it lands there, because the alternative is a granted module
-        // the user has no way to reach.
-        if (members.length > 0) out.push(entry(group.id, group.label, group.icon, members));
+        // the user has no way to reach. `defaultKey` is passed through but only
+        // honoured when that child survived the permission filter; a role
+        // without attendance must not land on /attendance.
+        if (members.length > 0) {
+            out.push(entry(group.id, group.label, group.icon, members, group.defaultKey));
+        }
     }
 
     return out;
