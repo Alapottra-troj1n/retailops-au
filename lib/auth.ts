@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { unstable_cache } from 'next/cache';
@@ -99,8 +100,15 @@ export async function fetchCustomRole(
 /**
  * Get the currently authenticated user with their role and business_id.
  * Returns null if not authenticated or no role found.
+ *
+ * Memoised per request. A route handler that calls this and then builds its own
+ * client used to authenticate twice, and each call was free to refresh — and
+ * rotate — the same refresh token. React's cache() scopes the result to one
+ * request, so N callers share one getUser() and one possible rotation. It is
+ * never shared across requests: the cache lives in the per-request async store,
+ * and outside one (a script, a test) it degrades to calling straight through.
  */
-export async function getAuthUser(): Promise<AuthUser | null> {
+export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser | null> {
     const supabase = await createClient();
 
     const {
@@ -337,29 +345,53 @@ export async function getAuthUser(): Promise<AuthUser | null> {
         };
     }
 
-    // 3. Background sync metadata to bypass DB lookups next time
+    // 3. Cache the metadata so the fast path above serves the next request.
+    //
+    // Written through the ADMIN client, and awaited. It used to be a
+    // fire-and-forget supabase.auth.updateUser() on the caller's own session,
+    // which had two failure modes that both ended with the user signed out:
+    //
+    //   - updateUser() resolves its session first, so it could rotate the
+    //     refresh token. Un-awaited, it resolved after the response had been
+    //     sent, so the rotated token was written to cookies nobody would
+    //     receive. The browser kept a token the server had already revoked.
+    //   - By the time it landed, the session it was holding could be gone
+    //     already, which is what the `403: Session not found` on PUT /user was.
+    //
+    // admin.updateUserById() touches no session and no cookies, so neither can
+    // happen. Existing metadata is spread explicitly rather than trusting the
+    // provider's merge semantics — same reason as syncUserMetadata() below.
     if (authUser) {
-        supabase.auth.updateUser({
-            data: {
-                role: authUser.role,
-                business_id: authUser.business_id,
-                first_name: authUser.first_name,
-                last_name: authUser.last_name,
-                employee_id: authUser.employee_id || 'none',
-                can_order_liquor: authUser.can_order_liquor,
-                custom_role_id: authUser.custom_role_id ?? null,
-                role_name: authUser.role_name ?? null,
-                role_slug: authUser.role_slug ?? null,
-                permissions: authUser.permissions ?? null,
-                status: employeeRecord?.status ?? 'active',
+        try {
+            const admin = createAdminClient();
+            const { error: metadataError } = await admin.auth.admin.updateUserById(user.id, {
+                user_metadata: {
+                    ...(user.user_metadata || {}),
+                    role: authUser.role,
+                    business_id: authUser.business_id,
+                    first_name: authUser.first_name,
+                    last_name: authUser.last_name,
+                    employee_id: authUser.employee_id || 'none',
+                    can_order_liquor: authUser.can_order_liquor,
+                    custom_role_id: authUser.custom_role_id ?? null,
+                    role_name: authUser.role_name ?? null,
+                    role_slug: authUser.role_slug ?? null,
+                    permissions: authUser.permissions ?? null,
+                    status: employeeRecord?.status ?? 'active',
+                },
+            });
+            if (metadataError) {
+                console.error('[Auth] Metadata cache write failed:', metadataError.message);
             }
-        }).catch((err: any) => {
-            console.error('[Auth] Background metadata update failed:', err);
-        });
+        } catch (err: any) {
+            // Best-effort: a failed cache write costs a repeat lookup next
+            // request, it must never fail the request that is already authorised.
+            console.error('[Auth] Metadata cache write failed:', err?.message ?? err);
+        }
     }
 
     return authUser;
-}
+});
 
 /**
  * Re-sync a user's cached auth metadata from the authoritative database rows.
