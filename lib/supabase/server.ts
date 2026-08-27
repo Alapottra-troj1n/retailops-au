@@ -1,8 +1,24 @@
+import { cache } from 'react';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { createAdminClient } from './admin';
 
-export async function createClient() {
+/**
+ * The request-scoped Supabase client.
+ *
+ * Memoised, because every extra client is an extra token refresher. Each one
+ * carries its own GoTrue state and its own copy of the session, and when the
+ * access token has expired each will independently exchange the SAME refresh
+ * token. Supabase rotates on exchange, so the second one replays a token that
+ * has just been revoked — reuse detection then revokes the whole family and the
+ * user is signed out mid-session. Sharing one client per request means the
+ * refresh happens once and every caller awaits that one promise.
+ *
+ * cache() keys on the arguments (there are none) within a single request only.
+ * Two concurrent requests never see each other's client, and outside a request
+ * scope it simply builds a new one.
+ */
+export const createClient = cache(async function createClient() {
     const cookieStore = await cookies();
 
     const standardClient = createServerClient(
@@ -71,4 +87,4 @@ export async function createClient() {
     }
 
     return standardClient;
-}
+});

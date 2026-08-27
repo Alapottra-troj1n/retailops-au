@@ -12,6 +12,47 @@ import {
 import type { PermissionMap } from '@/types/database';
 
 export async function updateSession(request: NextRequest) {
+    const pathname = request.nextUrl.pathname;
+
+    // ── API requests refresh nothing here ───────────────────────────────────
+    // Every /api/* route authenticates itself through getAuthUser(), and the
+    // role gating further down only ever matched page prefixes (/owner,
+    // /manager, /supervisor, /employee) — an /api path matches none of them. So
+    // the getUser() below bought an API request no authorisation it did not
+    // already have, and cost it a second, independent Supabase client.
+    //
+    // That second client is what logged people out. getUser() refreshes the
+    // session when the access token has expired, and the two clients share no
+    // lock, so one request produced two /token exchanges of the SAME refresh
+    // token. A page that fires four API calls at once produced eight. Supabase
+    // rotates the refresh token on every exchange, so the replays tripped reuse
+    // detection, the whole token family was revoked, and the next request found
+    // no session at all and bounced a signed-in user to /login. Page
+    // navigations still refresh through this function, which is the one place
+    // that should.
+    //
+    // The impersonation write guard is the only thing the middleware did for
+    // API routes that the routes do not do themselves, so it stays here. It
+    // reads a cookie and needs no auth call.
+    if (pathname.startsWith('/api/')) {
+        if (getImpersonationFromRequest(request)) {
+            const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);
+            const isAllowedPath =
+                pathname === '/api/impersonate/stop' || pathname === '/api/auth/logout';
+
+            if (isMutation && !isAllowedPath) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: 'Write actions are not allowed during impersonation. Exit impersonation first.',
+                    },
+                    { status: 403 }
+                );
+            }
+        }
+        return NextResponse.next({ request });
+    }
+
     let supabaseResponse = NextResponse.next({
         request,
     });
@@ -42,7 +83,6 @@ export async function updateSession(request: NextRequest) {
     // Refresh the auth session
     const { data: { user } } = await supabase.auth.getUser();
 
-    const pathname = request.nextUrl.pathname;
     const isRootRoute = pathname === '/';
     const isOwnerRoute = pathname.startsWith('/owner');
     const isManagerRoute = pathname.startsWith('/manager');
@@ -211,13 +251,25 @@ export async function updateSession(request: NextRequest) {
             };
         }
 
-        // Sync/cache metadata in background for future fast checks
+        // Cache the metadata so later requests take the fast path above.
+        //
+        // AWAITED, not fired and forgotten. updateUser() runs through the same
+        // session as everything else here, so it can rotate the refresh token —
+        // and when it was left un-awaited it resolved AFTER this function had
+        // already returned its response. Its setAll() then wrote the rotated
+        // token into a NextResponse nobody would ever send. The browser kept the
+        // token the server had just revoked, and the next request it made came
+        // back `refresh_token_not_found` and dumped the user on /login.
+        //
+        // Awaiting costs one round-trip on a cache miss only, and the miss is
+        // what writes the cache that stops it happening again.
         if (metadataToSet) {
-            supabase.auth.updateUser({
+            const { error: metadataError } = await supabase.auth.updateUser({
                 data: metadataToSet
-            }).catch(err => {
-                console.error('[Middleware] Background metadata update failed:', err);
             });
+            if (metadataError) {
+                console.error('[Middleware] Metadata update failed:', metadataError.message);
+            }
         }
     }
 
