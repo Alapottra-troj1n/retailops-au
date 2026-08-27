@@ -20,7 +20,7 @@
  * that spoke cents would guarantee a 100x bug at the boundary.
  */
 
-import { generateDateRange } from './calendar-period';
+import { generateDateRange, type CalendarPeriod } from './calendar-period';
 
 /** Australian GST: a tax-inclusive price contains 1/11th GST. */
 export const GST_DIVISOR = 11;
@@ -533,16 +533,21 @@ export function rollUpDaily(shifts: ShiftSaleRow[]): DailySales[] {
 /**
  * The three windows the sales screens offer.
  *
- * A subset of `CalendarPeriod` in lib/calendar-period.ts plus `day`, which that
- * module has no concept of because a roster is never one day long. Week and
- * month delegate to `generateDateRange` there so sales weeks and roster weeks
- * can never disagree about where a week starts.
+ * Exactly `CalendarPeriod` from lib/calendar-period.ts, so a sales fortnight and
+ * a roster fortnight can never disagree about which dates they contain.
+ *
+ * There is no `day` window. A single date is not a reporting period — it made a
+ * one-row grid and a one-column calendar, neither of which says anything the
+ * week does not say better, and it was the only period the calendar had to be
+ * disabled for. Entering ONE day's sales is still a single click: that is what
+ * the Add daily sales button does, and it is unaffected by which window is on
+ * screen.
  */
-export type SalesPeriod = 'day' | 'week' | 'month';
+export type SalesPeriod = CalendarPeriod;
 
 export const SALES_PERIOD_LABELS: Record<SalesPeriod, string> = {
-    day: 'Daily',
     week: 'Weekly',
+    fortnight: 'Fortnightly',
     month: 'Monthly',
 };
 
@@ -553,8 +558,8 @@ export interface PeriodSales {
     /** Last date of the period, `YYYY-MM-DD`. */
     end_date: string;
     /**
-     * Every date in the period, in order, with no-trade days zero-filled: 1 for
-     * a day, 7 for a week, 28-31 for a month. Zero-filling is what lets the
+     * Every date in the period, in order, with no-trade days zero-filled: 7 for
+     * a week, 14 for a fortnight, 28-31 for a month. Zero-filling is what lets the
      * grid show a row for a day nobody entered, rather than silently omitting
      * it and making a gap look like a closed day.
      */
@@ -594,20 +599,18 @@ function emptyDay(trading_date: string): DailySales {
 /**
  * Every `YYYY-MM-DD` date in the period containing `dateKey`.
  *
- * Week and month delegate to `generateDateRange` in lib/calendar-period.ts —
- * the same function the roster and timesheet calendars use — so a sales week
- * and a roster week can never disagree about which day a week starts on. Weeks
+ * Delegates entirely to `generateDateRange` in lib/calendar-period.ts — the same
+ * function the roster and timesheet calendars use — so a sales week and a roster
+ * week can never disagree about which day a week starts on. Weeks and fortnights
  * are Monday-based there, matching Australian rostering convention.
  */
 export function periodDateKeys(dateKey: string, period: SalesPeriod): string[] {
-    if (period === 'day') return [dateKey];
-
     const [y, m, d] = dateKey.split('-').map(Number);
     return generateDateRange(new Date(y, m - 1, d), period);
 }
 
 /**
- * Rolls daily rows up into one period — a day, a week, or a month.
+ * Rolls daily rows up into one period — a week, a fortnight, or a month.
  *
  * One function for all three rather than a rollUpWeekly and a rollUpMonthly:
  * the arithmetic is identical and only the set of dates differs, so a second

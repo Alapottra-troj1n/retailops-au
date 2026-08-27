@@ -1,237 +1,458 @@
 "use client";
 
 import React from "react";
-import { Plus } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+    Dialog,
+    DialogBody,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+    sheetHeaderClass,
+} from "@/components/ui/dialog";
 import { formatCurrency, cn } from "@/lib/utils";
 import { toDateKey } from "@/lib/calendar-period";
-import type { PeriodSales } from "@/lib/sales-engine";
+import type { PeriodSales, DailySales } from "@/lib/sales-engine";
+import { money, recordTotal } from "./use-sales-records";
+import type { ShiftRecord } from "./shift-form-panel";
 
 /**
- * Sales as a calendar — a row per clerk, a column per date.
+ * Sales as a calendar — one cell per DAY, seven to a row, with a week total.
  *
- * The same shape as the attendance calendar (components/attendance/attendance-
- * calendar.tsx): a sticky left column naming who, dates running across the top
- * with today marked and weekends dimmed, and one cell per intersection. Someone
- * who has read the roster or attendance calendar already knows how to read this
- * one, which is the whole reason for matching it rather than inventing a third
- * layout.
+ * It used to be a clerk-per-row matrix, a transpose of SalesGrid. That answered
+ * "who traded when", which the grid already answers with a column each, and it
+ * cost a row per clerk: a month with five clerks was 155 cells, nearly all of
+ * them an em dash, and the day's own total — the number anyone opening a
+ * calendar is looking for — was pushed into a footer under all of it.
  *
- * It is the TRANSPOSE of SalesGrid, and that is the point of having both. The
- * grid lists days down the page and answers "what did each day take"; this
- * turns the period sideways so a clerk is a line you can follow, and answers
- * "who traded when, and where are the gaps". Same numbers, same source.
+ * A calendar's unit is the day, so the day is the cell. It carries the total for
+ * everyone who traded, and the clerks are one click inside it: the same detail,
+ * behind the question that asks for it, rather than spread across the screen
+ * whether or not anybody wanted it.
  *
- * Takes `PeriodSales` and nothing else — no period of its own, no fetching. The
- * page's existing day/week/month tabs and prev/next already decide the window,
- * and giving the calendar a second set would let the two disagree about which
- * dates are on screen.
+ * WHAT THE BARS ARE FOR
+ *   A month of currency figures is thirty numbers of the same size and colour,
+ *   and picking the good weeks out of it means reading every one. Each day is
+ *   drawn against the period's BEST day, so the shape of the month is legible
+ *   before any of it is read — and the bar is split cash | card, which is the
+ *   one comparison this business actually makes between days.
+ *
+ *   Scaled to the best day rather than to a fixed ceiling: a quiet week and a
+ *   busy one both need to use the full width, or the quiet one is a row of
+ *   stubs saying nothing.
+ *
+ * Seven columns for every window, plus the week's total. A week is one row, a
+ * fortnight two, a month four to six — periodDateKeys starts a month on the 1st
+ * rather than on a Monday, so the leading days are padded out and the month
+ * lines up under its weekday headings like a calendar rather than starting
+ * wherever it likes.
+ *
+ * The weeks SCROLL INSIDE the box, with the weekday headings pinned, and the
+ * cells are sized so a month fits in it. Unbounded, six week-rows ran off the
+ * bottom of a laptop screen with the metric cards and the period bar above them
+ * — the last week of the month was there but nobody could see it, and the
+ * headings had scrolled away by the time you found it. SalesGrid bounds itself
+ * the same way and for the same reason.
+ *
+ * Takes the period it is given — no period of its own, no fetching. The page's
+ * week/fortnight/month tabs and prev/next already decide the window, and giving
+ * the calendar a second set would let the two disagree about which dates are on
+ * screen.
+ *
+ * Every figure comes from the rolled-up summary, which does the arithmetic; the
+ * records arrive separately because the summary has no ids and so nothing in it
+ * can be edited or deleted. See use-sales-records.ts.
  */
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** Monday-first, matching generateDateRange and the rest of the app's calendars. */
+const WEEKDAY_HEADINGS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /**
- * Weekday from the calendar parts, never `new Date("2026-08-24")` — that parses
- * as UTC midnight and lands on the previous day for anyone behind it, which in
+ * Seven equal day columns and a narrower total. Written out rather than
+ * `grid-cols-8` so the total column cannot steal a day's width on a phone.
+ */
+const GRID = "grid grid-cols-[repeat(7,minmax(0,1fr))_minmax(4rem,0.7fr)]";
+
+/**
+ * Row height, named once so the day cells, the padding blanks and the week
+ * total cannot drift apart.
+ *
+ * 5rem, down from 6.5. Six of the taller rows plus the headings came to roughly
+ * 700px, which does not fit under the metric cards and the period bar on a
+ * laptop; at this height a whole month sits inside the scroll box on most
+ * screens and only the deepest months need scrolling at all.
+ */
+const CELL_HEIGHT = "min-h-20";
+
+/**
+ * Calendar parts from the key, never `new Date("2026-08-24")` — that parses as
+ * UTC midnight and lands on the previous day for anyone behind it, which in
  * Australia is every user.
  */
-function parts(dateKey: string): { day: number; weekday: string; isWeekend: boolean } {
+function parts(dateKey: string): { day: number; mondayIndex: number; isWeekend: boolean } {
     const [y, m, d] = dateKey.split("-").map(Number);
     const dow = new Date(y, m - 1, d).getDay();
-    return { day: d, weekday: WEEKDAYS[dow], isWeekend: dow === 0 || dow === 6 };
+    return {
+        day: d,
+        // getDay() is Sunday-first; the grid is Monday-first.
+        mondayIndex: (dow + 6) % 7,
+        isWeekend: dow === 0 || dow === 6,
+    };
 }
 
-/** Solid, so rows cannot scroll through the pinned header or first column. */
-const STUCK = "bg-[hsl(var(--muted))]";
+function humanDate(dateKey: string): string {
+    const [y, m, d] = dateKey.split("-").map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString("en-AU", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+    });
+}
 
 interface SalesCalendarProps {
     summary: PeriodSales;
-    /** Opens the day's sales form — same handler the grid uses. */
-    onOpenDay: (tradingDate: string) => void;
+    /** trading_date -> its records. See use-sales-records.ts. */
+    recordsByDate: Map<string, ShiftRecord[]>;
+    /** Opens the add-sales form for a date — the same handler the grid uses. */
+    onAdd: (tradingDate: string) => void;
+    /** Opens one record for correction. */
+    onEdit: (shift: ShiftRecord) => void;
+    /** Asks the page to confirm removing these records. */
+    onDelete: (records: ShiftRecord[]) => void;
 }
 
-export function SalesCalendar({ summary, onOpenDay }: SalesCalendarProps) {
+export function SalesCalendar({
+    summary,
+    recordsByDate,
+    onAdd,
+    onEdit,
+    onDelete,
+}: SalesCalendarProps) {
     const todayStr = React.useMemo(() => toDateKey(new Date()), []);
-    const clerks = summary.clerk_columns;
+
+    /** The date whose clerks are open, or null. */
+    const [openDate, setOpenDate] = React.useState<string | null>(null);
+
+    const openRecords = openDate ? recordsByDate.get(openDate) ?? [] : [];
+    const openDay = openDate
+        ? summary.days.find((d) => d.trading_date === openDate)
+        : undefined;
+
+    // Deleting the last clerk on the open day would leave an empty panel sitting
+    // over the calendar. Closed during render rather than in an effect — React's
+    // documented way to react to changed input, and one render cheaper. It
+    // cannot loop: the next render has no openDate for the test to match.
+    if (openDate && openRecords.length === 0) setOpenDate(null);
 
     /**
-     * `bucket_key|date` -> that clerk's takings that day.
+     * The days laid out as calendar weeks.
      *
-     * Built once per render rather than scanning `day.by_clerk` inside every
-     * cell: a month of five clerks is 155 cells, and a linear find in each turns
-     * a cheap render into a visibly slow one.
+     * Blanks before the first date so a month sits under the right weekday, and
+     * after the last so the grid closes as a rectangle rather than a ragged
+     * edge. A week and a fortnight already start on a Monday and pad by none.
      */
-    const cells = React.useMemo(() => {
-        const map = new Map<string, { cash: number; card: number; total: number }>();
-        for (const day of summary.days) {
-            for (const clerk of day.by_clerk) {
-                map.set(`${clerk.bucket_key}|${day.trading_date}`, {
-                    cash: clerk.cash_sales,
-                    card: clerk.card_sales,
-                    total: clerk.total_sales,
-                });
-            }
-        }
-        return map;
+    const weeks = React.useMemo(() => {
+        if (summary.days.length === 0) return [];
+
+        const leading = parts(summary.days[0].trading_date).mondayIndex;
+        const cells: (DailySales | null)[] = [
+            ...Array.from({ length: leading }, () => null),
+            ...summary.days,
+        ];
+        while (cells.length % 7 !== 0) cells.push(null);
+
+        return Array.from({ length: cells.length / 7 }, (_, i) => {
+            const row = cells.slice(i * 7, i * 7 + 7);
+            return {
+                cells: row,
+                // Summed from the engine's own per-day figures, never re-derived
+                // from the records — the grid's footer is computed the same way,
+                // so the two views cannot disagree about a week.
+                total: row.reduce((sum, day) => sum + (day?.total_sales ?? 0), 0),
+            };
+        });
     }, [summary.days]);
 
-    if (clerks.length === 0) return null;
+    /** The best day in the window — every bar is drawn against this. */
+    const peak = React.useMemo(
+        () => summary.days.reduce((best, day) => Math.max(best, day.total_sales), 0),
+        [summary.days],
+    );
 
     return (
-        <div className="rounded-lg border border-border">
-            {/* Scrolls in both directions inside this box: a month is 31 columns
-                wide, and the page body must never scroll sideways. */}
-            <div className="max-h-[60vh] overflow-auto">
-                <table className="w-full border-separate border-spacing-0 text-sm">
-                    <thead>
-                        <tr>
-                            <th
-                                scope="col"
+        <>
+            <div className="overflow-hidden rounded-lg border border-border">
+                {/* Scrolls inside itself so a six-week month cannot push its last
+                    row past the bottom of the screen. The headings are pinned:
+                    scrolling to the end of a month must not leave you reading
+                    seven unlabelled columns. */}
+                <div className="max-h-[58vh] overflow-y-auto">
+                    <div
+                        className={cn(
+                            GRID,
+                            // Solid, not translucent — the rows scroll under this.
+                            "sticky top-0 z-10 border-b border-border bg-[hsl(var(--muted))]",
+                        )}
+                    >
+                        {WEEKDAY_HEADINGS.map((heading, index) => (
+                            <div
+                                key={heading}
                                 className={cn(
-                                    // z-30: this one cell is pinned on BOTH axes, so
-                                    // it has to sit above the header row (20) and the
-                                    // first column (10) it belongs to.
-                                    "sticky left-0 top-0 z-30 min-w-40 border-b border-r border-border px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-muted-foreground",
-                                    STUCK,
+                                    "px-1.5 py-1.5 text-center text-[10px] font-bold uppercase tracking-wider",
+                                    index >= 5 ? "text-muted-foreground/60" : "text-muted-foreground",
                                 )}
                             >
-                                Clerk
-                            </th>
-
-                            {summary.days.map((day) => {
-                                const { day: dayNum, weekday, isWeekend } = parts(day.trading_date);
-                                const isToday = day.trading_date === todayStr;
-
-                                return (
-                                    <th
-                                        key={day.trading_date}
-                                        scope="col"
-                                        className={cn(
-                                            "sticky top-0 z-20 min-w-24 border-b border-r border-border px-2 py-2 text-center last:border-r-0",
-                                            STUCK,
-                                            isToday && "bg-[hsl(var(--brand))]/10",
-                                        )}
-                                    >
-                                        <div className="flex flex-col items-center gap-0.5">
-                                            <span
-                                                className={cn(
-                                                    "text-[10px] font-bold uppercase tracking-wider",
-                                                    isToday
-                                                        ? "text-[hsl(var(--brand))]"
-                                                        : isWeekend
-                                                            ? "text-muted-foreground/50"
-                                                            : "text-muted-foreground",
-                                                )}
-                                            >
-                                                {weekday}
-                                            </span>
-                                            <span
-                                                className={cn(
-                                                    "text-sm font-bold",
-                                                    isToday
-                                                        ? "flex h-7 w-7 items-center justify-center rounded-full bg-[hsl(var(--brand))] text-white"
-                                                        : isWeekend
-                                                            ? "text-muted-foreground/60"
-                                                            : "text-foreground",
-                                                )}
-                                            >
-                                                {dayNum}
-                                            </span>
-                                        </div>
-                                    </th>
-                                );
-                            })}
-                        </tr>
-                    </thead>
-
-                    <tbody>
-                        {clerks.map((clerk) => (
-                            <tr key={clerk.bucket_key} className="hover:bg-muted/10">
-                                <th
-                                    scope="row"
-                                    className="sticky left-0 z-10 border-b border-r border-border bg-[hsl(var(--card))] px-4 py-2.5 text-left font-medium"
-                                >
-                                    <span className="block truncate">{clerk.label}</span>
-                                </th>
-
-                                {summary.days.map((day) => {
-                                    const cellData = cells.get(`${clerk.bucket_key}|${day.trading_date}`);
-                                    const { isWeekend } = parts(day.trading_date);
-                                    const isToday = day.trading_date === todayStr;
-
-                                    return (
-                                        <td
-                                            key={day.trading_date}
-                                            className={cn(
-                                                "border-b border-r border-border px-2 py-2 text-center align-middle last:border-r-0",
-                                                isToday && "bg-[hsl(var(--brand))]/5",
-                                                isWeekend && !isToday && "bg-muted/20",
-                                            )}
-                                        >
-                                            {cellData ? (
-                                                <button
-                                                    onClick={() => onOpenDay(day.trading_date)}
-                                                    className="w-full rounded-md px-1 py-1 transition-colors hover:bg-[hsl(var(--brand-light))]"
-                                                    title={`${clerk.label} · ${day.trading_date} — cash ${formatCurrency(cellData.cash)}, card ${formatCurrency(cellData.card)}`}
-                                                >
-                                                    <span className="block text-sm font-semibold tabular-nums">
-                                                        {formatCurrency(cellData.total)}
-                                                    </span>
-                                                    <span className="block text-[10px] tabular-nums text-muted-foreground">
-                                                        {formatCurrency(cellData.cash)} ·{" "}
-                                                        {formatCurrency(cellData.card)}
-                                                    </span>
-                                                </button>
-                                            ) : (
-                                                // An em dash, not a zero. A clerk who did
-                                                // not trade and a clerk who took nothing
-                                                // are different facts, and the grid makes
-                                                // the same distinction.
-                                                <button
-                                                    onClick={() => onOpenDay(day.trading_date)}
-                                                    aria-label={`Add sales for ${day.trading_date}`}
-                                                    className="group/add w-full rounded-md px-1 py-2 text-muted-foreground/40 transition-colors hover:bg-[hsl(var(--brand-light))] hover:text-[hsl(var(--brand))]"
-                                                >
-                                                    <span className="group-hover/add:hidden">—</span>
-                                                    <Plus size={14} className="mx-auto hidden group-hover/add:block" />
-                                                </button>
-                                            )}
-                                        </td>
-                                    );
-                                })}
-                            </tr>
+                                {heading}
+                            </div>
                         ))}
-                    </tbody>
+                        <div className="border-l border-border px-1.5 py-1.5 text-right text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                            Total
+                        </div>
+                    </div>
 
-                    <tfoot>
-                        <tr>
-                            <th
-                                scope="row"
+                    {weeks.map((week, weekIndex) => (
+                        <div key={weekIndex} className={GRID}>
+                            {week.cells.map((day, dayIndex) =>
+                                day ? (
+                                    <DayCell
+                                        key={day.trading_date}
+                                        day={day}
+                                        peak={peak}
+                                        isToday={day.trading_date === todayStr}
+                                        clerkCount={recordsByDate.get(day.trading_date)?.length ?? 0}
+                                        onOpen={() => setOpenDate(day.trading_date)}
+                                        onAdd={() => onAdd(day.trading_date)}
+                                    />
+                                ) : (
+                                    <div
+                                        key={`blank-${weekIndex}-${dayIndex}`}
+                                        className={cn(CELL_HEIGHT, "border-b border-r border-border bg-muted/20")}
+                                    />
+                                ),
+                            )}
+
+                            <div
                                 className={cn(
-                                    "sticky bottom-0 left-0 z-30 border-r border-t border-border px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-muted-foreground",
-                                    STUCK,
+                                    CELL_HEIGHT,
+                                    "flex flex-col justify-end border-b border-l border-border bg-muted/30 px-1.5 py-1.5 text-right",
                                 )}
                             >
-                                Day total
-                            </th>
-                            {summary.days.map((day) => (
-                                <td
-                                    key={day.trading_date}
-                                    className={cn(
-                                        "sticky bottom-0 z-20 border-r border-t border-border px-2 py-3 text-center text-sm font-bold tabular-nums last:border-r-0",
-                                        STUCK,
-                                    )}
-                                >
-                                    {day.total_sales > 0 ? (
-                                        formatCurrency(day.total_sales)
+                                <span className="text-[13px] font-bold tabular-nums">
+                                    {week.total > 0 ? (
+                                        formatCurrency(week.total)
                                     ) : (
                                         <span className="font-normal text-muted-foreground/40">—</span>
                                     )}
-                                </td>
-                            ))}
-                        </tr>
-                    </tfoot>
-                </table>
+                                </span>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+
+                {/* The bars are a comparison, and a comparison nobody has been
+                    told the terms of is decoration. One line, once, under the
+                    thing it explains. */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-4 py-2 text-xs text-muted-foreground">
+                    <span>Each bar is that day against the best day in this period.</span>
+                    <span className="flex items-center gap-1.5">
+                        <span className="h-2 w-4 rounded-sm bg-[hsl(var(--brand))]" /> Cash
+                        <span className="ml-2 h-2 w-4 rounded-sm bg-[hsl(var(--brand))]/35" /> Card
+                    </span>
+                </div>
             </div>
-        </div>
+
+            {/*
+              The day's clerks, opened by its cell.
+
+              A sheet below 640px and a centred dialog above it, like every other
+              dialog here. Editing from inside opens the shift form on top and
+              leaves this behind it, so closing that returns you to the day you
+              were looking at rather than to the calendar.
+            */}
+            <Dialog open={!!openDate} onOpenChange={(open) => !open && setOpenDate(null)}>
+                <DialogContent variant="sheet">
+                    <DialogHeader className={sheetHeaderClass}>
+                        <DialogTitle>{openDate ? humanDate(openDate) : ""}</DialogTitle>
+                        <DialogDescription>
+                            {openRecords.length} {openRecords.length === 1 ? "clerk" : "clerks"} ·{" "}
+                            {formatCurrency(openDay?.total_sales ?? 0)} taken · cash{" "}
+                            {formatCurrency(openDay?.cash_sales ?? 0)}, card{" "}
+                            {formatCurrency(openDay?.card_sales ?? 0)}
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <DialogBody className="py-2">
+                        <ul className="divide-y divide-border">
+                            {openRecords.map((record) => (
+                                <li
+                                    key={record.shift_sale_id}
+                                    className="flex items-center gap-3 py-2.5"
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <p className="truncate text-sm font-medium">
+                                            {record.operator_label}
+                                        </p>
+                                        <p className="truncate text-xs tabular-nums text-muted-foreground">
+                                            Cash {formatCurrency(money(record.cash_sales))} · Card{" "}
+                                            {formatCurrency(money(record.eftpos_sales))}
+                                        </p>
+                                        {typeof record.notes === "string" && record.notes && (
+                                            <p className="truncate text-xs text-muted-foreground">
+                                                {record.notes}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    <span className="shrink-0 text-sm font-semibold tabular-nums">
+                                        {formatCurrency(recordTotal(record))}
+                                    </span>
+
+                                    <span className="flex shrink-0 items-center gap-0.5">
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            aria-label={`Edit ${record.operator_label}`}
+                                            onClick={() => onEdit(record)}
+                                        >
+                                            <Pencil size={16} />
+                                        </Button>
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            aria-label={`Delete ${record.operator_label}`}
+                                            onClick={() => onDelete([record])}
+                                        >
+                                            <Trash2 size={16} />
+                                        </Button>
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                    </DialogBody>
+
+                    <DialogFooter className="gap-2 sm:justify-between">
+                        {/* Deleting the day is offered here rather than on the
+                            cell: a calendar cell is small, and a one-click bin
+                            for a whole day's takings on a hover target is not a
+                            gesture this screen should make easy. */}
+                        <Button
+                            variant="outline"
+                            className="h-11 text-rose-600 hover:text-rose-700 sm:h-10"
+                            disabled={openRecords.length === 0}
+                            onClick={() => onDelete(openRecords)}
+                        >
+                            <Trash2 size={16} /> Delete day
+                        </Button>
+                        <Button
+                            className="h-11 sm:h-10"
+                            onClick={() => openDate && onAdd(openDate)}
+                        >
+                            <Plus size={16} /> Add another clerk
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+        </>
+    );
+}
+
+function DayCell({
+    day,
+    peak,
+    isToday,
+    clerkCount,
+    onOpen,
+    onAdd,
+}: {
+    day: DailySales;
+    peak: number;
+    isToday: boolean;
+    clerkCount: number;
+    onOpen: () => void;
+    onAdd: () => void;
+}) {
+    const { day: dayNum, isWeekend } = parts(day.trading_date);
+    // A day nobody entered and a day that genuinely took nothing are different
+    // facts, so an empty cell offers to add rather than showing a zero.
+    const empty = day.shift_count === 0 || clerkCount === 0;
+
+    // Both segments are measured against the PERIOD's peak, not against the
+    // day's own total — so they add up to the day's share of the best day, and
+    // two cells can be compared by width alone.
+    const cashWidth = peak > 0 ? (day.cash_sales / peak) * 100 : 0;
+    const cardWidth = peak > 0 ? (day.card_sales / peak) * 100 : 0;
+
+    return (
+        <button
+            onClick={empty ? onAdd : onOpen}
+            aria-label={
+                empty
+                    ? `Add sales for ${humanDate(day.trading_date)}`
+                    : `${humanDate(day.trading_date)} — ${formatCurrency(day.total_sales)} across ${clerkCount} ${clerkCount === 1 ? "clerk" : "clerks"}`
+            }
+            title={
+                empty
+                    ? undefined
+                    : `Cash ${formatCurrency(day.cash_sales)} · Card ${formatCurrency(day.card_sales)}`
+            }
+            className={cn(
+                CELL_HEIGHT,
+                "group/day flex flex-col items-stretch border-b border-r border-border px-1.5 py-1.5 text-left transition-colors",
+                "hover:bg-[hsl(var(--brand-light))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[hsl(var(--ring))]",
+                isToday && "bg-[hsl(var(--brand))]/5",
+                isWeekend && !isToday && "bg-muted/20",
+            )}
+        >
+            <span
+                className={cn(
+                    "text-[11px] font-bold leading-none",
+                    isToday
+                        ? "flex h-5 w-5 items-center justify-center rounded-full bg-[hsl(var(--brand))] text-white"
+                        : isWeekend
+                            ? "text-muted-foreground/60"
+                            : "text-foreground",
+                )}
+            >
+                {dayNum}
+            </span>
+
+            <span className="mt-auto">
+                {empty ? (
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground/40 transition-colors group-hover/day:text-[hsl(var(--brand))]">
+                        <Plus size={12} /> Add
+                    </span>
+                ) : (
+                    <>
+                        <span className="block truncate text-[13px] font-semibold leading-tight tabular-nums">
+                            {formatCurrency(day.total_sales)}
+                        </span>
+
+                        {/* aria-hidden: the figures above and the label on the
+                            button already say everything this draws. */}
+                        <span
+                            aria-hidden="true"
+                            className="mt-0.5 flex h-1 w-full overflow-hidden rounded-full bg-[hsl(var(--muted))]"
+                        >
+                            <span
+                                className="h-full bg-[hsl(var(--brand))]"
+                                style={{ width: `${cashWidth}%` }}
+                            />
+                            <span
+                                className="h-full bg-[hsl(var(--brand))]/35"
+                                style={{ width: `${cardWidth}%` }}
+                            />
+                        </span>
+
+                        <span className="mt-0.5 block truncate text-[10px] leading-none text-muted-foreground">
+                            {clerkCount} {clerkCount === 1 ? "clerk" : "clerks"}
+                        </span>
+                    </>
+                )}
+            </span>
+        </button>
     );
 }

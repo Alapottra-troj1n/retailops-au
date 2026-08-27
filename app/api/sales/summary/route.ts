@@ -13,16 +13,16 @@ import {
 } from '@/lib/sales-engine';
 import { isDateKey } from '@/lib/utils/docket';
 
-const PERIODS: SalesPeriod[] = ['day', 'week', 'month'];
+const PERIODS: SalesPeriod[] = ['week', 'fortnight', 'month'];
 
 /**
  * GET /api/sales/summary
  *
- * Sales totals for a day, week or month: per-day rows, per-clerk cash columns
+ * Sales totals for a week, fortnight or month: per-day rows, per-clerk cash columns
  * Access: Owner
  *
  * Query params:
- *   period — 'day' | 'week' | 'month' (default 'week')
+ *   period — 'week' | 'fortnight' | 'month' (default 'week')
  *   anchor — any YYYY-MM-DD inside the wanted period (default today)
  *
  * Replaces the store's hand-kept weekly spreadsheet, and extends it to the two
@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
         const anchorParam = searchParams.get('anchor');
 
         if (!PERIODS.includes(periodParam)) {
-            return errorResponse("period must be one of 'day', 'week' or 'month'.", 400);
+            return errorResponse("period must be one of 'week', 'fortnight' or 'month'.", 400);
         }
         if (anchorParam && !isDateKey(anchorParam)) {
             return errorResponse('anchor must be YYYY-MM-DD.', 400);

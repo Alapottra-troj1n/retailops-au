@@ -16,9 +16,10 @@ import {
 import { DashboardLayout } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/ui/card";
+import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { apiGet } from "@/lib/api-client";
 import { formatCurrency, cn } from "@/lib/utils";
-import { toDateKey, getRangeLabel } from "@/lib/calendar-period";
+import { toDateKey, getRangeLabel, shiftAnchor } from "@/lib/calendar-period";
 import {
     periodDateKeys,
     SALES_PERIOD_LABELS,
@@ -27,41 +28,59 @@ import {
 } from "@/lib/sales-engine";
 import { SalesGrid, downloadSummaryCsv } from "./sales-grid";
 import { SalesCalendar } from "./sales-calendar";
-import { ShiftsTable } from "./shifts-table";
 import { ShiftFormDialog } from "./shift-form-dialog";
+import { useSalesRecords, recordsTotal } from "./use-sales-records";
 import type { ShiftRecord } from "./shift-form-panel";
 
 /**
- * Sales, at whichever window the owner wants: day, week or month.
+ * Sales, at whichever window the owner wants: week, fortnight or month.
  *
  * Owner-only, like the rest of this module: takings and drawer variances are
  * the owner's business, and the owner is the one who enters them.
  *
- * Two views of the same shifts, deliberately: the grid answers "how did the
- * week go", the table below answers "what exactly did I enter, and let me fix
- * it". Editing lives on the records, not on the totals.
+ * Two views of the same records, and BOTH are editable. The grid lists days down
+ * the page with a column per clerk; the calendar lays the same days out as a
+ * calendar and keeps the clerks one click inside each one. Whichever you are
+ * looking at, a figure you can see is a figure you can correct or remove without
+ * switching view first — which is what the separate saved-sales table under the
+ * page used to be for.
  *
- * The three periods share one grid and one API call. Only the set of dates
- * differs, so a separate monthly screen would be a second place for the same
- * arithmetic to drift.
+ * The three periods share one grid, one calendar and one API call. Only the set
+ * of dates differs, so a separate monthly screen would be a second place for the
+ * same arithmetic to drift.
  */
 
-const PERIODS: SalesPeriod[] = ["day", "week", "month"];
+const PERIODS: SalesPeriod[] = ["week", "fortnight", "month"];
 
-/** Steps the anchor one period forward or back, in calendar parts. */
+/** What a period is called mid-sentence. */
+const PERIOD_NOUNS: Record<SalesPeriod, string> = {
+    week: "week",
+    fortnight: "fortnight",
+    month: "month",
+};
+
+/**
+ * Steps the anchor one period forward or back, in calendar parts.
+ *
+ * Delegates to shiftAnchor in lib/calendar-period.ts — the same stepping the
+ * roster and attendance calendars use — so a fortnight moves by fourteen days
+ * here for exactly the reason it does there.
+ */
 function stepAnchor(anchor: string, period: SalesPeriod, direction: 1 | -1): string {
     const [y, m, d] = anchor.split("-").map(Number);
-    const date = new Date(y, m - 1, d);
-
-    if (period === "day") date.setDate(date.getDate() + direction);
-    else if (period === "week") date.setDate(date.getDate() + 7 * direction);
-    else date.setMonth(date.getMonth() + direction);
-
-    return toDateKey(date);
+    return toDateKey(shiftAnchor(new Date(y, m - 1, d), period, direction));
 }
 
 function todayKey(): string {
     return toDateKey(new Date());
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function dayLabel(dateKey: string): string {
+    const [y, m, d] = dateKey.split("-").map(Number);
+    const weekday = WEEKDAYS[new Date(y, m - 1, d).getDay()];
+    return `${weekday} ${d}/${m}`;
 }
 
 /** Which of the two views of the same period is on screen. */
@@ -72,19 +91,8 @@ export function SalesPage({ role }: { role: "owner" }) {
     const [anchor, setAnchor] = React.useState(todayKey);
     const [viewMode, setViewMode] = React.useState<ViewMode>("table");
 
-    /**
-     * A one-column calendar is not a calendar. Switching to it from the Day
-     * period widens the window to the week that day sits in rather than showing
-     * a single stripe — and the Day tab is disabled while the calendar is up,
-     * so the state cannot be re-entered from the other direction.
-     */
-    const showCalendar = (next: ViewMode) => {
-        setViewMode(next);
-        if (next === "calendar" && period === "day") setPeriod("week");
-    };
-
     // Non-null while the form dialog is open. `editing` distinguishes correcting
-    // an existing shift from adding a new one on that date.
+    // an existing record from adding a new one on that date.
     const [formDate, setFormDate] = React.useState<string | null>(null);
     const [editing, setEditing] = React.useState<ShiftRecord | null>(null);
 
@@ -113,16 +121,19 @@ export function SalesPage({ role }: { role: "owner" }) {
         return { from: keys[0], to: keys[keys.length - 1] };
     }, [anchor, period]);
 
+    /*
+      The records behind the summary.
+
+      The summary's per-clerk figures are BUCKETS — they carry no id, so nothing
+      in them can be edited or deleted. These are the rows themselves, indexed by
+      trading date, which is the unit both views hang their actions off.
+    */
+    const records = useSalesRecords(bounds.from, bounds.to);
+
     // Labelled from the period's real boundaries, not the anchor, so the header
     // reads "17 Aug – 23 Aug" however far into the week the anchor sits.
     const rangeLabel = React.useMemo(() => {
         const keys = periodDateKeys(anchor, period);
-        if (period === "day") {
-            const [y, m, d] = keys[0].split("-").map(Number);
-            return new Date(y, m - 1, d).toLocaleDateString("en-AU", {
-                weekday: "long", day: "numeric", month: "long", year: "numeric",
-            });
-        }
         if (period === "month") {
             const [y, m] = keys[0].split("-").map(Number);
             return new Date(y, m - 1, 1).toLocaleDateString("en-AU", { month: "long", year: "numeric" });
@@ -131,6 +142,9 @@ export function SalesPage({ role }: { role: "owner" }) {
     }, [anchor, period]);
 
     const hasShifts = !!summary && summary.shift_count > 0;
+
+    const pendingTotal = records.pending ? recordsTotal(records.pending) : 0;
+    const pendingDate = records.pending?.[0]?.trading_date;
 
     return (
         <DashboardLayout
@@ -150,7 +164,12 @@ export function SalesPage({ role }: { role: "owner" }) {
                     >
                         <Download size={16} /> Export
                     </Button>
-                    <Button onClick={() => openAdd(period === "day" ? anchor : todayKey())}>
+                    {/* Stays, and always starts on today. Entering one day's
+                        takings is the most common thing on this page and has
+                        nothing to do with which window is being reported on —
+                        which is exactly why the Daily PERIOD went and this did
+                        not. */}
+                    <Button onClick={() => openAdd(todayKey())}>
                         <Plus size={16} /> Add daily sales
                     </Button>
                 </div>
@@ -163,7 +182,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                         same way. */}
                     <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5">
                         <button
-                            onClick={() => showCalendar("table")}
+                            onClick={() => setViewMode("table")}
                             aria-pressed={viewMode === "table"}
                             className={cn(
                                 "rounded-md p-2 transition-all",
@@ -176,7 +195,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                             <List size={16} />
                         </button>
                         <button
-                            onClick={() => showCalendar("calendar")}
+                            onClick={() => setViewMode("calendar")}
                             aria-pressed={viewMode === "calendar"}
                             className={cn(
                                 "rounded-md p-2 transition-all",
@@ -190,6 +209,10 @@ export function SalesPage({ role }: { role: "owner" }) {
                         </button>
                     </div>
 
+                    {/* No period is off-limits to either view any more. Daily was
+                        the one that had to be disabled for the calendar — a
+                        single day is one column, which is not a calendar — and
+                        it is gone. */}
                     <div
                         role="tablist"
                         aria-label="Reporting period"
@@ -197,15 +220,11 @@ export function SalesPage({ role }: { role: "owner" }) {
                     >
                         {PERIODS.map((option) => {
                             const active = period === option;
-                            // See showCalendar: a single day makes no calendar.
-                            const disabled = viewMode === "calendar" && option === "day";
                             return (
                                 <button
                                     key={option}
                                     role="tab"
                                     aria-selected={active}
-                                    disabled={disabled}
-                                    title={disabled ? "Pick a week or month to see a calendar" : undefined}
                                     onClick={() => setPeriod(option)}
                                     className={cn(
                                         "rounded-md px-4 py-1.5 text-sm font-medium transition-colors",
@@ -213,9 +232,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                                         // the accent everything else uses.
                                         active
                                             ? "bg-[hsl(var(--brand))] text-white shadow-sm"
-                                            : disabled
-                                                ? "cursor-not-allowed text-muted-foreground/40"
-                                                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                                            : "text-muted-foreground hover:bg-muted hover:text-foreground",
                                     )}
                                 >
                                     {SALES_PERIOD_LABELS[option]}
@@ -229,7 +246,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                     <Button
                         variant="outline"
                         size="icon"
-                        aria-label={`Previous ${period}`}
+                        aria-label={`Previous ${PERIOD_NOUNS[period]}`}
                         onClick={() => setAnchor((a) => stepAnchor(a, period, -1))}
                     >
                         <ChevronLeft size={16} />
@@ -238,7 +255,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                     <Button
                         variant="outline"
                         size="icon"
-                        aria-label={`Next ${period}`}
+                        aria-label={`Next ${PERIOD_NOUNS[period]}`}
                         onClick={() => setAnchor((a) => stepAnchor(a, period, 1))}
                     >
                         <ChevronRight size={16} />
@@ -279,38 +296,72 @@ export function SalesPage({ role }: { role: "owner" }) {
             {!isLoading && !hasShifts && (
                 <div className="rounded-lg border border-dashed border-border px-6 py-12 text-center">
                     <p className="font-medium">
-                        No sales recorded {period === "day" ? "on this day" : `this ${period}`}
+                        No sales recorded this {PERIOD_NOUNS[period]}
                     </p>
                     <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-                        Add a day&rsquo;s sales and the daily, weekly and monthly totals all fill in
-                        on their own.
+                        Add a day&rsquo;s sales and the weekly, fortnightly and monthly totals all
+                        fill in on their own.
                     </p>
-                    <Button
-                        className="mt-4"
-                        onClick={() => openAdd(period === "day" ? anchor : todayKey())}
-                    >
+                    <Button className="mt-4" onClick={() => openAdd(todayKey())}>
                         <Plus size={16} /> Add daily sales
                     </Button>
                 </div>
             )}
 
             {!isLoading && summary && hasShifts && (
-                <div className="space-y-6">
-                    {viewMode === "calendar" ? (
-                        <SalesCalendar summary={summary} onOpenDay={openAdd} />
-                    ) : (
-                        <SalesGrid summary={summary} onOpenDay={openAdd} />
-                    )}
-
-                    {/* The saved-records table stays under BOTH views. It is
-                        where correcting an entry happens, and hiding it in
-                        calendar mode would mean switching view to fix a typo
-                        you just spotted in the calendar. */}
-                    <ShiftsTable from={bounds.from} to={bounds.to} onEdit={openEdit} />
-                </div>
+                viewMode === "calendar" ? (
+                    <SalesCalendar
+                        summary={summary}
+                        recordsByDate={records.byDate}
+                        onAdd={openAdd}
+                        onEdit={openEdit}
+                        onDelete={records.requestDelete}
+                    />
+                ) : (
+                    <SalesGrid
+                        summary={summary}
+                        recordsByDate={records.byDate}
+                        onAdd={openAdd}
+                        onEdit={openEdit}
+                        onDelete={records.requestDelete}
+                    />
+                )
             )}
 
             <ShiftFormDialog tradingDate={formDate} shift={editing} onClose={closeForm} />
+
+            {/*
+              One confirmation for every delete on the page, whichever view
+              raised it. The copy is built from the records themselves rather
+              than from where they were clicked, so a cell, a row and a whole day
+              all explain themselves without three near-identical modals.
+            */}
+            <ConfirmationModal
+                isOpen={!!records.pending}
+                onClose={records.cancelDelete}
+                onConfirm={records.confirmDelete}
+                title={
+                    records.pending && records.pending.length === 1
+                        ? "Delete this entry?"
+                        : `Delete ${records.pending?.length ?? 0} entries?`
+                }
+                description={
+                    records.pending ? (
+                        <>
+                            {records.pending.length === 1
+                                ? `${records.pending[0].operator_label} on ${dayLabel(records.pending[0].trading_date)}`
+                                : `${records.pending.length} clerk entries${pendingDate ? ` on ${dayLabel(pendingDate)}` : ""}`}
+                            , totalling {formatCurrency(pendingTotal)}. The totals will be
+                            recalculated without {records.pending.length === 1 ? "it" : "them"}.
+                            This cannot be undone.
+                        </>
+                    ) : null
+                }
+                confirmLabel={
+                    records.pending && records.pending.length === 1 ? "Delete entry" : "Delete entries"
+                }
+                isLoading={records.isDeleting}
+            />
         </DashboardLayout>
     );
 }

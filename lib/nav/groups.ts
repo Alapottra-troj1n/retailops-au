@@ -80,6 +80,19 @@ export function visibleChildren(navEntry: NavEntry): NavMember[] {
     return navEntry.members.filter((member) => !member.hidden);
 }
 
+/**
+ * The icon for a nested child.
+ *
+ * A NavMember stores only its module key; the glyph lives in the module
+ * registry, so a child and the same module reached any other way always draw
+ * the same thing. Exported because the collapsed rail renders children AS icons
+ * and would otherwise have to import the registry itself — the one thing the
+ * note at the top of this file asks callers not to do.
+ */
+export function memberIcon(member: NavMember): string {
+    return MODULES[member.key].icon;
+}
+
 /** Does this entry expand, or is it a plain one-shot link? */
 export function isGroup(navEntry: NavEntry): boolean {
     return visibleChildren(navEntry).length > 1;
@@ -144,6 +157,13 @@ const entry = (
 /**
  * Icons must stay distinct WITHIN each role's list — collapsed, the icon is the
  * only thing rendered, so two entries sharing one are indistinguishable.
+ *
+ * That now extends DOWN A LEVEL. Opening a group in the collapsed rail stacks
+ * its children's icons under its own, so a child must not repeat its parent's
+ * glyph either — and every group used to have exactly one child that did, the
+ * one sharing the group's name. Those five modules were given their own icons in
+ * lib/permissions/modules.ts: the group keeps the family glyph (Package, Clock,
+ * CalendarCheck, ClipboardCheck) and each child carries its own.
  *
  * Settings is deliberately absent: it lives in the profile dropdown
  * (components/layout/topnav.tsx). Audit Log now sits under Settings too — it is

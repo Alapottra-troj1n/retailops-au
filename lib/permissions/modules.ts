@@ -101,7 +101,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     shifts: {
         label: 'My Shifts',
         description: 'Their own shifts and swap requests.',
-        icon: 'CalendarCheck',
+        icon: 'CalendarClock',
         paths: ['/manager/shifts', '/employee/shifts'],
         api: ['/api/shifts', '/api/shift'],
     },
@@ -115,7 +115,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     attendance: {
         label: 'Attendance',
         description: 'Clock-in and clock-out records for all staff.',
-        icon: 'Clock',
+        icon: 'Fingerprint',
         paths: ['/manager/attendance', '/owner/attendance'],
         api: ['/api/attendance'],
         aliases: ['clock in', 'clock out', 'timeclock', 'time clock', 'sign in'],
@@ -138,7 +138,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     approvals: {
         label: 'Approvals',
         description: 'The queue of items waiting on a decision.',
-        icon: 'ShieldCheck',
+        icon: 'CheckCheck',
         paths: ['/manager/approvals', '/owner/approvals'],
         api: ['/api/checklist-review', '/api/compliance-submissions'],
     },
@@ -177,7 +177,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     compliance: {
         label: 'Compliance',
         description: 'Compliance logs, submissions and reports.',
-        icon: 'ClipboardCheck',
+        icon: 'ShieldCheck',
         paths: ['/manager/compliance', '/owner/compliance'],
         api: ['/api/compliance-templates', '/api/compliance-reports'],
     },
@@ -192,7 +192,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     order_guide: {
         label: 'Order Management',
         description: 'Suppliers, product catalogue and order categories.',
-        icon: 'Package',
+        icon: 'BookOpen',
         paths: ['/manager/order-guide', '/owner/order-guide'],
         api: ['/api/order-guide-items', '/api/order-categories', '/api/order-suppliers', '/api/order-reports'],
         aliases: ['order guide', 'guide', 'catalogue', 'catalog', 'stock', 'supplier', 'suppliers', 'produce', 'products'],
