@@ -14,6 +14,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 import { getDateInTimezone } from "@/lib/timezone-utils";
+import { ordersBasePath } from "@/lib/orders/shift-link";
 
 export default function EmployeeOrdersDashboard() {
     const router = useRouter();
@@ -162,7 +163,11 @@ export default function EmployeeOrdersDashboard() {
             const shiftId = searchParams.get("shift_id") || searchParams.get("shiftId");
             const shiftParam = shiftId ? `&shift_id=${shiftId}` : "";
             const dateParam = dateFilter ? `?date=${dateFilter}` : `?date=${todayStr}`;
-            const basePath = authUser?.role === "manager" ? "/manager/orders" : "/employee/orders";
+            // Was manager-or-employee only, so an owner would have been sent to
+            // /employee/orders. The role guard above means that cannot happen
+            // today, but the two path builders on this page disagreeing is how
+            // it would start.
+            const basePath = ordersBasePath(authUser?.role);
             const targetPath = `${basePath}/${cat.category_id}${dateParam}${shiftParam}`;
             console.log(`[Orders Dashboard] Auto-redirecting to single category: ${targetPath}`);
             router.replace(targetPath);
@@ -313,9 +318,7 @@ export default function EmployeeOrdersDashboard() {
                                 const shiftId = searchParams.get("shift_id") || searchParams.get("shiftId");
                                 const dateParam = dateFilter ? `?date=${dateFilter}` : `?date=${todayStr}`;
                                 const shiftParam = shiftId ? `&shift_id=${shiftId}` : "";
-                                if (authUser?.role === "owner") return `/owner/orders/${categoryId}${dateParam}${shiftParam}`;
-                                if (authUser?.role === "manager") return `/manager/orders/${categoryId}${dateParam}${shiftParam}`;
-                                return `/employee/orders/${categoryId}${dateParam}${shiftParam}`;
+                                return `${ordersBasePath(authUser?.role)}/${categoryId}${dateParam}${shiftParam}`;
                             };
 
                             return (

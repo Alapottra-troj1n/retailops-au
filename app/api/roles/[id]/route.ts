@@ -4,7 +4,7 @@ import { requireRole, syncUsersWithCustomRole } from '@/lib/auth';
 import { logAudit } from '@/lib/audit';
 import { getAuditChangedBy, assertNotImpersonating } from '@/lib/impersonation';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { validateRolePayload } from '@/lib/utils/roles';
+import { validateRolePayload, findRoleClash, roleClashMessage } from '@/lib/utils/roles';
 
 /**
  * Load a role and confirm it belongs to the caller's business.
@@ -80,20 +80,16 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
         const before = await loadRole(admin, id, authUser.business_id);
         if (!before) return errorResponse('Role not found', 404);
 
-        const { data: clashes } = await admin
+        // Same comparison the create path uses, minus this role itself — a
+        // rename that only changes capitalisation must not clash with its own row.
+        const { data: existingRoles } = await admin
             .from('CustomRole')
             .select('role_id, name, slug')
             .eq('business_id', authUser.business_id)
-            .eq('is_active', true)
-            .neq('role_id', id)
-            .or(`name.ilike.${validated.name},slug.eq.${validated.slug}`);
+            .eq('is_active', true);
 
-        if (clashes && clashes.length > 0) {
-            return errorResponse(
-                `A role using the address /${validated.slug} already exists ("${clashes[0].name}")`,
-                409
-            );
-        }
+        const clash = findRoleClash(existingRoles, validated, id);
+        if (clash) return errorResponse(roleClashMessage(clash, validated), 409);
 
         const { data: updated, error } = await admin
             .from('CustomRole')

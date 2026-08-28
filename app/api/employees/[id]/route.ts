@@ -14,6 +14,55 @@ interface RouteParams {
 }
 
 /**
+ * Columns on `User` that may or may not exist on a given deployment:
+ * `custom_role_id` arrives with migration 027, and `can_order_liquor` is absent
+ * from the current schema entirely.
+ */
+const OPTIONAL_USER_COLUMNS = ['custom_role_id', 'can_order_liquor'];
+
+/**
+ * Read a User row, degrading one optional column at a time.
+ *
+ * WHY THIS IS NOT JUST A SELECT WITH A FALLBACK
+ *   Both call sites used to ask for `role, can_order_liquor, custom_role_id`
+ *   and, on any PostgREST complaint about EITHER optional column, retry with
+ *   `role` alone. Since `can_order_liquor` does not exist, that fallback fired
+ *   every single time and took `custom_role_id` with it. The visible symptom
+ *   was every holder of an owner-defined role reading "Custom role (not set)"
+ *   on their Employment tab — while the employees LIST, whose query never asks
+ *   for can_order_liquor, showed the same person's role correctly.
+ *
+ * Drops only the column PostgREST actually named, and retries.
+ */
+async function readUserRoleRow(supabase: any, userId: string): Promise<any | null> {
+    let columns = ['role', ...OPTIONAL_USER_COLUMNS];
+
+    // At most one pass per optional column, plus the final bare `role` read.
+    for (let attempt = 0; attempt <= OPTIONAL_USER_COLUMNS.length; attempt++) {
+        const res: any = await supabase
+            .from('User')
+            .select(columns.join(', '))
+            .eq('user_id', userId)
+            .maybeSingle();
+
+        if (!res.error) return res.data;
+
+        const message = res.error.message || '';
+        const missing = OPTIONAL_USER_COLUMNS.find(
+            (col) => columns.includes(col) && message.includes(col)
+        );
+        if (!missing) {
+            // A real failure, not an absent column. Callers treat null as
+            // "no elevated role", which is the safe direction to be wrong in.
+            console.error('Read User role failed:', message);
+            return null;
+        }
+        columns = columns.filter((col) => col !== missing);
+    }
+    return null;
+}
+
+/**
  * GET /api/employees/[id]
  * 
  * Get a specific employee by employee_id
@@ -64,24 +113,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             // bank_details is removed, security handled by selecting only safe fields if needed
         }
 
-        // Get system role from User table
-        let userData: any = null;
-        if (employee.user_id) {
-            let userRes: any = await supabase
-                .from('User')
-                .select('role, can_order_liquor, custom_role_id')
-                .eq('user_id', employee.user_id)
-                .maybeSingle();
-
-            if (userRes.error && /can_order_liquor|custom_role_id/.test(userRes.error.message || '')) {
-                userRes = await supabase
-                    .from('User')
-                    .select('role')
-                    .eq('user_id', employee.user_id)
-                    .maybeSingle();
-            }
-            userData = userRes.data;
-        }
+        // The system role lives on User, not Employee. See readUserRoleRow:
+        // asking for it naively is what used to lose `custom_role_id`.
+        const userData: any = employee.user_id
+            ? await readUserRoleRow(supabase, employee.user_id)
+            : null;
 
         // The name of the owner-defined role, so the detail page can show
         // "Head Chef" in the access dropdown rather than the literal "custom".
@@ -337,21 +373,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             if (!ASSIGNABLE_ROLES.includes(body.role)) {
                 console.warn(`Attempted to set restricted role: ${body.role}`);
             } else {
-                let userRes: any = await supabase
-                    .from('User')
-                    .select('role, can_order_liquor, custom_role_id')
-                    .eq('user_id', targetUserId)
-                    .maybeSingle();
-
-                if (userRes.error && /can_order_liquor|custom_role_id/.test(userRes.error.message || '')) {
-                    userRes = await supabase
-                        .from('User')
-                        .select('role')
-                        .eq('user_id', targetUserId)
-                        .maybeSingle();
-                }
-
-                const existingUser = userRes.data;
+                const existingUser = await readUserRoleRow(supabase, targetUserId);
 
                 if (existingUser) {
                     const updates: Record<string, any> = {};

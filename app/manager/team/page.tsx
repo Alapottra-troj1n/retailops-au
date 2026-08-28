@@ -28,6 +28,23 @@ import { getDateInTimezone } from "@/lib/timezone-utils";
 
 type StatusFilter = "all" | "active" | "invited" | "inactive";
 
+/**
+ * What the Access column says.
+ *
+ * Mirrors app/owner/employees/page.tsx. Custom roles used to fall off the end of
+ * a ternary that tested only `manager` and `supervisor`, so anyone on an
+ * owner-defined role was labelled "Staff" — the same word as someone with no
+ * elevated access at all.
+ */
+function accessLabel(row: { role?: string | null; role_name?: string | null }): string {
+    switch (row.role) {
+        case 'manager': return 'Manager';
+        case 'supervisor': return 'Supervisor';
+        case 'custom': return row.role_name || 'Custom';
+        default: return 'Staff';
+    }
+}
+
 export default function ManagerTeamPage() {
     const { businessTimezone } = useBusinessTimezone();
     const router = useRouter();
@@ -273,7 +290,7 @@ export default function ManagerTeamPage() {
                             ? "bg-blue-100 text-blue-700"
                             : "bg-slate-100 text-slate-500"
                     )}>
-                        {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
+                        {accessLabel(row)}
                     </span>
                 </div>
             )
@@ -379,7 +396,7 @@ export default function ManagerTeamPage() {
                                 <div className="flex items-center gap-1 mt-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
                                     <Shield size={10} className="text-[hsl(var(--brand))] shrink-0" />
                                     <span className="capitalize font-semibold">
-                                        {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
+                                        {accessLabel(row)}
                                     </span>
                                     <span className="text-slate-300">•</span>
                                     <Briefcase size={10} className="text-slate-400 shrink-0" />
