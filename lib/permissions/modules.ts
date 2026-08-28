@@ -11,9 +11,9 @@
  * and the route inventory under app/.
  */
 
-import type { AccessLevel, PermissionMap } from '@/types/database';
+import type { AccessLevel, AccessNeed, PermissionMap } from '@/types/database';
 
-export type { AccessLevel, PermissionMap };
+export type { AccessLevel, AccessNeed, PermissionMap };
 
 export type ModuleKey =
     | 'dashboard'
@@ -234,25 +234,53 @@ export const MODULE_KEYS = Object.keys(MODULES) as ModuleKey[];
 /** The modules an owner may actually put on a custom role's matrix. */
 export const GRANTABLE_MODULES = MODULE_KEYS.filter((k) => !MODULES[k].ownerOnly);
 
-export const ACCESS_LEVELS: AccessLevel[] = ['none', 'read', 'write'];
+/** Ascending. The order the matrix renders them in. */
+export const ACCESS_LEVELS: AccessLevel[] = ['none', 'read', 'edit', 'write'];
+
+/**
+ * Where each level sits on the scale. Higher contains lower.
+ *
+ * The single source of truth for "does X satisfy Y" — hasAccess compares this
+ * against NEED_RANK rather than enumerating cases, so adding a level is one
+ * entry here instead of a new branch in every comparison.
+ */
+const LEVEL_RANK: Record<AccessLevel, number> = {
+    none: 0,
+    read: 1,
+    edit: 2,
+    write: 3,
+};
+
+/**
+ * What each operation demands, in the same units.
+ *
+ * 'write' is the need every mutating route raises, and 'edit' clears it. Only an
+ * HTTP DELETE raises 'delete', which is what separates the two top levels.
+ */
+const NEED_RANK: Record<AccessNeed, number> = {
+    read: 1,
+    write: 2,
+    delete: 3,
+};
 
 /**
  * What each level is CALLED in the UI.
  *
  * 'write' is labelled "Full access" because that is what it actually grants —
- * hasAccess() treats write as satisfying read, so a "write" role can view the
- * module as well as change it. Calling it "Write" implied a third, narrower
- * thing that has never existed, and an owner reading the matrix had to know the
- * implication to set it correctly.
+ * hasAccess() treats each level as satisfying the ones below it, so a "write"
+ * role can view and change the module as well as delete from it. Calling it
+ * "Write" implied a narrower thing than it grants.
  *
- * The STORED value stays 'write'. It is written in every CustomRole row, in
- * every requirePermission() call across ~77 API routes, and in the tests —
- * renaming it would be a migration and a breaking change to buy nothing but a
- * different string in the database.
+ * The STORED values are load-bearing. 'write' is written in every CustomRole
+ * row and in every requirePermission() call across ~77 API routes; renaming it
+ * would be a migration and a breaking change to buy a different string in the
+ * database. 'edit' was added ABOVE 'read' and BELOW 'write' precisely so no
+ * existing row changes meaning.
  */
 export const ACCESS_LEVEL_LABELS: Record<AccessLevel, string> = {
     none: 'No access',
     read: 'View only',
+    edit: 'Add & edit',
     write: 'Full access',
 };
 
@@ -260,7 +288,8 @@ export const ACCESS_LEVEL_LABELS: Record<AccessLevel, string> = {
 export const ACCESS_LEVEL_HINTS: Record<AccessLevel, string> = {
     none: 'Hidden from this person entirely',
     read: 'Can open and read, cannot change anything',
-    write: 'Can open, read, and make changes',
+    edit: 'Can open, add and change records — but cannot delete them',
+    write: 'Can open, add, change and delete',
 };
 
 // ── Grouping ─────────────────────────────────────────────────────────────────
@@ -299,7 +328,7 @@ export function isModuleKey(value: unknown): value is ModuleKey {
 }
 
 export function isAccessLevel(value: unknown): value is AccessLevel {
-    return value === 'none' || value === 'read' || value === 'write';
+    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(LEVEL_RANK, value);
 }
 
 /**
@@ -485,13 +514,17 @@ export function moduleForApiPath(pathname: string): ModuleKey | undefined {
 /**
  * Does this matrix grant `need` on `mod`?
  *
- * 'write' satisfies a 'read' requirement — someone who can edit the roster can
- * obviously view it. 'none', an absent key, and a malformed map all fail.
+ * Levels are a scale and each contains the one below it: someone who can edit
+ * the roster can obviously view it. The one distinction that is easy to get
+ * backwards — 'edit' satisfies a 'write' need (adding and changing records) but
+ * NOT a 'delete' need, which is the whole point of the level existing.
+ *
+ * 'none', an absent key, an unrecognised level and a malformed map all fail.
  */
 export function hasAccess(
     perms: PermissionMap | undefined | null,
     mod: ModuleKey,
-    need: 'read' | 'write'
+    need: AccessNeed
 ): boolean {
     if (!perms || typeof perms !== 'object') return false;
 
@@ -501,9 +534,14 @@ export function hasAccess(
     if (MODULES[mod]?.ownerOnly) return false;
 
     const level = perms[mod];
-    if (level === 'write') return true;
-    if (level === 'read') return need === 'read';
-    return false;
+    // Fails closed on anything not on the scale, including a level written by a
+    // newer version of this file than the one evaluating it.
+    if (!isAccessLevel(level)) return false;
+
+    const required = NEED_RANK[need];
+    if (required === undefined) return false;
+
+    return LEVEL_RANK[level] >= required;
 }
 
 /** The modules a matrix grants at all, in registry order — used to build the nav. */

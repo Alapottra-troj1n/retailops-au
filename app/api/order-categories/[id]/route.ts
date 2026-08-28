@@ -186,7 +186,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requirePermission('order_guide', 'write', 'owner');
+        const authUser = await requirePermission('order_guide', 'delete', 'owner');
         if (!authUser) return errorResponse('Unauthorized — only owner can delete categories', 403);
 
         const { id } = await params;

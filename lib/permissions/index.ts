@@ -19,13 +19,17 @@
 
 import { getAuthUser, type AuthUser } from '@/lib/auth';
 import type { UserRole } from '@/types/database';
-import { hasAccess, type ModuleKey } from './modules';
+import { hasAccess, type AccessNeed, type ModuleKey } from './modules';
 
 export * from './modules';
 
 /**
  * @param mod           the module this route belongs to
- * @param need          'read' for GET, 'write' for anything mutating
+ * @param need          'read' for GET, 'write' for anything mutating, and
+ *                      'delete' for an HTTP DELETE. The last is what separates
+ *                      the 'edit' level (add and change) from 'write' (which
+ *                      also destroys) — a DELETE handler asking for 'write'
+ *                      would let an add-and-edit role delete.
  * @param fallbackRoles the built-in roles allowed, exactly as passed to
  *                      requireRole() today. Non-custom roles are checked
  *                      against this and nothing else.
@@ -36,7 +40,7 @@ export * from './modules';
  */
 export async function requirePermission(
     mod: ModuleKey,
-    need: 'read' | 'write',
+    need: AccessNeed,
     ...fallbackRoles: Array<UserRole | 'employee'>
 ): Promise<AuthUser | null> {
     const authUser = await getAuthUser();

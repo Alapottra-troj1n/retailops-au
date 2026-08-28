@@ -208,7 +208,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string; itemId: string }> }
 ) {
     try {
-        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
+        const authUser = await requirePermission('shifts', 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id, itemId } = await params;

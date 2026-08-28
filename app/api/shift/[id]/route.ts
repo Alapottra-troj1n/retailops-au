@@ -285,7 +285,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
  */
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
+        const authUser = await requirePermission('shifts', 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

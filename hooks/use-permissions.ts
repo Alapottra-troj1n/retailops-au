@@ -7,6 +7,7 @@ import {
     MODULES,
     primaryPathFor,
     slugPathFor,
+    type AccessNeed,
     type ModuleKey,
 } from "@/lib/permissions/modules";
 
@@ -24,8 +25,14 @@ import {
  * see it today.
  */
 
-/** Can the current user use `mod` at `need` level? */
-export function usePermission(mod: ModuleKey, need: "read" | "write" = "read"): boolean {
+/**
+ * Can the current user use `mod` at `need` level?
+ *
+ * Pass "delete" to gate a delete control: the 'edit' level clears "write" but
+ * not "delete", so a Save button and a Delete button on the same screen need
+ * different needs or the Delete will show for someone the API will refuse.
+ */
+export function usePermission(mod: ModuleKey, need: AccessNeed = "read"): boolean {
     const { user, isLoading } = useAuth();
 
     // Unknown-yet: report false so nothing flashes into view and then vanishes.

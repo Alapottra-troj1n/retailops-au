@@ -2,7 +2,7 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
-import { Eye, Pencil, Minus, Lock } from "lucide-react";
+import { Eye, Pencil, Minus, Lock, Search, X, ShieldCheck } from "lucide-react";
 import {
     ACCESS_LEVEL_HINTS,
     ACCESS_LEVEL_LABELS,
@@ -20,15 +20,18 @@ import {
  *
  * THREE DESIGN DECISIONS WORTH KNOWING
  *
- * 1. Levels are a SCALE, not flags. "Full access" implies "View only" — see
- *    hasAccess() — so the three options are mutually exclusive and are rendered
- *    as one segmented control per module. A pair of checkboxes would let an
- *    owner tick write-without-read and reasonably expect it to mean something.
+ * 1. Levels are a SCALE, not flags. "Full access" implies "Add & edit" implies
+ *    "View only" — see hasAccess() — so the four options are mutually exclusive
+ *    and are rendered as one segmented control per module. A set of checkboxes
+ *    would let an owner tick delete-without-read and reasonably expect it to
+ *    mean something.
  *
- * 2. Modules are GROUPED. Seventeen rows in a flat list is what made this hard
- *    to read: nothing said where "Payroll" sat relative to "Timesheets", so
- *    every row had to be read individually. Grouping lets an owner scan to a
- *    section and skip the rest, and gives each group a bulk control.
+ * 2. Modules are GROUPED, and SEARCHABLE. Seventeen rows in a flat list is what
+ *    made this hard to read: nothing said where "Payroll" sat relative to
+ *    "Timesheets", so every row had to be read individually. Grouping lets an
+ *    owner scan to a section and skip the rest, and gives each group a bulk
+ *    control; the filter above it goes straight to a module by name when the
+ *    owner already knows which one they want.
  *
  * 3. State is never colour-only. Each level carries an icon and a text label as
  *    well as a background, so the selected option survives greyscale, low
@@ -40,16 +43,29 @@ import {
  * fourth form idiom for one screen.
  */
 
+/**
+ * Ascending, and the order they render in — the control only reads as a scale
+ * if it is laid out like one.
+ *
+ * "Edit" is deliberately the longest label of the four. It is the level whose
+ * meaning is not self-evident from one word, and the one an owner is most
+ * likely to pick by mistake for "Full", so its title attribute and the legend
+ * below both spell out that it stops at deletion.
+ */
 const LEVELS: { value: AccessLevel; icon: React.ReactNode; short: string }[] = [
     { value: "none", icon: <Minus size={13} aria-hidden="true" />, short: "None" },
     { value: "read", icon: <Eye size={13} aria-hidden="true" />, short: "View" },
-    { value: "write", icon: <Pencil size={13} aria-hidden="true" />, short: "Full" },
+    { value: "edit", icon: <Pencil size={13} aria-hidden="true" />, short: "Edit" },
+    { value: "write", icon: <ShieldCheck size={13} aria-hidden="true" />, short: "Full" },
 ];
 
-/** Escalating visual weight, so the three options read as a scale at a glance. */
+/** Escalating visual weight, so the four options read as a scale at a glance. */
 const LEVEL_ACTIVE_CLASS: Record<AccessLevel, string> = {
     none: "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] shadow-sm",
     read: "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] shadow-sm",
+    // Between the pale "view" tint and the solid "full" fill, so the step up to
+    // delete-capable stays visible rather than blending into the level below it.
+    edit: "bg-[hsl(var(--brand))]/15 text-[hsl(var(--brand))] ring-1 ring-inset ring-[hsl(var(--brand))]/40 shadow-sm",
     write: "bg-[hsl(var(--brand))] text-white shadow-sm",
 };
 
@@ -142,6 +158,50 @@ interface RolePermissionMatrixProps {
 export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissionMatrixProps) {
     const levelFor = (mod: ModuleKey): AccessLevel => value[mod] ?? "none";
 
+    const [query, setQuery] = React.useState("");
+    const searchRef = React.useRef<HTMLInputElement>(null);
+
+    /**
+     * Which modules the filter leaves visible.
+     *
+     * Matched against the module's LABEL and its DESCRIPTION, not just the
+     * label: an owner looking for where clock-ins live searches "clock", which
+     * appears nowhere in the word "Attendance" but is the first word of its
+     * description. Matching titles alone would send them back to reading all
+     * seventeen rows, which is the problem the box exists to solve.
+     */
+    const trimmedQuery = query.trim().toLowerCase();
+    const matches = React.useMemo(() => {
+        if (!trimmedQuery) return null; // null == not filtering, show everything
+        return new Set(
+            GRANTABLE_MODULES.filter((m) => {
+                const { label, description } = MODULES[m];
+                return (
+                    label.toLowerCase().includes(trimmedQuery) ||
+                    (description ?? "").toLowerCase().includes(trimmedQuery)
+                );
+            })
+        );
+    }, [trimmedQuery]);
+
+    const visibleFor = (mods: ModuleKey[]) => (matches ? mods.filter((m) => matches.has(m)) : mods);
+    const matchCount = matches ? matches.size : GRANTABLE_MODULES.length;
+
+    /**
+     * The level every module in `mods` is on, or "" when they disagree.
+     *
+     * "" is not an AccessLevel — it is deliberately a value no option carries,
+     * so a mixed group renders with nothing selected rather than claiming a
+     * state none of its modules is actually in. Compared against the first
+     * module rather than through a chain of per-level `.every()` calls, so that
+     * adding a level (as "edit" just was) cannot leave one case unhandled and
+     * make a uniform group read as mixed.
+     */
+    const sharedLevel = (mods: ModuleKey[]): AccessLevel => {
+        const first = levelFor(mods[0]);
+        return mods.every((m) => levelFor(m) === first) ? first : ("" as AccessLevel);
+    };
+
     const setLevels = (mods: ModuleKey[], level: AccessLevel) => {
         const next = { ...value };
         for (const mod of mods) {
@@ -154,6 +214,8 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
     };
 
     const grantedCount = GRANTABLE_MODULES.filter((m) => levelFor(m) !== "none").length;
+    /** Granted AND currently visible -- what "Clear all" would actually remove. */
+    const clearableCount = visibleFor(GRANTABLE_MODULES).filter((m) => levelFor(m) !== "none").length;
 
     return (
         <div className="space-y-3">
@@ -170,11 +232,17 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
                     </p>
                 </div>
 
-                {grantedCount > 0 && (
+                {/*
+                  Scoped to what the filter is showing. "Clear all" while a
+                  search is narrowing the list to three modules must not revoke
+                  the fourteen the owner cannot see -- so it says what it will
+                  actually do, and does that.
+                */}
+                {clearableCount > 0 && (
                     <button
                         type="button"
                         disabled={disabled}
-                        onClick={() => setLevels(GRANTABLE_MODULES, "none")}
+                        onClick={() => setLevels(visibleFor(GRANTABLE_MODULES), "none")}
                         className={cn(
                             "shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
                             "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]",
@@ -182,17 +250,137 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
                             "disabled:cursor-not-allowed disabled:opacity-50"
                         )}
                     >
-                        Clear all
+                        {matches ? `Clear these ${clearableCount}` : "Clear all"}
                     </button>
                 )}
             </div>
 
+            {/*
+              Module filter.
+
+              A plain <input type="search"> rather than the shared <Input>: this
+              sits inside the role <form>, and a bare Enter in a form whose only
+              other control is a submit button submits it. onKeyDown swallows
+              Enter here so typing a module name and pressing return filters the
+              list instead of saving the role -- the one keystroke most likely to
+              follow typing in a box.
+            */}
+            <div className="relative">
+                <Search
+                    size={15}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
+                />
+                <input
+                    ref={searchRef}
+                    type="search"
+                    value={query}
+                    disabled={disabled}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                        if (e.key === "Enter") e.preventDefault();
+                        if (e.key === "Escape" && query) {
+                            e.preventDefault();
+                            setQuery("");
+                        }
+                    }}
+                    placeholder="Search modules by name or what they do..."
+                    aria-label="Search modules"
+                    aria-describedby="module-search-status"
+                    className={cn(
+                        // 16px on phones: anything smaller makes iOS zoom the
+                        // viewport in on focus and never zoom back out.
+                        "h-11 w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]",
+                        "pl-9 pr-9 text-base sm:h-10 sm:text-sm",
+                        "placeholder:text-[hsl(var(--muted-foreground))]",
+                        "focus:border-[hsl(var(--brand))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20",
+                        "disabled:cursor-not-allowed disabled:opacity-50",
+                        // The WebKit affordance is unstyleable and duplicates the
+                        // button below it.
+                        "[&::-webkit-search-cancel-button]:appearance-none"
+                    )}
+                />
+                {query && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setQuery("");
+                            searchRef.current?.focus();
+                        }}
+                        aria-label="Clear module search"
+                        className={cn(
+                            "absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5",
+                            "text-[hsl(var(--muted-foreground))] transition-colors",
+                            "hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+                        )}
+                    >
+                        <X size={14} aria-hidden="true" />
+                    </button>
+                )}
+            </div>
+
+            {/*
+              Announced, not just drawn: with the list filtered, a screen reader
+              user has no other way to tell how much of it is left.
+            */}
+            <p
+                id="module-search-status"
+                role="status"
+                aria-live="polite"
+                className={cn(
+                    "px-0.5 text-xs text-[hsl(var(--muted-foreground))]",
+                    !trimmedQuery && "sr-only"
+                )}
+            >
+                {trimmedQuery
+                    ? matchCount === 0
+                        ? `No module matches "${query.trim()}".`
+                        : `${matchCount} of ${GRANTABLE_MODULES.length} modules match "${query.trim()}". Groups with no match are hidden.`
+                    : `Showing all ${GRANTABLE_MODULES.length} modules.`}
+            </p>
+
             {/* ── Grouped module list ──────────────────────────────────── */}
             <div className="space-y-4">
+                {matchCount === 0 && (
+                    <div className="rounded-xl border border-dashed border-[hsl(var(--border))] px-4 py-8 text-center">
+                        <Search
+                            size={22}
+                            aria-hidden="true"
+                            className="mx-auto mb-2 text-[hsl(var(--muted-foreground))] opacity-40"
+                        />
+                        <p className="text-sm font-medium text-[hsl(var(--foreground))]">
+                            Nothing matches &ldquo;{query.trim()}&rdquo;
+                        </p>
+                        <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                            Settings and the Audit Log are owner-only and never appear here.
+                        </p>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setQuery("");
+                                searchRef.current?.focus();
+                            }}
+                            className="mt-3 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[hsl(var(--brand))] transition-colors hover:bg-[hsl(var(--brand-light))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+                        >
+                            Show all modules
+                        </button>
+                    </div>
+                )}
+
                 {MODULE_GROUPS.map((group) => {
-                    const mods = MODULES_BY_GROUP[group.key].filter((m) => !MODULES[m].ownerOnly);
+                    const all = MODULES_BY_GROUP[group.key].filter((m) => !MODULES[m].ownerOnly);
+                    // What the filter leaves of this group. A group with no match
+                    // drops out entirely rather than rendering an empty header.
+                    const mods = visibleFor(all);
                     if (mods.length === 0) return null;
 
+                    /*
+                      Counted and bulk-set over the VISIBLE rows, not the whole
+                      group. With "payroll" typed, "Set all Finance modules" that
+                      quietly also set Sales and Analytics would be granting
+                      access to modules the owner cannot currently see.
+                    */
                     const groupGranted = mods.filter((m) => levelFor(m) !== "none").length;
 
                     return (
@@ -209,23 +397,29 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
                                                 {groupGranted} on
                                             </span>
                                         )}
+                                        {/* Says the group is not showing all of
+                                            itself, so a missing module reads as
+                                            filtered rather than absent. */}
+                                        {matches && mods.length < all.length && (
+                                            <span className="ml-1.5 font-medium normal-case tracking-normal text-[hsl(var(--muted-foreground))]">
+                                                {mods.length} of {all.length} shown
+                                            </span>
+                                        )}
                                     </h4>
                                 </div>
 
-                                {/* Bulk-set the whole group. With 17 modules,
-                                    setting each one individually is the slowest
-                                    part of creating a role. */}
+                                {/* Bulk-set the group. With 17 modules, setting
+                                    each one individually is the slowest part of
+                                    creating a role. While the list is filtered
+                                    it sets only what is on screen. */}
                                 <AccessSegmented
                                     size="sm"
-                                    label={`Set all ${group.label} modules`}
-                                    value={
-                                        mods.every((m) => levelFor(m) === "write") ? "write"
-                                            : mods.every((m) => levelFor(m) === "read") ? "read"
-                                                : mods.every((m) => levelFor(m) === "none") ? "none"
-                                                    // Mixed: no option is current, so show none
-                                                    // as unselected rather than claim a state.
-                                                    : ("" as AccessLevel)
+                                    label={
+                                        matches
+                                            ? `Set the ${group.label} modules matching your search`
+                                            : `Set all ${group.label} modules`
                                     }
+                                    value={sharedLevel(mods)}
                                     onChange={(lvl) => setLevels(mods, lvl)}
                                     disabled={disabled}
                                 />
@@ -281,7 +475,7 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
 
             {/* Legend. Levels are a scale, and this is where that is stated
                 once rather than implied by three abbreviations. */}
-            <dl className="grid gap-x-4 gap-y-1.5 px-0.5 sm:grid-cols-3">
+            <dl className="grid gap-x-4 gap-y-1.5 px-0.5 sm:grid-cols-2 lg:grid-cols-4">
                 {LEVELS.map((lvl) => (
                     <div key={lvl.value} className="flex items-start gap-1.5">
                         <span className="mt-0.5 text-[hsl(var(--muted-foreground))]">{lvl.icon}</span>
