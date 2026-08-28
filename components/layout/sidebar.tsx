@@ -9,6 +9,7 @@ import { ChevronDown, GripVertical, PanelLeftClose, PanelLeftOpen, Search, X } f
 import { useAuth } from "@/hooks/use-auth";
 import { moduleIcon } from "./module-icons";
 import {
+    applyChildOrder,
     applyNavOrder,
     buildCustomNavEntries,
     buildSearchIndex,
@@ -18,13 +19,16 @@ import {
     isMemberActive,
     memberIcon,
     navEntriesFor,
+    readNavChildOrder,
     readNavExpanded,
     readNavOrder,
     searchNav,
     visibleChildren,
+    writeNavChildOrder,
     writeNavExpanded,
     writeNavOrder,
     type NavEntry,
+    type NavMember,
     type SearchItem,
 } from "@/lib/nav/groups";
 
@@ -39,7 +43,12 @@ import {
  * the last read here makes the restored arrangement the first thing painted on
  * every navigation after the first.
  */
-type NavPrefs = { order: string[] | null; expanded: Record<string, boolean> };
+type NavPrefs = {
+    order: string[] | null;
+    expanded: Record<string, boolean>;
+    /** Per-group child order, keyed by NavEntry id. See NAV_CHILD_ORDER_STORAGE_KEY. */
+    childOrder: Record<string, string[]>;
+};
 
 let rememberedPrefs: NavPrefs | null = null;
 
@@ -89,6 +98,79 @@ export function useNavRole(role: string): string {
 }
 
 /**
+ * One nested row inside an open group — a link to the module, plus its own drag
+ * handle.
+ *
+ * Its own component for the same reason NavRow is: useDragControls has to be
+ * called per item, so a handle can only address the row it belongs to.
+ */
+function NavChildRow({
+    child,
+    isActive,
+}: {
+    child: NavMember;
+    isActive: boolean;
+}) {
+    const dragControls = useDragControls();
+
+    return (
+        <Reorder.Item
+            value={child.key}
+            // Handle-only, exactly as at the top level: without it a child row is
+            // itself the drag target, and every click meant to navigate risks
+            // being swallowed as a two-pixel drag instead.
+            dragListener={false}
+            dragControls={dragControls}
+            layout="position"
+            transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
+            className="list-none"
+        >
+            <div className="group/child flex items-center gap-0.5">
+                <Link
+                    href={child.href}
+                    title={child.label}
+                    className={cn(
+                        "block flex-1 truncate rounded-lg px-3 py-2 text-[13px] text-[hsl(var(--sidebar-foreground))] transition-colors min-w-0",
+                        isActive
+                            ? "bg-[hsl(var(--sidebar-muted))] font-bold"
+                            : "font-normal hover:bg-[hsl(var(--sidebar-muted))]/60"
+                    )}
+                >
+                    {child.label}
+                </Link>
+
+                {/*
+                  The child handle, on the right — lined up with the group handle
+                  directly above it, so the whole rail has ONE column you grab
+                  things by rather than a second one that appears when a group
+                  opens.
+
+                  Revealed on hover rather than always drawn. A group of four
+                  children would otherwise add four more grips to a rail that
+                  already shows one per top-level row, and the nested list is the
+                  part that most needs to stay quiet.
+
+                  focus-within on the row reveals it too, so tabbing to the link
+                  shows the handle beside it rather than leaving a control that
+                  only exists for a mouse. No tabIndex of its own: dragging is
+                  pointer-driven, and a tab stop that does nothing when you press
+                  a key is worse than no tab stop at all.
+                */}
+                <span
+                    onPointerDown={(event) => dragControls.start(event)}
+                    role="button"
+                    aria-label={`Reorder ${child.label}`}
+                    title="Drag to reorder"
+                    className="shrink-0 cursor-grab touch-none rounded-md p-1 text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--sidebar-muted))] hover:text-[hsl(var(--sidebar-foreground))] active:cursor-grabbing group-hover/child:opacity-100 group-focus-within/child:opacity-100"
+                >
+                    <GripVertical size={14} />
+                </span>
+            </div>
+        </Reorder.Item>
+    );
+}
+
+/**
  * One top-level row: a draggable group that expands, or a draggable plain link.
  *
  * Split into its own component because useDragControls has to be called per
@@ -100,15 +182,26 @@ function NavRow({
     pathname,
     isOpen,
     onToggle,
+    childOrder,
+    onReorderChildren,
 }: {
     navEntry: NavEntry;
     isCollapsed: boolean;
     pathname: string | null;
     isOpen: boolean;
     onToggle: () => void;
+    /** This group's saved child order, or undefined for registry order. */
+    childOrder?: string[];
+    onReorderChildren: (keys: string[]) => void;
 }) {
     const dragControls = useDragControls();
-    const children = visibleChildren(navEntry);
+    // Children are arranged by the same rules as the top-level rows: the saved
+    // order first, anything it does not mention appended in registry order.
+    const children = useMemo(
+        () => applyChildOrder(visibleChildren(navEntry), childOrder),
+        [navEntry, childOrder]
+    );
+    const childKeys = useMemo(() => children.map((child) => child.key as string), [children]);
     const expandable = isGroup(navEntry) && !isCollapsed;
     const isActive = isEntryActive(navEntry, pathname);
 
@@ -131,6 +224,34 @@ function NavRow({
      */
     const collapsedGroup = isGroup(navEntry) && isCollapsed && children.length > 0;
     const [stackOpen, setStackOpen] = useState(false);
+
+    /**
+     * Has the open/close accordion finished moving? See its className below.
+     *
+     * Driven by a timer matched to the accordion's own duration rather than by
+     * onAnimationComplete: a group that is ALREADY open on first paint (the
+     * restored one holding the current page) mounts under
+     * `AnimatePresence initial={false}`, which skips the animation — and with it
+     * the completion callback that would ever have unclipped it.
+     */
+    const [settled, setSettled] = useState(false);
+
+    // Re-clip the moment a group starts opening or closing, so the wipe is never
+    // drawn with its content spilling out. Adjusted during render — the same
+    // pattern `wasCollapsed` above uses — because an effect would paint one
+    // frame unclipped first.
+    const [wasOpen, setWasOpen] = useState(isOpen);
+    if (isOpen !== wasOpen) {
+        setWasOpen(isOpen);
+        if (settled) setSettled(false);
+    }
+
+    useEffect(() => {
+        if (!isOpen) return;
+        // 180ms of accordion, plus a frame's grace.
+        const timer = setTimeout(() => setSettled(true), 220);
+        return () => clearTimeout(timer);
+    }, [isOpen]);
 
     // Widening the rail hands the group back to the labelled accordion, so the
     // icon stack must not still be open underneath it when the rail narrows
@@ -273,29 +394,43 @@ function NavRow({
                         animate={{ height: "auto", opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
                         transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
-                        className="overflow-hidden"
+                        /*
+                          overflow-hidden ONLY while the height is animating.
+
+                          It is what makes the open/close read as a wipe rather
+                          than a jump, so it cannot go — but left on permanently
+                          it clips a child dragged past the group's own bounds,
+                          and the bottom row of a group is exactly the one you
+                          drag downward. Dropped the moment the accordion
+                          settles, and put back the moment it starts to close.
+                        */
+                        className={settled ? "overflow-visible" : "overflow-hidden"}
                     >
                         {/* The rule traces the nesting, so a child row reads as
-                            belonging to the group above rather than floating. */}
-                        <div className="ml-6 mt-1 space-y-0.5 border-l border-[hsl(var(--sidebar-muted))] pl-3">
-                            {children.map((child) => {
-                                const childActive = isMemberActive(child, pathname);
-                                return (
-                                    <Link
-                                        key={child.key}
-                                        href={child.href}
-                                        className={cn(
-                                            "block truncate rounded-lg px-3 py-2 text-[13px] text-[hsl(var(--sidebar-foreground))] transition-colors",
-                                            childActive
-                                                ? "bg-[hsl(var(--sidebar-muted))] font-bold"
-                                                : "font-normal hover:bg-[hsl(var(--sidebar-muted))]/60"
-                                        )}
-                                    >
-                                        {child.label}
-                                    </Link>
-                                );
-                            })}
-                        </div>
+                            belonging to the group above rather than floating.
+
+                            Its own Reorder.Group, nested inside the top-level
+                            one. Framer scopes a group to its own `values`, so a
+                            child can be dragged among its siblings but never out
+                            of the group it belongs to — which is the behaviour
+                            that matches the model: a member is defined by its
+                            module and its group, and moving Leaves under Payroll
+                            would mean nothing to the permission layer. */}
+                        <Reorder.Group
+                            as="ul"
+                            axis="y"
+                            values={childKeys}
+                            onReorder={onReorderChildren}
+                            className="ml-6 mt-1 space-y-0.5 border-l border-[hsl(var(--sidebar-muted))] pl-3"
+                        >
+                            {children.map((child) => (
+                                <NavChildRow
+                                    key={child.key}
+                                    child={child}
+                                    isActive={isMemberActive(child, pathname)}
+                                />
+                            ))}
+                        </Reorder.Group>
                     </motion.div>
                 )}
             </AnimatePresence>
@@ -373,7 +508,7 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
      * travel together rather than as two hooks that always change at once.
      */
     const [prefs, setPrefs] = useState<NavPrefs>(
-        () => rememberedPrefs ?? { order: null, expanded: {} }
+        () => rememberedPrefs ?? { order: null, expanded: {}, childOrder: {} }
     );
     const inputRef = useRef<HTMLInputElement>(null);
 
@@ -386,11 +521,16 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
 
         const savedOrder = readNavOrder();
         const savedExpanded = readNavExpanded();
-        const restored = rememberPrefs({ order: savedOrder, expanded: savedExpanded ?? {} });
-        if (savedOrder || savedExpanded) setPrefs(restored);
+        const savedChildOrder = readNavChildOrder();
+        const restored = rememberPrefs({
+            order: savedOrder,
+            expanded: savedExpanded ?? {},
+            childOrder: savedChildOrder ?? {},
+        });
+        if (savedOrder || savedExpanded || savedChildOrder) setPrefs(restored);
     }, []);
 
-    const { order, expanded } = prefs;
+    const { order, expanded, childOrder } = prefs;
 
     const orderedEntries = useMemo(() => applyNavOrder(entries, order), [entries, order]);
     const orderIds = useMemo(() => orderedEntries.map((e) => e.id), [orderedEntries]);
@@ -444,13 +584,26 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
 
     const toggleGroup = (navEntry: NavEntry) => {
         const nextExpanded = { ...expanded, [navEntry.id]: !isOpen(navEntry) };
-        setPrefs(rememberPrefs({ order, expanded: nextExpanded }));
+        setPrefs(rememberPrefs({ order, expanded: nextExpanded, childOrder }));
         writeNavExpanded(nextExpanded);
     };
 
     const handleReorder = (ids: string[]) => {
-        setPrefs(rememberPrefs({ order: ids, expanded }));
+        setPrefs(rememberPrefs({ order: ids, expanded, childOrder }));
         writeNavOrder(ids);
+    };
+
+    /**
+     * A group's children were rearranged.
+     *
+     * Stored per group id and merged into whatever is already saved, so
+     * arranging one group never rewrites the arrangement of another — the
+     * groups are independent lists that happen to share a storage key.
+     */
+    const handleReorderChildren = (entryId: string, keys: string[]) => {
+        const nextChildOrder = { ...childOrder, [entryId]: keys };
+        setPrefs(rememberPrefs({ order, expanded, childOrder: nextChildOrder }));
+        writeNavChildOrder(nextChildOrder);
     };
 
     const clearSearch = () => {
@@ -620,6 +773,8 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
                                 pathname={pathname}
                                 isOpen={isOpen(navEntry)}
                                 onToggle={() => toggleGroup(navEntry)}
+                                childOrder={childOrder[navEntry.id]}
+                                onReorderChildren={(keys) => handleReorderChildren(navEntry.id, keys)}
                             />
                         ))}
                     </Reorder.Group>
