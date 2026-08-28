@@ -601,7 +601,7 @@ export async function POST(request: NextRequest) {
  */
 export async function DELETE(request: NextRequest) {
     try {
-        const authUser = await requirePermission('orders', 'write', 'owner', 'manager');
+        const authUser = await requirePermission('orders', 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);

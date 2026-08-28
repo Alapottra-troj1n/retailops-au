@@ -259,7 +259,7 @@ async function reverseLeaveDeductions(
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
     try {
         const { id } = await params;
-        const authUser = await requirePermission('payroll', 'write', 'owner');
+        const authUser = await requirePermission('payroll', 'delete', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const supabase = await createClient();

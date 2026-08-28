@@ -54,8 +54,26 @@ export type AuditAction = 'INSERT' | 'UPDATE' | 'DELETE';
 export type UserRole = 'owner' | 'manager' | 'supervisor' | 'custom';
 export type EmployeeRole = 'employee' | 'manager' | 'supervisor' | 'custom';
 
-/** Access a custom role has to one module. Absent key == 'none'. */
-export type AccessLevel = 'none' | 'read' | 'write';
+/**
+ * Access a custom role has to one module. Absent key == 'none'.
+ *
+ * A SCALE, not a set of flags — each level contains the one before it. 'edit'
+ * sits between 'read' and 'write' for the common case of someone trusted to
+ * add and change records but not to destroy them: it satisfies every mutation
+ * except an HTTP DELETE. 'write' is the full grant, deletion included.
+ *
+ * The stored values are load-bearing: they live in every CustomRole.permissions
+ * blob and in ~132 requirePermission() calls, so 'write' keeps meaning "full"
+ * and existing rows keep working with no migration.
+ */
+export type AccessLevel = 'none' | 'read' | 'edit' | 'write';
+
+/**
+ * What an operation REQUIRES, which is not the same vocabulary as what a role
+ * HAS: 'write' as a need means "any mutation", satisfied by the 'edit' level;
+ * 'delete' is the need only an HTTP DELETE raises, and only 'write' meets it.
+ */
+export type AccessNeed = 'read' | 'write' | 'delete';
 
 /** Module key -> access level. Keys are ModuleKey from lib/permissions/modules.ts. */
 export type PermissionMap = Record<string, AccessLevel>;

@@ -681,7 +681,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
  */
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requirePermission('employees', 'write', 'owner', "manager");
+        const authUser = await requirePermission('employees', 'delete', 'owner', "manager");
         if (!authUser) {
             return errorResponse('Unauthorized. Owner access required.', 401);
         }

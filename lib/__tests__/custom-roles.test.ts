@@ -192,18 +192,42 @@ const ROLE_ROW = {
 
 // ─────────────────────────── matrix evaluation ───────────────────────────
 
-describe('hasAccess — write satisfies read, everything else denies', () => {
-    it('grants read and write when the level is write', () => {
+describe('hasAccess — each level satisfies the ones below it, everything else denies', () => {
+    it('grants read, write and delete when the level is write', () => {
         const perms: PermissionMap = { roster: 'write' };
         expect(hasAccess(perms, 'roster', 'read')).toBe(true);
         expect(hasAccess(perms, 'roster', 'write')).toBe(true);
+        expect(hasAccess(perms, 'roster', 'delete')).toBe(true);
     });
 
     it('grants read but NOT write when the level is read', () => {
-        // The whole point of two levels: a read grant must not let anyone edit.
+        // The whole point of separate levels: a read grant must not let anyone edit.
         const perms: PermissionMap = { timesheets: 'read' };
         expect(hasAccess(perms, 'timesheets', 'read')).toBe(true);
         expect(hasAccess(perms, 'timesheets', 'write')).toBe(false);
+        expect(hasAccess(perms, 'timesheets', 'delete')).toBe(false);
+    });
+
+    it('grants read and write but NEVER delete when the level is edit', () => {
+        // THE reason the level exists. Someone trusted to add and correct
+        // records is not thereby trusted to destroy them, and 'edit' clearing a
+        // 'delete' need would make the level decorative.
+        const perms: PermissionMap = { employees: 'edit' };
+        expect(hasAccess(perms, 'employees', 'read')).toBe(true);
+        expect(hasAccess(perms, 'employees', 'write')).toBe(true);
+        expect(hasAccess(perms, 'employees', 'delete')).toBe(false);
+    });
+
+    it('orders the levels as a strict scale', () => {
+        // Pins the ordering itself, so reordering ACCESS_LEVELS or editing
+        // LEVEL_RANK cannot quietly make a lower level satisfy a higher need.
+        const needs = ['read', 'write', 'delete'] as const;
+        const reach: Record<string, number> = { none: 0, read: 1, edit: 2, write: 3 };
+        for (const [level, expected] of Object.entries(reach)) {
+            const perms = { roster: level } as PermissionMap;
+            const granted = needs.filter((n) => hasAccess(perms, 'roster', n)).length;
+            expect(`${level}:${granted}`).toBe(`${level}:${expected}`);
+        }
     });
 
     it('denies an absent key, an explicit none, and a malformed matrix', () => {
@@ -212,6 +236,13 @@ describe('hasAccess — write satisfies read, everything else denies', () => {
         expect(hasAccess(undefined, 'payroll', 'read')).toBe(false);
         expect(hasAccess(null, 'payroll', 'read')).toBe(false);
         expect(hasAccess('nonsense' as any, 'payroll', 'read')).toBe(false);
+    });
+
+    it('fails closed on a level it does not recognise', () => {
+        // A row written by a newer version of the matrix than the code reading
+        // it must deny, not fall through to a permissive default.
+        expect(hasAccess({ roster: 'superuser' } as any, 'roster', 'read')).toBe(false);
+        expect(hasAccess({ roster: 'admin' } as any, 'roster', 'delete')).toBe(false);
     });
 
     it('denies an ownerOnly module even when the matrix carries a level for it', () => {
@@ -272,6 +303,22 @@ describe('requirePermission — custom roles are decided by the matrix alone', (
         authUser = customUser({ timesheets: 'read' });
         expect(await requirePermission('timesheets', 'read', 'owner', 'manager')).toBe(authUser);
         expect(await requirePermission('timesheets', 'write', 'owner', 'manager')).toBeNull();
+    });
+
+    it('lets an edit role through a mutating route but not a DELETE route', async () => {
+        // The route-level half of the 'edit' contract: DELETE handlers ask for
+        // 'delete', every other mutating handler asks for 'write'.
+        authUser = customUser({ employees: 'edit' });
+        expect(await requirePermission('employees', 'read', 'owner', 'manager')).toBe(authUser);
+        expect(await requirePermission('employees', 'write', 'owner', 'manager')).toBe(authUser);
+        expect(await requirePermission('employees', 'delete', 'owner', 'manager')).toBeNull();
+    });
+
+    it('still lets a built-in role delete — the new need is not a new gate for them', async () => {
+        // 'delete' is a stricter need than 'write'; a manager on a DELETE route
+        // whose fallback list includes them must be unaffected by the change.
+        authUser = MANAGER;
+        expect(await requirePermission('employees', 'delete', 'owner', 'manager')).toEqual(MANAGER);
     });
 
     it('denies everything when the matrix is missing entirely', async () => {
@@ -357,6 +404,12 @@ describe('normalisePermissions — reject rather than silently drop', () => {
     it('keeps valid grants and strips explicit none', () => {
         const r = normalisePermissions({ roster: 'write', leave: 'read', payroll: 'none' });
         expect(r.permissions).toEqual({ roster: 'write', leave: 'read' });
+    });
+
+    it('accepts and stores the edit level', () => {
+        const r = normalisePermissions({ employees: 'edit' });
+        expect(r.permissions).toEqual({ employees: 'edit' });
+        expect(r.invalidLevels).toEqual([]);
     });
 
     it('reports unknown modules, forbidden modules and bad levels separately', () => {
