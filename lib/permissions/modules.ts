@@ -194,6 +194,10 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         description: 'Suppliers, product catalogue and order categories.',
         icon: 'BookOpen',
         paths: ['/manager/order-guide', '/owner/order-guide'],
+        // /api/order-reports is listed here for its GET, the report archive.
+        // Its POST — confirming the daily order — is gated on `orders` instead;
+        // see the note on that handler. One URL, two jobs, and the registry can
+        // only name one owner.
         api: ['/api/order-guide-items', '/api/order-categories', '/api/order-suppliers', '/api/order-reports'],
         aliases: ['order guide', 'guide', 'catalogue', 'catalog', 'stock', 'supplier', 'suppliers', 'produce', 'products'],
     },
@@ -440,6 +444,32 @@ function longestPrefixMatch(pathname: string, pick: (d: ModuleDef) => string[]):
 /** Which module owns a page path, e.g. '/manager/roster/week/3' -> 'roster'. */
 export function moduleForPath(pathname: string): ModuleKey | undefined {
     return longestPrefixMatch(pathname, (d) => d.paths);
+}
+
+/**
+ * WHICH of a module's paths `pathname` actually sits under.
+ *
+ * Most modules own two — `/manager/orders` and `/owner/orders` — and callers
+ * that need to strip the prefix off a deep link must strip the one the visitor
+ * actually used. `primaryPathFor` returns `paths[0]` and is the wrong tool for
+ * that: an owner arriving at `/owner/orders/abc-123` does not match
+ * `/manager/orders`, so slicing by the primary path silently produced an empty
+ * remainder and dropped the id.
+ *
+ * Same boundary rule as `longestPrefixMatch`, so `/owner/salesforce` can never
+ * be read as sitting under `/owner/sales`.
+ */
+export function matchedPathFor(mod: ModuleKey, pathname: string): string | undefined {
+    let best: string | undefined;
+
+    for (const prefix of MODULES[mod].paths) {
+        const matches = pathname === prefix || pathname.startsWith(prefix + '/');
+        if (matches && (best === undefined || prefix.length > best.length)) {
+            best = prefix;
+        }
+    }
+
+    return best;
 }
 
 /** Which module owns an API path, e.g. '/api/rosters/abc' -> 'roster'. */

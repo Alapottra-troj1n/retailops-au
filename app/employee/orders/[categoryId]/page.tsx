@@ -259,8 +259,21 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 });
             } else {
                 toast.success("Order confirmed and saved successfully!");
-                const reportsPath = "/owner/order-guide/reports";
-                router.push(reportsPath);
+                /*
+                  Only an OWNER goes on to the report archive.
+
+                  This pushed everyone in this branch to
+                  /owner/order-guide/reports — Order Management. That page and
+                  its API are owner-gated, so a supervisor or a custom role
+                  confirming an order was bounced straight back out, having been
+                  told the confirmation worked and then dumped somewhere else
+                  entirely. It is also the second half of the "ordering sends me
+                  to Order Management" report: the link in was fine, the way out
+                  was not.
+
+                  Anyone else returns to the order they just placed it from.
+                */
+                router.push(authUser?.role === "owner" ? "/owner/order-guide/reports" : backHref);
             }
         },
         onError: (err: any) => {

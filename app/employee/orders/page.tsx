@@ -173,8 +173,8 @@ export default function EmployeeOrdersDashboard() {
         return (
             <DashboardLayout
                 role={(authUser?.role as any) || "employee"}
-                pageTitle="Loading Orders..."
-                pageDescription="Please wait while we load today's orders checklist."
+                pageTitle="Orders"
+                pageDescription="Loading today's order…"
             >
                 <div className="flex justify-center items-center h-[50vh]">
                     <Loader2 className="h-10 w-10 animate-spin text-[hsl(var(--brand))]" />
@@ -186,8 +186,21 @@ export default function EmployeeOrdersDashboard() {
     return (
         <DashboardLayout
             role={(authUser?.role as any) || "employee"}
-            pageTitle=""
-            pageDescription=""
+            /*
+              The page says its own name.
+
+              It rendered with an empty title, and DashboardLayout drops the
+              whole header block when there is none — so the only name on screen
+              was whatever the sidebar happened to call this row. That is how
+              "Go to Orders" got reported as landing in Order Management: the
+              destination was right and simply never introduced itself.
+            */
+            pageTitle="Orders"
+            pageDescription={
+                dateFilter && dateFilter !== todayStr
+                    ? `The daily stock order for ${dateFilter}`
+                    : "Today's daily stock order"
+            }
         >
             <div className="space-y-6">
                 <Button

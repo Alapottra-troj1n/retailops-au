@@ -219,13 +219,31 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('roster', 'Roster', 'CalendarDays', [
             m('roster', 'Roster', '/manager/roster'),
         ]),
-        // Order Management and Orders were both missing from the manager
-        // sidebar entirely, despite app/manager/order-guide/ having six pages
-        // and app/manager/orders/ existing. Both were deep-link only.
+        /*
+          No Order Management row for a plain manager.
+
+          It was added on the reasoning that app/manager/order-guide/ has six
+          pages and was deep-link only. But the page this row POINTS at — the
+          guide's dashboard — sends a non-owner straight back out, as do its
+          import and reports pages, and GET /api/order-reports is owner-gated
+          too. (categories/ and suppliers/ carry no such guard, so a manager who
+          deep-links into them still gets in; that is unchanged here.)
+
+          So the row was a link that bounced you to Orders the moment you
+          pressed it — which is the same "I asked for one thing and got the
+          other" the ordering link was blamed for. A custom role granted
+          `order_guide` still gets the row from CUSTOM_GROUPS below, because for
+          them the matrix decides rather than the prefix.
+
+          Orders becomes a VISIBLE row in its place. It was hidden because it is
+          "where you place the daily order FROM the order guide", and a sibling
+          row implied two things to learn — but with the guide gone from a
+          manager's sidebar there is no guide to reach it from, and the page
+          they actually use every day was left deep-link only.
+        */
         entry('ordering', 'Order & Task Management', 'Package', [
             m('checklists', 'Task Management', '/manager/checklists'),
-            m('order_guide', 'Order Management', '/manager/order-guide'),
-            hiddenChild('orders', 'Orders', '/manager/orders'),
+            m('orders', 'Orders', '/manager/orders'),
         ]),
         entry('compliance', 'Compliance & Logs', 'ClipboardCheck', [
             m('compliance', 'Compliance', '/manager/compliance'),
@@ -267,9 +285,19 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('visitor_log', 'Visitor Logs', 'UserCheck', [
             m('visitor_log', 'Visitor Logs', '/employee/visitor-log'),
         ]),
-        // No order guide either — placing the order IS the module here.
-        entry('ordering', 'Order Management', 'Package', [
-            m('orders', 'Order Management', '/employee/orders'),
+        /*
+          Named "Orders", matching MODULES.orders.label and the "Go to Orders"
+          link on a shift's ordering task.
+
+          It used to be labelled "Order Management" — the name of a DIFFERENT
+          module (order_guide), which employees cannot open at all. The Orders
+          page renders no heading of its own, so this row was the only name on
+          screen: following "Go to Orders" landed you somewhere calling itself
+          Order Management, and it read as the link going to the wrong place.
+          It never did; the destination was wearing the wrong name.
+        */
+        entry('ordering', 'Orders', 'Package', [
+            m('orders', 'Orders', '/employee/orders'),
         ]),
     ],
 

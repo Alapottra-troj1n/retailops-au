@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getImpersonationFromRequest } from '@/lib/impersonation';
 import {
+    matchedPathFor,
     moduleForPath,
     grantedModules,
     hasAccess,
@@ -361,10 +362,18 @@ export async function updateSession(request: NextRequest) {
         if (isOwnerRoute || isManagerRoute) {
             const mod = moduleForPath(pathname);
             if (mod && hasAccess(resolvedPermissions, mod, 'read')) {
-                const canonical = primaryPathFor(mod);
                 // Carry any deeper segments across: /owner/orders/abc-123 keeps
                 // its id when it becomes /business-developer/orders/abc-123.
-                const tail = pathname.startsWith(canonical) ? pathname.slice(canonical.length) : '';
+                //
+                // Sliced by the path the visitor ACTUALLY matched, not by
+                // `primaryPathFor`. That returns `paths[0]` — `/manager/orders`
+                // — so an owner-prefixed deep link failed the startsWith, the
+                // tail came out empty, and the category id was dropped on the
+                // floor. Every "Go to Orders" link from a shift is such a link,
+                // which is why a custom role landed on the orders dashboard
+                // instead of the category they asked for.
+                const matched = matchedPathFor(mod, pathname);
+                const tail = matched ? pathname.slice(matched.length) : '';
                 return redirectWithCookies(
                     slugPathFor(resolvedSlug, mod) + tail + request.nextUrl.search
                 );
