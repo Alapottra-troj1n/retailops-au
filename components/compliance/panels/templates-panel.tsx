@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import { apiGet, apiDelete, apiPatch } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { Plus, Trash2, Edit, ClipboardList, Calendar, Users, Eye, Sparkles, Archive, RotateCcw, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,13 @@ import {
  * differed only in `role=` and three route strings.
  */
 export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
+    /*
+      Archive/restore are PATCHes and Delete is a DELETE, and
+      /api/compliance-templates/[id] gates them at 'write' and 'delete'
+      respectively. Mirroring both here is what stops the 'Add & edit' level
+      being shown a Delete button the route will refuse.
+    */
+    const { canWrite, canDelete } = useModulePermissions("compliance");
     const router = useRouter();
     const queryClient = useQueryClient();
     const [showArchived, setShowArchived] = useState(false);
@@ -110,13 +118,15 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
                             <span className="hidden sm:inline"> Templates</span>
                         </button>
                     </div>
-                    <Button
-                        onClick={() => router.push(`/${role}/compliance/templates/create`)}
-                        className="flex h-11 w-full items-center justify-center gap-2 bg-[hsl(var(--brand))] font-semibold text-white shadow-sm hover:bg-[hsl(var(--brand))]/90 sm:h-10 sm:w-auto"
-                    >
-                        <Plus className="h-4 w-4" />
-                        <span>Create Template</span>
-                    </Button>
+                    {canWrite && (
+                        <Button
+                            onClick={() => router.push(`/${role}/compliance/templates/create`)}
+                            className="flex h-11 w-full items-center justify-center gap-2 bg-[hsl(var(--brand))] font-semibold text-white shadow-sm hover:bg-[hsl(var(--brand))]/90 sm:h-10 sm:w-auto"
+                        >
+                            <Plus className="h-4 w-4" />
+                            <span>Create Template</span>
+                        </Button>
+                    )}
                 </div>
 
                 {isLoading ? (
@@ -167,43 +177,54 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
                                     <div className="grid grid-cols-2 items-center gap-2 pt-4 sm:flex sm:justify-end">
                                         {!showArchived ? (
                                             <>
-                                                <Button
-                                                    size="sm"
-                                                    variant="outline"
-                                                    onClick={() => router.push(`/${role}/compliance/templates/${template.template_id}/edit`)}
-                                                    className="h-10 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 sm:h-8"
-                                                >
-                                                    <Edit className="h-3.5 w-3.5 mr-1" />
-                                                    Edit
-                                                </Button>
-                                                <Button
-                                                    size="sm"
-                                                    onClick={() => setTemplateToArchive(template)}
-                                                    className="h-10 border border-amber-100 bg-amber-50 text-amber-600 shadow-sm hover:bg-amber-100 sm:h-8"
-                                                >
-                                                    <Archive className="h-3.5 w-3.5 mr-1" />
-                                                    Archive
-                                                </Button>
+                                                {canWrite && (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => router.push(`/${role}/compliance/templates/${template.template_id}/edit`)}
+                                                        className="h-10 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 sm:h-8"
+                                                    >
+                                                        <Edit className="h-3.5 w-3.5 mr-1" />
+                                                        Edit
+                                                    </Button>
+                                                )}
+                                                {canWrite && (
+                                                    <Button
+                                                        size="sm"
+                                                        onClick={() => setTemplateToArchive(template)}
+                                                        className="h-10 border border-amber-100 bg-amber-50 text-amber-600 shadow-sm hover:bg-amber-100 sm:h-8"
+                                                    >
+                                                        <Archive className="h-3.5 w-3.5 mr-1" />
+                                                        Archive
+                                                    </Button>
+                                                )}
                                             </>
                                         ) : (
                                             <>
-                                                <Button
-                                                    size="sm"
-                                                    variant="outline"
-                                                    onClick={() => restoreMutation.mutate(template.template_id)}
-                                                    className="h-10 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 sm:h-8"
-                                                >
-                                                    <RotateCcw className="h-3.5 w-3.5 mr-1" />
-                                                    Restore
-                                                </Button>
-                                                <Button
-                                                    size="sm"
-                                                    onClick={() => setTemplateToDelete(template)}
-                                                    className="h-10 border border-red-100 bg-red-50 text-red-600 shadow-sm hover:bg-red-100 sm:h-8"
-                                                >
-                                                    <Trash2 className="h-3.5 w-3.5 mr-1" />
-                                                    Delete
-                                                </Button>
+                                                {canWrite && (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => restoreMutation.mutate(template.template_id)}
+                                                        className="h-10 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 sm:h-8"
+                                                    >
+                                                        <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                                                        Restore
+                                                    </Button>
+                                                )}
+                                                {/* Deleting an archived template is the one
+                                                    irreversible action here, so it is the one
+                                                    the 'Add & edit' level does not get. */}
+                                                {canDelete && (
+                                                    <Button
+                                                        size="sm"
+                                                        onClick={() => setTemplateToDelete(template)}
+                                                        className="h-10 border border-red-100 bg-red-50 text-red-600 shadow-sm hover:bg-red-100 sm:h-8"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5 mr-1" />
+                                                        Delete
+                                                    </Button>
+                                                )}
                                             </>
                                         )}
                                     </div>

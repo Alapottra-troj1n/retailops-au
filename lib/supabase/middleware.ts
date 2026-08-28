@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr';
+import { readAuthClaims } from '@/lib/auth-claims';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getImpersonationFromRequest } from '@/lib/impersonation';
 import {
@@ -135,10 +136,16 @@ export async function updateSession(request: NextRequest) {
         return redirectResponse;
     };
 
-    let resolvedRole = user?.user_metadata?.role;
-    let businessId = user?.user_metadata?.business_id;
-    let resolvedPermissions: PermissionMap | undefined = user?.user_metadata?.permissions ?? undefined;
-    let resolvedSlug: string | undefined = user?.user_metadata?.role_slug ?? undefined;
+    /*
+      Authorisation claims, app_metadata authoritative — see lib/auth-claims.ts.
+      Read straight off user_metadata, these decided the page gate from a blob
+      the user can rewrite themselves.
+    */
+    const claims = readAuthClaims(user);
+    let resolvedRole = claims.role;
+    let businessId = claims.business_id;
+    let resolvedPermissions: PermissionMap | undefined = claims.permissions ?? undefined;
+    let resolvedSlug: string | undefined = claims.role_slug ?? undefined;
 
     // Mirrors the same clause in lib/auth.ts getAuthUser(): a custom role whose
     // matrix is not in the metadata yet must NOT be served from cache, or it is
@@ -150,9 +157,9 @@ export async function updateSession(request: NextRequest) {
     // re-read the row on every single request forever.
     const metaHasMatrix =
         resolvedRole !== 'custom' ||
-        ('permissions' in (user?.user_metadata || {}) && 'role_slug' in (user?.user_metadata || {}));
+        ('permissions' in claims && 'role_slug' in claims);
 
-    if (user && (!resolvedRole || !businessId || !('employee_id' in (user.user_metadata || {})) || !metaHasMatrix)) {
+    if (user && (!resolvedRole || !businessId || !('employee_id' in claims) || !metaHasMatrix)) {
         // Fetch employee and user records safely (cache miss)
         const empPromise = supabase
             .from('Employee')

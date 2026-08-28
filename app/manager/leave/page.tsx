@@ -11,6 +11,7 @@ import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription
 } from "@/components/ui/dialog";
 import { apiGet, apiPut, apiPost, apiDelete, apiUpload } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import {
     CheckCircle, XCircle, Palmtree, Calendar, Clock, Plus, Upload, Trash2, FileText
@@ -47,6 +48,14 @@ export default function ManagerLeavePage() {
     const [reason, setReason] = useState("");
     const [file, setFile] = useState<File | null>(null);
     const [uploading, setUploading] = useState(false);
+    /*
+      Deciding OTHER people's leave is the module write. Cancelling your own
+      pending request is deliberately NOT gated on it -- that is self-service,
+      and /api/leave/[id] lets anyone withdraw their own pending request
+      regardless of what their role can reach.
+    */
+    const { canWrite: canDecideLeave } = useModulePermissions("leave");
+
     const [cancelId, setCancelId] = useState<string | null>(null);
 
     // Reset form when dialog closes
@@ -328,7 +337,7 @@ export default function ManagerLeavePage() {
                                                         <Trash2 size={14} />
                                                     </Button>
                                                 </div>
-                                            ) : (
+                                            ) : canDecideLeave ? (
                                                 <>
                                                     <Button
                                                         variant="ghost"
@@ -346,7 +355,7 @@ export default function ManagerLeavePage() {
                                                         <CheckCircle size={16} /> Approve
                                                     </Button>
                                                 </>
-                                            )
+                                            ) : null
                                         )}
                                     </div>
                                 </div>

@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import {
     Popover, PopoverTrigger, PopoverContent
 } from "@/components/ui/popover";
@@ -1626,6 +1627,19 @@ export default function ManagerRosterPage() {
     // they can browse the roster and open shifts to view details + checklist,
     // but cannot create, edit, delete, publish, or assign tasks.
     const readOnly = user?.role === 'supervisor';
+
+    /*
+      Attaching tasks to a shift is Task Management's job, not the roster's.
+      "Roster: Full access" staffs and publishes the roster; deciding what those
+      people must DO on a shift needs Task Management granted as well, and
+      /api/shift/[id]/checklist enforces exactly that.
+
+      So the checklist queries below are not merely hidden — they are never
+      fired without the grant. Left enabled they would 401 on every roster load,
+      filling the console with failures and leaving a task panel that renders
+      empty for a reason the page never explains.
+    */
+    const { canRead: canSeeShiftTasks } = useModulePermissions('checklists');
     const layoutRole: "manager" | "supervisor" = readOnly ? 'supervisor' : 'manager';
 
     const isEditingShiftLocked = useMemo(() => {
@@ -1665,7 +1679,7 @@ export default function ManagerRosterPage() {
     const { data: shiftChecklist = [], isLoading: isLoadingChecklist } = useQuery({
         queryKey: ["shift-checklist", editingShiftId],
         queryFn: () => apiGet<any[]>(`/shift/${editingShiftId}/checklist`),
-        enabled: !!editingShiftId && addShiftOpen,
+        enabled: !!editingShiftId && addShiftOpen && canSeeShiftTasks,
         staleTime: 0,
     });
 
@@ -1692,7 +1706,7 @@ export default function ManagerRosterPage() {
     const { data: templates = [] } = useQuery({
         queryKey: ["checklist-templates"],
         queryFn: () => apiGet<any[]>("/checklist-templates", { is_active: 'true' }),
-        enabled: addShiftOpen,
+        enabled: addShiftOpen && canSeeShiftTasks,
     });
 
     const CATEGORY_ORDER = ['morning', 'afternoon', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
@@ -1811,7 +1825,7 @@ export default function ManagerRosterPage() {
     const { data: checklistSummary = [] } = useQuery({
         queryKey: ["checklist-review", rangeStart, rangeEnd],
         queryFn: () => apiGet<any[]>("/checklist-review", { from: rangeStart, to: rangeEnd }),
-        enabled: !!rangeStart && !!rangeEnd,
+        enabled: !!rangeStart && !!rangeEnd && canSeeShiftTasks,
         staleTime: 0,
     });
 

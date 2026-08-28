@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { unstable_cache } from 'next/cache';
 import { UserRole, PermissionMap } from '@/types/database';
+import { readAuthClaims, authClaimsUpdate } from '@/lib/auth-claims';
 import { getImpersonationSession } from './impersonation';
 
 export interface AuthUser {
@@ -29,34 +30,58 @@ export interface AuthUser {
     permissions?: PermissionMap;
 }
 
-/**
- * Column ladder for reading a "User" row.
- *
- * `can_order_liquor` was added to the app without a migration, so it is absent
- * in some databases and every read of it has always needed a retry. Rather than
- * add a second bespoke fallback for `custom_role_id` (migration 027), both
- * optional columns are handled by one ladder: try everything, then degrade one
- * column at a time. Selecting a missing column fails the WHOLE select, and a
- * null userRecord silently demotes the person to 'employee' — so the ladder is
- * what stops an unapplied migration from locking every manager out.
- */
-const USER_COLUMN_LADDER = [
-    'role, business_id, first_name, last_name, can_order_liquor, custom_role_id',
-    'role, business_id, first_name, last_name, can_order_liquor',
-    'role, business_id, first_name, last_name, custom_role_id',
-    'role, business_id, first_name, last_name',
-];
+/** Columns every deployment's "User" table has. */
+const BASE_USER_COLUMNS = ['user_id', 'role', 'business_id', 'first_name', 'last_name'];
 
-/** Read a "User" row through whichever column set this database actually has. */
-export async function selectUserRow(client: any, userId: string): Promise<{ data: any; error: any }> {
+/**
+ * Columns that may or may not exist, depending on the database.
+ *
+ * `can_order_liquor` was added to the app without a migration and is absent
+ * here; `custom_role_id` arrives with migration 027; `email` lives on Employee
+ * rather than User in this schema but is selected by some callers. Selecting a
+ * missing column fails the WHOLE select, and a null user row silently demotes
+ * the person to 'employee' — so reading a User row has always needed a retry.
+ */
+const OPTIONAL_USER_COLUMNS = ['can_order_liquor', 'custom_role_id', 'email'];
+
+/**
+ * Read a "User" row through whichever columns this database actually has.
+ *
+ * Degrades ONE COLUMN AT A TIME, dropping only the column PostgREST named.
+ *
+ * WHY THAT MATTERS
+ *   A fallback that drops several optional columns together takes down ones the
+ *   database really does have. That is precisely how impersonating a
+ *   custom-role user came back as a permission-less 'employee': the lookup
+ *   asked for can_order_liquor, custom_role_id AND email, and its single retry
+ *   dropped the first two while still asking for email — so both attempts
+ *   failed, the User row came back null, and the caller fell through to the
+ *   Employee table. Every module then read as denied, at every access level.
+ */
+export async function selectUserRow(
+    client: any,
+    userId: string,
+    opts?: { businessId?: string }
+): Promise<{ data: any; error: any }> {
+    let columns = [...BASE_USER_COLUMNS, ...OPTIONAL_USER_COLUMNS];
     let res: { data: any; error: any } = { data: null, error: null };
 
-    for (const columns of USER_COLUMN_LADDER) {
-        res = await client.from('User').select(columns).eq('user_id', userId).maybeSingle();
+    // At most one pass per optional column, plus the final base-only read.
+    for (let attempt = 0; attempt <= OPTIONAL_USER_COLUMNS.length; attempt++) {
+        let query = client.from('User').select(columns.join(', ')).eq('user_id', userId);
+        if (opts?.businessId) query = query.eq('business_id', opts.businessId);
+
+        res = await query.maybeSingle();
         if (!res.error) return res;
-        // Only keep degrading while the failure is a missing optional column.
-        const msg = res.error.message || '';
-        if (!msg.includes('can_order_liquor') && !msg.includes('custom_role_id')) return res;
+
+        const message = res.error.message || '';
+        const missing = OPTIONAL_USER_COLUMNS.find(
+            (col) => columns.includes(col) && message.includes(col)
+        );
+        // A real failure, not an absent column — report it rather than
+        // degrading forever.
+        if (!missing) return res;
+        columns = columns.filter((col) => col !== missing);
     }
 
     return res;
@@ -123,8 +148,11 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
         const impersonation = await getImpersonationSession();
         if (impersonation) {
             // First resolve the real user's role and business_id safely
-            let realRole = user.user_metadata?.role;
-            let realBusinessId = user.user_metadata?.business_id;
+            // Through readAuthClaims: app_metadata wins, so a self-assigned
+            // user_metadata.role cannot decide who may impersonate.
+            const realClaims = readAuthClaims(user);
+            let realRole = realClaims.role;
+            let realBusinessId = realClaims.business_id;
 
             if (!realRole || !realBusinessId) {
                 const adminClient = createAdminClient();
@@ -153,23 +181,19 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
             if (realRole === 'owner' && realBusinessId) {
                 const adminClient = createAdminClient();
                 // 1. Fetch the target user details from the User table (managers / supervisors)
-                let targetRes = await adminClient
-                    .from('User')
-                    .select('user_id, role, business_id, first_name, last_name, email, can_order_liquor, custom_role_id')
-                    .eq('user_id', impersonation.target_user_id)
-                    .eq('business_id', realBusinessId) // ensure same business
-                    .maybeSingle();
-
-                // Same optional-column degradation as selectUserRow(); kept
-                // inline because this select also needs user_id and email.
-                if (targetRes.error && /can_order_liquor|custom_role_id/.test(targetRes.error.message || '')) {
-                    targetRes = await adminClient
-                        .from('User')
-                        .select('user_id, role, business_id, first_name, last_name, email')
-                        .eq('user_id', impersonation.target_user_id)
-                        .eq('business_id', realBusinessId)
-                        .maybeSingle();
-                }
+                //
+                // Through selectUserRow, not a bespoke select: this used to
+                // hand-roll its own two-step fallback, and because that fallback
+                // still asked for a column the table does not have, BOTH
+                // attempts failed. The row came back null and every impersonated
+                // custom role was served as a permission-less 'employee' by the
+                // Employee branch below. The business filter is passed through
+                // so the same-business guarantee is unchanged.
+                const targetRes = await selectUserRow(
+                    adminClient,
+                    impersonation.target_user_id,
+                    { businessId: realBusinessId }
+                );
 
                 const targetUser: any = targetRes.data;
 
@@ -237,7 +261,10 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
     // ── End Impersonation override check ─────────────────────────────────────
 
     // 1. Check metadata cache first
-    const meta = user.user_metadata;
+    // The authorisation claims, app_metadata authoritative. user_metadata is
+    // client-writable — see lib/auth-claims.ts — so reading it directly here is
+    // what let a user promote themselves.
+    const meta = readAuthClaims(user);
 
     // Deactivation has to be enforced HERE, not only at the login route.
     // Soft-deleting an employee writes Employee.status and nothing else, so a
@@ -364,9 +391,9 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
     if (authUser) {
         try {
             const admin = createAdminClient();
-            const { error: metadataError } = await admin.auth.admin.updateUserById(user.id, {
-                user_metadata: {
-                    ...(user.user_metadata || {}),
+            const { error: metadataError } = await admin.auth.admin.updateUserById(
+                user.id,
+                authClaimsUpdate({
                     role: authUser.role,
                     business_id: authUser.business_id,
                     first_name: authUser.first_name,
@@ -378,8 +405,8 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
                     role_slug: authUser.role_slug ?? null,
                     permissions: authUser.permissions ?? null,
                     status: employeeRecord?.status ?? 'active',
-                },
-            });
+                }, user)
+            );
             if (metadataError) {
                 console.error('[Auth] Metadata cache write failed:', metadataError.message);
             }
@@ -482,9 +509,10 @@ export async function syncUserMetadata(userId: string): Promise<boolean> {
 
         // Merge explicitly rather than trusting the provider's merge semantics —
         // dropping an unrelated metadata key here would be a silent regression.
-        const { error: updErr } = await admin.auth.admin.updateUserById(userId, {
-            user_metadata: { ...(existing.user.user_metadata || {}), ...next },
-        });
+        const { error: updErr } = await admin.auth.admin.updateUserById(
+            userId,
+            authClaimsUpdate(next, existing.user)
+        );
 
         if (updErr) {
             console.error(`[Auth] syncUserMetadata: failed writing metadata for ${userId}:`, updErr.message);

@@ -11,6 +11,7 @@ import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from "@/components/ui/dialog";
 import { apiGet, apiPut, apiPost, apiDelete } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import { DollarSign, CheckCircle, Send, FileText, Plus, Trash2, CreditCard, ChevronRight } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -71,6 +72,14 @@ export default function OwnerPayrollPage() {
     });
 
     // Delete Draft
+    /*
+      Generating and approving a pay run are writes; discarding a draft is a
+      DELETE on /api/payroll/[id]. An "Add & edit" role can therefore run and
+      approve payroll but not destroy a draft, which is the split the level is
+      for.
+    */
+    const { canWrite, canDelete } = useModulePermissions("payroll");
+
     const deleteMutation = useMutation({
         mutationFn: (id: string) => apiDelete(`/payroll/${id}`),
         onSuccess: () => {
@@ -109,9 +118,11 @@ export default function OwnerPayrollPage() {
             pageTitle="Payroll"
             pageDescription="Generate, review, approve, and sync payroll"
             actions={
-                <Button onClick={() => setGenerateOpen(true)}>
-                    <Plus size={16} /> Generate Payroll
-                </Button>
+                canWrite ? (
+                    <Button onClick={() => setGenerateOpen(true)}>
+                        <Plus size={16} /> Generate Payroll
+                    </Button>
+                ) : undefined
             }
         >
             {/* Draft Payrolls */}
@@ -142,22 +153,26 @@ export default function OwnerPayrollPage() {
                                         </div>
                                         <div className="flex items-center gap-2">
                                             <StatusBadge status={p.status} />
-                                            <Button
-                                                variant="ghost"
-                                                size="sm"
-                                                className="text-[hsl(var(--danger))]"
-                                                onClick={() => {
-                                                    if (confirm("Delete this draft payroll?")) {
-                                                        deleteMutation.mutate(p.payroll_id);
-                                                    }
-                                                }}
-                                                loading={deleteMutation.isPending}
-                                            >
-                                                <Trash2 size={14} /> Delete
-                                            </Button>
-                                            <Button variant="success" onClick={() => approveMutation.mutate(p.payroll_id)} loading={approveMutation.isPending}>
-                                                <CheckCircle size={16} /> Approve
-                                            </Button>
+                                            {canDelete && (
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="text-[hsl(var(--danger))]"
+                                                    onClick={() => {
+                                                        if (confirm("Delete this draft payroll?")) {
+                                                            deleteMutation.mutate(p.payroll_id);
+                                                        }
+                                                    }}
+                                                    loading={deleteMutation.isPending}
+                                                >
+                                                    <Trash2 size={14} /> Delete
+                                                </Button>
+                                            )}
+                                            {canWrite && (
+                                                <Button variant="success" onClick={() => approveMutation.mutate(p.payroll_id)} loading={approveMutation.isPending}>
+                                                    <CheckCircle size={16} /> Approve
+                                                </Button>
+                                            )}
                                         </div>
                                     </div>
                                 </CardContent>

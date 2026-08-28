@@ -1,4 +1,5 @@
 import { cache } from 'react';
+import { readAuthClaims } from '@/lib/auth-claims';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { createAdminClient } from './admin';
@@ -57,7 +58,7 @@ export const createClient = cache(async function createClient() {
             const { data: { user }, error } = await standardClient.auth.getUser();
             
             if (user) {
-                let role = user.user_metadata?.role;
+                let role = readAuthClaims(user).role;
                 if (!role) {
                     const adminClient = createAdminClient();
                     const { data: dbUser } = await adminClient

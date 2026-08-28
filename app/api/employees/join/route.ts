@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { authClaimsUpdate } from '@/lib/auth-claims';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
@@ -157,13 +158,13 @@ export async function POST(request: NextRequest) {
             email,
             password,
             email_confirm: true,
-            user_metadata: {
+            ...authClaimsUpdate({
                 first_name,
                 last_name,
                 business_id: business.business_id,
                 invite_as: 'employee',
                 role: 'employee'
-            }
+            }, null)
         });
 
         if (signUpError) {

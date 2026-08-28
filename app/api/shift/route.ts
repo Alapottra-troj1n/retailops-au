@@ -1,12 +1,25 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
 import { checkShiftConflictWithLeave } from '@/lib/leave-logic';
 import { notifyShiftPublished } from '@/lib/notifications';
 import { copyTemplateTasksToShift } from '@/lib/checklist-engine';
+
+/*
+ * These endpoints serve TWO modules.
+ *
+ * They are the roster's shift surface — creating, editing, deleting and
+ * notifying the shifts a roster is made of — and also how the "My Shifts"
+ * screens read and act on a person's own shift. Guarded on 'shifts' alone,
+ * "Roster: Full access" opened the roster and then refused every operation the
+ * roster exists to perform.
+ *
+ * requireAnyPermission widens, never narrows: everyone authorised under
+ * 'shifts' still is.
+ */
 
 /**
  * GET /api/shift
@@ -17,7 +30,7 @@ import { copyTemplateTasksToShift } from '@/lib/checklist-engine';
 export async function GET(request: NextRequest) {
     try {
         // Supervisors may VIEW shifts (read-only); creating/editing remains owner/manager.
-        const authUser = await requirePermission('shifts', 'read', 'owner', 'manager', 'supervisor');
+        const authUser = await requireAnyPermission(['roster', 'shifts'], 'read', 'owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -68,7 +81,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['roster', 'shifts'], 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

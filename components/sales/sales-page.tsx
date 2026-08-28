@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/ui/card";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { apiGet } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { formatCurrency, cn } from "@/lib/utils";
 import { toDateKey, getRangeLabel, shiftAnchor } from "@/lib/calendar-period";
 import {
@@ -96,6 +97,21 @@ export function SalesPage({ role }: { role: "owner" }) {
     const [formDate, setFormDate] = React.useState<string | null>(null);
     const [editing, setEditing] = React.useState<ShiftRecord | null>(null);
 
+    /*
+      Who may change the takings on this page.
+
+      Decided once, here, and pushed into the grid and the calendar as ABSENT
+      callbacks rather than as flags. Those two are presentational -- they render
+      whatever handlers they are given -- so "no handler, no button" keeps the
+      permission decision in one place instead of duplicating the same three
+      conditions across two components that must never disagree.
+
+      /api/sales asks for 'write' to add or correct a record and 'delete' to
+      remove one, so an "Add & edit" role keeps every entry and correction
+      control and loses only the bins.
+    */
+    const { canWrite: canEditSales, canDelete: canDeleteSales } = useModulePermissions("sales");
+
     const openAdd = (tradingDate: string) => {
         setEditing(null);
         setFormDate(tradingDate);
@@ -169,9 +185,11 @@ export function SalesPage({ role }: { role: "owner" }) {
                         nothing to do with which window is being reported on —
                         which is exactly why the Daily PERIOD went and this did
                         not. */}
-                    <Button onClick={() => openAdd(todayKey())}>
-                        <Plus size={16} /> Add daily sales
-                    </Button>
+                    {canEditSales && (
+                        <Button onClick={() => openAdd(todayKey())}>
+                            <Plus size={16} /> Add daily sales
+                        </Button>
+                    )}
                 </div>
             }
         >
@@ -298,13 +316,22 @@ export function SalesPage({ role }: { role: "owner" }) {
                     <p className="font-medium">
                         No sales recorded this {PERIOD_NOUNS[period]}
                     </p>
+                    {/*
+                      The line under the heading follows the button. Telling
+                      someone to "add a day's sales" and then giving them no way
+                      to do it reads as a broken page rather than as a permission
+                      they do not have.
+                    */}
                     <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-                        Add a day&rsquo;s sales and the weekly, fortnightly and monthly totals all
-                        fill in on their own.
+                        {canEditSales
+                            ? "Add a day’s sales and the weekly, fortnightly and monthly totals all fill in on their own."
+                            : "Nothing has been entered for this period yet."}
                     </p>
-                    <Button className="mt-4" onClick={() => openAdd(todayKey())}>
-                        <Plus size={16} /> Add daily sales
-                    </Button>
+                    {canEditSales && (
+                        <Button className="mt-4" onClick={() => openAdd(todayKey())}>
+                            <Plus size={16} /> Add daily sales
+                        </Button>
+                    )}
                 </div>
             )}
 
@@ -313,17 +340,17 @@ export function SalesPage({ role }: { role: "owner" }) {
                     <SalesCalendar
                         summary={summary}
                         recordsByDate={records.byDate}
-                        onAdd={openAdd}
-                        onEdit={openEdit}
-                        onDelete={records.requestDelete}
+                        onAdd={canEditSales ? openAdd : undefined}
+                        onEdit={canEditSales ? openEdit : undefined}
+                        onDelete={canDeleteSales ? records.requestDelete : undefined}
                     />
                 ) : (
                     <SalesGrid
                         summary={summary}
                         recordsByDate={records.byDate}
-                        onAdd={openAdd}
-                        onEdit={openEdit}
-                        onDelete={records.requestDelete}
+                        onAdd={canEditSales ? openAdd : undefined}
+                        onEdit={canEditSales ? openEdit : undefined}
+                        onDelete={canDeleteSales ? records.requestDelete : undefined}
                     />
                 )
             )}

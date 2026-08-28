@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiPatch, apiPost, apiDelete } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { X, AlertCircle, CheckCircle, Clock, Save, PlusCircle, Trash2, Coffee, Plus } from "lucide-react";
 import { createBusinessTimestamp, getDateTimeForInput } from "@/lib/timezone-utils";
 import { useBusinessTimezone } from "@/lib/timezone-context";
@@ -96,6 +97,16 @@ export function EditAttendanceModal({
     const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
     const [timeSearch, setTimeSearch] = useState("");
     const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+
+    /*
+      Deleting a session is a DELETE on /api/attendance/[id], which takes
+      'delete' + owner. `role === 'owner'` stood in for that and stays the rule
+      for the built-in roles; a custom role is asked its matrix instead, so
+      Attendance at Full access gets the button the route already accepts and
+      "Add & edit" -- which can still correct the times above -- does not.
+    */
+    const { canDelete, isCustomRole } = useModulePermissions("attendance");
+    const mayDeleteSession = isCustomRole ? canDelete : role === 'owner';
 
     const mutation = useMutation({
         mutationFn: async () => {
@@ -527,7 +538,7 @@ export function EditAttendanceModal({
                         </div>
 
                         <div className="flex flex-col sm:flex-row gap-3 pt-2">
-                            {role === 'owner' && (
+                            {mayDeleteSession && (
                                 <button
                                     type="button"
                                     onClick={handleDelete}
@@ -542,7 +553,11 @@ export function EditAttendanceModal({
                                 disabled={mutation.isPending || deleteMutation.isPending}
                                 className={cn(
                                     "py-3.5 rounded-xl font-bold shadow-lg transition-all flex items-center justify-center gap-2 text-xs sm:text-sm",
-                                    role === 'owner' ? "flex-[1.5] bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90" : "w-full bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90"
+                                    // Follows mayDeleteSession, not `role`: this is the
+                                    // "is there a Delete button beside me" question, and
+                                    // keying it on role left a half-width Save floating in
+                                    // an otherwise empty row for a custom role.
+                                    mayDeleteSession ? "flex-[1.5] bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90" : "w-full bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90"
                                 )}
                             >
                                 {mutation.isPending ? "Saving..." : <><Save size={16} /> Update Session</>}

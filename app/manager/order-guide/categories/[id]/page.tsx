@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete, apiUpload } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import {
     ArrowLeft,
@@ -595,6 +596,13 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
     const basePath = authUser?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
     const isOwner = authUser?.role === "owner";
 
+    /*
+      Unlike the category and supplier lists, deleting a PRODUCT was never
+      owner-only here -- /api/order-guide-items/[id] takes 'owner', 'manager' --
+      so there is no built-in rule to preserve and the flags apply directly.
+    */
+    const { canWrite, canDelete } = useModulePermissions("order_guide");
+
     // Unwrapping Next.js params using React.use
     const resolvedParams = use(params);
     const categoryId = resolvedParams.id;
@@ -760,6 +768,10 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
     };
 
     const handleDeleteProduct = (id: string, name: string) => {
+        if (!canDelete) {
+            toast.error("Your role can add and edit products, but not delete them.");
+            return;
+        }
         setProductToDelete({ id, name });
     };
 
@@ -858,16 +870,20 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                         </p>
                                     </div>
                                     <div className="flex items-center gap-2 shrink-0">
-                                        <Button
-                                            variant="outline"
-                                            onClick={() => setIsImportOpen(true)}
-                                            className="font-semibold"
-                                        >
-                                            <Upload className="mr-1.5 h-4.5 w-4.5" /> Import Products
-                                        </Button>
-                                        <Button onClick={() => setIsAddOpen(true)} className="font-semibold">
-                                            <Plus className="mr-1.5 h-4.5 w-4.5" /> Add Product
-                                        </Button>
+                                        {canWrite && (
+                                            <>
+                                                <Button
+                                                    variant="outline"
+                                                    onClick={() => setIsImportOpen(true)}
+                                                    className="font-semibold"
+                                                >
+                                                    <Upload className="mr-1.5 h-4.5 w-4.5" /> Import Products
+                                                </Button>
+                                                <Button onClick={() => setIsAddOpen(true)} className="font-semibold">
+                                                    <Plus className="mr-1.5 h-4.5 w-4.5" /> Add Product
+                                                </Button>
+                                            </>
+                                        )}
                                     </div>
                                 </div>
                             </CardHeader>
@@ -1250,24 +1266,28 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                                         </>
                                                                     ) : (
                                                                         <>
-                                                                            <Button
-                                                                                size="icon"
-                                                                                variant="ghost"
-                                                                                onClick={() => setEditingProduct(item)}
-                                                                                className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                                                title="Edit Product Settings"
-                                                                            >
-                                                                                <Edit2 className="h-3.5 w-3.5" />
-                                                                            </Button>
-                                                                            <Button
-                                                                                size="icon"
-                                                                                variant="ghost"
-                                                                                onClick={() => handleDeleteProduct(item.item_id, item.product_name)}
-                                                                                className="h-8 w-8 text-muted-foreground hover:text-red-600 hover:bg-red-50"
-                                                                                title="Delete Product"
-                                                                            >
-                                                                                <Trash2 className="h-3.5 w-3.5" />
-                                                                            </Button>
+                                                                            {canWrite && (
+                                                                                <Button
+                                                                                    size="icon"
+                                                                                    variant="ghost"
+                                                                                    onClick={() => setEditingProduct(item)}
+                                                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                                                    title="Edit Product Settings"
+                                                                                >
+                                                                                    <Edit2 className="h-3.5 w-3.5" />
+                                                                                </Button>
+                                                                            )}
+                                                                            {canDelete && (
+                                                                                <Button
+                                                                                    size="icon"
+                                                                                    variant="ghost"
+                                                                                    onClick={() => handleDeleteProduct(item.item_id, item.product_name)}
+                                                                                    className="h-8 w-8 text-muted-foreground hover:text-red-600 hover:bg-red-50"
+                                                                                    title="Delete Product"
+                                                                                >
+                                                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                                                </Button>
+                                                                            )}
                                                                         </>
                                                                     )}
                                                                 </div>

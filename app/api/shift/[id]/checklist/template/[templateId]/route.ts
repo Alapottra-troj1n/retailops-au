@@ -1,10 +1,19 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
 
+/*
+ * A shift's task list belongs to TASK MANAGEMENT, not to the roster.
+ *
+ * Rostering someone and deciding what they must do on that shift are two
+ * different jobs, and an owner grants them separately: "Roster: Full access"
+ * publishes and staffs the roster, and adding tasks to a shift needs Task
+ * Management on top. 'shifts' stays alongside it because this is also how a
+ * person works through the checklist on their OWN shift.
+ */
 /**
  * DELETE /api/shift/[id]/checklist/template/[templateId]
  * 
@@ -16,7 +25,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string; templateId: string }> }
 ) {
     try {
-        const authUser = await requirePermission('shifts', 'delete', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id, templateId } = await params;

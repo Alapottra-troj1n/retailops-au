@@ -19,7 +19,7 @@
 
 import { getAuthUser, type AuthUser } from '@/lib/auth';
 import type { UserRole } from '@/types/database';
-import { hasAccess, type AccessNeed, type ModuleKey } from './modules';
+import { hasApiAccess, type AccessNeed, type ModuleKey } from './modules';
 
 export * from './modules';
 
@@ -47,7 +47,41 @@ export async function requirePermission(
     if (!authUser) return null;
 
     if (authUser.role === 'custom') {
-        return hasAccess(authUser.permissions, mod, need) ? authUser : null;
+        // hasApiAccess, not hasAccess: a granted module's supporting endpoints
+        // have to work, or the module itself does not. See impliedReadModules.
+        // It widens READ only, and never for an ownerOnly module.
+        return hasApiAccess(authUser.permissions, mod, need) ? authUser : null;
+    }
+
+    return fallbackRoles.includes(authUser.role) ? authUser : null;
+}
+
+/**
+ * Same contract as requirePermission, for a route that genuinely belongs to
+ * MORE THAN ONE module. Authorised if the caller satisfies `need` on ANY of
+ * them.
+ *
+ * WHY THIS IS NEEDED
+ *   /api/shift is the roster's write surface — creating, editing, deleting and
+ *   notifying the shifts on a roster — and it is ALSO how the "My Shifts" pages
+ *   read and act on a person's own shift. It was guarded on `shifts` alone, so
+ *   "Roster: Full access" granted the roster page and then refused every shift
+ *   it exists to create: the roster loaded, and nothing on it could be changed.
+ *
+ * Widening, never narrowing: anyone authorised before is still authorised, so
+ * converting a route to this cannot lock anyone out. The fallback list works
+ * exactly as it does in requirePermission.
+ */
+export async function requireAnyPermission(
+    mods: ModuleKey[],
+    need: AccessNeed,
+    ...fallbackRoles: Array<UserRole | 'employee'>
+): Promise<AuthUser | null> {
+    const authUser = await getAuthUser();
+    if (!authUser) return null;
+
+    if (authUser.role === 'custom') {
+        return mods.some((mod) => hasApiAccess(authUser.permissions, mod, need)) ? authUser : null;
     }
 
     return fallbackRoles.includes(authUser.role) ? authUser : null;

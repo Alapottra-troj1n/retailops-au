@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { authClaimsUpdate } from '@/lib/auth-claims';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
@@ -138,12 +139,12 @@ export async function POST(request: NextRequest) {
                 email,
                 password,
                 email_confirm: true,
-                user_metadata: {
+                ...authClaimsUpdate({
                     role: 'manager',
                     first_name,
                     last_name,
                     business_id: authUser.business_id
-                }
+                }, null)
             });
 
         if (authError) {

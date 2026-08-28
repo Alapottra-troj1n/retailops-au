@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import Link from "next/link";
 import { CategoryForm } from "@/components/order-guide/CategoryForm";
@@ -40,6 +41,20 @@ export default function CategoryManagement() {
     const { user: authUser } = useAuth();
     const basePath = authUser?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
     const isOwner = authUser?.role === "owner";
+
+    /*
+      Built-in roles keep the rules this page already had; only a custom role,
+      which actually has a matrix, is asked. See the same note on the suppliers
+      page -- useModulePermissions is blanket-true for built-ins, so applying it
+      to the owner-only Delete without this branch would hand managers a button
+      they have never had.
+
+      isOwner keeps its OTHER job below untouched: liquor categories are an
+      owner-only concept, which is a rule about the category, not about access.
+    */
+    const { canWrite, canDelete, isCustomRole } = useModulePermissions("order_guide");
+    const mayEditCategories = isCustomRole ? canWrite : true;
+    const mayDeleteCategories = isCustomRole ? canDelete : isOwner;
 
     const [isCreateOpen, setIsCreateOpen] = useState(false);
     const [editingCategory, setEditingCategory] = useState<any | null>(null);
@@ -220,8 +235,12 @@ export default function CategoryManagement() {
     };
 
     const handleDeleteClick = (id: string, name: string) => {
-        if (!isOwner) {
-            toast.error("Only owners can delete categories.");
+        if (!mayDeleteCategories) {
+            toast.error(
+                isCustomRole
+                    ? "Your role can add and edit categories, but not delete them."
+                    : "Only owners can delete categories."
+            );
             return;
         }
         setIsDeletingId(id);
@@ -281,9 +300,11 @@ export default function CategoryManagement() {
                                 Total Groups: {filteredCategories.length}
                             </span>
                         </div>
-                        <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
-                            <Plus className="mr-1.5 h-4 w-4" /> Add Category
-                        </Button>
+                        {mayEditCategories && (
+                            <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
+                                <Plus className="mr-1.5 h-4 w-4" /> Add Category
+                            </Button>
+                        )}
                     </div>
 
                     <div className="flex flex-col sm:flex-row flex-wrap items-center gap-3 pt-2 border-t border-muted/50 w-full">
@@ -345,9 +366,11 @@ export default function CategoryManagement() {
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
                                 Add your first order guide category to start managing items and stocktakes.
                             </p>
-                            <Button onClick={() => setIsCreateOpen(true)} className="mt-2 font-semibold">
-                                <Plus className="mr-1.5 h-4 w-4" /> Add First Category
-                            </Button>
+                            {mayEditCategories && (
+                                <Button onClick={() => setIsCreateOpen(true)} className="mt-2 font-semibold">
+                                    <Plus className="mr-1.5 h-4 w-4" /> Add First Category
+                                </Button>
+                            )}
                         </CardContent>
                     </Card>
                 ) : (
@@ -425,55 +448,63 @@ export default function CategoryManagement() {
 
                                         <div className="flex items-center justify-between gap-2 pt-3 border-t">
                                             <div className="flex items-center gap-1">
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    onClick={() => setEditingCategory(category)}
-                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                    title="Edit Category Settings"
-                                                >
-                                                    <Edit2 className="h-3.5 w-3.5" />
-                                                </Button>
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    onClick={() => openDuplicateDialog(category)}
-                                                    disabled={duplicateMutation.isPending}
-                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                    title="Duplicate Category"
-                                                >
-                                                    <Copy className="h-3.5 w-3.5" />
-                                                </Button>
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    onClick={() => {
-                                                        setCategoryToArchive({
-                                                            id: category.category_id,
-                                                            name: category.category_name,
-                                                            isArchived: category.is_archived
-                                                        });
-                                                    }}
-                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                    title={category.is_archived ? "Unarchive Category" : "Archive Category"}
-                                                >
-                                                    {category.is_archived ? (
-                                                        <ArchiveRestore className="h-3.5 w-3.5" />
-                                                    ) : (
-                                                        <Archive className="h-3.5 w-3.5" />
-                                                    )}
-                                                </Button>
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    onClick={() => openLinkDialog(category)}
-                                                    disabled={!hasActiveTemplates}
-                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
-                                                    title={hasActiveTemplates ? "Link to Checklist Templates" : "No active checklist templates found"}
-                                                >
-                                                    <ClipboardList className="h-3.5 w-3.5" />
-                                                </Button>
-                                                {isOwner && (
+                                                {/* Edit, duplicate, archive and link all write to
+                                                    the category, so they travel together on
+                                                    mayEditCategories. Delete is separate: it is the
+                                                    one the 'Add & edit' level does not get. */}
+                                                {mayEditCategories && (
+                                                    <>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            onClick={() => setEditingCategory(category)}
+                                                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                            title="Edit Category Settings"
+                                                        >
+                                                            <Edit2 className="h-3.5 w-3.5" />
+                                                        </Button>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            onClick={() => openDuplicateDialog(category)}
+                                                            disabled={duplicateMutation.isPending}
+                                                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                            title="Duplicate Category"
+                                                        >
+                                                            <Copy className="h-3.5 w-3.5" />
+                                                        </Button>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            onClick={() => {
+                                                                setCategoryToArchive({
+                                                                    id: category.category_id,
+                                                                    name: category.category_name,
+                                                                    isArchived: category.is_archived
+                                                                });
+                                                            }}
+                                                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                            title={category.is_archived ? "Unarchive Category" : "Archive Category"}
+                                                        >
+                                                            {category.is_archived ? (
+                                                                <ArchiveRestore className="h-3.5 w-3.5" />
+                                                            ) : (
+                                                                <Archive className="h-3.5 w-3.5" />
+                                                            )}
+                                                        </Button>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            onClick={() => openLinkDialog(category)}
+                                                            disabled={!hasActiveTemplates}
+                                                            className="h-8 w-8 text-muted-foreground hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
+                                                            title={hasActiveTemplates ? "Link to Checklist Templates" : "No active checklist templates found"}
+                                                        >
+                                                            <ClipboardList className="h-3.5 w-3.5" />
+                                                        </Button>
+                                                    </>
+                                                )}
+                                                {mayDeleteCategories && (
                                                     <Button
                                                         variant="ghost"
                                                         size="icon"
