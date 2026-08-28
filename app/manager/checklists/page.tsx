@@ -884,14 +884,6 @@ export default function ChecklistsPage() {
                                                                                 snapshot.isDragging && "shadow-xl bg-[hsl(var(--brand))] text-white scale-[1.03] z-50"
                                                                             )}
                                                                         >
-                                                                            {/* Drag Grabber Icon */}
-                                                                            <div
-                                                                                {...provided.dragHandleProps}
-                                                                                className="cursor-grab active:cursor-grabbing text-current opacity-25 hover:opacity-100 p-1 shrink-0"
-                                                                            >
-                                                                                <GripVertical size={14} />
-                                                                            </div>
-
                                                                             {/* Clickable Template Item Info */}
                                                                             <div
                                                                                 onClick={() => setSelectedTemplateId(t.template_id)}
@@ -908,6 +900,18 @@ export default function ChecklistsPage() {
                                                                                 ) : (
                                                                                     <ChevronRight size={14} className={cn("shrink-0 opacity-0 group-hover:opacity-100 transition-opacity", selectedTemplateId === t.template_id ? "opacity-100" : "")} />
                                                                                 )}
+                                                                            </div>
+
+                                                                            {/* Drag Grabber Icon — right-hand side, so it lines up in one column
+                                                                                down the list and never sits between the row edge and the name it
+                                                                                labels. Kept OUT of the clickable info block: a pointerdown on the
+                                                                                grip must start a drag, not select the template. */}
+                                                                            <div
+                                                                                {...provided.dragHandleProps}
+                                                                                title="Drag to reorder"
+                                                                                className="cursor-grab active:cursor-grabbing text-current opacity-25 hover:opacity-100 p-1 shrink-0"
+                                                                            >
+                                                                                <GripVertical size={14} />
                                                                             </div>
                                                                         </div>
                                                                     )}

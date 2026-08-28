@@ -652,3 +652,81 @@ export function searchNav(index: SearchItem[], query: string, limit = 8): Search
         .slice(0, limit)
         .map((s) => s.item);
 }
+
+// ── Sub-menu ordering ────────────────────────────────────────────────────────
+// The children inside a group are draggable too. Kept as a SEPARATE key from
+// NAV_ORDER_STORAGE_KEY rather than nesting the child lists inside the top-level
+// array: the two are edited independently, and one shape per concern means a
+// corrupt or stale value in one cannot take the other down with it.
+
+/**
+ * localStorage key holding `{ [entryId]: ModuleKey[] }` — the user's chosen
+ * order for the children of each group, keyed by the group's stable id.
+ *
+ * Keyed by entry id, not by role, because ids ARE stable across roles: `time`
+ * means Timesheet & Attendance whether an owner or an employee is looking at it,
+ * so arranging that group once arranges it everywhere the user sees it.
+ */
+export const NAV_CHILD_ORDER_STORAGE_KEY = 'sidebar-nav-child-order';
+
+/**
+ * Apply a saved child order to the members a user can actually see.
+ *
+ * Exactly as tolerant as applyNavOrder, and for the same two reasons: keys in
+ * storage that no longer resolve (module removed, permission revoked) are
+ * dropped, and members storage has never heard of are appended in registry
+ * order. Without the second rule, adding a module to an existing group would
+ * make it invisible to everyone who had ever dragged that group's children.
+ */
+export function applyChildOrder(
+    children: NavMember[],
+    savedOrder: string[] | null | undefined
+): NavMember[] {
+    if (!savedOrder?.length) return children;
+
+    const byKey = new Map(children.map((member) => [member.key as string, member]));
+    const ordered: NavMember[] = [];
+
+    for (const key of savedOrder) {
+        const member = byKey.get(key);
+        if (member) {
+            ordered.push(member);
+            byKey.delete(key);
+        }
+    }
+
+    for (const member of children) {
+        if (byKey.has(member.key)) ordered.push(member);
+    }
+
+    return ordered;
+}
+
+/** Read the saved child orders, tolerating absent, unparsable or malformed values. */
+export function readNavChildOrder(): Record<string, string[]> | null {
+    try {
+        const raw = localStorage.getItem(NAV_CHILD_ORDER_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+
+        // Each value must be an array of strings; anything else is discarded
+        // rather than allowed to reach applyChildOrder as a surprise.
+        return Object.fromEntries(
+            Object.entries(parsed).filter(
+                ([, v]) => Array.isArray(v) && v.every((k) => typeof k === 'string')
+            )
+        ) as Record<string, string[]>;
+    } catch {
+        return null;
+    }
+}
+
+/** Persist the child orders. Never fatal — see writeNavOrder. */
+export function writeNavChildOrder(state: Record<string, string[]>): void {
+    try {
+        localStorage.setItem(NAV_CHILD_ORDER_STORAGE_KEY, JSON.stringify(state));
+    } catch {
+        // A sub-menu that forgets its arrangement beats one that throws mid-drag.
+    }
+}
