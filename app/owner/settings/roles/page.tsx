@@ -6,10 +6,14 @@ import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { Button, DataTable, Badge, type Column } from "@/components/ui";
+import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { apiDelete, apiGet } from "@/lib/api-client";
 import { toast } from "sonner";
 import { Plus, ShieldCheck, Pencil, Trash2, Users } from "lucide-react";
 import type { PermissionMap } from "@/lib/permissions/modules";
+
+/** "1 module" / "3 modules" — the list printed "1 modules" on every card. */
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 interface RoleRow {
     role_id: string;
@@ -30,6 +34,16 @@ export default function OwnerRolesPage() {
         queryFn: () => apiGet<RoleRow[]>("/roles"),
     });
 
+    /**
+     * The role the owner has asked to delete, pending confirmation.
+     *
+     * A native confirm() used to stand in for this. It blocks the whole tab, is
+     * suppressible in a way the page cannot detect, and cannot name the role in
+     * the app's own voice — and this is a destructive action on something staff
+     * accounts point at, which is exactly what ConfirmationModal exists for.
+     */
+    const [pendingDelete, setPendingDelete] = React.useState<RoleRow | null>(null);
+
     const deleteMutation = useMutation({
         mutationFn: (roleId: string) => apiDelete(`/roles/${roleId}`),
         onSuccess: () => {
@@ -37,21 +51,24 @@ export default function OwnerRolesPage() {
             // The employee screens list these roles in their access dropdowns.
             queryClient.invalidateQueries({ queryKey: ["employees"] });
             toast.success("Role deleted");
+            setPendingDelete(null);
         },
         // The API refuses while staff are still assigned and says how many, so
         // surfacing its message verbatim is more useful than a generic failure.
-        onError: (err: any) => toast.error(err.message),
+        onError: (err: any) => {
+            toast.error(err.message);
+            setPendingDelete(null);
+        },
     });
 
     const handleDelete = (role: RoleRow) => {
         if (role.assigned_count > 0) {
             toast.error(
-                `"${role.name}" is still assigned to ${role.assigned_count} staff member(s). Move them to another role first.`
+                `"${role.name}" is still assigned to ${plural(role.assigned_count, "staff member")}. Move them to another role first.`
             );
             return;
         }
-        if (!confirm(`Delete the role "${role.name}"? This cannot be undone.`)) return;
-        deleteMutation.mutate(role.role_id);
+        setPendingDelete(role);
     };
 
     const editHref = (role: RoleRow) => `/owner/settings/roles/${role.role_id}`;
@@ -79,7 +96,9 @@ export default function OwnerRolesPage() {
             key: "module_count",
             label: "Modules",
             sortable: true,
-            render: (row) => <Badge variant="secondary">{row.module_count} granted</Badge>,
+            render: (row) => (
+                <Badge variant="secondary">{plural(row.module_count, "module")} granted</Badge>
+            ),
         },
         {
             key: "assigned_count",
@@ -158,11 +177,12 @@ export default function OwnerRolesPage() {
                                     </p>
                                 )}
                             </div>
-                            <Badge variant="secondary">{row.module_count} modules</Badge>
+                            <Badge variant="secondary">{plural(row.module_count, "module")}</Badge>
                         </div>
                         <p className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
                             <Users size={13} aria-hidden="true" />
-                            <span className="tabular-nums">{row.assigned_count}</span> staff assigned
+                            <span className="tabular-nums">{row.assigned_count}</span>{" "}
+                            {row.assigned_count === 1 ? "staff member" : "staff"} assigned
                         </p>
                         <div className="flex gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
                             <Button variant="outline" size="sm" asChild>
@@ -176,6 +196,26 @@ export default function OwnerRolesPage() {
                         </div>
                     </div>
                 )}
+            />
+
+            <ConfirmationModal
+                isOpen={!!pendingDelete}
+                onClose={() => !deleteMutation.isPending && setPendingDelete(null)}
+                onConfirm={() => pendingDelete && deleteMutation.mutate(pendingDelete.role_id)}
+                title={`Delete "${pendingDelete?.name ?? ""}"?`}
+                description={
+                    <>
+                        This role and its module grants are removed for good. Nobody is
+                        assigned to it, so no one loses access — but any link under{" "}
+                        <code className="rounded bg-[hsl(var(--muted))] px-1 py-0.5 font-mono text-xs">
+                            /{pendingDelete?.slug}
+                        </code>{" "}
+                        stops resolving.
+                    </>
+                }
+                confirmLabel="Delete role"
+                variant="danger"
+                isLoading={deleteMutation.isPending}
             />
         </DashboardLayout>
     );

@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2, Image } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
+import { isOrderTask, orderLinkForTask } from "@/lib/orders/shift-link";
 import { createClient } from "@/lib/supabase/client";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 import { useSearchParams, useRouter } from "next/navigation";
@@ -1281,46 +1282,20 @@ export default function ManagerShiftsPage() {
                                                                             );
                                                                         })()}
                                                                     </div>
-                                                                    {task.task_text?.toLowerCase().includes('order') && (
+                                                                    {isOrderTask(task) && (
                                                                         <button
                                                                             type="button"
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
-                                                                                const shiftDateClean = selectedShiftDetails?.shift_date?.includes('T')
-                                                                                    ? selectedShiftDetails.shift_date.split('T')[0]
-                                                                                    : selectedShiftDetails?.shift_date;
-
-                                                                                // Determine role-based base path
-                                                                                let targetPath = "/employee/orders";
-                                                                                if (user?.role === "owner") {
-                                                                                    targetPath = "/owner/orders";
-                                                                                } else if (user?.role === "manager") {
-                                                                                    targetPath = "/manager/orders";
-                                                                                }
-
-                                                                                const catIdMatch = task.instructions?.match(/\[category_id:([a-f0-9\-]+)\]/i);
-                                                                                const categoryId = catIdMatch ? catIdMatch[1] : null;
-
-                                                                                if (categoryId) {
-                                                                                    router.push(shiftDateClean ? `${targetPath}/${categoryId}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${categoryId}?shift_id=${selectedShiftDetails.shift_id}`);
-                                                                                } else {
-                                                                                    // Extract category name from task_text
-                                                                                    const cleanTaskName = task.task_text.toLowerCase().trim();
-                                                                                    const catNameFromTask = cleanTaskName.startsWith("order ")
-                                                                                        ? cleanTaskName.substring(6).trim()
-                                                                                        : cleanTaskName;
-
-                                                                                    // Find match in daily orders
-                                                                                    const matchedTask = dailyOrdersData?.tasks?.find(
-                                                                                        (t: any) => t.category?.category_name?.toLowerCase().trim() === catNameFromTask
-                                                                                    );
-
-                                                                                    if (matchedTask?.category_id) {
-                                                                                        router.push(shiftDateClean ? `${targetPath}/${matchedTask.category_id}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}/${matchedTask.category_id}?shift_id=${selectedShiftDetails.shift_id}`);
-                                                                                    } else {
-                                                                                        router.push(shiftDateClean ? `${targetPath}?date=${shiftDateClean}&shift_id=${selectedShiftDetails.shift_id}` : `${targetPath}?shift_id=${selectedShiftDetails.shift_id}`);
-                                                                                    }
-                                                                                }
+                                                                                // One rule, shared with the other shifts page and
+                                                                                // testable on its own — see lib/orders/shift-link.ts.
+                                                                                router.push(orderLinkForTask({
+                                                                                    role: user?.role,
+                                                                                    task,
+                                                                                    shiftId: selectedShiftDetails?.shift_id,
+                                                                                    shiftDate: selectedShiftDetails?.shift_date,
+                                                                                    dailyOrderTasks: dailyOrdersData?.tasks,
+                                                                                }));
                                                                             }}
                                                                             className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
                                                                         >

@@ -209,20 +209,73 @@ export async function GET(request: NextRequest) {
         ])).filter(Boolean);
 
         let globalRoleMap = new Map();
+        /** user_id -> the owner-defined role they hold, if any. */
+        let customRoleIdMap = new Map<string, string | null>();
         if (allValidUserIds.length > 0) {
-            const { data: allUserRoles } = await supabase
+            let userRes: any = await supabase
                 .from('User')
-                .select('user_id, role')
+                .select('user_id, role, custom_role_id')
                 .in('user_id', allValidUserIds as string[]);
+
+            // Same tolerance the detail route has: a database without migration
+            // 027 has no custom_role_id column, and the list must still load.
+            if (userRes.error && /custom_role_id/.test(userRes.error.message || '')) {
+                userRes = await supabase
+                    .from('User')
+                    .select('user_id, role')
+                    .in('user_id', allValidUserIds as string[]);
+            }
+
+            const allUserRoles = userRes.data;
             globalRoleMap = new Map((allUserRoles || []).map((u: any) => [u.user_id, u.role]));
+            customRoleIdMap = new Map(
+                (allUserRoles || []).map((u: any) => [u.user_id, u.custom_role_id ?? null])
+            );
+        }
+
+        /**
+         * role_id -> name, so the list can print "Head Chef" rather than the
+         * literal "custom".
+         *
+         * Fetched for every custom-role holder on the page in ONE query. Without
+         * it the Access column had nothing but the word `custom` to work with,
+         * and it rendered those people as "Staff" — the same label as someone
+         * with no elevated access at all.
+         */
+        const customRoleNames = new Map<string, string>();
+        const heldRoleIds = Array.from(
+            new Set(
+                (filtered || [])
+                    .map((e: any) => customRoleIdMap.get(e.user_id))
+                    .filter((id: string | null | undefined): id is string => !!id)
+            )
+        );
+
+        if (heldRoleIds.length > 0) {
+            const { data: roleRows } = await supabase
+                .from('CustomRole')
+                .select('role_id, name')
+                .eq('business_id', authUser.business_id)
+                .in('role_id', heldRoleIds);
+
+            for (const row of roleRows ?? []) {
+                customRoleNames.set(row.role_id, row.name);
+            }
         }
 
         // Apply roles and re-filter
         if (filtered.length > 0) {
-            filtered = filtered.map((emp: any) => ({
-                ...emp,
-                role: globalRoleMap.get(emp.user_id) || emp.role || 'employee'
-            }));
+            filtered = filtered.map((emp: any) => {
+                const customRoleId = customRoleIdMap.get(emp.user_id) ?? null;
+                return {
+                    ...emp,
+                    role: globalRoleMap.get(emp.user_id) || emp.role || 'employee',
+                    custom_role_id: customRoleId,
+                    // Null for a role that has since been deleted — the caller
+                    // falls back to a generic label rather than showing nothing.
+                    role_name: customRoleId ? customRoleNames.get(customRoleId) ?? null : null,
+                };
+            });
 
             // Re-apply roleFilter since we compute standard roles here
             if (roleFilter && roleFilter !== 'all') {

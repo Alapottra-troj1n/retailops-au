@@ -89,8 +89,21 @@
 }
 
 /* ==================== Base Styles ==================== */
-* {
-  border-color: hsl(var(--border));
+/*
+  The project-wide default border colour.
+
+  MUST stay inside `@layer base`. Tailwind v4 emits every utility into
+  `@layer utilities`, and an UNLAYERED rule beats a layered one no matter how
+  specific the layered one is — so while this sat outside a layer it quietly
+  overrode `border-violet-300`, `border-blue-300` and every other explicit
+  border colour in the app. The classes were in the markup and in the compiled
+  CSS; they simply never won. Inside `base` it does what it is for: the default
+  when nothing else asks for one.
+*/
+@layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
 }
 
 body {

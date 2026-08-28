@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import {
     MoveLeft, Save, Trash2, User, Shield, FileText,
     Plus, Clock, Calendar, Briefcase, CalendarClock, Edit3,
-    ChevronDown, ChevronUp
+    ChevronDown, ChevronUp, AlertTriangle
 } from "lucide-react";
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
@@ -28,6 +28,12 @@ import { PayrollDetailsFields } from "@/components/payroll/payroll-details-field
 import { PAYROLL_DETAIL_FIELDS } from "@/lib/employee-columns";
 import { isValidPassword, PASSWORD_TOO_SHORT, PASSWORD_RULE_TEXT } from "@/lib/utils/password";
 import Link from "next/link";
+
+/** An owner-defined role, as far as the access dropdown needs to know it. */
+interface CustomRoleOption {
+    role_id: string;
+    name: string;
+}
 
 export default function OwnerEmployeeDetailPage() {
     const params = useParams();
@@ -65,7 +71,7 @@ export default function OwnerEmployeeDetailPage() {
     // endpoint; a manager viewing this page simply gets an empty list and the
     // three built-in options, which is the correct behaviour — only owners may
     // assign a custom role anyway (enforced in the PUT handler).
-    const { data: customRoles } = useQuery<any[]>({
+    const { data: customRoles } = useQuery<CustomRoleOption[]>({
         queryKey: ["custom-roles"],
         queryFn: () => apiGet<any[]>("/roles"),
         retry: false,
@@ -135,6 +141,13 @@ export default function OwnerEmployeeDetailPage() {
                 'emergency_contact_name', 'emergency_contact_phone',
                 'bank_account_name', 'bank_bsb', 'bank_account_number',
                 'abn', 'tfn', 'role_title', 'role', 'employment_type',
+                // custom_role_id decides WHICH owner-defined role is shown, and
+                // leaving it out of this check meant a move from one custom role
+                // to another changed nothing here: `role` reads 'custom' on both
+                // sides, every other field matches, so the form was judged
+                // up-to-date and kept the previous role id. The dropdown then
+                // showed the role the person used to have.
+                'custom_role_id',
                 'pay_cycle', 'status', 'can_order_liquor',
                 'attendance_notifications_enabled',
                 'shift_requests_notifications_enabled',
@@ -268,6 +281,16 @@ export default function OwnerEmployeeDetailPage() {
             return;
         }
 
+        // "Custom" without a role id is not a level — it is an unfinished
+        // choice, and the API rejects it with a message written for a developer
+        // ("custom_role_id is required when assigning a custom role"). Catch it
+        // at the control that produced it and say which control to fix.
+        if (formData.role === 'custom' && !formData.custom_role_id) {
+            toast.error("Pick which custom role this person holds under System Access Level.");
+            setActiveTab("employment");
+            return;
+        }
+
         // Only send fields that have changed
         const dataToSend: any = {};
         const fieldsToCompare = [
@@ -365,6 +388,127 @@ export default function OwnerEmployeeDetailPage() {
 
     const data = formData || employee;
 
+    /**
+     * The value the System Access Level select must be showing.
+     *
+     * A custom role is identified by "custom:<uuid>" because the role alone does
+     * not say WHICH one — but the option carrying that value only exists if the
+     * role came back from /api/roles, and that endpoint returns ACTIVE roles
+     * only, after its own request has resolved.
+     *
+     * A `<select>` whose value matches no option has selectedIndex -1: the
+     * browser shows the first entry ("Employee") and, once opened, highlights
+     * nothing — which is why the level looked wrong AND why no option in the
+     * list looked like the current one. `accessOptionMissing` below closes that
+     * gap by rendering the held role itself.
+     */
+    const accessValue =
+        data.role === 'custom'
+            // Even with no id — a row from before migration 027, or a broken
+            // assignment. Falling through to `data.role` here produced the bare
+            // string "custom", which matches no option and put the control back
+            // to showing "Employee" for someone who is not one.
+            ? `custom:${data.custom_role_id ?? ''}`
+            : data.role || "employee";
+
+    /**
+     * The employee holds a custom role that the dropdown cannot offer — the
+     * roles list has not loaded yet, or the role has since been deactivated or
+     * deleted. Either way it still has to be the selected option, or the control
+     * silently misreports this person's access.
+     */
+    const accessOptionMissing =
+        data.role === 'custom' &&
+        !(customRoles ?? []).some((r: CustomRoleOption) => r.role_id === data.custom_role_id);
+
+    /**
+     * The selected custom role is backed by a role that still exists.
+     *
+     * Distinct from `!accessOptionMissing`, which is also true while the roles
+     * query is in flight — this one is only consulted once `customRoles` has
+     * arrived, so a warning never flashes during load.
+     */
+    const accessResolved =
+        !!data.custom_role_id &&
+        (customRoles ?? []).some((r: CustomRoleOption) => r.role_id === data.custom_role_id);
+
+    /**
+     * The colour a level wears, wherever it appears.
+     *
+     * The control used to be a plain grey select whose only clue to a promotion
+     * was the word inside it, backed up by a 10px line underneath. An access
+     * level is the most consequential field on this page — it decides what the
+     * person can open — so it is the one that should be impossible to misread at
+     * a glance. Same palette as the Access column on the employees list, so a
+     * custom role is the same violet in both places.
+     */
+    const toneFor = (role: string | null | undefined) =>
+        role === 'custom'
+            ? {
+                field: "border-violet-400 bg-violet-50 text-violet-900 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-100",
+                icon: "text-violet-600 dark:text-violet-300",
+            }
+            : role === 'manager'
+                ? {
+                    field: "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]",
+                    icon: "text-[hsl(var(--brand))]",
+                }
+                : role === 'supervisor'
+                    ? {
+                        field: "border-blue-400 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100",
+                        icon: "text-blue-600 dark:text-blue-300",
+                    }
+                    : {
+                        field: "border-[hsl(var(--input))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]",
+                        icon: "text-[hsl(var(--muted-foreground))]",
+                    };
+
+    /**
+     * Colours for the OPTIONS, which are a separate problem from the field.
+     *
+     * A native <select> renders its popup with the control's own background and
+     * text colour unless each <option> declares its own — so the tint that makes
+     * the closed field readable at a glance was also painting the entire open
+     * dropdown violet (or brand blue, or blue) with matching text, and every
+     * option inherited the field's 16px bold. That is the "odd background": not
+     * the field, the list. Pinning the options to the normal surface keeps the
+     * tint where it is useful and leaves the menu looking like a menu.
+     */
+    const ACCESS_OPTION_CLASS = cn(
+        "[&>option]:bg-[hsl(var(--card))] [&>option]:text-[hsl(var(--foreground))]",
+        "[&>option]:font-medium [&>option]:text-sm",
+        "[&>option:disabled]:text-[hsl(var(--muted-foreground))]",
+        "[&>optgroup]:bg-[hsl(var(--card))] [&>optgroup]:text-[hsl(var(--muted-foreground))]",
+        "[&>optgroup]:font-semibold",
+        "[&>optgroup>option]:bg-[hsl(var(--card))] [&>optgroup>option]:text-[hsl(var(--foreground))]",
+        "[&>optgroup>option]:font-medium [&>optgroup>option]:text-sm",
+        "[&>optgroup>option:disabled]:text-[hsl(var(--muted-foreground))]"
+    );
+
+    /** What a level is called, in words. */
+    const labelFor = (role: string | null | undefined, customRoleId: string | null | undefined) => {
+        if (role === 'custom') {
+            const live = (customRoles ?? []).find((r: CustomRoleOption) => r.role_id === customRoleId);
+            return live?.name || employee?.role_name || 'Custom role';
+        }
+        if (role === 'manager') return 'Manager';
+        if (role === 'supervisor') return 'Supervisor';
+        return 'Employee';
+    };
+
+    /** The control follows the PENDING choice, so picking a level previews it. */
+    const accessTone = toneFor(data.role);
+
+    /**
+     * The header chip follows the SAVED record.
+     *
+     * Deliberately not `data`: that carries an unsaved selection, and a chip at
+     * the top of the page announcing a promotion that has not been written yet
+     * is a claim about this person's access that is not true.
+     */
+    const savedAccessTone = toneFor(employee?.role);
+    const savedAccessLabel = labelFor(employee?.role, employee?.custom_role_id);
+
 
     return (
         <DashboardLayout role="owner" pageTitle="" pageDescription="" actions={null}>
@@ -399,8 +543,25 @@ export default function OwnerEmployeeDetailPage() {
                                         </h1>
                                         <p className="text-[10px] lg:text-xs text-[hsl(var(--muted-foreground))] mt-0.5 truncate">
                                             {employee.role_title || 'Employee'}
-                                            {employee.role && <span className="opacity-70 ml-1">({employee.role})</span>}
                                         </p>
+                                        {/*
+                                          The access level, named and coloured, on the
+                                          screen you land on.
+
+                                          It used to print the raw column here — "(custom)"
+                                          in faded 10px grey — which is the database's word
+                                          for it, not the owner's. The role's own name says
+                                          what was actually granted, and the chip carries
+                                          the same colour the Employment tab's control and
+                                          the employees list use for that level.
+                                        */}
+                                        <span className={cn(
+                                            "mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[10px] lg:text-[11px] font-bold",
+                                            savedAccessTone.field
+                                        )}>
+                                            <Shield size={11} aria-hidden="true" className="shrink-0" />
+                                            <span className="truncate">{savedAccessLabel}</span>
+                                        </span>
                                     </div>
                                 </div>
                             </div>
@@ -679,11 +840,8 @@ export default function OwnerEmployeeDetailPage() {
                                                           needs both.
                                                         */}
                                                         <select
-                                                            value={
-                                                                data.role === 'custom' && data.custom_role_id
-                                                                    ? `custom:${data.custom_role_id}`
-                                                                    : data.role || "employee"
-                                                            }
+                                                            value={accessValue}
+                                                            aria-label="System access level"
                                                             onChange={(e) => {
                                                                 const val = e.target.value;
                                                                 if (val.startsWith('custom:')) {
@@ -696,7 +854,16 @@ export default function OwnerEmployeeDetailPage() {
                                                                     updateField("custom_role_id", null);
                                                                 }
                                                             }}
-                                                            className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none cursor-pointer font-medium"
+                                                            className={cn(
+                                                                // Taller, bolder and bigger than the fields
+                                                                // around it, because it is the field that
+                                                                // decides what this person can open.
+                                                                "flex h-12 w-full cursor-pointer appearance-none rounded-lg border-2 pl-10 pr-9 text-base font-bold",
+                                                                "transition-colors focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/25",
+                                                                accessTone.field,
+                                                                // Keeps the tint out of the open dropdown.
+                                                                ACCESS_OPTION_CLASS
+                                                            )}
                                                         >
                                                             <option value="employee">Employee</option>
                                                             <option
@@ -711,9 +878,27 @@ export default function OwnerEmployeeDetailPage() {
                                                             >
                                                                 Supervisor
                                                             </option>
+                                                            {/*
+                                                              The role this person actually holds, when the
+                                                              list cannot offer it: still loading, or
+                                                              deactivated since it was assigned. Without this
+                                                              option the value matches nothing, and a select
+                                                              with selectedIndex -1 shows its FIRST entry and
+                                                              highlights none of them when opened.
+                                                            */}
+                                                            {accessOptionMissing && (
+                                                                // Same expression as accessValue, so the two
+                                                                // cannot disagree — including the id-less
+                                                                // case, where both resolve to "custom:".
+                                                                <option value={accessValue}>
+                                                                    {employee?.role_name
+                                                                        || (data.custom_role_id ? "Custom role" : "Custom role (not set)")}
+                                                                    {customRoles && data.custom_role_id ? " — no longer available" : ""}
+                                                                </option>
+                                                            )}
                                                             {customRoles && customRoles.length > 0 && (
                                                                 <optgroup label="Custom roles">
-                                                                    {customRoles.map((r: any) => (
+                                                                    {customRoles.map((r: CustomRoleOption) => (
                                                                         <option
                                                                             key={r.role_id}
                                                                             value={`custom:${r.role_id}`}
@@ -728,17 +913,64 @@ export default function OwnerEmployeeDetailPage() {
                                                                 </optgroup>
                                                             )}
                                                         </select>
-                                                        <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[hsl(var(--muted-foreground))]">
-                                                            <Shield size={14} />
-                                                        </div>
+                                                        <span className={cn(
+                                                            "pointer-events-none absolute left-3 top-1/2 -translate-y-1/2",
+                                                            accessTone.icon
+                                                        )}>
+                                                            <Shield size={17} aria-hidden="true" />
+                                                        </span>
+                                                        <span className={cn(
+                                                            "pointer-events-none absolute right-3 top-1/2 -translate-y-1/2",
+                                                            accessTone.icon
+                                                        )}>
+                                                            <ChevronDown size={16} aria-hidden="true" />
+                                                        </span>
                                                     </div>
-                                                    {data.role === 'custom' && (
-                                                        <p className="text-[10px] text-[hsl(var(--muted-foreground))] ml-0.5">
+                                                    {/*
+                                                      No "Currently: …" line any more — the control above
+                                                      states the level in its own text, at its own size and
+                                                      in its own colour. Restating it in 10px grey underneath
+                                                      was the only place it was legible, which was the
+                                                      problem rather than the fix.
+                                                    */}
+                                                    {/*
+                                                      The role is 'custom' but no live role backs it — the
+                                                      assignment predates migration 027, or the role was
+                                                      deleted underneath it. Saving in this state is refused
+                                                      by handleSave, so say what to do instead of letting the
+                                                      owner discover it at the Save button.
+                                                    */}
+                                                    {data.role === 'custom' && customRoles && !accessResolved && (
+                                                        <p className="ml-0.5 flex items-start gap-1.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
+                                                            <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
+                                                            <span>
+                                                                {customRoles.length === 0
+                                                                    ? "No custom roles exist yet — create one in Settings → Roles, or move this person to a built-in level."
+                                                                    : "This person's custom role is no longer available. Choose one from the list before saving."}
+                                                            </span>
+                                                        </p>
+                                                    )}
+                                                    {data.role === 'custom' && accessResolved && (
+                                                        <p className="ml-0.5 text-xs text-[hsl(var(--muted-foreground))]">
                                                             Module access for this role is set in{" "}
-                                                            <Link href="/owner/settings/roles" className="underline">
-                                                                Settings → Roles
+                                                            <Link href="/owner/settings/roles" className="font-semibold text-[hsl(var(--brand))] underline underline-offset-2">
+                                                                Settings &rarr; Roles
                                                             </Link>
-                                                            .
+                                                        </p>
+                                                    )}
+                                                    {/*
+                                                      Says why most of the list is greyed out.
+
+                                                      An invited or deactivated person cannot be moved to a
+                                                      higher level, so every option but their current one is
+                                                      disabled — with nothing explaining it, the dropdown
+                                                      just looked broken.
+                                                    */}
+                                                    {(data.status === 'inactive' || data.status === 'invited') && (
+                                                        <p className="ml-0.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
+                                                            {data.status === 'invited'
+                                                                ? "This person has not accepted their invite yet, so their access level cannot be changed."
+                                                                : "This person is deactivated, so their access level cannot be changed. Reactivate them first."}
                                                         </p>
                                                     )}
                                                 </div>

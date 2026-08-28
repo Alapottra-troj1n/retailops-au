@@ -35,6 +35,40 @@ type StatusFilter = "all" | "active" | "invited" | "inactive";
 // owner actually wants here ("how many people are on a custom role?").
 type RoleFilter = "all" | "employee" | "manager" | "supervisor" | "custom";
 
+/**
+ * What the Access column says.
+ *
+ * Custom roles used to fall off the end of a ternary chain that tested only
+ * `manager` and `supervisor`, so anyone on an owner-defined role was labelled
+ * "Staff" — the same word as someone with no elevated access at all. Promoting
+ * a person to a custom role changed nothing visible in this list, which is
+ * exactly the reassurance the column exists to give.
+ *
+ * The role's own NAME is used when the API could resolve it. "Head Chef" is the
+ * thing the owner assigned; "Custom" is a fallback for a role that has since
+ * been deleted, and it still beats "Staff".
+ */
+function accessLabel(row: { role?: string | null; role_name?: string | null }): string {
+    switch (row.role) {
+        case 'manager': return 'Manager';
+        case 'supervisor': return 'Supervisor';
+        case 'custom': return row.role_name || 'Custom';
+        default: return 'Staff';
+    }
+}
+
+/** Chip colours, matching accessLabel's cases so the two cannot drift apart. */
+function accessChipClass(role?: string | null): string {
+    switch (role) {
+        case 'manager': return "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]";
+        case 'supervisor': return "bg-blue-100 text-blue-700";
+        // Its own colour rather than the neutral grey — a custom role is
+        // elevated access, and greying it read as "nothing special here".
+        case 'custom': return "bg-violet-100 text-violet-700";
+        default: return "bg-slate-100 text-slate-600";
+    }
+}
+
 export default function OwnerEmployeesPage() {
     const { businessTimezone } = useBusinessTimezone();
     const router = useRouter();
@@ -454,15 +488,16 @@ export default function OwnerEmployeesPage() {
             sortable: true,
             render: (row) => (
                 <div className="flex items-center">
-                    <span className={cn(
-                        "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-tight",
-                        row.role === 'manager'
-                            ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
-                            : row.role === 'supervisor'
-                                ? "bg-blue-100 text-blue-700"
-                                : "bg-slate-100 text-slate-500"
-                    )}>
-                        {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
+                    <span
+                        // A custom role's name can be long, so it wraps to the
+                        // chip's width rather than pushing the column open.
+                        title={row.role === 'custom' ? `Custom role: ${accessLabel(row)}` : undefined}
+                        className={cn(
+                            "max-w-32 truncate text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-tight",
+                            accessChipClass(row.role)
+                        )}
+                    >
+                        {accessLabel(row)}
                     </span>
                 </div>
             )
@@ -611,8 +646,8 @@ export default function OwnerEmployeesPage() {
                                 </span>
                                 <div className="flex items-center gap-1 mt-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
                                     <Shield size={10} className="text-[hsl(var(--brand))] shrink-0" />
-                                    <span className="capitalize font-semibold">
-                                        {row.role === 'manager' ? 'Manager' : row.role === 'supervisor' ? 'Supervisor' : 'Staff'}
+                                    <span className="font-semibold truncate max-w-24">
+                                        {accessLabel(row)}
                                     </span>
                                     <span className="text-slate-300">•</span>
                                     <Briefcase size={10} className="text-slate-400 shrink-0" />
@@ -1336,7 +1371,11 @@ export default function OwnerEmployeesPage() {
                                         {impersonateTarget.first_name} {impersonateTarget.last_name}
                                     </p>
                                     <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                                        {impersonateTarget.role === "manager" ? "Business Manager" : "Staff"} · {impersonateTarget.role_title || "No Job Title"}
+                                        {/* Same source of truth as the list column: a
+                                            custom role must not be announced as "Staff"
+                                            on the screen that asks you to confirm whose
+                                            access you are about to borrow. */}
+                                        {impersonateTarget.role === "manager" ? "Business Manager" : accessLabel(impersonateTarget)} · {impersonateTarget.role_title || "No Job Title"}
                                     </p>
                                 </div>
                             </div>

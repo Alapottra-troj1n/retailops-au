@@ -4,7 +4,7 @@ import { requireRole } from '@/lib/auth';
 import { logAudit } from '@/lib/audit';
 import { getAuditChangedBy, assertNotImpersonating } from '@/lib/impersonation';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
-import { validateRolePayload } from '@/lib/utils/roles';
+import { validateRolePayload, findRoleClash, roleClashMessage } from '@/lib/utils/roles';
 
 /**
  * GET /api/roles
@@ -88,20 +88,17 @@ export async function POST(request: NextRequest) {
         // (business_id, lower(name)) WHERE is_active is what actually guarantees
         // it against a concurrent second create.
         // Two different names can reduce to one slug ("Head Chef" / "head-chef"),
-        // and the slug is what the URL is built from — so check both.
-        const { data: clashes } = await admin
+        // and the slug is what the URL is built from — so check both. The
+        // comparison happens in findRoleClash rather than in the filter; see
+        // there for the two names this got wrong when it was a PostgREST `.or`.
+        const { data: existingRoles } = await admin
             .from('CustomRole')
             .select('role_id, name, slug')
             .eq('business_id', authUser.business_id)
-            .eq('is_active', true)
-            .or(`name.ilike.${validated.name},slug.eq.${validated.slug}`);
+            .eq('is_active', true);
 
-        if (clashes && clashes.length > 0) {
-            return errorResponse(
-                `A role using the address /${validated.slug} already exists ("${clashes[0].name}")`,
-                409
-            );
-        }
+        const clash = findRoleClash(existingRoles, validated);
+        if (clash) return errorResponse(roleClashMessage(clash, validated), 409);
 
         const { data: created, error } = await admin
             .from('CustomRole')

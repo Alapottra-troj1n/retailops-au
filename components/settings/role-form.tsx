@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button, Card, CardContent, Input, Label, RequiredMark } from "@/components/ui";
+import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { RolePermissionMatrix } from "@/components/settings/role-permission-matrix";
 import { apiPost, apiPut } from "@/lib/api-client";
 import { toast } from "sonner";
@@ -19,6 +20,18 @@ export interface RoleFormValues {
     description: string | null;
     permissions: PermissionMap;
     assigned_count?: number;
+}
+
+/** What the create/update endpoints return. */
+interface SavedRole {
+    role_id: string;
+    name: string;
+    /**
+     * Set by PUT when re-syncing the cached matrix of the role's holders was
+     * only partly successful. Those users keep their previous access until
+     * their next sign-in, so it has to reach the owner who made the change.
+     */
+    privilegeSyncFailed?: boolean;
 }
 
 const ROLES_INDEX = "/owner/settings/roles";
@@ -44,25 +57,65 @@ export function RoleForm({ initial }: { initial?: RoleFormValues }) {
     const [name, setName] = useState(initial?.name ?? "");
     const [description, setDescription] = useState(initial?.description ?? "");
     const [permissions, setPermissions] = useState<PermissionMap>(initial?.permissions ?? {});
+    /**
+     * Confirming a discard. Was a native confirm(), which blocks the tab, can be
+     * permanently silenced by the browser without the page knowing, and cannot
+     * say which role is about to lose its edits.
+     */
+    const [discardOpen, setDiscardOpen] = useState(false);
 
     const previewSlug = slugify(name);
     const slugChanged = !!initial?.slug && !!previewSlug && previewSlug !== initial.slug;
     const grantedCount = GRANTABLE_MODULES.filter((m) => (permissions[m] ?? "none") !== "none").length;
 
+    /**
+     * A matrix reduced to a comparable string.
+     *
+     * Key ORDER, not content, is what a bare JSON.stringify compares: the matrix
+     * rebuilds the object on every change, so re-granting a module that was
+     * cleared moves its key to the end and the form declares itself dirty over a
+     * matrix identical to the one it loaded — which is a confirm dialog on
+     * Cancel for changes the owner has already undone.
+     */
+    const matrixKey = (map: PermissionMap) =>
+        GRANTABLE_MODULES.map((m) => `${m}:${map[m] ?? "none"}`).join("|");
+
     const isDirty = isEdit
         ? name !== (initial?.name ?? "") ||
           description !== (initial?.description ?? "") ||
-          JSON.stringify(permissions) !== JSON.stringify(initial?.permissions ?? {})
+          matrixKey(permissions) !== matrixKey(initial?.permissions ?? {})
         : !!name.trim() || !!description.trim() || grantedCount > 0;
 
     const saveMutation = useMutation({
         mutationFn: (payload: { name: string; description: string; permissions: PermissionMap }) =>
-            isEdit ? apiPut(`/roles/${initial!.role_id}`, payload) : apiPost("/roles", payload),
-        onSuccess: () => {
+            isEdit
+                ? apiPut<SavedRole>(`/roles/${initial!.role_id}`, payload)
+                : apiPost<SavedRole>("/roles", payload),
+        onSuccess: (saved) => {
             queryClient.invalidateQueries({ queryKey: ["custom-roles"] });
+            // The edit page reads this one. Without it, re-opening the role
+            // straight after a save renders the values it was loaded with.
+            if (isEdit) {
+                queryClient.invalidateQueries({ queryKey: ["custom-role", initial!.role_id] });
+            }
             // The employee screens list these roles in their access dropdowns.
             queryClient.invalidateQueries({ queryKey: ["employees"] });
-            toast.success(isEdit ? `"${name.trim()}" saved` : `Role "${name.trim()}" created`);
+
+            /*
+              A PUT re-syncs the cached permission matrix of everyone holding the
+              role, and reports when some of them could not be refreshed — they
+              keep their OLD access until they next sign in. That is the one
+              outcome an owner editing permissions has to hear about, and a
+              blanket "saved" toast was swallowing it.
+            */
+            if (saved?.privilegeSyncFailed) {
+                toast.warning(
+                    `"${saved.name ?? name.trim()}" saved, but some staff holding it could not be refreshed — they keep their previous access until they sign in again.`,
+                    { duration: 10000 }
+                );
+            } else {
+                toast.success(isEdit ? `"${name.trim()}" saved` : `Role "${name.trim()}" created`);
+            }
             router.push(ROLES_INDEX);
         },
         onError: (err: any) => toast.error(err.message),
@@ -100,7 +153,10 @@ export function RoleForm({ initial }: { initial?: RoleFormValues }) {
     };
 
     const handleCancel = () => {
-        if (isDirty && !confirm("Discard your changes to this role?")) return;
+        if (isDirty) {
+            setDiscardOpen(true);
+            return;
+        }
         router.push(ROLES_INDEX);
     };
 
@@ -254,6 +310,24 @@ export function RoleForm({ initial }: { initial?: RoleFormValues }) {
                     </div>
                 </div>
             </div>
+
+            <ConfirmationModal
+                isOpen={discardOpen}
+                onClose={() => setDiscardOpen(false)}
+                onConfirm={() => {
+                    setDiscardOpen(false);
+                    router.push(ROLES_INDEX);
+                }}
+                title="Discard your changes?"
+                description={
+                    isEdit
+                        ? `"${initial?.name}" keeps the access it has now. Anything you changed here is lost.`
+                        : "This role has not been created yet, so nothing is kept."
+                }
+                confirmLabel="Discard"
+                cancelLabel="Keep editing"
+                variant="warning"
+            />
         </form>
     );
 }

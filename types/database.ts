@@ -151,6 +151,15 @@ export interface Employee {
   user_id: string | null;
   status: EmployeeStatus;
   role: EmployeeRole;
+  /**
+   * Set by GET /api/employees and GET /api/employees/[id] when the person holds
+   * an owner-defined role. Not a stored Employee column — the system role lives
+   * on User — but every list that prints an access level needs them, and reading
+   * them off the row is what stops "custom" being rendered as "Staff".
+   */
+  custom_role_id?: string | null;
+  /** The custom role's display name. Null once the role is deleted. */
+  role_name?: string | null;
 }
 
 export interface EmployeeRateHistory {
