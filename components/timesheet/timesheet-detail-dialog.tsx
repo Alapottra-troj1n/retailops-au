@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { CalendarDays, Clock, Coffee, User, StickyNote, CheckCircle, XCircle, Pencil } from "lucide-react";
+import { CalendarDays, Clock, Coffee, User, StickyNote, CheckCircle, XCircle, Pencil, Unlock } from "lucide-react";
 import {
     Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription,
     DialogFooter, sheetHeaderClass,
@@ -44,6 +44,7 @@ export function TimesheetDetailDialog({
     onApprove,
     onReject,
     onEdit,
+    onUnapprove,
 }: {
     timesheet: TimesheetRecord | null;
     showEmployee?: boolean;
@@ -57,6 +58,18 @@ export function TimesheetDetailDialog({
     onApprove?: (ts: TimesheetRecord) => void;
     onReject?: (ts: TimesheetRecord) => void;
     onEdit?: (ts: TimesheetRecord) => void;
+    /**
+     * Return an approved timesheet to Pending. Owner-only — the route refuses it
+     * for anyone else — so the pages hand this in for an owner and omit it
+     * otherwise, exactly as the list's row menu does.
+     *
+     * This is the ONLY way to reopen from the calendar view. That grid has no
+     * row menu, so an approved cell opened here showed no footer at all and the
+     * decision could not be undone without switching to the list to find the
+     * same record. A correction spotted in the calendar had to be acted on
+     * somewhere else.
+     */
+    onUnapprove?: (ts: TimesheetRecord) => void;
 }) {
     if (!timesheet) return null;
 
@@ -80,11 +93,15 @@ export function TimesheetDetailDialog({
     const payHidden = ts.gross_pay === null || ts.gross_pay === undefined;
 
     /**
-     * Approved records are locked — the route 409s on editing one and only an
-     * owner can reopen it, so the footer would be offering guaranteed failures.
-     * The caller decides who gets handlers at all.
+     * Approved records are locked — the route 409s on editing one — so Adjust,
+     * Reject and Approve would be offering guaranteed failures and are hidden.
+     *
+     * Reopening is the one thing an approved record CAN do, and it is what the
+     * footer offers instead. The caller decides who gets handlers at all.
      */
-    const canDecide = ts.status !== "approved" && !!(onApprove || onReject || onEdit);
+    const isApproved = ts.status === "approved";
+    const canReopen = isApproved && !!onUnapprove;
+    const canDecide = !isApproved && !!(onApprove || onReject || onEdit);
 
     return (
         <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
@@ -199,6 +216,26 @@ export function TimesheetDetailDialog({
                         </p>
                     )}
                 </DialogBody>
+
+                {canReopen && (
+                    <DialogFooter className="flex-col items-stretch gap-2 border-t border-[hsl(var(--border))] pt-3 sm:flex-row sm:items-center">
+                        {/* Says what it costs before it is pressed. Reopening
+                            takes the record back out of payroll's reach, and the
+                            person doing it from a calendar cell may not have the
+                            list's Approved column in front of them. */}
+                        <p className="text-xs text-[hsl(var(--muted-foreground))] sm:mr-auto">
+                            Approved and locked. Reopening returns it to Pending, so it
+                            will not be paid until it is approved again.
+                        </p>
+                        <Button
+                            variant="outline"
+                            onClick={() => { onUnapprove!(ts); onClose(); }}
+                            className="h-11 shrink-0 gap-1.5 border-[hsl(var(--warning))]/50 text-[hsl(var(--warning-fg))]"
+                        >
+                            <Unlock size={15} aria-hidden="true" /> Reopen
+                        </Button>
+                    </DialogFooter>
+                )}
 
                 {canDecide && (
                     <DialogFooter className="border-t border-[hsl(var(--border))] pt-3">

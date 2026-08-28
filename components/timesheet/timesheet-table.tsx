@@ -307,7 +307,12 @@ export function TimesheetTable({
                     disabled={!allowed}
                     onChange={() => onToggleSelect!(ts.timesheet_id)}
                     aria-label={`Select timesheet for ${employeeName(ts)} on ${formatCalendarDate(ts.date)}`}
-                    className="h-4 w-4 cursor-pointer rounded border-[hsl(var(--border))] accent-[hsl(var(--brand))] disabled:cursor-not-allowed"
+                    /* Small box, full-size target. The 44px `label` around it
+                       is what a finger hits; the box itself only has to be
+                       readable, and at h-4 it was the heaviest thing in a row
+                       of 12px text. Shrinking the target instead would have
+                       been the wrong half to cut. */
+                    className="h-3.5 w-3.5 cursor-pointer rounded border-[hsl(var(--border))] accent-[hsl(var(--brand))] disabled:cursor-not-allowed"
                 />
             </label>
         );

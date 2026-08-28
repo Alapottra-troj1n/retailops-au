@@ -33,6 +33,25 @@ interface TimesheetCalendarProps {
     employees: CalendarEmployee[];
     loading?: boolean;
     onCellClick?: (ts: TimesheetRecord) => void;
+    /**
+     * Bulk selection, mirroring the list view. Omit all three to render the grid
+     * read-only — which is what the employee view wants.
+     *
+     * Selection was list-only, so an operator who works in the calendar had to
+     * switch views to approve a fortnight in one go. The grid is the better
+     * surface for that: it is where you can see that Tuesday is the only day
+     * still pending across the whole team.
+     */
+    selectedIds?: Set<string>;
+    onToggleSelect?: (id: string) => void;
+    /** Set or unset a whole batch at once — used by the per-employee checkbox. */
+    onSelectMany?: (ids: string[], selected: boolean) => void;
+    /**
+     * Whether a record can be selected at all. The rule (approved rows are
+     * locked, a manager cannot decide their own) belongs to the page, not here —
+     * this view only asks.
+     */
+    canSelect?: (ts: TimesheetRecord) => boolean;
     /** Controlled so the period survives switching back to the list view. */
     period: CalendarPeriod;
     onPeriodChange: (p: CalendarPeriod) => void;
@@ -114,6 +133,10 @@ export function TimesheetCalendar({
     employees,
     loading,
     onCellClick,
+    selectedIds,
+    onToggleSelect,
+    onSelectMany,
+    canSelect,
     period,
     onPeriodChange,
     anchor,
@@ -204,6 +227,48 @@ export function TimesheetCalendar({
 
     const compact = period !== "week";
     const rangeLabel = getRangeLabel(dates);
+
+    /** Selection is on only when the page handed us everything it needs. */
+    const selectable = !!selectedIds && !!onToggleSelect && !!canSelect;
+
+    /**
+     * The selectable records for one employee IN THE VISIBLE RANGE.
+     *
+     * Range-scoped on purpose: the row checkbox is drawn at the head of a row of
+     * this fortnight's cells, so it must mean "this fortnight" and not "every
+     * timesheet this person has ever had that happens to be in `records`".
+     */
+    const rowSelectableIds = React.useCallback(
+        (employeeId: string) => {
+            if (!canSelect) return [];
+            const ids: string[] = [];
+            for (const d of dates) {
+                const ts = byCell.get(`${employeeId}|${d}`);
+                if (ts && canSelect(ts)) ids.push(ts.timesheet_id);
+            }
+            return ids;
+        },
+        [dates, byCell, canSelect]
+    );
+
+    /**
+     * Every selectable record ON SCREEN — visible employees crossed with the
+     * visible days.
+     *
+     * Scoped to `visibleEmployees` rather than to every employee, so a search
+     * that narrows the grid to one person narrows what the header checkbox
+     * claims too. A control that says "select all" while three quarters of the
+     * rows are hidden by a search is describing something nobody can see.
+     */
+    const allSelectableIds = React.useMemo(
+        () => visibleEmployees.flatMap(e => rowSelectableIds(e.employee_id)),
+        [visibleEmployees, rowSelectableIds]
+    );
+
+    const pickedCount = selectedIds
+        ? allSelectableIds.filter(id => selectedIds.has(id)).length
+        : 0;
+    const allPicked = allSelectableIds.length > 0 && pickedCount === allSelectableIds.length;
 
     return (
         <div className="space-y-4">
@@ -389,7 +454,17 @@ export function TimesheetCalendar({
                     // Horizontal scroll rather than a squeezed grid — a month is 31
                     // columns and will never fit a phone.
                     <div className="overflow-x-auto">
-                        <table className={cn("w-full border-collapse", compact ? "min-w-275" : "min-w-160")}>
+                        {/* Selection widens every day column by a checkbox. A month
+                            is 31 of them, so without the extra minimum the box and
+                            the hours fight over ~28px and the hours lose. */}
+                        <table
+                            className={cn(
+                                "w-full border-collapse",
+                                compact
+                                    ? (selectable ? "min-w-350" : "min-w-275")
+                                    : (selectable ? "min-w-190" : "min-w-160")
+                            )}
+                        >
                             <thead>
                                 <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30">
                                     {/* Constrained so the slack goes to the day cells.
@@ -399,9 +474,57 @@ export function TimesheetCalendar({
                                         was left. */}
                                     <th
                                         scope="col"
-                                        className="sticky left-0 z-10 w-12 min-w-12 bg-[hsl(var(--muted))]/30 px-2 py-2 text-left text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))] backdrop-blur sm:w-40 sm:min-w-40 sm:px-3"
+                                        className={cn(
+                                            "sticky left-0 z-10 bg-[hsl(var(--muted))]/30 px-2 py-2 text-left text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))] backdrop-blur sm:px-3",
+                                            // Phone shows the avatar alone in 48px; a row
+                                            // checkbox needs its own 24px beside it, or the
+                                            // two overlap in the one column that cannot
+                                            // scroll out of the way.
+                                            selectable
+                                                ? "w-18 min-w-18 sm:w-44 sm:min-w-44"
+                                                : "w-12 min-w-12 sm:w-40 sm:min-w-40"
+                                        )}
                                     >
-                                        <span className="sr-only sm:not-sr-only">Employee</span>
+                                        {/*
+                                          Select-all lives in the corner cell, at the head of
+                                          the column of per-employee checkboxes it summarises.
+
+                                          Without it the grid had no way to take everything:
+                                          the bulk bar's `Select all` only exists once a first
+                                          cell has been ticked, so selecting the period meant
+                                          hunting for any one cell to make the bar appear. That
+                                          is the list view's habit, where a long single column
+                                          makes the first row easy to find — a grid has no
+                                          obvious first cell.
+                                        */}
+                                        <span className="flex items-center gap-1.5 sm:gap-2">
+                                            {selectable && (
+                                                <label
+                                                    className={cn(
+                                                        "-my-2 flex h-11 w-6 shrink-0 items-center justify-center",
+                                                        allSelectableIds.length === 0
+                                                            ? "cursor-not-allowed opacity-25"
+                                                            : "cursor-pointer"
+                                                    )}
+                                                    title={
+                                                        allSelectableIds.length === 0
+                                                            ? "Nothing selectable in this period"
+                                                            : `Select all ${allSelectableIds.length} timesheet${allSelectableIds.length === 1 ? "" : "s"} in ${rangeLabel}`
+                                                    }
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={allPicked}
+                                                        disabled={allSelectableIds.length === 0}
+                                                        ref={el => { if (el) el.indeterminate = pickedCount > 0 && !allPicked; }}
+                                                        onChange={() => onSelectMany?.(allSelectableIds, !allPicked)}
+                                                        aria-label={`Select all timesheets in ${rangeLabel}`}
+                                                        className="h-3.5 w-3.5 cursor-pointer rounded border-[hsl(var(--border))] accent-[hsl(var(--brand))] disabled:cursor-not-allowed"
+                                                    />
+                                                </label>
+                                            )}
+                                            <span className="sr-only sm:not-sr-only">Employee</span>
+                                        </span>
                                     </th>
                                     {dates.map(d => {
                                         const [, , dd] = d.split("-");
@@ -440,9 +563,50 @@ export function TimesheetCalendar({
                                         <th
                                             scope="row"
                                             title={`${emp.first_name} ${emp.last_name}${emp.role_title ? ` · ${emp.role_title}` : ""}`}
-                                            className="sticky left-0 z-10 w-12 max-w-12 bg-[hsl(var(--card))] px-2 py-2 text-left text-xs font-semibold sm:w-40 sm:max-w-40 sm:px-3"
+                                            className={cn(
+                                                "sticky left-0 z-10 bg-[hsl(var(--card))] px-2 py-2 text-left text-xs font-semibold sm:px-3",
+                                                selectable
+                                                    ? "w-18 max-w-18 sm:w-44 sm:max-w-44"
+                                                    : "w-12 max-w-12 sm:w-40 sm:max-w-40"
+                                            )}
                                         >
-                                            <span className="flex items-center gap-2">
+                                            <span className="flex items-center gap-1.5 sm:gap-2">
+                                                {selectable && (() => {
+                                                    // "Everything of this person's, this period" —
+                                                    // the row the box sits at the head of, and
+                                                    // nothing outside it.
+                                                    const ids = rowSelectableIds(emp.employee_id);
+                                                    const picked = ids.filter(id => selectedIds!.has(id)).length;
+                                                    const all = ids.length > 0 && picked === ids.length;
+
+                                                    return (
+                                                        <label
+                                                            className={cn(
+                                                                "-my-2 flex h-11 w-6 shrink-0 items-center justify-center",
+                                                                ids.length === 0
+                                                                    ? "cursor-not-allowed opacity-25"
+                                                                    : "cursor-pointer"
+                                                            )}
+                                                            title={
+                                                                ids.length === 0
+                                                                    ? "Nothing selectable for this person in this period"
+                                                                    : `Select ${emp.first_name}'s ${ids.length} timesheet${ids.length === 1 ? "" : "s"} in view`
+                                                            }
+                                                        >
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={all}
+                                                                disabled={ids.length === 0}
+                                                                // Partly-picked rows say so, rather than
+                                                                // showing empty and un-ticking on click.
+                                                                ref={el => { if (el) el.indeterminate = picked > 0 && !all; }}
+                                                                onChange={() => onSelectMany?.(ids, !all)}
+                                                                aria-label={`Select all timesheets for ${emp.first_name} ${emp.last_name} in ${rangeLabel}`}
+                                                                className="h-3.5 w-3.5 cursor-pointer rounded border-[hsl(var(--border))] accent-[hsl(var(--brand))] disabled:cursor-not-allowed"
+                                                            />
+                                                        </label>
+                                                    );
+                                                })()}
                                                 <span
                                                     aria-hidden="true"
                                                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[10px] font-bold text-[hsl(var(--brand))]"
@@ -470,26 +634,49 @@ export function TimesheetCalendar({
                                             }
 
                                             const warn = hasWarning(ts.flags);
+                                            const allowed = selectable && canSelect!(ts);
+                                            const picked = allowed && selectedIds!.has(ts.timesheet_id);
 
                                             return (
                                                 <td
                                                     key={d}
                                                     className={cn("px-1 py-1.5", isWeekend(d) && "bg-[hsl(var(--muted))]/30")}
                                                 >
-                                                    <button
-                                                        onClick={() => onCellClick?.(ts)}
-                                                        title={`${formatDecimalHours(ts.actual_hours)} · ${ts.status ?? "pending"}${ts.flags ? ` · ${ts.flags}` : ""}`}
-                                                        className={cn(
-                                                            "w-full rounded-md border px-0.5 py-1 text-center text-[10px] font-bold tabular-nums transition-transform active:scale-95",
-                                                            STATUS_CELL[ts.status ?? "pending"] ?? STATUS_CELL.pending,
-                                                            // Warnings are marked with a ring as well as colour, so
-                                                            // the signal survives a colour-blind reader.
-                                                            warn && "ring-1 ring-inset ring-[hsl(var(--warning))]"
+                                                    {/* Checkbox BESIDE the chip, not on top of it.
+                                                        Overlaying it in a 28px cell would have covered
+                                                        the hours, which is the one thing every cell
+                                                        exists to show. */}
+                                                    <div className="flex items-center gap-0.5">
+                                                        {allowed && (
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={picked}
+                                                                onChange={() => onToggleSelect!(ts.timesheet_id)}
+                                                                aria-label={`Select timesheet for ${emp.first_name} ${emp.last_name} on ${d}`}
+                                                                className="h-3 w-3 shrink-0 cursor-pointer rounded border-[hsl(var(--border))] accent-[hsl(var(--brand))]"
+                                                            />
                                                         )}
-                                                    >
-                                                        {formatDecimalHours(ts.actual_hours)}
-                                                        {warn && <span className="ml-0.5" aria-label="has a warning">!</span>}
-                                                    </button>
+                                                        <button
+                                                            onClick={() => onCellClick?.(ts)}
+                                                            title={`${formatDecimalHours(ts.actual_hours)} · ${ts.status ?? "pending"}${ts.flags ? ` · ${ts.flags}` : ""}`}
+                                                            className={cn(
+                                                                "min-w-0 flex-1 rounded-md border px-0.5 py-1 text-center text-[10px] font-bold tabular-nums transition-transform active:scale-95",
+                                                                STATUS_CELL[ts.status ?? "pending"] ?? STATUS_CELL.pending,
+                                                                // Warnings are marked with a ring as well as colour, so
+                                                                // the signal survives a colour-blind reader.
+                                                                //
+                                                                // Selection deliberately adds NOTHING here: the ticked
+                                                                // box beside the chip already says the cell is picked,
+                                                                // and a second brand ring on top of it competed with the
+                                                                // warning ring — the one outline in this grid that means
+                                                                // something you have to act on.
+                                                                warn && "ring-1 ring-inset ring-[hsl(var(--warning))]"
+                                                            )}
+                                                        >
+                                                            {formatDecimalHours(ts.actual_hours)}
+                                                            {warn && <span className="ml-0.5" aria-label="has a warning">!</span>}
+                                                        </button>
+                                                    </div>
                                                 </td>
                                             );
                                         })}

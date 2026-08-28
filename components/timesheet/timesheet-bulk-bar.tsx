@@ -2,22 +2,31 @@
 
 import * as React from "react";
 import { Button } from "@/components/ui/button";
-import { CheckCircle, XCircle, X } from "lucide-react";
+import { CheckCircle, XCircle, X, CalendarCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * Bulk action bar for the timesheet list.
+ * Bulk action bar for the timesheet views.
  *
- * Appears only once something is selected, so it costs no space the rest of the
- * time. On mobile it is fixed to the bottom of the viewport — the selection is
- * made by scrolling a long list, and a bar at the top would be off-screen by the
- * time the operator is ready to act on it.
+ * Floats over the page at EVERY width rather than only on a phone.
+ *
+ * It used to be `fixed` below `lg` and `lg:static` above it, which meant that on
+ * a desktop it was a block in the normal flow: ticking the first checkbox
+ * inserted a ~56px panel above the table and pushed every row down, so the row
+ * under the pointer was no longer the row you had just clicked — and clearing
+ * the selection yanked it all back up. A control that exists only because rows
+ * were selected must not move the rows it is describing.
+ *
+ * Being out of flow at all widths is also what lets the calendar view use it:
+ * the grid there has no room to insert a bar between the controls and the
+ * header without shifting the whole grid sideways in its scroll container.
  */
 export function TimesheetBulkBar({
     selectedCount,
     selectableCount,
     onApprove,
     onReject,
+    onMatchRoster,
     onSelectAll,
     onClear,
     pending,
@@ -27,6 +36,8 @@ export function TimesheetBulkBar({
     selectableCount: number;
     onApprove: () => void;
     onReject: () => void;
+    /** Replace the worked hours with the rostered shift. Omit to hide it. */
+    onMatchRoster?: () => void;
     onSelectAll: () => void;
     onClear: () => void;
     pending?: boolean;
@@ -36,77 +47,99 @@ export function TimesheetBulkBar({
     const allSelected = selectedCount >= selectableCount;
 
     return (
+        // A full-width, non-interactive rail that only centres the panel. The
+        // rail itself must not swallow clicks — it spans the viewport, and
+        // everything under it (the last table rows, the calendar's horizontal
+        // scrollbar) has to stay usable while a selection is open.
         <div
-            role="region"
-            aria-label={`${selectedCount} timesheets selected`}
+            aria-hidden={false}
             className={cn(
+                "pointer-events-none fixed inset-x-0 z-40 flex justify-center px-3",
                 /**
                  * Sits ABOVE the mobile bottom nav, not under it.
                  *
                  * This was pinned to `bottom-0` at `z-40` while the nav sits at
                  * `z-50` — so the nav painted straight over it and Approve and
                  * Reject could not be pressed at all on a phone. The offset
-                 * below clears the docked nav (~3.5rem of tabs plus whatever
-                 * the home indicator claims) and leaves a small gap.
-                 *
-                 * Rounded card rather than a full-bleed bar so it stays legible
-                 * as a temporary layer sitting on top of the list.
+                 * clears the docked nav (~3.5rem of tabs plus whatever the home
+                 * indicator claims) and leaves a small gap. There is no nav to
+                 * clear on a desktop, so it sits closer to the edge there.
                  */
-                // Right-aligned and content-width on a phone rather than a
-                // full-bleed bar, so it covers as little of the list as it can
-                // while staying under the thumb. `max-w` keeps it inside the
-                // viewport once the count and both actions are in it.
-                "fixed right-3 z-40 max-w-[calc(100%-1.5rem)] rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-lg",
-                "bottom-[calc(4.25rem+env(safe-area-inset-bottom))]",
-                // No `relative` here: it and `fixed` both set `position`, and
-                // Tailwind emits `relative` later, so adding it silently dropped
-                // the bar out of fixed positioning and into the page flow. The
-                // corner dismiss does not need it — `fixed` is already a
-                // positioned ancestor, and it is `lg:hidden`, so it never has to
-                // anchor to the static desktop layout.
-                "lg:static lg:right-auto lg:bottom-auto lg:z-auto lg:mb-3 lg:max-w-none lg:rounded-xl lg:p-2.5 lg:shadow-sm"
+                "bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:bottom-6"
             )}
         >
-            {/* Dismiss sits OUTSIDE the panel, above its top-right corner, so it
-                takes none of the action row's width — at 390px that row has none
-                to spare with Reject and Approve in it.
-                No `relative` needed on the parent: the panel is already `fixed`,
-                which is a positioned ancestor. */}
-            <Button
-                variant="ghost"
-                size="icon"
-                onClick={onClear}
-                aria-label="Clear selection"
+            <div
+                role="region"
+                aria-label={`${selectedCount} timesheets selected`}
                 className={cn(
-                    // -top-12 not -top-11: `top` is measured from the padding box,
-                    // so a 44px button at -44px still lapped the panel's 1px
-                    // border. This leaves a clean gap above it.
-                    "absolute -top-12 right-0 z-10 h-11 w-11",
-                    "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-                    "lg:hidden"
+                    "pointer-events-auto flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-1.5 sm:gap-2",
+                    // Wraps rather than overflows. Five controls plus a count do
+                    // not fit across a 390px phone, and every one of them is
+                    // shrink-0 — so without this the panel ran off both edges
+                    // and Approve went with it.
+
+                    // Rounded card rather than a full-bleed bar so it stays
+                    // legible as a temporary layer sitting on top of the list.
+                    "rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2.5 shadow-lg",
+                    // Rises into place instead of appearing. The panel is the
+                    // only feedback that a checkbox did anything, so it has to
+                    // be noticed — but it is also covering the page, so it
+                    // arrives quickly and quietly.
+                    "animate-in fade-in slide-in-from-bottom-2 duration-150"
                 )}
             >
-                <X size={18} aria-hidden="true" />
-            </Button>
-
-            <div className="flex items-center gap-2">
                 <span
                     // Announced as a whole phrase rather than a bare number, and
                     // without stealing focus from the list.
                     role="status"
                     aria-atomic="true"
-                    className="shrink-0 text-sm font-bold"
+                    className="shrink-0 pl-1 text-sm font-bold"
                 >
                     {selectedCount} selected
                 </span>
 
                 {!allSelected && selectableCount > selectedCount && (
-                    <Button variant="ghost" size="sm" onClick={onSelectAll} className="h-11 shrink-0 px-2 text-xs">
-                        Select all {selectableCount}
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={onSelectAll}
+                        aria-label={`Select all ${selectableCount} timesheets`}
+                        className="h-11 shrink-0 px-2 text-xs"
+                    >
+                        {/* "All 47" on a phone, spelled out from `sm` up. The
+                            count is the part worth the pixels — it is what tells
+                            you how much bigger the selection is about to get. */}
+                        <span className="hidden sm:inline">Select all&nbsp;</span>
+                        <span className="sm:hidden">All&nbsp;</span>
+                        {selectableCount}
                     </Button>
                 )}
 
-                <div className="flex-1" />
+                {/*
+                  Correcting the hours sits BEFORE deciding on them, because that
+                  is the order the work happens in: a fortnight is matched to the
+                  roster where attendance was missed, and then approved. Putting
+                  it after Approve would put the fix on the far side of the
+                  button that locks the record against being fixed.
+
+                  Ghost, not filled: it overwrites recorded hours, so it should
+                  not be the thing the eye lands on first in a bar whose main job
+                  is approving.
+                */}
+                {onMatchRoster && (
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={onMatchRoster}
+                        loading={pending}
+                        aria-label={`Match ${selectedCount} selected timesheet${selectedCount === 1 ? "" : "s"} to the rostered hours`}
+                        title="Replace the worked hours with the rostered shift"
+                        className="h-11 min-w-11 shrink-0 gap-1.5"
+                    >
+                        <CalendarCheck size={16} aria-hidden="true" />
+                        <span className="hidden sm:inline">Match roster</span>
+                    </Button>
+                )}
 
                 {/* The label is display:none below `sm`, which removes it from the
                     accessibility tree — so on a phone this was an unnamed icon
@@ -119,7 +152,7 @@ export function TimesheetBulkBar({
                     onClick={onReject}
                     loading={pending}
                     aria-label={`Reject ${selectedCount} selected timesheet${selectedCount === 1 ? "" : "s"}`}
-                    className="h-11 min-w-11 gap-1.5 text-[hsl(var(--danger))]"
+                    className="h-11 min-w-11 shrink-0 gap-1.5 text-[hsl(var(--danger))]"
                 >
                     <XCircle size={16} aria-hidden="true" />
                     <span className="hidden sm:inline">Reject</span>
@@ -131,20 +164,23 @@ export function TimesheetBulkBar({
                     onClick={onApprove}
                     loading={pending}
                     aria-label={`Approve ${selectedCount} selected timesheet${selectedCount === 1 ? "" : "s"}`}
-                    className="h-11 gap-1.5"
+                    className="h-11 shrink-0 gap-1.5"
                 >
                     <CheckCircle size={16} aria-hidden="true" />
                     Approve
                 </Button>
 
-                {/* Desktop counterpart of the corner dismiss above — only one of
-                    the two is ever displayed, so only one is in the a11y tree. */}
+                {/* Dismiss is inside the panel now, at every width. The old
+                    mobile version hung above the top-right corner as a separate
+                    absolutely-positioned button, which only worked because the
+                    panel was right-aligned; centred, it floated over the page
+                    with nothing under it. */}
                 <Button
                     variant="ghost"
                     size="icon"
                     onClick={onClear}
                     aria-label="Clear selection"
-                    className="hidden h-11 w-11 shrink-0 text-[hsl(var(--muted-foreground))] lg:inline-flex"
+                    className="h-11 w-11 shrink-0 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                 >
                     <X size={16} aria-hidden="true" />
                 </Button>

@@ -20,7 +20,7 @@ import { formatCalendarDate, type TimesheetRecord } from "./timesheet-table";
 
 export type PendingAction =
     | { kind: "approve" | "reject" | "reopen"; ts: TimesheetRecord }
-    | { kind: "bulk-approve" | "bulk-reject"; count: number };
+    | { kind: "bulk-approve" | "bulk-reject" | "bulk-match-roster"; count: number };
 
 interface Copy {
     title: string;
@@ -91,6 +91,24 @@ function copyFor(action: PendingAction): Copy {
                     : `All ${action.count} stay unpaid until their hours are corrected and they are approved. Any that are already approved, or are your own, are skipped.`,
                 confirmLabel: `Reject ${action.count}`,
                 variant: "danger",
+            };
+        /*
+          This one OVERWRITES recorded hours, so the description has to say so.
+          The other bulk actions move a status; this replaces what the clock
+          captured with what the roster planned, and recalculates the pay from
+          it. Someone who reaches for it to "tidy up" a fortnight needs to know
+          that before they press it, not after.
+        */
+        case "bulk-match-roster":
+            return {
+                title: action.count === 1
+                    ? "Match 1 timesheet to the roster?"
+                    : `Match ${action.count} timesheets to the roster?`,
+                description: action.count === 1
+                    ? "Its worked hours are replaced with the shift that was rostered, breaks cleared, and the pay recalculated. Skipped if it is already approved or has no rostered shift."
+                    : `The worked hours on all ${action.count} are replaced with the shifts that were rostered, breaks cleared, and the pay recalculated. Any that are already approved, or have no rostered shift, are skipped.`,
+                confirmLabel: action.count === 1 ? "Match roster" : `Match ${action.count}`,
+                variant: "warning",
             };
     }
 }

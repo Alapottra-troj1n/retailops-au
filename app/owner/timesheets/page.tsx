@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { MetricCard } from "@/components/ui/card";
@@ -17,16 +17,16 @@ import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import {
     CheckCircle, Clock, DollarSign, FileText, ChevronDown, Hourglass, Zap, Filter, X,
-    List as ListIcon, CalendarRange,
+    List as ListIcon, CalendarRange, CalendarCheck,
 } from "lucide-react";
 import { cn, formatDecimalHours } from "@/lib/utils";
 import {
-    TimesheetTable, type TimesheetRecord, formatCalendarDate, isSelectable,
+    TimesheetTable, type TimesheetRecord, formatCalendarDate, formatStoredTime, isSelectable,
 } from "@/components/timesheet/timesheet-table";
 import { TimesheetBulkBar } from "@/components/timesheet/timesheet-bulk-bar";
 import { TimesheetConfirm, type PendingAction } from "@/components/timesheet/timesheet-confirm";
 import { TimesheetCalendar } from "@/components/timesheet/timesheet-calendar";
-import type { CalendarPeriod } from "@/lib/calendar-period";
+import { generateDateRange, type CalendarPeriod } from "@/lib/calendar-period";
 import { TimesheetDetailDialog } from "@/components/timesheet/timesheet-detail-dialog";
 import type { TimesheetStatus } from "@/types/database";
 
@@ -92,6 +92,17 @@ export default function OwnerTimesheetsPage() {
     const [editHours, setEditHours] = useState("");
     const [editNotes, setEditNotes] = useState("");
     const [editStatus, setEditStatus] = useState<TimesheetStatus>("pending");
+    /**
+     * Were the hours in the field put there by "Match roster"?
+     *
+     * It decides what SAVE sends, not just what the box says. Matching the
+     * roster means the worked window becomes the rostered one and the break is
+     * cleared — the same write the bulk action makes — so the two paths cannot
+     * mean two different things by the same words. Typing in the field clears
+     * this: once the number is the operator's own, the rostered window behind it
+     * is no longer what it describes.
+     */
+    const [editFromRoster, setEditFromRoster] = useState(false);
 
     useEffect(() => {
         if (!generateOpen) {
@@ -108,6 +119,7 @@ export default function OwnerTimesheetsPage() {
             setEditHours("");
             setEditNotes("");
             setEditStatus("pending");
+            setEditFromRoster(false);
         }
     }, [editOpen]);
 
@@ -152,8 +164,16 @@ export default function OwnerTimesheetsPage() {
     });
 
     const editMutation = useMutation({
-        mutationFn: ({ id, ...body }: { id: string; actual_hours?: number; notes?: string; status?: TimesheetStatus }) =>
-            apiPut(`/timesheets/${id}`, body),
+        mutationFn: ({ id, ...body }: {
+            id: string;
+            actual_hours?: number;
+            notes?: string;
+            status?: TimesheetStatus;
+            // Sent only by "Match roster" — see handleSaveEdit.
+            actual_start?: string;
+            actual_end?: string;
+            break_hours?: number;
+        }) => apiPut(`/timesheets/${id}`, body),
         onSuccess: () => {
             toast.success("Timesheet adjusted");
             queryClient.invalidateQueries({ queryKey: ["timesheets"] });
@@ -198,16 +218,58 @@ export default function OwnerTimesheetsPage() {
 
     /* ── Bulk selection ─────────────────────────────────── */
 
-    // Only rows a bulk action could actually change — approved records are
-    // locked, and a manager cannot decide on their own.
-    const selectableIds = useMemo(
-        () => filtered.filter(t => isSelectable(t, ROLE, viewerEmployeeId)).map(t => t.timesheet_id),
-        [filtered, viewerEmployeeId]
+    const canSelect = useCallback(
+        (t: TimesheetRecord) => isSelectable(t, ROLE, viewerEmployeeId),
+        [viewerEmployeeId]
     );
 
-    // Selections are dropped when the filters change: a record the operator can
-    // no longer see must not be acted on by a button they can.
-    useEffect(() => { setSelectedIds(new Set()); }, [statusFilter, employeeFilter]);
+    /**
+     * The days the calendar is currently showing.
+     *
+     * Computed here rather than read back out of the calendar, because the page
+     * already owns the anchor and the period that produce it — and `Select all`
+     * has to mean the same span the operator is looking at.
+     */
+    const calendarDates = useMemo(
+        () => generateDateRange(calendarAnchor, calendarPeriod),
+        [calendarAnchor, calendarPeriod]
+    );
+
+    /**
+     * Only rows a bulk action could actually change — approved records are
+     * locked, and a manager cannot decide on their own.
+     *
+     * Scoped to the VISIBLE period in calendar mode. `filtered` spans everything
+     * fetched, so without this `Select all 240` was offered while a single week
+     * was on screen, and Approve would then have acted on ten weeks the operator
+     * never saw.
+     */
+    const selectableIds = useMemo(() => {
+        const inView =
+            viewMode === "calendar"
+                ? (() => {
+                    const days = new Set(calendarDates);
+                    return filtered.filter(t => days.has(String(t.date).slice(0, 10)));
+                })()
+                : filtered;
+        return inView.filter(canSelect).map(t => t.timesheet_id);
+    }, [filtered, canSelect, viewMode, calendarDates]);
+
+    /**
+     * What a bulk action will actually touch.
+     *
+     * Derived rather than pruned in an effect: filters change, the period is
+     * paged, a record gets approved and stops being selectable — and in every
+     * one of those cases a record the operator can no longer see must not be
+     * acted on by a button they can. Intersecting at render makes that true at
+     * all times, with no window where the count says one thing and the write
+     * does another. The raw `selectedIds` keeps the ticks, so paging back
+     * restores them rather than silently discarding the work.
+     */
+    const effectiveSelected = useMemo(() => {
+        const allowed = new Set(selectableIds);
+        return new Set([...selectedIds].filter(id => allowed.has(id)));
+    }, [selectedIds, selectableIds]);
 
     const toggleSelect = (id: string) => {
         setSelectedIds(prev => {
@@ -217,9 +279,20 @@ export default function OwnerTimesheetsPage() {
         });
     };
 
+    /** Set or unset a whole batch — the calendar's per-employee row checkbox. */
+    const selectMany = (ids: string[], selected: boolean) => {
+        setSelectedIds(prev => {
+            const next = new Set(prev);
+            for (const id of ids) {
+                if (selected) next.add(id); else next.delete(id);
+            }
+            return next;
+        });
+    };
+
     const bulkMutation = useMutation({
         mutationFn: (status: TimesheetStatus) =>
-            apiPatch<BulkResult>("/timesheets/bulk", { timesheet_ids: [...selectedIds], status }),
+            apiPatch<BulkResult>("/timesheets/bulk", { timesheet_ids: [...effectiveSelected], status }),
         onSuccess: (data: BulkResult) => {
             // The route reports partial success rather than hiding it, so the
             // operator is never told "45 approved" when three were locked.
@@ -232,6 +305,37 @@ export default function OwnerTimesheetsPage() {
                 toast.success(`${updated} updated. ${skipped} skipped (locked, or your own).`);
             } else {
                 toast.success(`${updated} timesheet${updated === 1 ? "" : "s"} updated`);
+            }
+
+            queryClient.invalidateQueries({ queryKey: ["timesheets"] });
+            setSelectedIds(new Set());
+        },
+        onError: (err: Error) => toast.error(err.message),
+    });
+
+    /**
+     * Match the selection to the roster.
+     *
+     * Shares the bulk mutation's reporting shape, because the operator's question
+     * is the same one — "did all of them go through?" — and a partial result is
+     * the normal case here: a fortnight almost always contains a day with no
+     * rostered shift behind it.
+     */
+    const matchRosterMutation = useMutation({
+        mutationFn: () =>
+            apiPost<BulkResult>("/timesheets/bulk/match-roster", {
+                timesheet_ids: [...effectiveSelected],
+            }),
+        onSuccess: (data: BulkResult) => {
+            const updated = data?.updated ?? 0;
+            const skipped = data?.skipped?.length ?? 0;
+
+            if (updated === 0) {
+                toast.info("Nothing changed — none of the selected timesheets has a roster to match, or they are locked.");
+            } else if (skipped > 0) {
+                toast.success(`${updated} matched to the roster. ${skipped} skipped (locked, or no rostered shift).`);
+            } else {
+                toast.success(`${updated} timesheet${updated === 1 ? "" : "s"} matched to the roster`);
             }
 
             queryClient.invalidateQueries({ queryKey: ["timesheets"] });
@@ -264,6 +368,9 @@ export default function OwnerTimesheetsPage() {
             case "bulk-reject":
                 bulkMutation.mutate("rejected");
                 break;
+            case "bulk-match-roster":
+                matchRosterMutation.mutate();
+                break;
         }
         setConfirmAction(null);
     };
@@ -273,7 +380,15 @@ export default function OwnerTimesheetsPage() {
         setEditHours(ts.actual_hours?.toString() ?? "");
         setEditNotes(ts.notes ?? "");
         setEditStatus(ts.status || "pending");
+        setEditFromRoster(false);
         setEditOpen(true);
+    };
+
+    /** Fill the hours field from the rostered shift, and remember that it was. */
+    const applyRosteredHours = () => {
+        if (!editingTs?.rostered_hours) return;
+        setEditHours(String(editingTs.rostered_hours));
+        setEditFromRoster(true);
     };
 
     /**
@@ -318,6 +433,23 @@ export default function OwnerTimesheetsPage() {
             actual_hours: editHours ? parseFloat(editHours) : undefined,
             notes: editNotes || undefined,
             status: editStatus,
+            /**
+             * Matching the roster moves the WINDOW too, not only the total.
+             *
+             * Sending hours alone would leave the record priced from whatever
+             * the clock captured — and on an Absent day, which is the case this
+             * button exists for, there is no captured window at all, so the API
+             * has nothing to price against and the pay would stay at zero while
+             * the hours read eight. The break goes with it because
+             * `rostered_hours` is a raw span; see the bulk route's note.
+             */
+            ...(editFromRoster
+                ? {
+                    actual_start: editingTs.rostered_start ?? undefined,
+                    actual_end: editingTs.rostered_end ?? undefined,
+                    break_hours: 0,
+                }
+                : {}),
         });
     };
 
@@ -488,6 +620,12 @@ export default function OwnerTimesheetsPage() {
                     employees={employees}
                     loading={isLoading}
                     onCellClick={setDetailTs}
+                    // The same selection the list has, so a fortnight can be
+                    // approved from the view that shows it as a fortnight.
+                    selectedIds={effectiveSelected}
+                    onToggleSelect={toggleSelect}
+                    onSelectMany={selectMany}
+                    canSelect={canSelect}
                     period={calendarPeriod}
                     onPeriodChange={setCalendarPeriod}
                     anchor={calendarAnchor}
@@ -507,23 +645,12 @@ export default function OwnerTimesheetsPage() {
                     ]}
                 />
             ) : (
-            <>
-            <TimesheetBulkBar
-                selectedCount={selectedIds.size}
-                selectableCount={selectableIds.length}
-                pending={bulkMutation.isPending}
-                onApprove={() => setConfirmAction({ kind: "bulk-approve", count: selectedIds.size })}
-                onReject={() => setConfirmAction({ kind: "bulk-reject", count: selectedIds.size })}
-                onSelectAll={() => setSelectedIds(new Set(selectableIds))}
-                onClear={() => setSelectedIds(new Set())}
-            />
-
             <TimesheetTable
                 records={filtered}
                 role="owner"
                 loading={isLoading}
                 viewerEmployeeId={viewerEmployeeId}
-                selectedIds={selectedIds}
+                selectedIds={effectiveSelected}
                 onToggleSelect={toggleSelect}
                 onRowClick={setDetailTs}
                 onEdit={openEditDialog}
@@ -537,9 +664,21 @@ export default function OwnerTimesheetsPage() {
                 }
                 filters={filterControls}
             />
-
-            </>
             )}
+
+            {/* Outside the view switch, because both views select now — and out
+                of the flow entirely, so appearing does not move the rows it is
+                describing. See the note in timesheet-bulk-bar.tsx. */}
+            <TimesheetBulkBar
+                selectedCount={effectiveSelected.size}
+                selectableCount={selectableIds.length}
+                pending={bulkMutation.isPending || matchRosterMutation.isPending}
+                onApprove={() => setConfirmAction({ kind: "bulk-approve", count: effectiveSelected.size })}
+                onReject={() => setConfirmAction({ kind: "bulk-reject", count: effectiveSelected.size })}
+                onMatchRoster={() => setConfirmAction({ kind: "bulk-match-roster", count: effectiveSelected.size })}
+                onSelectAll={() => setSelectedIds(new Set(selectableIds))}
+                onClear={() => setSelectedIds(new Set())}
+            />
 
             {/* The sheet closes itself before these fire, so the confirm opens
                 onto the page rather than stacking on top of an open sheet. */}
@@ -549,13 +688,17 @@ export default function OwnerTimesheetsPage() {
                 onEdit={openEditDialog}
                 onApprove={ts => setConfirmAction({ kind: "approve", ts })}
                 onReject={ts => setConfirmAction({ kind: "reject", ts })}
+                // Owner-only, matching the route and the list's row menu — and
+                // the only route to a reopen from the calendar, which has no row
+                // menu of its own.
+                onUnapprove={ts => setConfirmAction({ kind: "reopen", ts })}
             />
 
             <TimesheetConfirm
                 action={confirmAction}
                 onCancel={() => setConfirmAction(null)}
                 onConfirm={runConfirmed}
-                pending={statusMutation.isPending || bulkMutation.isPending}
+                pending={statusMutation.isPending || bulkMutation.isPending || matchRosterMutation.isPending}
             />
 
             {/* ── Generate Timesheets ───────────────────────── */}
@@ -668,9 +811,54 @@ export default function OwnerTimesheetsPage() {
                             step="0.25"
                             min="0"
                             value={editHours}
-                            onChange={e => setEditHours(e.target.value)}
+                            onChange={e => {
+                                setEditHours(e.target.value);
+                                // Typed over: the number is the operator's now,
+                                // so the rostered window must stop riding along.
+                                setEditFromRoster(false);
+                            }}
                             hint="Decimal hours, e.g. 7.5. Gross pay is recalculated from this."
                         />
+
+                        {/*
+                          The second way to fill that field.
+
+                          Typing the figure is the general case, but the common
+                          one is "pay it as rostered" — a missed clock-out, a
+                          tablet that was offline — and the number needed is
+                          already on the record, one column away. Reading it off
+                          the row and retyping it is a transcription step with
+                          nothing to gain and a digit to lose.
+
+                          It fills the input rather than saving, so the roster is
+                          a starting point that can still be edited before it is
+                          committed, and the operator sees what they are about to
+                          write.
+                        */}
+                        {editingTs && (
+                            <div className="-mt-1 flex flex-wrap items-center gap-2">
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={applyRosteredHours}
+                                    disabled={!editingTs.rostered_hours}
+                                    className="h-9 shrink-0 gap-1.5"
+                                >
+                                    <CalendarCheck size={14} aria-hidden="true" />
+                                    {editingTs.rostered_hours
+                                        ? `Match roster (${formatDecimalHours(editingTs.rostered_hours)})`
+                                        : "Match roster"}
+                                </Button>
+                                <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                                    {!editingTs.rostered_hours
+                                        ? "No rostered shift on this day."
+                                        : editFromRoster
+                                            ? `Saving sets the worked time to ${formatStoredTime(editingTs.rostered_start)}–${formatStoredTime(editingTs.rostered_end)} and clears the break.`
+                                            : "Fills the hours above from the rostered shift."}
+                                </span>
+                            </div>
+                        )}
 
                         {/* Gross Pay and Flags used to be editable here. Both are
                             now rejected by the API: flags are engine diagnostics

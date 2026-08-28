@@ -164,10 +164,24 @@ async function resolveShiftForOrder(
  * POST /api/order-reports
  * Saves a category order report and resets the checklist tasks for that category.
  * Access: Owner, Manager, Employee
+ *
+ * Gated on `orders`, not on `order_guide`.
+ *
+ * This route shares a URL with the reports history above, but the two are
+ * different jobs: GET reads the guide's report archive (an owner's screen),
+ * while POST is the act of placing the daily order — the one thing the `orders`
+ * module exists for, whose own registry entry reads "The daily stock order.
+ * Full access can place it."
+ *
+ * Gating it on `order_guide` meant a custom role granted `orders: write` could
+ * open the ordering screen, count the stock and fill in every quantity, and
+ * then be refused at the Confirm button — the module could do everything except
+ * the thing it is named after. Built-in roles never saw it, because they pass on
+ * the fallback list rather than on the matrix.
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requirePermission('order_guide', 'write', 'owner', 'manager', 'employee');
+        const authUser = await requirePermission('orders', 'write', 'owner', 'manager', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json().catch(() => ({}));

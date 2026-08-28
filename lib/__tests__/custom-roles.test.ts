@@ -126,6 +126,7 @@ import {
     grantedModules,
     normalisePermissions,
     moduleForPath,
+    matchedPathFor,
     moduleForApiPath,
     requirePermission,
     GRANTABLE_MODULES,
@@ -313,6 +314,40 @@ describe('moduleForPath / moduleForApiPath — longest prefix, and unmapped deni
         expect(moduleForApiPath('/api/rosters/abc-123')).toBe('roster');
         expect(moduleForApiPath('/api/payroll')).toBe('payroll');
         expect(moduleForApiPath('/api/nothing-here')).toBeUndefined();
+    });
+});
+
+describe('matchedPathFor — the prefix the visitor actually used', () => {
+    /**
+     * The regression this exists for: middleware strips a module prefix off a
+     * canonical URL before re-attaching the role slug. It used to strip
+     * `primaryPathFor(mod)` — `paths[0]`, always the /manager one — so an
+     * owner-prefixed deep link matched nothing, the remainder came out empty,
+     * and the id was dropped. Every "Go to Orders" link from a shift carries a
+     * category id, so a custom role landed on the orders dashboard instead.
+     */
+    it('returns the owner path for an owner-prefixed deep link', () => {
+        expect(matchedPathFor('orders', '/owner/orders/abc-123')).toBe('/owner/orders');
+        expect(matchedPathFor('orders', '/manager/orders/abc-123')).toBe('/manager/orders');
+    });
+
+    it('slices a deep link without losing the tail', () => {
+        const pathname = '/owner/orders/abc-123';
+        const matched = matchedPathFor('orders', pathname)!;
+        expect(pathname.slice(matched.length)).toBe('/abc-123');
+    });
+
+    it('matches the module root itself', () => {
+        expect(matchedPathFor('orders', '/owner/orders')).toBe('/owner/orders');
+    });
+
+    it('returns undefined when the path belongs to another module', () => {
+        expect(matchedPathFor('orders', '/owner/order-guide')).toBeUndefined();
+        expect(matchedPathFor('order_guide', '/owner/orders')).toBeUndefined();
+    });
+
+    it('respects the segment boundary, like moduleForPath', () => {
+        expect(matchedPathFor('sales', '/owner/salesforce')).toBeUndefined();
     });
 });
 
