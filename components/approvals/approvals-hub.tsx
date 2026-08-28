@@ -14,7 +14,8 @@ import {
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { apiGet, apiPut } from "@/lib/api-client";
 import { toast } from "sonner";
-import { CheckCircle, XCircle, Clock, Palmtree, ArrowLeftRight, Edit3 } from "lucide-react";
+import { CheckCircle, XCircle, Clock, Palmtree, ArrowLeftRight, Edit3, ArrowUpRight } from "lucide-react";
+import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
@@ -26,18 +27,33 @@ interface ApprovalsHubProps {
     role: "owner" | "manager";
 }
 
+/** The tabs this hub owns. Timesheets are deliberately absent — see `activeTab`. */
+const APPROVAL_TABS = ["leave", "swaps", "attendance_edits"];
+
 export function ApprovalsHub({ role }: ApprovalsHubProps) {
     const queryClient = useQueryClient();
     const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
 
     const searchParams = useSearchParams();
-    const [activeTab, setActiveTab] = useState(searchParams.get("tab") || "timesheets");
+    /**
+     * Timesheets are NOT a tab here — they are decided in the Timesheet module,
+     * which is the only surface that shows the hours, the flags and the roster
+     * they are being judged against. This hub used to carry a fourth tab that
+     * approved them from a one-line card, so the same record had two approval
+     * paths and the thinner one was the default landing tab.
+     *
+     * `?tab=timesheets` still exists in bookmarks and in old notifications, so
+     * it resolves to the first real tab rather than to an empty view.
+     */
+    const [activeTab, setActiveTab] = useState(() => {
+        const requested = searchParams.get("tab");
+        return requested && APPROVAL_TABS.includes(requested) ? requested : "leave";
+    });
     const [statusFilter, setStatusFilter] = useState<ApprovalStatus>("pending");
 
     // Memoized configs for real-time invalidator
     const realtimeConfigs = useMemo(() => [
-        { table: 'Timesheet', queryKeys: [['timesheets']] },
         { table: 'LeaveRequest', queryKeys: [['leave-requests']] },
         { table: 'ShiftSwapRequest', queryKeys: [['shift-swaps']] },
         { table: 'AttendanceEditRequest', queryKeys: [['attendance-edit-requests']] }
@@ -49,21 +65,16 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
     // Sync tab with URL
     useEffect(() => {
         const tab = searchParams.get("tab");
-        if (tab && ["timesheets", "leave", "swaps", "attendance_edits"].includes(tab)) {
+        if (tab && APPROVAL_TABS.includes(tab)) {
             setActiveTab(tab);
         }
     }, [searchParams]);
 
     // Rejection dialog
-    const [rejectTarget, setRejectTarget] = useState<{ id: string; type: "timesheet" | "leave" | "swap" | "attendance_edit" } | null>(null);
+    const [rejectTarget, setRejectTarget] = useState<{ id: string; type: "leave" | "swap" | "attendance_edit" } | null>(null);
     const [rejectionReason, setRejectionReason] = useState("");
 
     // Queries - Fetch all to allow quick filtering
-    const { data: timesheets = [], isLoading: loadingTS } = useQuery({
-        queryKey: ["timesheets", "all"],
-        queryFn: () => apiGet<any[]>("/timesheets"),
-    });
-
     const { data: leaveRequests = [], isLoading: loadingLeave } = useQuery({
         queryKey: ["leave-requests", "all"],
         queryFn: () => apiGet<any[]>("/leave"),
@@ -80,16 +91,6 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
     });
 
     // Mutations
-    const timesheetMutation = useMutation({
-        mutationFn: ({ id, status }: { id: string; status: string }) => apiPut(`/timesheets/${id}`, { status }),
-        onSuccess: () => {
-            toast.success("Timesheet updated");
-            queryClient.invalidateQueries({ queryKey: ["timesheets"] });
-            setRejectTarget(null);
-        },
-        onError: (err: Error) => toast.error(err.message),
-    });
-
     const leaveMutation = useMutation({
         mutationFn: ({ id, status, rejection_reason }: { id: string; status: string; rejection_reason?: string }) =>
             apiPut(`/leave/${id}`, { status, rejection_reason }),
@@ -137,28 +138,24 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
         });
     };
 
-    const filteredTS = filterByStatus(timesheets);
     const filteredLeave = filterByStatus(leaveRequests);
     const filteredSwaps = filterByStatus(shiftSwaps);
     const filteredEdits = filterByStatus(attendanceEdits);
 
-    const pendingTimesheets = timesheets.filter((t: any) => t.status === "pending").length;
     const pendingLeave = leaveRequests.filter((l: any) => l.status === "pending").length;
     const pendingSwaps = shiftSwaps.filter((s: any) => s.status === "pending_approval").length;
     const pendingEdits = attendanceEdits.filter((e: any) => e.status === "pending").length;
 
-    const pendingCount = pendingTimesheets + pendingLeave + pendingSwaps + pendingEdits;
+    const pendingCount = pendingLeave + pendingSwaps + pendingEdits;
 
-    function handleRejectTrigger(id: string, type: "timesheet" | "leave" | "swap" | "attendance_edit") {
+    function handleRejectTrigger(id: string, type: "leave" | "swap" | "attendance_edit") {
         setRejectTarget({ id, type });
     }
 
     function confirmReject() {
         if (!rejectTarget) return;
 
-        if (rejectTarget.type === "timesheet") {
-            timesheetMutation.mutate({ id: rejectTarget.id, status: "rejected" });
-        } else if (rejectTarget.type === "leave") {
+        if (rejectTarget.type === "leave") {
             leaveMutation.mutate({
                 id: rejectTarget.id,
                 status: "rejected",
@@ -202,15 +199,7 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
             pageDescription={`${pendingCount} items awaiting review`}
         >
             <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-                <TabsList className="grid w-full grid-cols-4 mb-8">
-                    <TabsTrigger value="timesheets" className="flex items-center gap-2 relative">
-                        <Clock size={16} /> Timesheets
-                        {pendingTimesheets > 0 && (
-                            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">
-                                {pendingTimesheets}
-                            </span>
-                        )}
-                    </TabsTrigger>
+                <TabsList className="grid w-full grid-cols-3 mb-4">
                     <TabsTrigger value="leave" className="flex items-center gap-2 relative">
                         <Palmtree size={16} /> Leave
                         {pendingLeave > 0 && (
@@ -237,48 +226,28 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                     </TabsTrigger>
                 </TabsList>
 
-                <StatusFilterButtons />
+                {/*
+                  Where the fourth tab went.
 
-                {/* Timesheets Content */}
-                <TabsContent value="timesheets" className="space-y-4 animate-in fade-in slide-in-from-bottom-2">
-                    {loadingTS ? (
-                        <div className="space-y-3">{[1, 2, 3].map(i => <Card key={i} className="h-20 skeleton" />)}</div>
-                    ) : filteredTS.length === 0 ? (
-                        <Card><CardContent className="p-12 text-center text-muted-foreground">No timesheets found ✓</CardContent></Card>
-                    ) : (
-                        filteredTS.map((ts: any) => (
-                            <Card key={ts.timesheet_id}>
-                                <CardContent className="p-4 flex items-center justify-between flex-wrap gap-4">
-                                    <div className="flex items-center gap-4">
-                                        <div className="h-10 w-10 rounded-full bg-warning-light flex items-center justify-center text-warning">
-                                            <Clock size={20} />
-                                        </div>
-                                        <div>
-                                            <p className="font-semibold">{ts.Employee ? `${ts.Employee.first_name} ${ts.Employee.last_name}` : "Unknown Employee"}</p>
-                                            <p className="text-sm text-muted-foreground">
-                                                {new Date(ts.date).toLocaleDateString("en-AU")} · {ts.actual_hours?.toFixed(1)}h
-                                                {ts.gross_pay !== null && ` · $${ts.gross_pay.toFixed(2)}`}
-                                            </p>
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                        <StatusBadge status={ts.status} />
-                                        {(ts.status === "pending" || ts.status === "pending_approval") && (
-                                            <>
-                                                <Button variant="ghost" size="sm" className="text-danger" onClick={() => handleRejectTrigger(ts.timesheet_id, "timesheet")}>
-                                                    <XCircle size={16} className="mr-1" /> Reject
-                                                </Button>
-                                                <Button size="sm" variant="success" onClick={() => timesheetMutation.mutate({ id: ts.timesheet_id, status: "approved" })}>
-                                                    <CheckCircle size={16} className="mr-1" /> Approve
-                                                </Button>
-                                            </>
-                                        )}
-                                    </div>
-                                </CardContent>
-                            </Card>
-                        ))
-                    )}
-                </TabsContent>
+                  Removing a tab silently leaves anyone who used it looking for
+                  something that is no longer there, and the answer — the
+                  Timesheet module — is a different page rather than a different
+                  tab. One muted line, above the filters, naming the destination
+                  and linking straight to it.
+                */}
+                <p className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <Clock size={13} aria-hidden="true" />
+                    Timesheets are approved in the Timesheet module, where the hours and flags are.
+                    <Link
+                        href={`/${role}/timesheets`}
+                        className="inline-flex items-center gap-0.5 font-semibold text-[hsl(var(--brand))] underline-offset-2 hover:underline"
+                    >
+                        Open Timesheets
+                        <ArrowUpRight size={13} aria-hidden="true" />
+                    </Link>
+                </p>
+
+                <StatusFilterButtons />
 
                 {/* Leave Content */}
                 <TabsContent value="leave" className="space-y-4 animate-in fade-in slide-in-from-bottom-2">
@@ -451,7 +420,7 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                         <Button
                             variant="danger"
                             onClick={confirmReject}
-                            loading={timesheetMutation.isPending || leaveMutation.isPending || swapMutation.isPending}
+                            loading={leaveMutation.isPending || swapMutation.isPending || editMutation.isPending}
                         >
                             Confirm Rejection
                         </Button>
