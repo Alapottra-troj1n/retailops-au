@@ -1,8 +1,9 @@
 import { NextRequest } from 'next/server';
+import { authClaimsUpdate } from '@/lib/auth-claims';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requirePermission, hasAccess } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { normaliseTaxIds } from '@/lib/utils/tax-id';
@@ -52,17 +53,66 @@ export async function GET(request: NextRequest) {
         const from = (page - 1) * limit;
         const to = from + limit - 1;
 
+        /*
+          Tax and bank identifiers, which are the reason this response needs a
+          narrower shape for some callers than for others.
+        */
+        const SENSITIVE_COLUMNS = ['abn', 'tfn', 'bank_account_name', 'bank_bsb', 'bank_account_number'];
+
+        /*
+          Does this caller hold Employees itself, or did they only arrive here
+          through another module that needs the staff list?
+
+          Granting a custom role "Roster" implies READ on `employees`, because a
+          roster page with no staff on it is not a roster — see
+          impliedReadModules(). That implication must NOT also hand over every
+          colleague's TFN, ABN and bank account, so the sensitive columns are
+          selected only for a caller with a DIRECT grant. hasAccess is the
+          direct-only question; requirePermission above already accepted the
+          implied one.
+
+          Built-in roles are unaffected: they have no matrix, and their access to
+          this route is decided by the fallback list exactly as before.
+        */
+        const holdsEmployeesDirectly =
+            authUser.role !== 'custom' || hasAccess(authUser.permissions, 'employees', 'read');
+
         // Explicitly list ALL columns we need to avoid PostgREST join ambiguity/conflicts
         const columns = [
             'employee_id', 'first_name', 'last_name', 'role_title', 'role', 'status', 'business_id', 'user_id',
             'email', 'phone', 'dob', 'employment_type', 'pay_cycle', 'start_date', 'end_date', 'created_at',
-            'abn', 'tfn', 'bank_account_name', 'bank_bsb', 'bank_account_number'
+            ...(holdsEmployeesDirectly ? SENSITIVE_COLUMNS : []),
         ];
 
         // Build the select string
         let selectFields = columns.join(', ');
 
-        let query = supabase
+        /*
+          WHICH CLIENT READS Employee, AND WHY IT IS NOT ALWAYS THE USER'S.
+
+          RLS on Employee is deliberately strict: owner, manager, or your own
+          row. A custom role is none of those, so through the user client it
+          sees exactly one row — itself — and a roster granted "Full access"
+          renders with one person on it.
+
+          The obvious fix was to widen the policy. It was the wrong one:
+          Postgres RLS grants access by ROW, and has no conditional column
+          security, so widening rows also hands out `tfn`, `abn` and the bank
+          columns to anyone who calls PostgREST directly with the public anon
+          key — bypassing this route and the redaction below entirely. Verified,
+          not assumed.
+
+          So the policy stays strict and a custom role is served here instead,
+          where their access has ALREADY been decided by requirePermission()
+          above and the columns are chosen by holdsEmployeesDirectly. The
+          business_id filter on the query is then the load-bearing tenant guard
+          — the same trade this codebase already makes in /api/roles.
+
+          Built-in roles keep the user client and stay backed by RLS.
+        */
+        const employeeDb = authUser.role === 'custom' ? createAdminClient() : supabase;
+
+        let query = employeeDb
             .from('Employee')
             .select(selectFields, isPaginated ? { count: 'exact' } : undefined)
             .eq('business_id', authUser.business_id);
@@ -189,7 +239,7 @@ export async function GET(request: NextRequest) {
         // Execute main queries in parallel
         const [queryResult, allStatusesResult] = await Promise.all([
             query,
-            supabase.from('Employee').select('status, role, user_id').eq('business_id', authUser.business_id)
+            employeeDb.from('Employee').select('status, role, user_id').eq('business_id', authUser.business_id)
         ]);
 
         const { data: employees, error, count } = queryResult;
@@ -425,12 +475,12 @@ export async function POST(request: NextRequest) {
                     email,
                     password,
                     email_confirm: true,
-                    user_metadata: {
+                    ...authClaimsUpdate({
                         role: 'employee',
                         first_name,
                         last_name,
                         business_id: authUser.business_id
-                    }
+                    }, null)
                 });
 
             if (authError) {

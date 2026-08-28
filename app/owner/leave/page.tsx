@@ -11,6 +11,7 @@ import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription
 } from "@/components/ui/dialog";
 import { apiGet, apiPost, apiPut, apiDelete } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import {
     CheckCircle, XCircle, Palmtree, Calendar, Clock, Plus,
@@ -105,6 +106,11 @@ export default function OwnerLeavePage() {
         onError: (err: Error) => toast.error(err.message),
     });
 
+    /* Leave types are configuration: adding and editing is a write, removing
+       one is the delete an "Add & edit" role does not get. */
+    const { canWrite: canEditLeaveTypes, canDelete: canDeleteLeaveTypes } =
+        useModulePermissions("leave");
+
     const deleteTypeMutation = useMutation({
         mutationFn: (id: string) => apiDelete(`/leave/types/${id}`),
         onSuccess: () => {
@@ -197,7 +203,7 @@ export default function OwnerLeavePage() {
             pageTitle="Leave Management"
             pageDescription="Review requests and configure leave types"
             actions={
-                mainTab === "types" ? (
+                mainTab === "types" && canEditLeaveTypes ? (
                     <Button onClick={() => setTypeDialogOpen(true)}>
                         <Plus size={16} /> New Leave Type
                     </Button>
@@ -390,26 +396,30 @@ export default function OwnerLeavePage() {
                                             </div>
                                         </div>
                                         <div className="flex items-center gap-2 mb-4">
-                                            <Button
-                                                variant="ghost"
-                                                size="sm"
-                                                className="h-8 px-2 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]"
-                                                onClick={() => openEditType(lt)}
-                                            >
-                                                <Pencil size={14} />
-                                            </Button>
-                                            <Button
-                                                variant="ghost"
-                                                size="sm"
-                                                className="h-8 px-2 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--danger))]"
-                                                onClick={() => {
-                                                    if (confirm(`Are you sure you want to delete "${lt.name}"? This might affect existing balances.`)) {
-                                                        deleteTypeMutation.mutate(lt.leave_type_id);
-                                                    }
-                                                }}
-                                            >
-                                                <Trash2 size={14} />
-                                            </Button>
+                                            {canEditLeaveTypes && (
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-8 px-2 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]"
+                                                    onClick={() => openEditType(lt)}
+                                                >
+                                                    <Pencil size={14} />
+                                                </Button>
+                                            )}
+                                            {canDeleteLeaveTypes && (
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="h-8 px-2 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--danger))]"
+                                                    onClick={() => {
+                                                        if (confirm(`Are you sure you want to delete "${lt.name}"? This might affect existing balances.`)) {
+                                                            deleteTypeMutation.mutate(lt.leave_type_id);
+                                                        }
+                                                    }}
+                                                >
+                                                    <Trash2 size={14} />
+                                                </Button>
+                                            )}
                                         </div>
                                         <div className="space-y-1.5 text-sm">
                                             {lt.accrual_rate !== null && lt.accrual_rate !== undefined && (

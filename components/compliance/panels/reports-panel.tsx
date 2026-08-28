@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiGet, apiDelete } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { Download, Search, CheckCircle2, AlertTriangle, HelpCircle, Trash2, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
 import { toast } from "sonner";
@@ -38,6 +39,14 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
     const queryClient = useQueryClient();
     const isMobile = useIsMobile();
     const showSignatures = role === "owner";
+    /*
+      Deleting a submitted log is a DELETE on /api/compliance-submissions/[id],
+      which is gated on the `approvals` module rather than `compliance` -- see
+      the registry: that route belongs to the approvals queue. Gating this
+      button on `compliance` would ask a different question than the route
+      answers and hide the control from someone allowed to use it.
+    */
+    const { canDelete } = useModulePermissions("approvals");
 
     // Six filter controls stacked one per row fill a phone screen twice over
     // before a single result is visible, so they start collapsed there.
@@ -408,17 +417,19 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                             View full log
                                         </span>
                                         {/* stopPropagation: the card opens the detail dialog. */}
-                                        <Button
-                                            size="sm"
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                setLogToDelete(rep);
-                                            }}
-                                            className="h-9 w-9 rounded-lg border border-red-100 bg-red-50 p-0 text-red-600 shadow-sm hover:bg-red-100"
-                                            aria-label="Delete log"
-                                        >
-                                            <Trash2 className="h-4 w-4" />
-                                        </Button>
+                                        {canDelete && (
+                                            <Button
+                                                size="sm"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setLogToDelete(rep);
+                                                }}
+                                                className="h-9 w-9 rounded-lg border border-red-100 bg-red-50 p-0 text-red-600 shadow-sm hover:bg-red-100"
+                                                aria-label="Delete log"
+                                            >
+                                                <Trash2 className="h-4 w-4" />
+                                            </Button>
+                                        )}
                                     </div>
                                 </div>
                             );
@@ -530,17 +541,19 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                                   dialog, so without it Delete would open that
                                                   dialog underneath the confirmation prompt.
                                                 */}
-                                                <Button
-                                                    size="sm"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setLogToDelete(rep);
-                                                    }}
-                                                    className="bg-red-50 hover:bg-red-100 text-red-600 border border-red-100 shadow-sm p-1.5 h-7 w-7 rounded-lg"
-                                                    title="Delete Log"
-                                                >
-                                                    <Trash2 className="h-3.5 w-3.5" />
-                                                </Button>
+                                                {canDelete && (
+                                                    <Button
+                                                        size="sm"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setLogToDelete(rep);
+                                                        }}
+                                                        className="bg-red-50 hover:bg-red-100 text-red-600 border border-red-100 shadow-sm p-1.5 h-7 w-7 rounded-lg"
+                                                        title="Delete Log"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </Button>
+                                                )}
                                             </td>
                                         </tr>
                                     );

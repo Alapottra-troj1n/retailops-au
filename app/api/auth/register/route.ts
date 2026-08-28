@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { authClaimsUpdate } from '@/lib/auth-claims';
 import { createClient } from '@/lib/supabase/server';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { syncBusinessHolidays } from '@/lib/holiday-sync';
@@ -123,11 +124,13 @@ export async function POST(request: NextRequest) {
             email,
             password,
             email_confirm: true,
-            user_metadata: {
+            // Both blobs: app_metadata is what RLS and getAuthUser believe,
+            // user_metadata is kept for sessions predating migration 030.
+            ...authClaimsUpdate({
                 role: 'owner',
                 first_name,
                 last_name,
-            }
+            }, null)
         });
 
         if (authError) {

@@ -1,9 +1,22 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { notifyShiftDeleted } from '@/lib/notifications';
+
+/*
+ * These endpoints serve TWO modules.
+ *
+ * They are the roster's shift surface — creating, editing, deleting and
+ * notifying the shifts a roster is made of — and also how the "My Shifts"
+ * screens read and act on a person's own shift. Guarded on 'shifts' alone,
+ * "Roster: Full access" opened the roster and then refused every operation the
+ * roster exists to perform.
+ *
+ * requireAnyPermission widens, never narrows: everyone authorised under
+ * 'shifts' still is.
+ */
 
 /**
  * POST /api/shift/delete-many
@@ -13,7 +26,7 @@ import { notifyShiftDeleted } from '@/lib/notifications';
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['roster', 'shifts'], 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();

@@ -70,12 +70,19 @@ interface SalesGridProps {
     summary: PeriodSales;
     /** The records behind each trading date — see use-sales-records.ts. */
     recordsByDate: Map<string, ShiftRecord[]>;
-    /** Opens the add-sales form for a date with nothing on it. */
-    onAdd: (tradingDate: string) => void;
-    /** Opens one record for correction. */
-    onEdit: (shift: ShiftRecord) => void;
-    /** Asks the page to confirm removing these records. */
-    onDelete: (records: ShiftRecord[]) => void;
+    /**
+     * Opens the add-sales form for a date with nothing on it.
+     *
+     * Omitted when the viewer may not add or change records -- see the note in
+     * sales-page.tsx. The controls that call these are rendered only when the
+     * matching handler is present, so permission is expressed by what this
+     * component is given rather than by a flag it has to interpret.
+     */
+    onAdd?: (tradingDate: string) => void;
+    /** Opens one record for correction. Omitted for a read-only viewer. */
+    onEdit?: (shift: ShiftRecord) => void;
+    /** Asks the page to confirm removing these records. Omitted without delete. */
+    onDelete?: (records: ShiftRecord[]) => void;
 }
 
 /**
@@ -195,12 +202,16 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                         // with figures on it has Edit and Delete of
                                         // its own, and a whole-row click there would
                                         // be ambiguous about which it meant.
-                                        onClick={empty ? () => onAdd(day.trading_date) : undefined}
-                                        tabIndex={empty ? 0 : undefined}
-                                        role={empty ? "button" : undefined}
-                                        aria-label={empty ? `Add sales for ${day.trading_date}` : undefined}
+                                        // Without onAdd the empty row is not a
+                                        // button at all: keeping the role and the
+                                        // tab stop would announce an action to a
+                                        // screen reader that does nothing.
+                                        onClick={empty && onAdd ? () => onAdd(day.trading_date) : undefined}
+                                        tabIndex={empty && onAdd ? 0 : undefined}
+                                        role={empty && onAdd ? "button" : undefined}
+                                        aria-label={empty && onAdd ? `Add sales for ${day.trading_date}` : undefined}
                                         onKeyDown={
-                                            empty
+                                            empty && onAdd
                                                 ? (e) => {
                                                       if (e.key === "Enter" || e.key === " ") {
                                                           e.preventDefault();
@@ -270,7 +281,7 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                             there is one record to mean. With
                                                             several, the chevron on the date opens
                                                             them and each carries its own. */}
-                                                        {single && (
+                                                        {single && onEdit && (
                                                             <Button
                                                                 variant="ghost"
                                                                 size="icon"
@@ -280,14 +291,16 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                                 <Pencil size={16} />
                                                             </Button>
                                                         )}
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            aria-label={`Delete sales for ${dayLabel(day.trading_date)}`}
-                                                            onClick={() => onDelete(records)}
-                                                        >
-                                                            <Trash2 size={16} />
-                                                        </Button>
+                                                        {onDelete && (
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                aria-label={`Delete sales for ${dayLabel(day.trading_date)}`}
+                                                                onClick={() => onDelete(records)}
+                                                            >
+                                                                <Trash2 size={16} />
+                                                            </Button>
+                                                        )}
                                                     </div>
                                                 </td>
                                             </>
@@ -324,22 +337,26 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                             {formatCurrency(recordTotal(record))}
                                                         </span>
                                                         <span className="flex items-center gap-0.5">
-                                                            <Button
-                                                                variant="ghost"
-                                                                size="icon"
-                                                                aria-label={`Edit ${record.operator_label} on ${dayLabel(record.trading_date)}`}
-                                                                onClick={() => onEdit(record)}
-                                                            >
-                                                                <Pencil size={16} />
-                                                            </Button>
-                                                            <Button
-                                                                variant="ghost"
-                                                                size="icon"
-                                                                aria-label={`Delete ${record.operator_label} on ${dayLabel(record.trading_date)}`}
-                                                                onClick={() => onDelete([record])}
-                                                            >
-                                                                <Trash2 size={16} />
-                                                            </Button>
+                                                            {onEdit && (
+                                                                <Button
+                                                                    variant="ghost"
+                                                                    size="icon"
+                                                                    aria-label={`Edit ${record.operator_label} on ${dayLabel(record.trading_date)}`}
+                                                                    onClick={() => onEdit(record)}
+                                                                >
+                                                                    <Pencil size={16} />
+                                                                </Button>
+                                                            )}
+                                                            {onDelete && (
+                                                                <Button
+                                                                    variant="ghost"
+                                                                    size="icon"
+                                                                    aria-label={`Delete ${record.operator_label} on ${dayLabel(record.trading_date)}`}
+                                                                    onClick={() => onDelete([record])}
+                                                                >
+                                                                    <Trash2 size={16} />
+                                                                </Button>
+                                                            )}
                                                         </span>
                                                     </div>
                                                 </td>

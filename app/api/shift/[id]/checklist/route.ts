@@ -1,11 +1,20 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
 import { generateDailyOrderTasks } from '@/lib/order-guide-engine';
 
+/*
+ * A shift's task list belongs to TASK MANAGEMENT, not to the roster.
+ *
+ * Rostering someone and deciding what they must do on that shift are two
+ * different jobs, and an owner grants them separately: "Roster: Full access"
+ * publishes and staffs the roster, and adding tasks to a shift needs Task
+ * Management on top. 'shifts' stays alongside it because this is also how a
+ * person works through the checklist on their OWN shift.
+ */
 /**
  * GET /api/shift/[id]/checklist
  * 
@@ -17,7 +26,7 @@ export async function GET(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requirePermission('shifts', 'read', 'owner', 'manager', 'supervisor', 'employee');
+        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'read', 'owner', 'manager', 'supervisor', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -63,7 +72,7 @@ export async function POST(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -140,7 +149,7 @@ export async function PUT(
 ) {
     try {
         console.log('[API Shift Checklist PUT] Request received to attach templates');
-        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

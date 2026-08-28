@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import Link from "next/link";
 import { SupplierForm } from "@/components/order-guide/SupplierForm";
@@ -33,6 +34,21 @@ export default function SupplierManagement() {
     const queryClient = useQueryClient();
     const { user: authUser } = useAuth();
     const isOwner = authUser?.role === "owner";
+
+    /*
+      Who may add, change and remove suppliers.
+
+      Built-in roles keep exactly the rules this page already had -- add/edit for
+      everyone who can open it, delete for owners only -- because
+      useModulePermissions reports every flag true for them, and combining that
+      with the delete rule directly would start showing managers a button this
+      page has never shown them. A custom role has an actual matrix, so it is
+      asked instead: 'Add & edit' gets the first two, only 'Full access' gets
+      the third, which is what /api/order-suppliers/[id] enforces anyway.
+    */
+    const { canWrite, canDelete, isCustomRole } = useModulePermissions("order_guide");
+    const mayEditSuppliers = isCustomRole ? canWrite : true;
+    const mayDeleteSuppliers = isCustomRole ? canDelete : isOwner;
     const basePath = authUser?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
 
     const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -114,8 +130,12 @@ export default function SupplierManagement() {
     };
 
     const handleDeleteClick = (id: string, name: string) => {
-        if (!isOwner) {
-            toast.error("Only owners can delete suppliers.");
+        if (!mayDeleteSuppliers) {
+            toast.error(
+                isCustomRole
+                    ? "Your role can add and edit suppliers, but not delete them."
+                    : "Only owners can delete suppliers."
+            );
             return;
         }
         setSupplierToDelete({ id, name });
@@ -159,9 +179,11 @@ export default function SupplierManagement() {
                                 Total Suppliers: {filteredSuppliers.length}
                             </span>
                         </div>
-                        <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
-                            <Plus className="mr-1.5 h-4 w-4" /> Add Supplier
-                        </Button>
+                        {mayEditSuppliers && (
+                            <Button onClick={() => setIsCreateOpen(true)} className="w-full sm:w-auto font-semibold">
+                                <Plus className="mr-1.5 h-4 w-4" /> Add Supplier
+                            </Button>
+                        )}
                     </div>
 
                     <div className="flex flex-col sm:flex-row flex-wrap items-center gap-3 pt-2 border-t border-muted/50 w-full">
@@ -216,9 +238,11 @@ export default function SupplierManagement() {
                             <p className="text-sm text-muted-foreground max-w-sm mx-auto">
                                 Add suppliers to tie order items to specific delivery cut-offs.
                             </p>
-                            <Button onClick={() => setIsCreateOpen(true)} className="mt-2 font-semibold">
-                                <Plus className="mr-1.5 h-4 w-4" /> Add First Supplier
-                            </Button>
+                            {mayEditSuppliers && (
+                                <Button onClick={() => setIsCreateOpen(true)} className="mt-2 font-semibold">
+                                    <Plus className="mr-1.5 h-4 w-4" /> Add First Supplier
+                                </Button>
+                            )}
                         </CardContent>
                     </Card>
                 ) : filteredSuppliers.length === 0 ? (
@@ -330,16 +354,18 @@ export default function SupplierManagement() {
                                             </div>
 
                                             <div className="flex items-center gap-1">
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    onClick={() => setEditingSupplier(supplier)}
-                                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                    title="Edit Supplier"
-                                                >
-                                                    <Edit2 className="h-3.5 w-3.5" />
-                                                </Button>
-                                                {isOwner && (
+                                                {mayEditSuppliers && (
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        onClick={() => setEditingSupplier(supplier)}
+                                                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                                        title="Edit Supplier"
+                                                    >
+                                                        <Edit2 className="h-3.5 w-3.5" />
+                                                    </Button>
+                                                )}
+                                                {mayDeleteSuppliers && (
                                                     <Button
                                                         variant="ghost"
                                                         size="icon"

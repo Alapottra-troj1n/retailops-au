@@ -92,6 +92,23 @@ export const EMPLOYEE_SELECT = [
 ].join(', ');
 
 /**
+ * The same record without bank, tax or superannuation identifiers.
+ *
+ * For callers who reached an employee route through an IMPLIED grant rather
+ * than by holding the Employees module — a custom role granted Roster needs the
+ * staff list to build a roster from, and must not thereby be handed everyone's
+ * TFN, bank account and super membership number. See impliedReadModules() in
+ * lib/permissions/modules.ts.
+ *
+ * Address is kept: it is ordinary contact detail, and the same shape the
+ * employee list has always returned.
+ */
+export const EMPLOYEE_SELECT_REDACTED = [
+    ...CORE_COLUMNS,
+    ...ADDRESS_COLUMNS,
+].join(', ');
+
+/**
  * Fields a PUT may change, excluding bank details (gated on role by the caller).
  *
  * Deliberately omits `employee_id`, `business_id`, `user_id`, `start_date`,

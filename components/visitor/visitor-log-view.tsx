@@ -21,6 +21,7 @@ import { RecordVisitorDialog } from "./record-visitor-dialog";
 import { VisitorDetailDialog } from "./visitor-detail-dialog";
 import { apiDelete, apiGet } from "@/lib/api-client";
 import { useAuth } from "@/hooks/use-auth";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { formatInTimezone, getDateInTimezone } from "@/lib/timezone-utils";
 import { VISITOR_TYPES, VISITOR_TYPE_LABELS } from "@/lib/visitor-utils";
@@ -66,7 +67,22 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
     const { fullName } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
     const isMobile = useIsMobile();
-    const isOwner = role === "owner";
+
+    /*
+      Voiding a record is a DELETE, and /api/visitor-logs/[id] gates it on
+      requirePermission('visitor_log', 'delete', 'owner') — an OWNER-only
+      fallback list, with custom roles decided by their matrix instead.
+
+      Both halves of that have to be mirrored here. `role === "owner"` alone was
+      wrong once owner-defined roles existed: a custom role holding Visitor Log
+      at Full access is accepted by that route and was still shown no Void
+      button. But canDelete alone is wrong in the other direction — it is
+      blanket-true for every built-in role, so it would offer Void to a MANAGER,
+      whom that route refuses. Hence the branch: built-ins keep owner-only,
+      custom roles get their matrix (and 'Add & edit' does not clear it).
+    */
+    const { canDelete, isCustomRole } = useModulePermissions("visitor_log");
+    const mayVoid = isCustomRole ? canDelete : role === "owner";
 
     const [page, setPage] = React.useState(1);
     // Phones get the filters in a sheet behind one button. Laid out inline they
@@ -274,7 +290,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                     >
                         View
                     </Button>
-                    {isOwner && (
+                    {mayVoid && (
                         <Button
                             size="sm"
                             variant="ghost"
@@ -365,7 +381,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                 </NativeSelect>
             </div>
 
-            {isOwner && (
+            {mayVoid && (
                 <div className="col-span-2 space-y-1 lg:col-span-1 lg:space-y-0">
                     <label className="text-[11px] text-[hsl(var(--muted-foreground))] lg:hidden">
                         Record status
@@ -621,7 +637,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                                             ? `By ${row.recorded_by_name}`
                                             : "Recorder unknown"}
                                     </span>
-                                    {isOwner && !voided && (
+                                    {mayVoid && !voided && (
                                         // stopPropagation for the same reason as the desktop
                                         // actions column: the card itself opens the detail sheet.
                                         <Button

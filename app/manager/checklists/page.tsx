@@ -21,6 +21,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api-client";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import { cn } from "@/lib/utils";
 import type { ChecklistTemplate, ChecklistTemplateItem, ShiftTypeTemplateDefault } from "@/types/database";
 import { DragDropContext, Draggable, Droppable, DropResult } from '@hello-pangea/dnd';
@@ -182,6 +183,14 @@ export default function ChecklistsPage() {
     const [newShiftTypeName, setNewShiftTypeName] = useState("");
 
     const [isDeleteTaskDialogOpen, setIsDeleteTaskDialogOpen] = useState(false);
+    /*
+      Removing a template or a task is a DELETE on /api/checklist-templates,
+      which asks for 'delete' on `checklists`. Editing and adding stay ungated:
+      they are 'write', which the "Add & edit" level already clears. So that
+      level builds task lists and cannot destroy them.
+    */
+    const { canDelete: canDeleteChecklists } = useModulePermissions('checklists');
+
     const [taskToDelete, setTaskToDelete] = useState<{ id: string; itemId: string; text?: string } | null>(null);
 
     const [isAddTaskDialogOpen, setIsAddTaskDialogOpen] = useState(false);
@@ -996,15 +1005,17 @@ export default function ChecklistsPage() {
                                         >
                                             <Edit3 size={14} />
                                         </Button>
-                                        <Button
-                                            variant="outline"
-                                            size="icon"
-                                            className="h-8 w-8 rounded-xl text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 hover:border-red-500/30 border border-[hsl(var(--border))] shadow-none transition-colors"
-                                            title="Delete Template"
-                                            onClick={() => setIsDeleteDialogOpen(true)}
-                                        >
-                                            <Trash2 size={14} />
-                                        </Button>
+                                        {canDeleteChecklists && (
+                                            <Button
+                                                variant="outline"
+                                                size="icon"
+                                                className="h-8 w-8 rounded-xl text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 hover:border-red-500/30 border border-[hsl(var(--border))] shadow-none transition-colors"
+                                                title="Delete Template"
+                                                onClick={() => setIsDeleteDialogOpen(true)}
+                                            >
+                                                <Trash2 size={14} />
+                                            </Button>
+                                        )}
                                     </div>
                                 )}
                             </div>
@@ -1527,6 +1538,7 @@ export default function ChecklistsPage() {
                                                                                             </div>
 
                                                                                             {/* Delete Task Button */}
+                                                                                            {canDeleteChecklists && (
                                                                                             <Button
                                                                                                 variant="ghost"
                                                                                                 size="icon"
@@ -1543,6 +1555,7 @@ export default function ChecklistsPage() {
                                                                                             >
                                                                                                 <Trash2 size={14} />
                                                                                             </Button>
+                                                                                            )}
                                                                                         </div>
                                                                                     </div>
 

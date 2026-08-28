@@ -123,7 +123,10 @@ vi.mock('@/lib/impersonation', () => ({
 
 import {
     hasAccess,
+    hasApiAccess,
+    impliedReadModules,
     grantedModules,
+    resolveModuleAccess,
     normalisePermissions,
     moduleForPath,
     matchedPathFor,
@@ -142,7 +145,9 @@ import {
     MODULES_BY_GROUP,
     ACCESS_LEVEL_LABELS,
     type PermissionMap,
+    type ModuleKey,
 } from '@/lib/permissions';
+import { EMPLOYEE_SELECT, EMPLOYEE_SELECT_REDACTED } from '@/lib/employee-columns';
 import { GET as LIST_ROLES, POST as CREATE_ROLE } from '@/app/api/roles/route';
 import { PUT as UPDATE_ROLE, DELETE as DELETE_ROLE } from '@/app/api/roles/[id]/route';
 
@@ -256,6 +261,301 @@ describe('hasAccess — each level satisfies the ones below it, everything else 
     it('lists only granted modules, and never an ownerOnly one', () => {
         const granted = grantedModules({ roster: 'write', timesheets: 'read', settings: 'write' });
         expect(granted).toEqual(['roster', 'timesheets']);
+    });
+});
+
+// ────────────── what an implied Employees read is allowed to return ───────
+
+describe('EMPLOYEE_SELECT_REDACTED — an implied grant must not leak identifiers', () => {
+    const SENSITIVE = [
+        'tfn', 'abn',
+        'bank_account_name', 'bank_bsb', 'bank_account_number',
+        'super_member_number', 'smsf_bank_account', 'smsf_bank_bsb',
+    ];
+
+    it('omits every tax, bank and super identifier', () => {
+        // Granting Roster implies READ on employees so a roster can show who is
+        // on it. That must not hand over everyone's TFN and bank account.
+        const cols = EMPLOYEE_SELECT_REDACTED.split(',').map((c) => c.trim());
+        for (const col of SENSITIVE) {
+            expect([col, cols.includes(col)]).toEqual([col, false]);
+        }
+    });
+
+    it('still carries what a roster actually needs to name a person', () => {
+        const cols = EMPLOYEE_SELECT_REDACTED.split(',').map((c) => c.trim());
+        for (const col of ['employee_id', 'first_name', 'last_name', 'role_title', 'status']) {
+            expect([col, cols.includes(col)]).toEqual([col, true]);
+        }
+    });
+
+    it('is strictly narrower than the full select, which keeps them', () => {
+        const full = EMPLOYEE_SELECT.split(',').map((c) => c.trim());
+        const red = EMPLOYEE_SELECT_REDACTED.split(',').map((c) => c.trim());
+        expect(full).toEqual(expect.arrayContaining(['tfn', 'abn', 'bank_bsb']));
+        expect(red.every((c) => full.includes(c))).toBe(true);
+        expect(red.length).toBeLessThan(full.length);
+    });
+});
+
+// ────────────── who may read the staff list, and with which columns ───────
+
+describe('Employee reads — which roles reach the staff list at all', () => {
+    /*
+      RLS on Employee is strict (owner, manager, or your own row) and stays that
+      way: Postgres grants by ROW with no conditional column security, so
+      widening it for a roster grant also exposed tfn/abn/bank to a direct
+      PostgREST call. /api/employees decides this instead — it authorises via
+      requirePermission and picks columns by whether Employees is held DIRECTLY.
+
+      This pins the set of modules that reach that route, because each one is a
+      module whose page renders staff and would otherwise silently show nobody.
+    */
+    const REACHES_STAFF_LIST = ['attendance', 'employees', 'roster', 'timesheets'];
+
+    it('is exactly Employees plus the modules that declare they need it', () => {
+        const needsEmployees = MODULE_KEYS.filter(
+            (m) => m === 'employees' || (MODULES[m].requires ?? []).includes('employees')
+        );
+        expect([...needsEmployees].sort()).toEqual(REACHES_STAFF_LIST);
+    });
+
+    it('each of them actually reaches /api/employees', () => {
+        for (const mod of REACHES_STAFF_LIST) {
+            const perms = { [mod]: 'read' } as PermissionMap;
+            expect([mod, hasApiAccess(perms, 'employees', 'read')]).toEqual([mod, true]);
+        }
+    });
+
+    it('only a DIRECT grant unlocks the sensitive columns', () => {
+        // holdsEmployeesDirectly in both employee routes is hasAccess(), not
+        // hasApiAccess() — an implied read gets EMPLOYEE_SELECT_REDACTED.
+        expect(hasApiAccess({ roster: 'write' }, 'employees', 'read')).toBe(true);
+        expect(hasAccess({ roster: 'write' }, 'employees', 'read')).toBe(false);
+        expect(hasAccess({ employees: 'read' }, 'employees', 'read')).toBe(true);
+    });
+});
+
+// ────────────── the roster, end to end, on one grant ──────────────────────
+
+describe('a role granted only Roster can actually run the roster', () => {
+    /** What requireAnyPermission(['roster','shifts'], need) answers. */
+    const shiftSurface = (perms: PermissionMap, need: 'read' | 'write' | 'delete') =>
+        (['roster', 'shifts'] as ModuleKey[]).some((m) => hasApiAccess(perms, m, need));
+
+    /** What requireAnyPermission(['checklists','shifts'], need) answers — the
+     *  guard on a shift's task list. */
+    const shiftTaskSurface = (perms: PermissionMap, need: 'read' | 'write' | 'delete') =>
+        ['checklists', 'shifts'].some((m) => hasApiAccess(perms, m as ModuleKey, need));
+
+    it('reads what a roster IS — staff, shifts and availability', () => {
+        // The reported bug: /api/rosters worked and the supporting endpoints
+        // 401'd, so the page rendered an empty roster with a delete button and
+        // no shifts or staff on it.
+        const perms: PermissionMap = { roster: 'write' };
+        expect(hasApiAccess(perms, 'roster', 'read')).toBe(true);
+        expect(shiftSurface(perms, 'read')).toBe(true);
+        expect(hasApiAccess(perms, 'employees', 'read')).toBe(true);
+        expect(hasApiAccess(perms, 'availability', 'read')).toBe(true);
+    });
+
+    it('does NOT reach shift tasks — that is Task Management`s own grant', () => {
+        // Rostering someone and deciding what they must do on that shift are
+        // two jobs. The roster page hides the task panel without this, and
+        // /api/shift/[id]/checklist refuses it either way.
+        const perms: PermissionMap = { roster: 'write' };
+        expect(hasApiAccess(perms, 'checklists', 'read')).toBe(false);
+        expect(shiftTaskSurface(perms, 'read')).toBe(false);
+        expect(shiftTaskSurface(perms, 'write')).toBe(false);
+        expect(hasApiAccess(perms, 'approvals', 'read')).toBe(false);
+    });
+
+    it('reaches shift tasks once Task Management is granted alongside', () => {
+        const perms: PermissionMap = { roster: 'write', checklists: 'write' };
+        expect(shiftTaskSurface(perms, 'read')).toBe(true);
+        expect(shiftTaskSurface(perms, 'write')).toBe(true);
+        // ...and the roster half is unaffected.
+        expect(shiftSurface(perms, 'write')).toBe(true);
+    });
+
+    it('sees staff NAMES on the roster without opening the Employees module', () => {
+        // "View an employee profile needs the Employees module." The implied
+        // read serves a name on a roster row; grantedModules drives the sidebar
+        // and the page gate, and Employees is absent from it.
+        const perms: PermissionMap = { roster: 'write' };
+        expect(hasApiAccess(perms, 'employees', 'read')).toBe(true);
+        expect(hasAccess(perms, 'employees', 'read')).toBe(false);
+        expect(grantedModules(perms)).toEqual(['roster']);
+    });
+
+    it('creates, edits, deletes and publishes shifts at Full access', () => {
+        const perms: PermissionMap = { roster: 'write' };
+        expect(shiftSurface(perms, 'write')).toBe(true);   // POST /api/shift
+        expect(shiftSurface(perms, 'delete')).toBe(true);  // DELETE /api/shift/[id]
+        expect(hasApiAccess(perms, 'roster', 'write')).toBe(true);  // publish
+        expect(hasApiAccess(perms, 'roster', 'delete')).toBe(true);
+    });
+
+    it('at Add & edit, builds the roster but cannot delete from it', () => {
+        const perms: PermissionMap = { roster: 'edit' };
+        expect(hasApiAccess(perms, 'employees', 'read')).toBe(true);
+        expect(shiftSurface(perms, 'read')).toBe(true);
+        expect(shiftSurface(perms, 'write')).toBe(true);
+        expect(shiftSurface(perms, 'delete')).toBe(false);
+        expect(hasApiAccess(perms, 'roster', 'write')).toBe(true);
+        expect(hasApiAccess(perms, 'roster', 'delete')).toBe(false);
+    });
+
+    it('gains nothing beyond what the roster needs', () => {
+        const perms: PermissionMap = { roster: 'write' };
+        for (const [mod, need] of [
+            ['employees', 'write'], ['employees', 'delete'],
+            ['checklists', 'read'], ['checklists', 'write'],
+            ['approvals', 'read'], ['approvals', 'write'],
+            ['payroll', 'read'], ['sales', 'read'], ['visitor_log', 'read'],
+            ['settings', 'read'], ['audit', 'read'],
+        ] as const) {
+            expect([`${mod}/${need}`, hasApiAccess(perms, mod, need)])
+                .toEqual([`${mod}/${need}`, false]);
+        }
+    });
+});
+
+// ────────────── module dependencies (granting one that needs others) ──────
+
+describe('impliedReadModules — a granted module can read what its page needs', () => {
+    it('implies the modules Roster declares it requires', () => {
+        // The bug this exists for: "Roster: Full access" and nothing else gave a
+        // roster page whose own endpoint worked and whose supporting endpoints
+        // 401'd — a roster with no shifts and no staff on it.
+        const implied = impliedReadModules({ roster: 'write' });
+        for (const dep of MODULES.roster.requires ?? []) {
+            expect([dep, implied.has(dep)]).toEqual([dep, true]);
+        }
+        expect(hasApiAccess({ roster: 'write' }, 'employees', 'read')).toBe(true);
+    });
+
+    it('declares only what a DIRECT grant cannot already reach', () => {
+        // `shifts` is not among roster's requirements: /api/shift accepts
+        // 'roster' itself, so implying it added nothing — and it leaked, since
+        // a shift's TASK list also accepts 'shifts'. An implication that is
+        // merely redundant is not harmless; this pins that one out.
+        expect(MODULES.roster.requires).not.toContain('shifts');
+        expect(hasApiAccess({ roster: 'write' }, 'shifts', 'read')).toBe(false);
+    });
+
+    it('implies READ ONLY — never write, never delete', () => {
+        // Roster requires employees; that must not become permission to edit or
+        // remove staff records.
+        const perms: PermissionMap = { roster: 'write' };
+        expect(hasApiAccess(perms, 'employees', 'read')).toBe(true);
+        expect(hasApiAccess(perms, 'employees', 'write')).toBe(false);
+        expect(hasApiAccess(perms, 'employees', 'delete')).toBe(false);
+    });
+
+    it('implies nothing from a module that is not actually granted', () => {
+        expect(impliedReadModules({ roster: 'none' } as PermissionMap).size).toBe(0);
+        expect(impliedReadModules({}).size).toBe(0);
+        expect(impliedReadModules(null).size).toBe(0);
+        expect(impliedReadModules({ roster: 'nonsense' } as unknown as PermissionMap).size).toBe(0);
+    });
+
+    it('never implies an ownerOnly module, whatever a registry edit says', () => {
+        // The self-escalation guard. Settings contains the Roles screen, so a
+        // module that somehow listed it must still not open it.
+        for (const mod of GRANTABLE_MODULES) {
+            const implied = impliedReadModules({ [mod]: 'write' } as PermissionMap);
+            expect([mod, implied.has('settings'), implied.has('audit')])
+                .toEqual([mod, false, false]);
+        }
+        expect(hasApiAccess({ roster: 'write' }, 'settings', 'read')).toBe(false);
+        expect(hasApiAccess({ roster: 'write' }, 'audit', 'read')).toBe(false);
+    });
+
+    it('is one hop only, so the checklists/roster cycle cannot expand forever', () => {
+        // checklists requires roster, roster requires checklists. A transitive
+        // walk would loop; this pins that only DIRECT grants imply.
+        const implied = impliedReadModules({ checklists: 'read' });
+        expect(implied.has('roster')).toBe(true);
+        // roster's own requirements are NOT pulled in through checklists.
+        expect(implied.has('availability')).toBe(false);
+        expect(hasApiAccess({ checklists: 'read' }, 'availability', 'read')).toBe(false);
+    });
+
+    it('keeps implied modules out of the sidebar and off their own pages', () => {
+        // grantedModules drives the nav and mirrors the middleware page gate.
+        // Granting Roster must not put Employees in the nav or open /manager/team.
+        const granted = grantedModules({ roster: 'write' });
+        expect(granted).toEqual(['roster']);
+        expect(hasAccess({ roster: 'write' }, 'employees', 'read')).toBe(false);
+    });
+
+    it('every declared requirement is a real, grantable module', () => {
+        // A typo here would silently imply nothing and re-open the original bug.
+        for (const mod of MODULE_KEYS) {
+            for (const dep of MODULES[mod].requires ?? []) {
+                expect([`${mod} requires ${dep}`, MODULE_KEYS.includes(dep), MODULES[dep].ownerOnly ?? false])
+                    .toEqual([`${mod} requires ${dep}`, true, false]);
+                expect(`${mod} requires itself`).not.toBe(`${mod} requires ${mod}`);
+            }
+        }
+    });
+});
+
+// ───────────────── what the UI is allowed to show (client gating) ─────────
+
+describe('resolveModuleAccess — the answers useModulePermissions renders from', () => {
+    it('is blanket-true for every built-in role', () => {
+        // The no-regression guarantee for the CLIENT half. Dropping the hook
+        // into an existing page must not hide a control a manager uses today;
+        // built-in roles have no matrix and stay decided by the route.
+        for (const role of ['owner', 'manager', 'supervisor', 'employee']) {
+            expect(resolveModuleAccess(role, null, 'payroll')).toEqual({
+                canRead: true, canWrite: true, canDelete: true, isCustomRole: false,
+            });
+        }
+    });
+
+    it('splits write from delete for the edit level', () => {
+        expect(resolveModuleAccess('custom', { employees: 'edit' }, 'employees')).toEqual({
+            canRead: true, canWrite: true, canDelete: false, isCustomRole: true,
+        });
+    });
+
+    it('grants all three at write, and read alone at read', () => {
+        expect(resolveModuleAccess('custom', { roster: 'write' }, 'roster')).toEqual({
+            canRead: true, canWrite: true, canDelete: true, isCustomRole: true,
+        });
+        expect(resolveModuleAccess('custom', { roster: 'read' }, 'roster')).toEqual({
+            canRead: true, canWrite: false, canDelete: false, isCustomRole: true,
+        });
+    });
+
+    it('denies everything for a module the role does not hold, and for no matrix at all', () => {
+        expect(resolveModuleAccess('custom', { roster: 'write' }, 'payroll')).toEqual({
+            canRead: false, canWrite: false, canDelete: false, isCustomRole: true,
+        });
+        expect(resolveModuleAccess('custom', null, 'payroll')).toEqual({
+            canRead: false, canWrite: false, canDelete: false, isCustomRole: true,
+        });
+    });
+
+    it('flags a custom role so pages can keep their own built-in rules', () => {
+        // Pages with an owner-only control branch on this: `isCustomRole ?
+        // canDelete : isOwner`. If it ever came back true for a built-in role,
+        // every such page would start showing managers an owner-only button.
+        expect(resolveModuleAccess('manager', null, 'attendance').isCustomRole).toBe(false);
+        expect(resolveModuleAccess('custom', { attendance: 'write' }, 'attendance').isCustomRole).toBe(true);
+    });
+
+    it('agrees with requirePermission on the same matrix', () => {
+        // The client gate and the route gate must answer identically, or a
+        // button is shown that the API refuses (or hidden when it would work).
+        const perms: PermissionMap = { sales: 'edit' };
+        const ui = resolveModuleAccess('custom', perms, 'sales');
+        expect(ui.canRead).toBe(hasAccess(perms, 'sales', 'read'));
+        expect(ui.canWrite).toBe(hasAccess(perms, 'sales', 'write'));
+        expect(ui.canDelete).toBe(hasAccess(perms, 'sales', 'delete'));
     });
 });
 

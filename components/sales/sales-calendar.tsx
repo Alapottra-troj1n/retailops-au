@@ -117,12 +117,15 @@ interface SalesCalendarProps {
     summary: PeriodSales;
     /** trading_date -> its records. See use-sales-records.ts. */
     recordsByDate: Map<string, ShiftRecord[]>;
-    /** Opens the add-sales form for a date — the same handler the grid uses. */
-    onAdd: (tradingDate: string) => void;
-    /** Opens one record for correction. */
-    onEdit: (shift: ShiftRecord) => void;
-    /** Asks the page to confirm removing these records. */
-    onDelete: (records: ShiftRecord[]) => void;
+    /**
+     * Opens the add-sales form for a date — the same handler the grid uses.
+     * Omitted when the viewer may not add records; see sales-page.tsx.
+     */
+    onAdd?: (tradingDate: string) => void;
+    /** Opens one record for correction. Omitted for a read-only viewer. */
+    onEdit?: (shift: ShiftRecord) => void;
+    /** Asks the page to confirm removing these records. Omitted without delete. */
+    onDelete?: (records: ShiftRecord[]) => void;
 }
 
 export function SalesCalendar({
@@ -225,7 +228,7 @@ export function SalesCalendar({
                                         isToday={day.trading_date === todayStr}
                                         clerkCount={recordsByDate.get(day.trading_date)?.length ?? 0}
                                         onOpen={() => setOpenDate(day.trading_date)}
-                                        onAdd={() => onAdd(day.trading_date)}
+                                        onAdd={onAdd ? () => onAdd(day.trading_date) : undefined}
                                     />
                                 ) : (
                                     <div
@@ -312,22 +315,26 @@ export function SalesCalendar({
                                     </span>
 
                                     <span className="flex shrink-0 items-center gap-0.5">
-                                        <Button
-                                            variant="ghost"
-                                            size="icon"
-                                            aria-label={`Edit ${record.operator_label}`}
-                                            onClick={() => onEdit(record)}
-                                        >
-                                            <Pencil size={16} />
-                                        </Button>
-                                        <Button
-                                            variant="ghost"
-                                            size="icon"
-                                            aria-label={`Delete ${record.operator_label}`}
-                                            onClick={() => onDelete([record])}
-                                        >
-                                            <Trash2 size={16} />
-                                        </Button>
+                                        {onEdit && (
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                aria-label={`Edit ${record.operator_label}`}
+                                                onClick={() => onEdit(record)}
+                                            >
+                                                <Pencil size={16} />
+                                            </Button>
+                                        )}
+                                        {onDelete && (
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                aria-label={`Delete ${record.operator_label}`}
+                                                onClick={() => onDelete([record])}
+                                            >
+                                                <Trash2 size={16} />
+                                            </Button>
+                                        )}
                                     </span>
                                 </li>
                             ))}
@@ -339,20 +346,30 @@ export function SalesCalendar({
                             cell: a calendar cell is small, and a one-click bin
                             for a whole day's takings on a hover target is not a
                             gesture this screen should make easy. */}
-                        <Button
-                            variant="outline"
-                            className="h-11 text-rose-600 hover:text-rose-700 sm:h-10"
-                            disabled={openRecords.length === 0}
-                            onClick={() => onDelete(openRecords)}
-                        >
-                            <Trash2 size={16} /> Delete day
-                        </Button>
-                        <Button
-                            className="h-11 sm:h-10"
-                            onClick={() => openDate && onAdd(openDate)}
-                        >
-                            <Plus size={16} /> Add another clerk
-                        </Button>
+                        {/* An empty span keeps "Add another clerk" on the right
+                            of the footer when Delete day is absent; sm:justify-between
+                            would otherwise pull it left and make the dialog look
+                            like a different one. */}
+                        {onDelete ? (
+                            <Button
+                                variant="outline"
+                                className="h-11 text-rose-600 hover:text-rose-700 sm:h-10"
+                                disabled={openRecords.length === 0}
+                                onClick={() => onDelete(openRecords)}
+                            >
+                                <Trash2 size={16} /> Delete day
+                            </Button>
+                        ) : (
+                            <span />
+                        )}
+                        {onAdd && (
+                            <Button
+                                className="h-11 sm:h-10"
+                                onClick={() => openDate && onAdd(openDate)}
+                            >
+                                <Plus size={16} /> Add another clerk
+                            </Button>
+                        )}
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
@@ -373,7 +390,8 @@ function DayCell({
     isToday: boolean;
     clerkCount: number;
     onOpen: () => void;
-    onAdd: () => void;
+    /** Absent when the viewer may not add records; the cell then only opens. */
+    onAdd?: () => void;
 }) {
     const { day: dayNum, isWeekend } = parts(day.trading_date);
     // A day nobody entered and a day that genuinely took nothing are different
@@ -386,11 +404,16 @@ function DayCell({
     const cashWidth = peak > 0 ? (day.cash_sales / peak) * 100 : 0;
     const cardWidth = peak > 0 ? (day.card_sales / peak) * 100 : 0;
 
+    // An empty cell is an invitation to add — but only for someone who may. A
+    // read-only viewer gets a cell that opens the (empty) day instead of one
+    // that announces "Add sales" and then does nothing.
+    const offersAdd = empty && !!onAdd;
+
     return (
         <button
-            onClick={empty ? onAdd : onOpen}
+            onClick={offersAdd ? onAdd : onOpen}
             aria-label={
-                empty
+                offersAdd
                     ? `Add sales for ${humanDate(day.trading_date)}`
                     : `${humanDate(day.trading_date)} — ${formatCurrency(day.total_sales)} across ${clerkCount} ${clerkCount === 1 ? "clerk" : "clerks"}`
             }

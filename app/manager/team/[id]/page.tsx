@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui/badge";
 import { apiGet, apiPut, apiPost, apiDelete, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import {
     ArrowLeft, MoveLeft, Save, Trash2, User, Phone, Mail, DollarSign, Shield, FileText,
     Plus, Lock, Clock, Calendar, Briefcase, CalendarClock, X, Edit3
@@ -138,6 +139,9 @@ export default function ManagerEmployeeDetailPage() {
         },
         onError: (err: Error) => toast.error(err.message),
     });
+
+    /* Gates the Danger Zone below; see the comment there. */
+    const { canDelete: canDeleteEmployee } = useModulePermissions("employees");
 
     const deleteMutation = useMutation({
         mutationFn: () => apiDelete(`/employees/${employeeId}?hard=true`),
@@ -425,30 +429,40 @@ export default function ManagerEmployeeDetailPage() {
                                             </TabsContent>
                                         </Tabs>
 
-                                        {/* Dangerous Zone */}
-                                        <div className="pt-8 lg:pt-12 border-t border-[hsl(var(--border))]">
-                                            <div className="bg-[hsl(var(--danger-light))]/10 rounded-xl p-6 lg:p-8 border border-[hsl(var(--danger))]/20 flex flex-col md:flex-row md:items-center justify-between gap-6">
-                                                <div className="space-y-2">
-                                                    <h3 className="text-sm lg:text-base font-bold text-[hsl(var(--danger))] flex items-center gap-2 uppercase tracking-wide">
-                                                        <Trash2 size={16} className="lg:w-[18px] lg:h-[18px]" /> Danger Zone
-                                                    </h3>
-                                                    <div>
-                                                        <p className="text-xs lg:text-sm font-bold text-[hsl(var(--foreground))]">Permanent Account Deletion</p>
-                                                        <p className="text-[10px] lg:text-xs text-[hsl(var(--muted-foreground))] max-w-md leading-relaxed">
-                                                            This will permanently remove the employee and all historical data. This action cannot be undone.
-                                                        </p>
+                                        {/*
+                                          Dangerous Zone.
+
+                                          Hidden outright rather than disabled for a role without delete: a
+                                          greyed-out "Permanent Account Deletion" panel is a large block of
+                                          alarm that exists only to say no. /api/employees/[id] gates its
+                                          DELETE at 'delete', so an "Add & edit" role can still correct this
+                                          person's record and deactivate them -- just not erase them.
+                                        */}
+                                        {canDeleteEmployee && (
+                                            <div className="pt-8 lg:pt-12 border-t border-[hsl(var(--border))]">
+                                                <div className="bg-[hsl(var(--danger-light))]/10 rounded-xl p-6 lg:p-8 border border-[hsl(var(--danger))]/20 flex flex-col md:flex-row md:items-center justify-between gap-6">
+                                                    <div className="space-y-2">
+                                                        <h3 className="text-sm lg:text-base font-bold text-[hsl(var(--danger))] flex items-center gap-2 uppercase tracking-wide">
+                                                            <Trash2 size={16} className="lg:w-[18px] lg:h-[18px]" /> Danger Zone
+                                                        </h3>
+                                                        <div>
+                                                            <p className="text-xs lg:text-sm font-bold text-[hsl(var(--foreground))]">Permanent Account Deletion</p>
+                                                            <p className="text-[10px] lg:text-xs text-[hsl(var(--muted-foreground))] max-w-md leading-relaxed">
+                                                                This will permanently remove the employee and all historical data. This action cannot be undone.
+                                                            </p>
+                                                        </div>
                                                     </div>
+                                                    <Button
+                                                        variant="danger"
+                                                        className="shrink-0 rounded-lg px-6 h-10 font-bold text-xs w-full lg:w-auto"
+                                                        onClick={() => setDeleteModalOpen(true)}
+                                                        loading={deleteMutation.isPending}
+                                                    >
+                                                        Delete Record
+                                                    </Button>
                                                 </div>
-                                                <Button
-                                                    variant="danger"
-                                                    className="shrink-0 rounded-lg px-6 h-10 font-bold text-xs w-full lg:w-auto"
-                                                    onClick={() => setDeleteModalOpen(true)}
-                                                    loading={deleteMutation.isPending}
-                                                >
-                                                    Delete Record
-                                                </Button>
                                             </div>
-                                        </div>
+                                        )}
                                     </TabsContent>
 
                                     <TabsContent value="employment" className="mt-0 space-y-12">

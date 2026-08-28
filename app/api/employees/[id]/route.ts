@@ -1,11 +1,12 @@
 import { NextRequest } from 'next/server';
+import { authClaimsUpdate } from '@/lib/auth-claims';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, syncUserMetadata } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requirePermission, hasAccess } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
-import { EMPLOYEE_SELECT, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
+import { EMPLOYEE_SELECT, EMPLOYEE_SELECT_REDACTED, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
 import { validateTaxIds } from '@/lib/utils/tax-id';
 import { validatePassword } from '@/lib/utils/password';
 
@@ -78,10 +79,25 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         const { id } = await params;
         const supabase = await createClient();
 
+        /*
+          A custom role granted Roster (or Attendance, or Timesheets) reaches
+          this route through an IMPLIED read on `employees` — it needs the staff
+          record to render a name against a shift. It must not get tax, bank and
+          super identifiers with it, so a caller without a DIRECT grant is
+          served the redacted column set. Built-in roles are unaffected.
+        */
+        const holdsEmployeesDirectly =
+            authUser.role !== 'custom' || hasAccess(authUser.permissions, 'employees', 'read');
+
+        /* Same reason as the list route: strict RLS, and a custom role served
+           here with columns chosen by holdsEmployeesDirectly. The employee_id
+           + business_id filters below are the tenant guard. */
+        const employeeDb = authUser.role === 'custom' ? createAdminClient() : supabase;
+
         // Get employee
-        const { data: employee, error } = await supabase
+        const { data: employee, error } = await employeeDb
             .from('Employee')
-            .select(EMPLOYEE_SELECT)
+            .select(holdsEmployeesDirectly ? EMPLOYEE_SELECT : EMPLOYEE_SELECT_REDACTED)
             .eq('employee_id', id)
             .eq('business_id', authUser.business_id)
             .single();
@@ -575,12 +591,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 email: effectiveEmail,
                 password: newPassword,
                 email_confirm: true,
-                user_metadata: {
+                ...authClaimsUpdate({
                     role: 'employee',
                     first_name: beforeValue.first_name,
                     last_name: beforeValue.last_name,
                     business_id: beforeValue.business_id
-                }
+                }, null)
             });
 
             if (authError) {

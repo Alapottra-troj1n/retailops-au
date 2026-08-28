@@ -1,11 +1,24 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
 import { checkShiftConflictWithLeave } from '@/lib/leave-logic';
 import { notifyShiftUpdated, notifyShiftDeleted, notifyShiftPublished } from '@/lib/notifications';
+
+/*
+ * These endpoints serve TWO modules.
+ *
+ * They are the roster's shift surface — creating, editing, deleting and
+ * notifying the shifts a roster is made of — and also how the "My Shifts"
+ * screens read and act on a person's own shift. Guarded on 'shifts' alone,
+ * "Roster: Full access" opened the roster and then refused every operation the
+ * roster exists to perform.
+ *
+ * requireAnyPermission widens, never narrows: everyone authorised under
+ * 'shifts' still is.
+ */
 
 interface RouteParams {
     params: Promise<{ id: string }>;
@@ -19,7 +32,7 @@ interface RouteParams {
  */
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requirePermission('shifts', 'read', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['roster', 'shifts'], 'read', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -57,7 +70,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
  */
 export async function PUT(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requirePermission('shifts', 'write', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['roster', 'shifts'], 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -285,7 +298,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
  */
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requirePermission('shifts', 'delete', 'owner', 'manager');
+        const authUser = await requireAnyPermission(['roster', 'shifts'], 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

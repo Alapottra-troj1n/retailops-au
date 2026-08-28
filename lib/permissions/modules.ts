@@ -67,6 +67,17 @@ export interface ModuleDef {
      */
     aliases?: string[];
     /**
+     * Other modules this one's PAGE reads from, and therefore cannot function
+     * without. Granting this module implies READ on each of them — see
+     * impliedReadModules().
+     *
+     * These are not a wish-list: each entry is an endpoint the page actually
+     * fetches on load. Granting "Roster: Full access" and nothing else used to
+     * produce a roster with no shifts and no staff on it, because /api/shift
+     * and /api/employees belong to other modules and returned 401.
+     */
+    requires?: ModuleKey[];
+    /**
      * Never grantable to a custom role, at any level. Reserved for surfaces that
      * would let a non-owner see the whole business or escalate their own
      * privileges.
@@ -81,6 +92,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         icon: 'LayoutDashboard',
         paths: ['/manager/dashboard', '/owner/dashboard'],
         api: ['/api/dashboard'],
+        requires: ['shifts'],
     },
     employees: {
         label: 'Employees',
@@ -97,6 +109,23 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         paths: ['/manager/roster', '/owner/roster'],
         api: ['/api/rosters', '/api/shift-type-templates'],
         aliases: ['schedule', 'rota', 'shifts', 'rostering'],
+        // Rostering IS assigning shifts to people on given days, so the staff
+        // list, the shifts and their availability are the roster itself, not
+        // extras — a roster with no names and no shifts on it is not a roster.
+        //
+        // Task Management and Approvals are deliberately NOT here. Attaching
+        // tasks to a shift is a different job from rostering it, and it needs
+        // its own grant; likewise the approvals queue. The roster page hides
+        // both when they are not held. What the implied `employees` read buys
+        // is a NAME on a row, and nothing more: it is served redacted, and it
+        // does not open the Employees module or its profile pages.
+        //
+        // `shifts` is deliberately NOT here. /api/shift accepts 'roster'
+        // directly (requireAnyPermission), so implying it bought nothing — and
+        // it leaked: a shift's TASK list also accepts 'shifts', so implying it
+        // handed a roster-only role read of the very thing Task Management is
+        // supposed to gate.
+        requires: ['employees', 'availability'],
     },
     shifts: {
         label: 'My Shifts',
@@ -104,6 +133,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         icon: 'CalendarClock',
         paths: ['/manager/shifts', '/employee/shifts'],
         api: ['/api/shifts', '/api/shift'],
+        requires: ['attendance', 'orders'],
     },
     availability: {
         label: 'Availability',
@@ -119,6 +149,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         paths: ['/manager/attendance', '/owner/attendance'],
         api: ['/api/attendance'],
         aliases: ['clock in', 'clock out', 'timeclock', 'time clock', 'sign in'],
+        requires: ['employees', 'shifts', 'checklists'],
     },
     timesheets: {
         label: 'Timesheets',
@@ -126,6 +157,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         icon: 'FileText',
         paths: ['/manager/timesheets', '/owner/timesheets'],
         api: ['/api/timesheets'],
+        requires: ['employees'],
     },
     leave: {
         label: 'Leave',
@@ -165,6 +197,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         paths: ['/owner/analytics'],
         api: ['/api/analytics'],
         aliases: ['report', 'reports', 'insights', 'labour cost', 'reporting'],
+        requires: ['sales'],
     },
     checklists: {
         label: 'Task Management',
@@ -173,6 +206,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         paths: ['/manager/checklists', '/owner/checklists'],
         api: ['/api/checklist-items', '/api/checklist-templates'],
         aliases: ['checklist', 'checklists', 'task', 'tasks', 'todo', 'prep', 'opening', 'closing'],
+        requires: ['roster', 'compliance', 'order_guide'],
     },
     compliance: {
         label: 'Compliance',
@@ -200,6 +234,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         // only name one owner.
         api: ['/api/order-guide-items', '/api/order-categories', '/api/order-suppliers', '/api/order-reports'],
         aliases: ['order guide', 'guide', 'catalogue', 'catalog', 'stock', 'supplier', 'suppliers', 'produce', 'products'],
+        requires: ['orders'],
     },
     orders: {
         label: 'Orders',
@@ -542,6 +577,112 @@ export function hasAccess(
     if (required === undefined) return false;
 
     return LEVEL_RANK[level] >= required;
+}
+
+/** What one user may do in one module. See resolveModulePermissions. */
+export interface ResolvedModuleAccess {
+    canRead: boolean;
+    /** Add and change records — the 'edit' level and above. */
+    canWrite: boolean;
+    /** Destroy records — the 'write' level only. */
+    canDelete: boolean;
+    /** The answers came from a matrix rather than being blanket-true. */
+    isCustomRole: boolean;
+}
+
+/**
+ * The three answers a screen needs about one module, for one user.
+ *
+ * WHY BUILT-IN ROLES ARE BLANKET-TRUE
+ *   They have no matrix — an owner or manager is decided by requireRole()'s
+ *   allow-lists on the route, and always has been. Returning true for them is
+ *   what lets this be dropped into an existing page without hiding a control
+ *   someone can use today. Screens that ALREADY restrict a control among the
+ *   built-in roles (an owner-only Delete on a page managers can otherwise use)
+ *   must keep that rule themselves and branch on `isCustomRole`; combining
+ *   these flags with such a rule directly would hand managers a new button.
+ *
+ * Lives here rather than in the hook so it can be tested: the hook is a thin
+ * wrapper that supplies role and permissions from auth context, and this is the
+ * part with the branching worth pinning.
+ */
+export function resolveModuleAccess(
+    role: string | null | undefined,
+    permissions: PermissionMap | null | undefined,
+    mod: ModuleKey
+): ResolvedModuleAccess {
+    if (role !== 'custom') {
+        return { canRead: true, canWrite: true, canDelete: true, isCustomRole: false };
+    }
+    const perms = permissions ?? undefined;
+    return {
+        canRead: hasAccess(perms, mod, 'read'),
+        canWrite: hasAccess(perms, mod, 'write'),
+        canDelete: hasAccess(perms, mod, 'delete'),
+        isCustomRole: true,
+    };
+}
+
+/**
+ * Modules a matrix can READ only because a granted module declares it needs
+ * them — see ModuleDef.requires.
+ *
+ * WHY THIS EXISTS
+ *   A module's page is not self-contained. The roster reads staff, shifts,
+ *   availability, checklist templates and the approvals queue; nine of the
+ *   seventeen grantable modules are like this. Before implication, granting
+ *   "Roster: Full access" alone produced a roster page whose own endpoint
+ *   worked and whose five supporting endpoints all returned 401 — a roster
+ *   with no shifts and no staff on it, which reads as the feature being broken
+ *   rather than as a permission that was never granted.
+ *
+ * DELIBERATELY NOT TRANSITIVE. Only DIRECT grants imply their own requirements;
+ * an implied module does not go on to imply its own. Two reasons: `checklists`
+ * requires `roster` and `roster` requires `checklists`, so a transitive walk
+ * needs cycle handling for no benefit — and one hop is the whole need, since a
+ * page only fetches its own supporting endpoints, not its dependencies'.
+ *
+ * READ ONLY, AND API ONLY. This never grants write or delete, and it is
+ * deliberately absent from grantedModules() below: an implied module must not
+ * appear in the sidebar or open its own page. Granting Roster lets someone see
+ * the staff they are rostering; it does not hand them the Employees screen.
+ */
+export function impliedReadModules(perms: PermissionMap | undefined | null): Set<ModuleKey> {
+    const implied = new Set<ModuleKey>();
+    if (!perms || typeof perms !== 'object') return implied;
+
+    for (const mod of GRANTABLE_MODULES) {
+        // Only a real grant implies anything. An absent key, 'none', and a
+        // level this build does not recognise all imply nothing.
+        if (!hasAccess(perms, mod, 'read')) continue;
+        for (const dep of MODULES[mod].requires ?? []) {
+            // An ownerOnly module is never reachable, implied or otherwise.
+            if (MODULES[dep]?.ownerOnly) continue;
+            implied.add(dep);
+        }
+    }
+    return implied;
+}
+
+/**
+ * Authorisation for an API route: a direct grant, or a READ that a granted
+ * module implies.
+ *
+ * requirePermission() calls this rather than hasAccess() so that a module's
+ * supporting endpoints work when the module is granted. hasAccess() stays the
+ * strict, direct-grant-only question, and remains what the nav and the
+ * middleware page gate ask.
+ */
+export function hasApiAccess(
+    perms: PermissionMap | undefined | null,
+    mod: ModuleKey,
+    need: AccessNeed
+): boolean {
+    if (hasAccess(perms, mod, need)) return true;
+    // Implication never satisfies a mutation.
+    if (need !== 'read') return false;
+    if (MODULES[mod]?.ownerOnly) return false;
+    return impliedReadModules(perms).has(mod);
 }
 
 /** The modules a matrix grants at all, in registry order — used to build the nav. */

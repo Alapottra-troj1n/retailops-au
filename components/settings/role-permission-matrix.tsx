@@ -408,21 +408,30 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
                                     </h4>
                                 </div>
 
-                                {/* Bulk-set the group. With 17 modules, setting
-                                    each one individually is the slowest part of
-                                    creating a role. While the list is filtered
-                                    it sets only what is on screen. */}
-                                <AccessSegmented
-                                    size="sm"
-                                    label={
-                                        matches
-                                            ? `Set the ${group.label} modules matching your search`
-                                            : `Set all ${group.label} modules`
-                                    }
-                                    value={sharedLevel(mods)}
-                                    onChange={(lvl) => setLevels(mods, lvl)}
-                                    disabled={disabled}
-                                />
+                                {/*
+                                  Bulk-set the group. With 17 modules, setting
+                                  each one individually is the slowest part of
+                                  creating a role.
+
+                                  Hidden while the list is filtered. A search
+                                  that narrows a group to one or two modules
+                                  leaves this control sitting directly above a
+                                  near-identical one on the module's own card,
+                                  where it reads as a duplicate of that row
+                                  rather than as a control over the group — and
+                                  the shortcut it exists to provide is worth
+                                  nothing once there is only a row or two left
+                                  to set.
+                                */}
+                                {!matches && (
+                                    <AccessSegmented
+                                        size="sm"
+                                        label={`Set all ${group.label} modules`}
+                                        value={sharedLevel(mods)}
+                                        onChange={(lvl) => setLevels(mods, lvl)}
+                                        disabled={disabled}
+                                    />
+                                )}
                             </div>
 
                             <div className="overflow-hidden rounded-xl border border-[hsl(var(--border))] divide-y divide-[hsl(var(--border))]">

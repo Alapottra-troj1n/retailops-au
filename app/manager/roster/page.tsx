@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useModulePermissions } from "@/hooks/use-permissions";
 import {
     Popover, PopoverTrigger, PopoverContent
 } from "@/components/ui/popover";
@@ -452,7 +453,7 @@ export default function ManagerRosterPage() {
 
                                 <DialogFooter className="flex items-center justify-between sm:justify-between w-full pt-4 shrink-0 border-t border-slate-100/50 mt-4">
                                     <div className="flex items-center gap-2">
-                                        {editingShiftId && !readOnly && (
+                                        {editingShiftId && !readOnly && canDeleteShift && (
                                             <Button
                                                 variant="outline"
                                                 disabled={isEditingShiftLocked}
@@ -1626,6 +1627,36 @@ export default function ManagerRosterPage() {
     // they can browse the roster and open shifts to view details + checklist,
     // but cannot create, edit, delete, publish, or assign tasks.
     const readOnly = user?.role === 'supervisor';
+
+    /*
+      Attaching tasks to a shift is Task Management's job, not the roster's.
+      "Roster: Full access" staffs and publishes the roster; deciding what those
+      people must DO on a shift needs Task Management granted as well, and
+      /api/shift/[id]/checklist enforces exactly that.
+
+      So the checklist queries below are not merely hidden — they are never
+      fired without the grant. Left enabled they would 401 on every roster load,
+      filling the console with failures and leaving a task panel that renders
+      empty for a reason the page never explains.
+    */
+    const { canRead: canSeeShiftTasks } = useModulePermissions('checklists');
+
+    /*
+      Deleting, mirrored from the routes so a button cannot offer what the API
+      will refuse:
+
+        DELETE /api/shift/[id]   requireAnyPermission(['roster','shifts'], 'delete')
+        DELETE /api/rosters/[id] requirePermission('roster', 'delete')
+
+      Both are 'delete', not 'write', so the "Add & edit" level builds and
+      publishes a roster and removes nothing from it — which is the level's
+      whole point. Creating and editing shifts stay ungated here; they are
+      'write', which that level already clears.
+    */
+    const rosterAccess = useModulePermissions('roster');
+    const shiftAccess = useModulePermissions('shifts');
+    const canDeleteShift = rosterAccess.canDelete || shiftAccess.canDelete;
+    const canDeleteRoster = rosterAccess.canDelete;
     const layoutRole: "manager" | "supervisor" = readOnly ? 'supervisor' : 'manager';
 
     const isEditingShiftLocked = useMemo(() => {
@@ -1665,7 +1696,7 @@ export default function ManagerRosterPage() {
     const { data: shiftChecklist = [], isLoading: isLoadingChecklist } = useQuery({
         queryKey: ["shift-checklist", editingShiftId],
         queryFn: () => apiGet<any[]>(`/shift/${editingShiftId}/checklist`),
-        enabled: !!editingShiftId && addShiftOpen,
+        enabled: !!editingShiftId && addShiftOpen && canSeeShiftTasks,
         staleTime: 0,
     });
 
@@ -1692,7 +1723,7 @@ export default function ManagerRosterPage() {
     const { data: templates = [] } = useQuery({
         queryKey: ["checklist-templates"],
         queryFn: () => apiGet<any[]>("/checklist-templates", { is_active: 'true' }),
-        enabled: addShiftOpen,
+        enabled: addShiftOpen && canSeeShiftTasks,
     });
 
     const CATEGORY_ORDER = ['morning', 'afternoon', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
@@ -1811,7 +1842,7 @@ export default function ManagerRosterPage() {
     const { data: checklistSummary = [] } = useQuery({
         queryKey: ["checklist-review", rangeStart, rangeEnd],
         queryFn: () => apiGet<any[]>("/checklist-review", { from: rangeStart, to: rangeEnd }),
-        enabled: !!rangeStart && !!rangeEnd,
+        enabled: !!rangeStart && !!rangeEnd && canSeeShiftTasks,
         staleTime: 0,
     });
 
@@ -2829,7 +2860,7 @@ export default function ManagerRosterPage() {
 
                             <DialogFooter className="flex items-center justify-between sm:justify-between w-full pt-4 shrink-0 border-t border-slate-100/50 mt-4">
                                 <div className="flex items-center gap-2">
-                                    {editingShiftId && !readOnly && (
+                                    {editingShiftId && !readOnly && canDeleteShift && (
                                         <Button
                                             variant="outline"
                                             disabled={isEditingShiftLocked}
@@ -4009,7 +4040,7 @@ export default function ManagerRosterPage() {
                                                                 <Bell size={12} />
                                                             </Button>
                                                         )}
-                                                        {currentRoster.status === 'draft' && (
+                                                        {currentRoster.status === 'draft' && canDeleteRoster && (
                                                             <Button
                                                                 size="sm"
                                                                 variant="outline"
@@ -4024,7 +4055,7 @@ export default function ManagerRosterPage() {
                                                 )}
                                             </div>
                                         ) : (
-                                            currentRoster && (
+                                            currentRoster && canDeleteRoster && (
                                                 <Button
                                                     size="sm"
                                                     variant="outline"
@@ -4608,7 +4639,7 @@ export default function ManagerRosterPage() {
                                                 >
                                                     <Copy size={12} className="mr-1" /> Duplicate
                                                 </Button>
-                                                {currentRoster.status === 'draft' && (
+                                                {currentRoster.status === 'draft' && canDeleteRoster && (
                                                     <Button
                                                         size="sm"
                                                         variant="outline"
@@ -4636,7 +4667,7 @@ export default function ManagerRosterPage() {
                                 </div>
                             </div>
                         ) : (
-                            currentRoster && !readOnly && (
+                            currentRoster && !readOnly && canDeleteRoster && (
                                 <Button
                                     size="sm"
                                     variant="outline"
