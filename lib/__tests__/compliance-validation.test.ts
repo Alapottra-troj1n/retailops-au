@@ -20,6 +20,7 @@ function field(overrides: Partial<ComplianceField> = {}): ComplianceField {
         is_required: false,
         sort_order: 0,
         grid_columns_json: null,
+        options_json: null,
         created_at: '2026-01-01T00:00:00Z',
         updated_at: '2026-01-01T00:00:00Z',
         ...overrides,

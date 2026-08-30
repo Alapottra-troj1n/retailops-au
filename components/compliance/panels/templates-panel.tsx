@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import { apiGet, apiDelete, apiPatch } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
-import { Plus, Trash2, Edit, ClipboardList, Calendar, Users, Eye, Sparkles, Archive, RotateCcw, AlertTriangle } from "lucide-react";
+import { Plus, Trash2, Edit, ClipboardList, Sparkles, Archive, RotateCcw, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {
@@ -156,18 +156,6 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
                                         <div className="flex items-center space-x-1">
                                             <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--brand))]" />
                                             <span>{template.fields?.length || 0} fields defined</span>
-                                        </div>
-                                        <div className="flex items-center space-x-1">
-                                            <Calendar className="h-3.5 w-3.5 text-[hsl(var(--brand))]" />
-                                            <span className="capitalize">{template.frequency}</span>
-                                        </div>
-                                        <div className="flex items-center space-x-1">
-                                            <Users className="h-3.5 w-3.5 text-[hsl(var(--brand))]" />
-                                            <span className="capitalize">{template.department || "General"}</span>
-                                        </div>
-                                        <div className="flex items-center space-x-1">
-                                            <Eye className="h-3.5 w-3.5 text-[hsl(var(--brand))]" />
-                                            <span className="capitalize">{template.category || "Uncategorized"}</span>
                                         </div>
                                     </div>
 

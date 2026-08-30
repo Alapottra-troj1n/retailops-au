@@ -480,7 +480,13 @@ export async function duplicateChecklist(
                 completed_by: null,
                 completed_at: null,
                 source_template_id: null,
-                source_item_id: null
+                source_item_id: null,
+                // Carried through like every other copy path. Dropping these
+                // turned an ad-hoc compliance task into a plain tick-box on the
+                // copied shift: same wording, no form behind it.
+                item_type: item.item_type || 'task',
+                compliance_template_id: item.compliance_template_id || null,
+                order_category_id: item.order_category_id ?? null
             });
         });
 

@@ -2297,7 +2297,12 @@ export default function ManagerRosterPage() {
                     is_required: item.is_required === true,
                     status: 'pending',
                     source_template_id: templateId,
-                    source_item_id: item.item_id
+                    source_item_id: item.item_id,
+                    // Carried for the same reason as the server-side attach —
+                    // otherwise a compliance task is flattened into a plain one
+                    // on its way onto the new shift.
+                    item_type: item.item_type || 'task',
+                    compliance_template_id: item.compliance_template_id || null
                 }));
                 const hasDuplicate = localChecklist.some((existing: any) => existing.source_template_id === templateId);
                 if (hasDuplicate) {

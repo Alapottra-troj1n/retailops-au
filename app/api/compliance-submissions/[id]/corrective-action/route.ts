@@ -1,6 +1,6 @@
 import { errorResponse, successResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { requireRole } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
 
@@ -15,7 +15,7 @@ export async function POST(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requirePermission('approvals', 'write', 'owner', 'manager', 'supervisor', 'employee');
+        const authUser = await requireAnyPermission(['approvals', 'checklists', 'shifts'], 'write', 'owner', 'manager', 'supervisor', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;

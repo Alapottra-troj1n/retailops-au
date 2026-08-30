@@ -36,10 +36,11 @@ export function ApprovalsPanel() {
     const [hasSigned, setHasSigned] = useState(false);
     const padRef = useRef<SignaturePadHandle>(null);
 
-    const { data: submissions = [], isLoading } = useQuery({
+    const { data: queue, isLoading } = useQuery({
         queryKey: ["compliance-approvals-queue"],
-        queryFn: () => apiGet<any[]>("/compliance-reports?status=pending_approval")
+        queryFn: () => apiGet<{ submissions: any[]; total: number; limit: number; offset: number; has_more: boolean }>("/compliance-reports?status=pending_approval")
     });
+    const submissions = queue?.submissions ?? [];
 
     const approveMutation = useMutation({
         mutationFn: ({ id, payload }: { id: string; payload: any }) =>
@@ -110,7 +111,7 @@ export function ApprovalsPanel() {
             {/* Desktop only: on mobile the sheet's own header carries this. */}
             <div className="hidden border-b border-slate-100 pb-4 sm:flex-row sm:justify-between sm:items-center gap-3 lg:flex lg:flex-col lg:items-start xl:flex-row xl:items-center">
                 <div>
-                    <div className="text-slate-400 text-[10px] uppercase font-black tracking-widest mb-0.5">{selectedSub.template?.category || "Compliance Log"}</div>
+                    <div className="text-slate-400 text-[10px] uppercase font-black tracking-widest mb-0.5">Compliance Log</div>
                     <h4 className="text-xl font-black text-slate-800 leading-tight">{selectedSub.template?.name}</h4>
                     <p className="text-xs text-slate-400 mt-1 font-semibold flex items-center gap-1">
                         <Calendar size={14} className="text-slate-400" />
@@ -284,17 +285,6 @@ export function ApprovalsPanel() {
                                 .toUpperCase()
                                 .slice(0, 2);
 
-                            const catColors: Record<string, string> = {
-                                "food safety": "bg-emerald-50 text-emerald-700 border-emerald-100",
-                                "whs": "bg-orange-50 text-orange-700 border-orange-100",
-                                "work health & safety": "bg-orange-50 text-orange-700 border-orange-100",
-                                "quality checks": "bg-blue-50 text-blue-700 border-blue-100",
-                                "calibration": "bg-purple-50 text-purple-700 border-purple-100",
-                                "cleaning log": "bg-sky-50 text-sky-700 border-sky-100",
-                            };
-                            const categoryKey = sub.template?.category?.toLowerCase() || "";
-                            const badgeStyle = catColors[categoryKey] || "bg-slate-50 text-slate-600 border-slate-100";
-
                             return (
                                 <button
                                     key={sub.submission_id}
@@ -317,11 +307,6 @@ export function ApprovalsPanel() {
                                     <div className="flex-1 min-w-0 space-y-1">
                                         <div className="font-black text-sm text-slate-800 truncate leading-snug" title={sub.template?.name}>
                                             {sub.template?.name}
-                                        </div>
-                                        <div className="flex flex-wrap gap-1.5 items-center pt-0.5">
-                                            <span className={`px-2.5 py-0.5 rounded-full border text-[9px] font-black uppercase tracking-wider ${badgeStyle}`}>
-                                                {sub.template?.category || "Log"}
-                                            </span>
                                         </div>
                                         <div className="flex justify-between items-center text-[10px] text-slate-400 pt-1.5 font-bold">
                                             <span className="flex items-center gap-1">
@@ -376,7 +361,7 @@ export function ApprovalsPanel() {
                         {selectedSub?.template?.name}
                     </DialogTitle>
                     <DialogDescription className="text-xs">
-                        {selectedSub?.template?.category || "Compliance Log"} · submitted by{" "}
+                        Submitted by{" "}
                         {selectedSub?.submitted_by_name || "Unknown"}
                         {selectedSub?.submitted_at
                             ? ` on ${new Date(selectedSub.submitted_at).toLocaleDateString()}`

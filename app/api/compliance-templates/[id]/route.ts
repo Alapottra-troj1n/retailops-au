@@ -1,7 +1,8 @@
 import { errorResponse, successResponse } from '@/lib/api-helpers';
 import { requireRole } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { ComplianceFieldInUseError, syncComplianceFields } from '@/lib/compliance-engine';
 import { NextRequest } from 'next/server';
 
 /**
@@ -9,13 +10,20 @@ import { NextRequest } from 'next/server';
  * 
  * Retrieve detailed configurations for a compliance log template
  * Access: Owner, Manager, Supervisor, Employee
+ *
+ * 'checklists' and 'shifts' sit alongside 'compliance' because this endpoint has
+ * TWO callers, not one. Managers read it to build a template; the person ON the
+ * shift reads it to fill the form in that a checklist task links to. Gating it
+ * on 'compliance' alone meant a custom role holding only "My Shifts" got a 401
+ * here, and the "Open Compliance Form" link on their own task did nothing —
+ * silently, because the client has no template to render.
  */
 export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requirePermission('compliance', 'read', 'owner', 'manager', 'supervisor', 'employee');
+        const authUser = await requireAnyPermission(['compliance', 'checklists', 'shifts'], 'read', 'owner', 'manager', 'supervisor', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -78,12 +86,8 @@ export async function PATCH(
         const { 
             name, 
             description, 
-            department, 
-            category, 
             is_active,
             is_archived,
-            frequency, 
-            shift_type, 
             days_of_week, 
             effective_date, 
             expiry_date, 
@@ -100,12 +104,8 @@ export async function PATCH(
         const updatePayload: any = {};
         if (name !== undefined) updatePayload.name = name;
         if (description !== undefined) updatePayload.description = description;
-        if (department !== undefined) updatePayload.department = department;
-        if (category !== undefined) updatePayload.category = category;
         if (is_active !== undefined) updatePayload.is_active = is_active;
         if (is_archived !== undefined) updatePayload.is_archived = is_archived;
-        if (frequency !== undefined) updatePayload.frequency = frequency;
-        if (shift_type !== undefined) updatePayload.shift_type = shift_type;
         if (days_of_week !== undefined) updatePayload.days_of_week = days_of_week;
         if (effective_date !== undefined) updatePayload.effective_date = effective_date;
         if (expiry_date !== undefined) updatePayload.expiry_date = expiry_date;
@@ -129,83 +129,78 @@ export async function PATCH(
             return errorResponse(tempError?.message || 'Failed to update template', 400);
         }
 
-        // 2.5 If archived, delete from template checklists and remove uncompleted shift checklist tasks
+        // 2.5 If archived, detach the form from the tasks that link to it.
+        //
+        // Detach, not delete. Deleting the ChecklistTemplateItem removed the
+        // TASK as well as the form — "Record fridge temperatures" vanished from
+        // the opening checklist because the form behind it was retired, and no
+        // amount of un-archiving brought it back. Downgrading it to a plain
+        // task keeps the instruction on the list for a manager to re-point at a
+        // replacement form.
         if (is_archived === true) {
-            // Delete from checklist templates
             await supabase
                 .from('ChecklistTemplateItem')
-                .delete()
+                .update({ item_type: 'task', compliance_template_id: null })
+                .eq('business_id', authUser.business_id)
                 .eq('compliance_template_id', id);
 
-            // Delete uncompleted checklist items in shift checklists
+            // Shift checklists: only the outstanding ones. A task already
+            // marked done is part of that shift's record.
             await supabase
                 .from('ShiftChecklistItem')
-                .delete()
+                .update({ item_type: 'task', compliance_template_id: null })
+                .eq('business_id', authUser.business_id)
                 .eq('compliance_template_id', id)
                 .neq('status', 'done');
         }
 
-        // 3. Track in Audit History (Save original settings delta)
+        // 3. Track in Audit History.
+        //
+        // The version used to be the literal 1 on every row, so 26 edits read as
+        // 26 first versions and the history could not be ordered or cited. An
+        // auditor asking "what did this form say when that log was signed?" had
+        // no answer. Now it increments, and the row carries the fields as they
+        // stand AFTER the change, so a version is a reconstructable snapshot
+        // rather than a diff against something unrecorded.
+        const { data: lastVersion } = await supabase
+            .from('AuditHistory')
+            .select('version')
+            .eq('template_id', id)
+            .order('version', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+        const { data: fieldsAfter } = await supabase
+            .from('ComplianceField')
+            .select('field_id, label, field_type, is_required, sort_order, options_json, grid_columns_json')
+            .eq('template_id', id)
+            .order('sort_order', { ascending: true });
+
         await supabase
             .from('AuditHistory')
             .insert({
                 template_id: id,
-                version: 1, // simplified version tracking
+                version: (lastVersion?.version ?? 0) + 1,
                 changed_by: authUser.user_id,
-                changes_json: body
+                changes_json: { requested: body, fields_after: fieldsAfter ?? [] }
             });
 
-        // 4. Refresh Fields if payload contains 'fields'
+        // 4. Reconcile fields if the payload contains 'fields'.
+        //
+        // This used to delete every ComplianceField and re-insert the set.
+        // ComplianceSubmissionValue.field_id cascades on delete, so saving a
+        // wording change to a template emptied out every log ever submitted
+        // against it. syncComplianceFields updates what already exists, and
+        // refuses to drop a field that has been filled in.
         if (fields && Array.isArray(fields)) {
-            // Delete old fields (foreign keys will automatically delete validations)
-            await supabase
-                .from('ComplianceField')
-                .delete()
-                .eq('template_id', id);
-
-            // Re-insert fields
-            for (let i = 0; i < fields.length; i++) {
-                const f = fields[i];
-                const { data: fieldData, error: fieldError } = await supabase
-                    .from('ComplianceField')
-                    .insert({
-                        template_id: id,
-                        label: f.label,
-                        field_type: f.field_type,
-                        instructions: f.instructions || null,
-                        is_required: f.is_required !== false,
-                        sort_order: f.sort_order ?? i,
-                        grid_columns_json: f.grid_columns_json || null
-                    })
-                    .select()
-                    .single();
-
-                if (fieldError) {
-                    console.error('Failed to update field:', fieldError);
-                    return errorResponse(`Failed to recreate field: ${fieldError.message}`, 400);
+            try {
+                await syncComplianceFields(supabase, id, fields);
+            } catch (fieldErr: any) {
+                console.error('Failed to update compliance fields:', fieldErr);
+                if (fieldErr instanceof ComplianceFieldInUseError) {
+                    return errorResponse(fieldErr.message, 409);
                 }
-
-                if (f.validation) {
-                    const val = f.validation;
-                    const { error: valError } = await supabase
-                        .from('ComplianceFieldValidation')
-                        .insert({
-                            field_id: fieldData.field_id,
-                            min_value: val.min_value !== undefined ? val.min_value : null,
-                            max_value: val.max_value !== undefined ? val.max_value : null,
-                            accepted_range_start: val.accepted_range_start !== undefined ? val.accepted_range_start : null,
-                            accepted_range_end: val.accepted_range_end !== undefined ? val.accepted_range_end : null,
-                            regex_pattern: val.regex_pattern || null,
-                            duplicate_hours_window: val.duplicate_hours_window || null,
-                            conditional_field_id: val.conditional_field_id || null,
-                            conditional_value: val.conditional_value || null
-                        });
-
-                    if (valError) {
-                        console.error('Failed to recreate field validation:', valError);
-                        return errorResponse(`Failed to recreate validation rule: ${valError.message}`, 400);
-                    }
-                }
+                return errorResponse(`Failed to update fields: ${fieldErr?.message ?? 'unknown error'}`, 400);
             }
         }
 
@@ -247,24 +242,31 @@ export async function DELETE(
             return errorResponse('Compliance template not found', 404);
         }
 
-        // 1. Delete associated ChecklistTemplateItem records
+        // 1. Detach the form from the checklist tasks that link to it, keeping
+        //    the tasks themselves. See the same reasoning under archive above.
         const { error: chTemplateError } = await supabase
             .from('ChecklistTemplateItem')
-            .delete()
+            .update({ item_type: 'task', compliance_template_id: null })
+            .eq('business_id', authUser.business_id)
             .eq('compliance_template_id', id);
 
         if (chTemplateError) {
-            console.error('Failed to delete associated ChecklistTemplateItem records:', chTemplateError);
+            console.error('Failed to detach associated ChecklistTemplateItem records:', chTemplateError);
         }
 
-        // 2. Delete associated ShiftChecklistItem records
+        // 2. Same for shift checklists — but a COMPLETED task is that shift's
+        //    record of what was done and stays exactly as it is. Deleting those
+        //    rows, as this used to, erased the audit trail this soft-delete
+        //    exists to preserve.
         const { error: shiftItemError } = await supabase
             .from('ShiftChecklistItem')
-            .delete()
-            .eq('compliance_template_id', id);
+            .update({ item_type: 'task', compliance_template_id: null })
+            .eq('business_id', authUser.business_id)
+            .eq('compliance_template_id', id)
+            .neq('status', 'done');
 
         if (shiftItemError) {
-            console.error('Failed to delete associated ShiftChecklistItem records:', shiftItemError);
+            console.error('Failed to detach associated ShiftChecklistItem records:', shiftItemError);
         }
 
         // 3. Soft-delete the template by renaming and archiving to preserve historical logs

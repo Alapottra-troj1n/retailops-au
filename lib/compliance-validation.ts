@@ -7,6 +7,33 @@ export interface FieldValueInput {
 }
 
 /**
+ * A 'checklist' answer is several choices at once, so it travels as a JSON
+ * array inside the single value_text column every other field type uses. This
+ * is the one place that shape is decoded, so a hand-edited or legacy value
+ * (plain text, or the comma-joined form) degrades to a single choice rather
+ * than throwing.
+ */
+export function parseChecklistValue(value: string): string[] {
+    const trimmed = (value ?? '').trim();
+    if (trimmed === '') return [];
+
+    try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+            return parsed.filter((v): v is string => typeof v === 'string');
+        }
+    } catch {
+        // Not JSON — fall through to the single-value reading below.
+    }
+    return [trimmed];
+}
+
+/** How a checklist answer is stored. Kept next to the parser so they cannot drift. */
+export function serialiseChecklistValue(selected: string[]): string {
+    return selected.length > 0 ? JSON.stringify(selected) : '';
+}
+
+/**
  * Validates a single value against field validation rules.
  */
 export function validateValue(
@@ -37,6 +64,36 @@ export function validateValue(
 
     // If empty — and neither unconditionally nor conditionally required — pass
     if (trimmed === '') {
+        return null;
+    }
+
+    // 3a. Choice fields must answer with one of the configured options.
+    //
+    // Without this a stale answer stayed valid after the option was renamed or
+    // removed from the template, and a value never offered by the form at all
+    // could be posted straight to the API. The check is skipped when the field
+    // has no options configured, so a half-built template does not reject every
+    // submission against it.
+    const options = Array.isArray(field.options_json) ? field.options_json : null;
+
+    if (field.field_type === 'dropdown' && options && options.length > 0) {
+        if (!options.includes(trimmed)) {
+            return `${field.label} must be one of the listed options.`;
+        }
+    }
+
+    if (field.field_type === 'checklist') {
+        const selected = parseChecklistValue(trimmed);
+        if (field.is_required && selected.length === 0) {
+            return `${field.label} is required.`;
+        }
+        if (options && options.length > 0) {
+            const unknown = selected.find((choice) => !options.includes(choice));
+            if (unknown) {
+                return `${field.label} contains an option that is no longer on this form: "${unknown}".`;
+            }
+        }
+        // A checklist carries no numeric, regex or range meaning.
         return null;
     }
 

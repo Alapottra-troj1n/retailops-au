@@ -50,8 +50,16 @@ export function ComplianceReportDetailDialog({
                 <DialogHeader className={sheetHeaderClass}>
                     <DialogTitle>{report.template?.name || "Compliance log"}</DialogTitle>
                     <DialogDescription>
-                        {report.template?.department || "General"}
-                        {report.template?.category ? ` · ${report.template.category}` : ""}
+                        {new Date(report.submitted_at).toLocaleString()}
+                        {/* Which revision of the form this answered. A template
+                            stays editable after logs exist against it, so a
+                            reading without this is read through whatever the
+                            form says today. */}
+                        {report.template_version != null && (
+                            <span className="ml-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                Form v{report.template_version}
+                            </span>
+                        )}
                     </DialogDescription>
                 </DialogHeader>
 

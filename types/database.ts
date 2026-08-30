@@ -865,12 +865,8 @@ export interface ComplianceLogTemplate {
   business_id: string;
   name: string;
   description: string | null;
-  department: string | null;
-  category: string | null;
   is_active: boolean;
   is_archived: boolean;
-  frequency: string;
-  shift_type: string;
   days_of_week: string[] | null;
   effective_date: string;
   expiry_date: string | null;
@@ -893,6 +889,12 @@ export interface ComplianceField {
   is_required: boolean;
   sort_order: number;
   grid_columns_json: any | null;
+  /**
+   * Ordered choice list for the field types that have one — 'dropdown' and
+   * 'checklist' — as an array of strings. NULL for every other type.
+   * See migrations/031_compliance_field_options.sql.
+   */
+  options_json: string[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -918,6 +920,9 @@ export interface ComplianceSubmission {
   user_id: string | null;
   business_id: string;
   status: 'completed' | 'pending_approval' | 'approved' | 'rejected';
+  /** AuditHistory.version of the template when this log was submitted.
+   *  NULL for submissions predating versioning. */
+  template_version: number | null;
   notes: string | null;
   gps_coordinates: any | null;
   submitted_at: string;

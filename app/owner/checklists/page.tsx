@@ -309,8 +309,12 @@ export default function ChecklistsPage() {
 
     const updateItemMutation = useMutation({
         mutationFn: ({ id, itemId, data }: { id: string, itemId: string, data: any }) =>
-            apiPut(`/checklist-templates/${id}/items/${itemId}`, data),
-        onSuccess: () => {
+            apiPut<any>(`/checklist-templates/${id}/items/${itemId}`, data),
+        onSuccess: (res: any) => {
+            // The template row saved but the open shifts did not pick it up.
+            // Silently swallowing this is how a compliance form linked to a task
+            // could go missing from the shift it was meant for.
+            if (res?.sync_warning) toast.warning(res.sync_warning);
             queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
         },
         onError: (err: any) => toast.error(err.message),
