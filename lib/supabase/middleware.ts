@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr';
+import { singleFlightFetch } from '@/lib/supabase/single-flight-refresh';
 import { readAuthClaims } from '@/lib/auth-claims';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getImpersonationFromRequest } from '@/lib/impersonation';
@@ -63,6 +64,10 @@ export async function updateSession(request: NextRequest) {
         process.env.NEXT_PUBLIC_SUPABASE_URL!,
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
         {
+            // A navigation and an in-flight API call can want the same refresh
+            // at the same moment; sharing the exchange keeps that from
+            // rotating the token twice.
+            global: { fetch: singleFlightFetch() },
             cookies: {
                 getAll() {
                     return request.cookies.getAll();

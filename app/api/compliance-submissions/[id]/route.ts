@@ -1,6 +1,6 @@
 import { errorResponse, successResponse } from '@/lib/api-helpers';
 import { requireRole } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { hasApiAccess, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
 
@@ -9,13 +9,18 @@ import { NextRequest } from 'next/server';
  * 
  * Fetch details of a single compliance submission
  * Access: Owner, Manager, Supervisor, Employee
+ *
+ * 'checklists'/'shifts' are accepted alongside 'approvals' so the person who
+ * FILLED the log can read it back from their own shift task. That widening is
+ * paired with the ownership check below: reading somebody else's submission
+ * still needs the approvals queue.
  */
 export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requirePermission('approvals', 'read', 'owner', 'manager', 'supervisor', 'employee');
+        const authUser = await requireAnyPermission(['approvals', 'checklists', 'shifts'], 'read', 'owner', 'manager', 'supervisor', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -45,8 +50,16 @@ export async function GET(
         // Tenant isolation is enforced by the business_id filter above, so a
         // submission from another business is a 404 rather than a 403.
         // Employees may only read their own submissions; managers/owners/supervisors
-        // may read any submission within their own business.
-        if (authUser.role === 'employee' && submission.user_id !== authUser.user_id) {
+        // may read any submission within their own business. A custom role reads
+        // anyone's only if it actually holds the approvals queue — reaching this
+        // route on a 'shifts'/'checklists' grant buys your own log and no more.
+        const canReadOthers =
+            authUser.role === 'owner' ||
+            authUser.role === 'manager' ||
+            authUser.role === 'supervisor' ||
+            (authUser.role === 'custom' && hasApiAccess(authUser.permissions, 'approvals', 'read'));
+
+        if (!canReadOthers && submission.user_id !== authUser.user_id) {
             return errorResponse('Forbidden', 403);
         }
 

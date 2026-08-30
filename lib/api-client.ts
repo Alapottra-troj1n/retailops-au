@@ -1,5 +1,6 @@
 import axios, { AxiosError, AxiosResponse, AxiosRequestConfig } from "axios";
 import { ApiResponse } from "@/types/database";
+import { createClient } from "@/lib/supabase/client";
 
 
 const BASE_URL = "/api";
@@ -15,6 +16,43 @@ const axiosInstance = axios.create({
     },
     withCredentials: true, // Required for cross-origin cookie handling if applicable
 });
+
+/**
+ * An expired session and a permission refusal both come back as 401.
+ *
+ * requirePermission() returns null in two different situations — nobody is
+ * signed in, and somebody is signed in who may not do this — and both surface
+ * as errorResponse('Unauthorized', 401). The page therefore stayed looking
+ * signed in while every action failed with a bare "Unauthorized" toast, which
+ * reads as a bug in the feature rather than as "log in again". Saving a
+ * compliance template was where this was reported, but it applies to every
+ * mutation in the app.
+ *
+ * Redirecting on ANY 401 would be wrong: it would throw a legitimately
+ * signed-in user out for touching a module they simply do not hold. So the
+ * session itself is the tie-breaker — no session means signed out, and only
+ * that redirects.
+ */
+let redirectingToLogin = false;
+
+async function redirectIfSignedOut(): Promise<void> {
+    if (typeof window === "undefined" || redirectingToLogin) return;
+
+    // Already on an auth screen — nothing to bounce to.
+    if (/^\/(login|register|forgot-password|reset-password)/.test(window.location.pathname)) return;
+
+    try {
+        const { data } = await createClient().auth.getSession();
+        if (data.session) return; // Signed in, just not permitted. Leave the error to the caller.
+    } catch {
+        // Treating an unreadable session as signed out is the safe reading: the
+        // request did just come back 401.
+    }
+
+    redirectingToLogin = true;
+    const returnTo = encodeURIComponent(window.location.pathname + window.location.search);
+    window.location.assign(`/login?returnTo=${returnTo}`);
+}
 
 /**
  * Response Interceptor: Standardizes response handling and error extraction
@@ -37,6 +75,13 @@ axiosInstance.interceptors.response.use(
             error.response?.data?.message ||
             error.message ||
             "Something went wrong";
+
+        if (error.response?.status === 401) {
+            // Fire and forget: the caller still gets its rejection, and the
+            // redirect only happens if the session has actually gone.
+            void redirectIfSignedOut();
+        }
+
         return Promise.reject(new Error(message));
     }
 );

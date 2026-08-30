@@ -46,6 +46,263 @@ async function rollbackSubmission(supabase: SupabaseClient, submissionId: string
     }
 }
 
+/** One field as the template builder sends it. */
+export interface IncomingComplianceField {
+    /** Present when the field already exists and must be UPDATED, not recreated. */
+    field_id?: string | null;
+    /** The builder's local id for this row. Conditional rules reference it. */
+    client_id?: string | null;
+    label: string;
+    field_type: string;
+    instructions?: string | null;
+    is_required?: boolean;
+    sort_order?: number;
+    grid_columns_json?: any;
+    /** Choice list for 'dropdown' and 'checklist'. Ignored by other types. */
+    options_json?: string[] | null;
+    validation?: any;
+}
+
+/** The field types whose answer must be one of a configured list. */
+export const CHOICE_FIELD_TYPES = ['dropdown', 'checklist'] as const;
+
+/**
+ * Normalise a submitted choice list: strings only, trimmed, no blanks, no
+ * duplicates, order preserved. Returns null for a field type that has no
+ * choices, so the column stays NULL rather than holding an empty array.
+ */
+export function normaliseFieldOptions(fieldType: string, raw: unknown): string[] | null {
+    if (!(CHOICE_FIELD_TYPES as readonly string[]).includes(fieldType)) return null;
+    if (!Array.isArray(raw)) return null;
+
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const entry of raw) {
+        if (typeof entry !== 'string') continue;
+        const label = entry.trim();
+        if (!label || seen.has(label)) continue;
+        seen.add(label);
+        out.push(label);
+    }
+    return out.length > 0 ? out : null;
+}
+
+/** Thrown when applying a field set would destroy recorded readings. */
+export class ComplianceFieldInUseError extends Error {
+    constructor(public readonly labels: string[]) {
+        super(
+            `Cannot remove ${labels.length === 1 ? 'the field' : 'the fields'} ${labels
+                .map((l) => `"${l}"`)
+                .join(', ')} because ${labels.length === 1 ? 'it has' : 'they have'} already been filled in on a submitted log. ` +
+                'Archive this template and create a new version instead, so the existing records stay readable.'
+        );
+    }
+}
+
+/**
+ * Reconcile a template's fields with what the builder submitted.
+ *
+ * Why this is not "delete them all and re-insert":
+ *   ComplianceSubmissionValue.field_id references ComplianceField ON DELETE
+ *   CASCADE. Recreating the field set therefore deleted every reading ever
+ *   recorded against this template — a submitted log survived as a header with
+ *   no values, which is exactly the record the log exists to keep. Editing a
+ *   template's wording must not rewrite history.
+ *
+ * Conditional rules are resolved here too. The builder points
+ * validation.conditional_field_id at ITS OWN row id, which for a field that has
+ * never been saved is a Math.random() string. Inserted verbatim that violates
+ * the foreign key and fails the whole save, so it is mapped through the ids
+ * this function actually wrote.
+ *
+ * Throws ComplianceFieldInUseError when a field the caller dropped already
+ * carries submitted values.
+ */
+export async function syncComplianceFields(
+    supabase: SupabaseClient,
+    templateId: string,
+    fields: IncomingComplianceField[]
+): Promise<void> {
+    const { data: existing, error: existingError } = await supabase
+        .from('ComplianceField')
+        .select('field_id')
+        .eq('template_id', templateId);
+
+    if (existingError) throw existingError;
+
+    const existingIds = new Set((existing || []).map((f: any) => f.field_id));
+    const keptIds = new Set(
+        fields
+            .map((f) => f.field_id)
+            .filter((id): id is string => !!id && existingIds.has(id))
+    );
+    const removedIds = [...existingIds].filter((id) => !keptIds.has(id));
+
+    // Refuse to drop a field that has been answered. Fails BEFORE any write, so
+    // a rejected save leaves the template exactly as it was.
+    if (removedIds.length > 0) {
+        const { data: usedValues, error: usedError } = await supabase
+            .from('ComplianceSubmissionValue')
+            .select('field_id')
+            .in('field_id', removedIds);
+
+        if (usedError) throw usedError;
+
+        const usedIds = [...new Set((usedValues || []).map((v: any) => v.field_id))];
+        if (usedIds.length > 0) {
+            const { data: usedFields } = await supabase
+                .from('ComplianceField')
+                .select('field_id, label')
+                .in('field_id', usedIds);
+            throw new ComplianceFieldInUseError(
+                (usedFields || []).map((f: any) => f.label || 'Unnamed field')
+            );
+        }
+
+        const { error: deleteError } = await supabase
+            .from('ComplianceField')
+            .delete()
+            .in('field_id', removedIds);
+
+        if (deleteError) throw deleteError;
+    }
+
+    // clientId -> the field_id actually stored, so conditional rules resolve.
+    const resolvedIds = new Map<string, string>();
+    // Same ids by position, so a field that carries neither a client_id nor a
+    // field_id still gets its own validation row written.
+    const resolvedByIndex: string[] = [];
+
+    for (let i = 0; i < fields.length; i++) {
+        const f = fields[i];
+        const payload = {
+            label: f.label,
+            field_type: f.field_type,
+            instructions: f.instructions || null,
+            is_required: f.is_required !== false,
+            sort_order: f.sort_order ?? i,
+            grid_columns_json: f.grid_columns_json || null,
+            // Cleared when a field is switched away from a choice type, so a
+            // stale list cannot come back if it is switched to one again.
+            options_json: normaliseFieldOptions(f.field_type, f.options_json)
+        };
+
+        let fieldId: string;
+
+        if (f.field_id && keptIds.has(f.field_id)) {
+            const { error } = await supabase
+                .from('ComplianceField')
+                .update({ ...payload, updated_at: new Date().toISOString() })
+                .eq('field_id', f.field_id);
+            if (error) throw error;
+            fieldId = f.field_id;
+        } else {
+            const { data, error } = await supabase
+                .from('ComplianceField')
+                .insert({ template_id: templateId, ...payload })
+                .select('field_id')
+                .single();
+            if (error || !data) throw error || new Error('Failed to save compliance field.');
+            fieldId = data.field_id;
+        }
+
+        if (f.client_id) resolvedIds.set(f.client_id, fieldId);
+        if (f.field_id) resolvedIds.set(f.field_id, fieldId);
+        resolvedIds.set(fieldId, fieldId);
+        resolvedByIndex[i] = fieldId;
+    }
+
+    // Validation rows are cheap to rebuild and carry no history of their own,
+    // so they are replaced wholesale once every field id is known.
+    const allFieldIds = [...new Set(resolvedIds.values())];
+    if (allFieldIds.length > 0) {
+        const { error: clearError } = await supabase
+            .from('ComplianceFieldValidation')
+            .delete()
+            .in('field_id', allFieldIds);
+        if (clearError) throw clearError;
+    }
+
+    for (let i = 0; i < fields.length; i++) {
+        const f = fields[i];
+        const val = f.validation;
+        if (!val) continue;
+
+        const fieldId = resolvedByIndex[i];
+        if (!fieldId) continue;
+
+        // An unresolvable dependency is dropped rather than inserted: it would
+        // violate the foreign key and take the whole save down with it.
+        const conditionalRaw = val.conditional_field_id || null;
+        const conditionalId = conditionalRaw ? resolvedIds.get(conditionalRaw) ?? null : null;
+
+        const { error } = await supabase
+            .from('ComplianceFieldValidation')
+            .insert({
+                field_id: fieldId,
+                min_value: val.min_value ?? null,
+                max_value: val.max_value ?? null,
+                accepted_range_start: val.accepted_range_start ?? null,
+                accepted_range_end: val.accepted_range_end ?? null,
+                regex_pattern: val.regex_pattern || null,
+                duplicate_hours_window: val.duplicate_hours_window || null,
+                conditional_field_id: conditionalId,
+                conditional_value: conditionalId ? val.conditional_value || null : null
+            });
+
+        if (error) throw error;
+    }
+}
+
+/**
+ * Who to tell about a compliance event on this template.
+ *
+ * ComplianceLogTemplate.notification_recipients has always been stored and
+ * never read: every alert went to every owner and manager regardless of who the
+ * template nominated. On a template that exists to route a fridge failure to
+ * the person responsible for the fridge, that made the setting a decoration.
+ *
+ * The nominated list wins when it holds anyone still valid. Each id is checked
+ * against the business — the column is a bare text[] with no foreign key, so a
+ * stale id from a departed employee would otherwise silently address nobody and
+ * the alert would be lost rather than misdelivered.
+ *
+ * Falls back to every owner and manager: an unset list, or one whose members
+ * have all left, must not mean "tell no one" for a compliance failure.
+ */
+export async function resolveComplianceRecipients(
+    supabase: SupabaseClient,
+    businessId: string,
+    notificationRecipients: string[] | null | undefined
+): Promise<string[]> {
+    const nominated = (notificationRecipients ?? []).filter(
+        (id): id is string => typeof id === 'string' && id.trim() !== ''
+    );
+
+    if (nominated.length > 0) {
+        const { data: valid } = await supabase
+            .from('User')
+            .select('user_id')
+            .eq('business_id', businessId)
+            .in('user_id', nominated);
+
+        const ids = (valid ?? []).map((u: any) => u.user_id);
+        if (ids.length > 0) return ids;
+
+        console.warn(
+            `[ComplianceEngine] notification_recipients named ${nominated.length} user(s), none of whom are in business ${businessId}. Falling back to owners and managers.`
+        );
+    }
+
+    const { data: managers } = await supabase
+        .from('User')
+        .select('user_id')
+        .eq('business_id', businessId)
+        .in('role', ['owner', 'manager']);
+
+    return (managers ?? []).map((m: any) => m.user_id);
+}
+
 export interface ValidationResult {
     isValid: boolean;
     errors: { field_id: string; row_index: number; error: string }[];
@@ -123,9 +380,14 @@ export async function validateSubmission(
         }
     }
 
-    // 3. Check for missing required fields that weren't sent in payload
+    // 3. Check for missing required fields that weren't sent in payload.
+    //
+    // Grids are included. They used to be excluded outright, so marking a
+    // temperature grid "required" bought nothing — a log could be submitted
+    // with zero rows in it and still read as complete. A grid sends one value
+    // per row, so "no values for this field" is precisely "no rows".
     fields.forEach(field => {
-        if (field.is_required && field.field_type !== 'grid') {
+        if (field.is_required) {
             const hasVal = values.some(v => v.field_id === field.field_id);
             if (!hasVal) {
                 errors.push({
@@ -150,6 +412,8 @@ export async function submitComplianceLog(
     params: {
         template_id: string;
         shift_id?: string | null;
+        /** The ShiftChecklistItem this log was opened from, when there is one. */
+        checklist_item_id?: string | null;
         user_id?: string | null;
         business_id: string;
         values: FieldValueInput[];
@@ -160,7 +424,7 @@ export async function submitComplianceLog(
     },
     supabase: SupabaseClient
 ) {
-    const { template_id, shift_id, user_id, business_id, values, notes, gps_coordinates, corrective_action, employee_signature_url } = params;
+    const { template_id, shift_id, checklist_item_id, user_id, business_id, values, notes, gps_coordinates, corrective_action, employee_signature_url } = params;
 
     // 1. Fetch template settings
     const { data: template, error: tempError } = await supabase
@@ -172,6 +436,38 @@ export async function submitComplianceLog(
 
     if (tempError || !template) {
         throw new Error('Compliance template not found.');
+    }
+
+    // 2a. The template's own sign-off rules, enforced HERE rather than only in
+    //     the form.
+    //
+    // Every one of these was a client-side check. The API accepted a submission
+    // without the signature the template demanded, and form-runner's signature
+    // upload caught its own failure, warned "Continuing anyway" and submitted a
+    // null — so the log that a person signed for could be stored unsigned. A
+    // rule that only the form enforces is not a rule; it is a suggestion, and a
+    // compliance record is exactly where that distinction is load-bearing.
+    if (template.employee_signature_required && !employee_signature_url) {
+        throw new Error('This compliance log requires your signature before it can be submitted.');
+    }
+
+    if (template.photo_required) {
+        const photoFieldIds = new Set(
+            (await supabase
+                .from('ComplianceField')
+                .select('field_id')
+                .eq('template_id', template_id)
+                .eq('field_type', 'photo')
+            ).data?.map((f: any) => f.field_id) ?? []
+        );
+
+        const hasPhoto = values.some(
+            (v) => photoFieldIds.has(v.field_id) && (v.value_text ?? '').trim() !== ''
+        );
+
+        if (!hasPhoto) {
+            throw new Error('This compliance log requires a photo before it can be submitted.');
+        }
     }
 
     // 2. Validate Submission
@@ -186,6 +482,21 @@ export async function submitComplianceLog(
         finalStatus = 'pending_approval';
     }
 
+    // 3b. Which version of the form this answers.
+    //
+    // A template stays editable after logs exist against it, so without this a
+    // reading is read back through whatever the form says today — a range
+    // tightened later makes a compliant reading look like a failure, and a
+    // renamed field relabels history. Recorded at submit time because that is
+    // the only moment the pairing is known for certain.
+    const { data: currentVersion } = await supabase
+        .from('AuditHistory')
+        .select('version')
+        .eq('template_id', template_id)
+        .order('version', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
     // 4. Save Submission
     const { data: submission, error: subError } = await supabase
         .from('ComplianceSubmission')
@@ -195,6 +506,7 @@ export async function submitComplianceLog(
             user_id: user_id || null,
             business_id,
             status: finalStatus,
+            template_version: currentVersion?.version ?? null,
             notes: notes || null,
             gps_coordinates: gps_coordinates || null
         })
@@ -272,44 +584,47 @@ export async function submitComplianceLog(
     // can show what was entered.
     const completesTask = !isOutofRange || !!corrective_action;
 
+    //
+    // The task is identified by checklist_item_id when the caller knows it. The
+    // template alone is not an identifier: a shift may legitimately carry the
+    // same form twice (a fridge check at open AND at close), and matching on
+    // compliance_template_id ticked both off from a single submission.
+    // Matching on the template is kept only as the fallback for a caller that
+    // sends no item id, and even then it is confined to items not already
+    // linked to a submission.
     if (shift_id) {
         const adminSupabase = createAdminClient();
-        const { data: checklistItems } = await adminSupabase
+
+        let itemQuery = adminSupabase
             .from('ShiftChecklistItem')
-            .select('checklist_item_id')
+            .update({
+                status: completesTask ? 'done' : 'pending',
+                completed_by: completesTask ? (user_id || null) : null,
+                completed_at: completesTask ? new Date().toISOString() : null,
+                compliance_submission_id: submission.submission_id
+            })
             .eq('shift_id', shift_id)
-            .eq('business_id', business_id)
-            .eq('compliance_template_id', template_id);
+            .eq('business_id', business_id);
 
-        if (checklistItems && checklistItems.length > 0) {
-            const { error: chUpdateError } = await adminSupabase
-                .from('ShiftChecklistItem')
-                .update({
-                    status: completesTask ? 'done' : 'pending',
-                    completed_by: completesTask ? (user_id || null) : null,
-                    completed_at: completesTask ? new Date().toISOString() : null,
-                    compliance_submission_id: submission.submission_id
-                })
-                .eq('shift_id', shift_id)
-                .eq('business_id', business_id)
-                .eq('compliance_template_id', template_id);
+        itemQuery = checklist_item_id
+            ? itemQuery.eq('checklist_item_id', checklist_item_id)
+            : itemQuery.eq('compliance_template_id', template_id).is('compliance_submission_id', null);
 
-            if (chUpdateError) {
-                console.error('[ComplianceEngine] Failed to link checklist item:', chUpdateError);
-            }
+        const { error: chUpdateError } = await itemQuery;
+
+        if (chUpdateError) {
+            console.error('[ComplianceEngine] Failed to link checklist item:', chUpdateError);
         }
     }
 
     // 9. Send Alerts for Failures / Approval Requests
     if (isOutofRange || finalStatus === 'pending_approval') {
-        // Fetch managers/owners to notify
-        const { data: managers } = await supabase
-            .from('User')
-            .select('user_id')
-            .eq('business_id', business_id)
-            .in('role', ['owner', 'manager']);
+        const managerIds = await resolveComplianceRecipients(
+            supabase,
+            business_id,
+            template.notification_recipients
+        );
 
-        const managerIds = managers?.map((m: any) => m.user_id) || [];
         if (managerIds.length > 0) {
             const title = isOutofRange 
                 ? `⚠️ Compliance Failure: ${template.name}`

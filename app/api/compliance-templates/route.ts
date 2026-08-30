@@ -2,6 +2,7 @@ import { errorResponse, successResponse, validateRequiredFields } from '@/lib/ap
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { syncComplianceFields } from '@/lib/compliance-engine';
 import { NextRequest } from 'next/server';
 
 /**
@@ -17,7 +18,6 @@ export async function GET(request: NextRequest) {
 
         const { searchParams } = new URL(request.url);
         const isActive = searchParams.get('is_active');
-        const shiftType = searchParams.get('shift_type');
         const showArchived = searchParams.get('show_archived') === 'true';
 
         const supabase = createAdminClient();
@@ -38,9 +38,6 @@ export async function GET(request: NextRequest) {
 
         if (isActive !== null && isActive !== undefined) {
             query = query.eq('is_active', isActive === 'true');
-        }
-        if (shiftType) {
-            query = query.eq('shift_type', shiftType);
         }
 
         const { data: templates, error } = await query;
@@ -72,10 +69,6 @@ export async function POST(request: NextRequest) {
         const {
             name,
             description,
-            department,
-            category,
-            frequency,
-            shift_type,
             days_of_week,
             effective_date,
             expiry_date,
@@ -97,10 +90,6 @@ export async function POST(request: NextRequest) {
                 business_id: authUser.business_id,
                 name,
                 description: description || null,
-                department: department || null,
-                category: category || null,
-                frequency: frequency || 'daily',
-                shift_type: shift_type || 'any',
                 days_of_week: days_of_week || null,
                 effective_date: effective_date || new Date().toISOString().split('T')[0],
                 expiry_date: expiry_date || null,
@@ -120,53 +109,42 @@ export async function POST(request: NextRequest) {
             return errorResponse(tempError?.message || 'Failed to create template', 400);
         }
 
-        // 2. Insert Fields and Validations if provided
+        // 2. Insert Fields and Validations if provided.
+        //
+        // syncComplianceFields resolves a conditional rule's target through the
+        // ids it writes. Inserting the builder's own row id verbatim, as this
+        // did, violated ComplianceFieldValidation's foreign key and failed the
+        // save with the template row already committed — a half-built template
+        // with no fields.
         if (fields && Array.isArray(fields) && fields.length > 0) {
-            for (let i = 0; i < fields.length; i++) {
-                const f = fields[i];
-                const { data: fieldData, error: fieldError } = await supabase
-                    .from('ComplianceField')
-                    .insert({
-                        template_id: template.template_id,
-                        label: f.label,
-                        field_type: f.field_type,
-                        instructions: f.instructions || null,
-                        is_required: f.is_required !== false,
-                        sort_order: f.sort_order ?? i,
-                        grid_columns_json: f.grid_columns_json || null
-                    })
-                    .select()
-                    .single();
-
-                if (fieldError) {
-                    console.error('Failed to create field:', fieldError);
-                    return errorResponse(`Failed to create field: ${fieldError.message}`, 400);
-                }
-
-                // Insert Validation Rules if provided
-                if (f.validation) {
-                    const val = f.validation;
-                    const { error: valError } = await supabase
-                        .from('ComplianceFieldValidation')
-                        .insert({
-                            field_id: fieldData.field_id,
-                            min_value: val.min_value !== undefined ? val.min_value : null,
-                            max_value: val.max_value !== undefined ? val.max_value : null,
-                            accepted_range_start: val.accepted_range_start !== undefined ? val.accepted_range_start : null,
-                            accepted_range_end: val.accepted_range_end !== undefined ? val.accepted_range_end : null,
-                            regex_pattern: val.regex_pattern || null,
-                            duplicate_hours_window: val.duplicate_hours_window || null,
-                            conditional_field_id: val.conditional_field_id || null,
-                            conditional_value: val.conditional_value || null
-                        });
-
-                    if (valError) {
-                        console.error('Failed to create field validation:', valError);
-                        return errorResponse(`Failed to create validation rule: ${valError.message}`, 400);
-                    }
-                }
+            try {
+                await syncComplianceFields(supabase, template.template_id, fields);
+            } catch (fieldErr: any) {
+                console.error('Failed to create compliance fields:', fieldErr);
+                // Nothing has been recorded against a template created seconds
+                // ago, so clear it out rather than leaving a broken shell.
+                await supabase.from('ComplianceLogTemplate').delete().eq('template_id', template.template_id);
+                return errorResponse(`Failed to create field: ${fieldErr?.message ?? 'unknown error'}`, 400);
             }
         }
+
+        // Version 1 of the audit trail. Without this the history began at the
+        // first EDIT, so the state a template was originally published in — the
+        // one the earliest submissions were made against — was never recorded.
+        const { data: createdFields } = await supabase
+            .from('ComplianceField')
+            .select('field_id, label, field_type, is_required, sort_order, options_json, grid_columns_json')
+            .eq('template_id', template.template_id)
+            .order('sort_order', { ascending: true });
+
+        await supabase
+            .from('AuditHistory')
+            .insert({
+                template_id: template.template_id,
+                version: 1,
+                changed_by: authUser.user_id,
+                changes_json: { requested: body, fields_after: createdFields ?? [] }
+            });
 
         return successResponse(template, 'Compliance log template created successfully', 201);
     } catch (err) {

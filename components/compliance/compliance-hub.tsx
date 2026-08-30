@@ -5,11 +5,12 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { ClipboardCheck, FileSignature, BarChart3 } from "lucide-react";
+import { ClipboardCheck, FileSignature, BarChart3, LineChart } from "lucide-react";
 import { apiGet } from "@/lib/api-client";
 import { TemplatesPanel } from "./panels/templates-panel";
 import { ApprovalsPanel } from "./panels/approvals-panel";
 import { ReportsPanel } from "./panels/reports-panel";
+import { InsightsPanel } from "./panels/insights-panel";
 
 /**
  * Compliance hub — one route for what used to be three.
@@ -24,7 +25,7 @@ import { ReportsPanel } from "./panels/reports-panel";
  * straight to the approvals queue (see lib/compliance-engine.ts).
  */
 
-const TABS = ["logs", "approvals", "reports"] as const;
+const TABS = ["logs", "approvals", "reports", "insights"] as const;
 type ComplianceTab = typeof TABS[number];
 
 const DEFAULT_TAB: ComplianceTab = "logs";
@@ -59,11 +60,13 @@ export function ComplianceHub({ role }: { role: "owner" | "manager" }) {
 
     // Badge the approvals tab so the queue is visible without opening it.
     // Same query key as the panel, so the two share one fetch.
-    const { data: pending = [] } = useQuery({
+    const { data: pending } = useQuery({
         queryKey: ["compliance-approvals-queue"],
-        queryFn: () => apiGet<any[]>("/compliance-reports?status=pending_approval"),
+        queryFn: () => apiGet<{ submissions: any[]; total: number; limit: number; offset: number; has_more: boolean }>("/compliance-reports?status=pending_approval"),
     });
-    const pendingCount = pending.length;
+    // `total`, not the page length: the badge counts the whole queue even
+    // though only the first page is fetched.
+    const pendingCount = pending?.total ?? 0;
 
     return (
         <DashboardLayout
@@ -80,7 +83,7 @@ export function ComplianceHub({ role }: { role: "owner" | "manager" }) {
                  * box instead of wrapping. Stacking the icon over the label on a
                  * phone keeps all three readable and gives each a 56px target.
                  */}
-                <TabsList className="mb-5 grid h-auto w-full grid-cols-3 gap-1 sm:mb-8 sm:h-9 sm:gap-0">
+                <TabsList className="mb-5 grid h-auto w-full grid-cols-2 gap-1 sm:mb-8 sm:h-9 sm:grid-cols-4 sm:gap-0">
                     <TabsTrigger
                         value="logs"
                         className="flex h-14 flex-col items-center justify-center gap-1 px-1 text-xs sm:h-auto sm:flex-row sm:gap-2 sm:text-sm"
@@ -106,6 +109,12 @@ export function ComplianceHub({ role }: { role: "owner" | "manager" }) {
                     >
                         <BarChart3 size={16} /> Reports
                     </TabsTrigger>
+                    <TabsTrigger
+                        value="insights"
+                        className="flex h-14 flex-col items-center justify-center gap-1 px-1 text-xs sm:h-auto sm:flex-row sm:gap-2 sm:text-sm"
+                    >
+                        <LineChart size={16} /> Insights
+                    </TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="logs">
@@ -118,6 +127,10 @@ export function ComplianceHub({ role }: { role: "owner" | "manager" }) {
 
                 <TabsContent value="reports">
                     <ReportsPanel role={role} />
+                </TabsContent>
+
+                <TabsContent value="insights">
+                    <InsightsPanel />
                 </TabsContent>
             </Tabs>
         </DashboardLayout>

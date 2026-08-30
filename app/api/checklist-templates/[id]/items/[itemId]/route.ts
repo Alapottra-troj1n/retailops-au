@@ -53,7 +53,14 @@ export async function PUT(
             syncWarning = 'Item updated, but the change could not be applied to already-open shifts. Their checklists may be out of date.';
         }
 
-        return successResponse(item, syncWarning ?? 'Item updated successfully');
+        // sync_warning rides on the row because apiClient() unwraps the
+        // envelope to `data` and drops `message` — a failed sync was invisible
+        // to the manager who made the change, so a template task that never
+        // reached the open shifts looked like it had saved cleanly.
+        return successResponse(
+            { ...item, sync_warning: syncWarning },
+            syncWarning ?? 'Item updated successfully'
+        );
     } catch (err) {
         console.error('Update item error:', err);
         return errorResponse('Internal server error', 500);

@@ -26,6 +26,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { calculateShiftDuration, formatDurationHours } from "@/lib/shift-utils";
 
 import { ShiftSwapDialog } from "@/components/shifts/swap-dialog";
+import { FormRunner } from "@/components/compliance/form-runner";
 import {
     Dialog,
     DialogContent,
@@ -53,6 +54,35 @@ export default function ManagerShiftsPage() {
     const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
     const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
     const [deleteConfirmTask, setDeleteConfirmTask] = useState<{ itemId: string; url: string } | null>(null);
+
+    /*
+     * Compliance logs on YOUR OWN shift.
+     *
+     * This page is "My Shifts" for anyone who is not a plain employee — a
+     * manager, a supervisor, and every custom role, which the module registry
+     * routes to /manager/shifts. It had no compliance form at all, so a
+     * compliance task on their shift rendered as an ordinary task: no way to
+     * open the form, and a "Done" button that completed the task without a
+     * submission behind it — a compliance record that says a check happened
+     * with nothing recorded. Mirrors app/employee/shifts/page.tsx.
+     */
+    const [selectedComplianceTemplateId, setSelectedComplianceTemplateId] = useState<string | null>(null);
+    const [selectedChecklistItemId, setSelectedChecklistItemId] = useState<string | null>(null);
+
+    const { data: complianceTemplate, isLoading: isComplianceTemplateLoading, error: complianceTemplateError } = useQuery({
+        queryKey: ["compliance-template-details", selectedComplianceTemplateId],
+        queryFn: () => selectedComplianceTemplateId ? apiGet<any>(`/compliance-templates/${selectedComplianceTemplateId}`) : Promise.resolve(null),
+        enabled: !!selectedComplianceTemplateId,
+        retry: false
+    });
+
+    useEffect(() => {
+        if (!complianceTemplateError) return;
+        toast.error((complianceTemplateError as Error)?.message || "This compliance form could not be loaded.");
+        setSelectedComplianceTemplateId(null);
+        setSelectedChecklistItemId(null);
+    }, [complianceTemplateError]);
+
     const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
 
@@ -1302,6 +1332,27 @@ export default function ManagerShiftsPage() {
                                                                             Go to Orders →
                                                                         </button>
                                                                     )}
+                                                                    {task.item_type === 'compliance_log' && task.compliance_template_id && (() => {
+                                                                        const isSubmitted = !!task.compliance_submission_id;
+                                                                        const canOpen = isEditable || isSubmitted;
+                                                                        return (
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={!canOpen}
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    setSelectedComplianceTemplateId(task.compliance_template_id);
+                                                                                    setSelectedChecklistItemId(task.checklist_item_id);
+                                                                                }}
+                                                                                className={cn(
+                                                                                    "text-[10px] font-bold mt-1 block",
+                                                                                    canOpen ? "text-[hsl(var(--brand))] hover:underline" : "text-slate-300 cursor-not-allowed"
+                                                                                )}
+                                                                            >
+                                                                                {isSubmitted ? "View Submitted Log →" : "Open Compliance Form →"}
+                                                                            </button>
+                                                                        );
+                                                                    })()}
                                                                     {task.status === 'not_done' && task.reason && (
                                                                         <p className="text-[9px] text-rose-500 font-medium mt-1">
                                                                             Reason: <span className="italic">"{task.reason}"</span>
@@ -1325,6 +1376,13 @@ export default function ManagerShiftsPage() {
                                                                     )}
                                                                     disabled={!isEditable}
                                                                     onClick={() => {
+                                                                        // A compliance task is only done once the log behind it is
+                                                                        // filled in — the engine marks it done on submission.
+                                                                        if (task.item_type === 'compliance_log' && task.compliance_template_id) {
+                                                                            setSelectedComplianceTemplateId(task.compliance_template_id);
+                                                                            setSelectedChecklistItemId(task.checklist_item_id);
+                                                                            return;
+                                                                        }
                                                                         if (task.proof_image_required && !task.proof_image_url) {
                                                                             toast.error("A proof image is required to complete this task. Please upload a photo proof first!");
                                                                             return;
@@ -1489,6 +1547,36 @@ export default function ManagerShiftsPage() {
                         </DialogFooter>
                     </DialogContent>
                 </Dialog>
+
+                {selectedComplianceTemplateId && isComplianceTemplateLoading && (
+                    <div className="fixed inset-0 z-9999 flex items-center justify-center bg-slate-900/20 backdrop-blur-[1px]">
+                        <div className="flex items-center gap-2 rounded-xl bg-white px-4 py-3 shadow-lg">
+                            <Loader2 size={16} className="animate-spin text-[hsl(var(--brand))]" />
+                            <span className="text-xs font-bold text-slate-600">Loading compliance form...</span>
+                        </div>
+                    </div>
+                )}
+
+                {selectedComplianceTemplateId && complianceTemplate && (() => {
+                    const selectedTask = detailsChecklist.find((t: any) => t.checklist_item_id === selectedChecklistItemId);
+                    const submissionId = selectedTask?.compliance_submission_id || null;
+                    return (
+                        <FormRunner
+                            template={complianceTemplate}
+                            shiftId={selectedShiftDetails?.shift_id}
+                            checklistItemId={selectedChecklistItemId}
+                            submissionId={submissionId}
+                            open={!!selectedComplianceTemplateId}
+                            onClose={() => {
+                                setSelectedComplianceTemplateId(null);
+                                setSelectedChecklistItemId(null);
+                            }}
+                            onComplete={() => {
+                                queryClient.invalidateQueries({ queryKey: ["shift-checklist", selectedShiftDetails?.shift_id] });
+                            }}
+                        />
+                    );
+                })()}
             </Tabs>
         </DashboardLayout>
     );

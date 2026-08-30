@@ -3,6 +3,7 @@ import { readAuthClaims } from '@/lib/auth-claims';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { createAdminClient } from './admin';
+import { singleFlightFetch } from './single-flight-refresh';
 
 /**
  * The request-scoped Supabase client.
@@ -17,7 +18,10 @@ import { createAdminClient } from './admin';
  *
  * cache() keys on the arguments (there are none) within a single request only.
  * Two concurrent requests never see each other's client, and outside a request
- * scope it simply builds a new one.
+ * scope it simply builds a new one — which is why the refresh exchange itself
+ * is additionally de-duplicated across requests by singleFlightFetch. Memoising
+ * per request stops one request refreshing twice; it cannot stop four
+ * simultaneous requests refreshing the same token four times.
  */
 export const createClient = cache(async function createClient() {
     const cookieStore = await cookies();
@@ -26,6 +30,7 @@ export const createClient = cache(async function createClient() {
         process.env.NEXT_PUBLIC_SUPABASE_URL!,
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
         {
+            global: { fetch: singleFlightFetch() },
             cookies: {
                 getAll() {
                     return cookieStore.getAll();

@@ -35,13 +35,36 @@ export async function POST(
         // 1. Fetch submission details and ensure it belongs to the business
         const { data: submission, error: subError } = await supabase
             .from('ComplianceSubmission')
-            .select('submission_id, template_id, status, user_id, ComplianceLogTemplate(name)')
+            .select('submission_id, template_id, status, user_id, ComplianceLogTemplate(name, manager_signature_required)')
             .eq('submission_id', id)
             .eq('business_id', authUser.business_id)
             .single();
 
         if (subError || !submission) {
             return errorResponse('Compliance submission not found', 404);
+        }
+
+        // 1.5 One decision per submission. Without this, two managers opening
+        // the queue together both sign off — writing two Approval rows and
+        // leaving whichever landed last as the record — and a re-approval of a
+        // rejected log silently left the employee's task sitting at 'pending'.
+        if (submission.status === 'approved' || submission.status === 'rejected') {
+            return errorResponse(
+                `This compliance log has already been ${submission.status}.`,
+                409
+            );
+        }
+
+        // 1.6 A template that demands a manager signature does not get signed
+        // off without one. This was checked in the approvals panel only, so the
+        // endpoint accepted an unsigned approval — and the approval is the part
+        // an auditor reads as the manager's attestation.
+        //
+        // Required on approval, not on rejection: refusing a log is not an
+        // attestation that it was checked and sound.
+        const templateMeta = submission.ComplianceLogTemplate as any;
+        if (status === 'approved' && templateMeta?.manager_signature_required && !manager_signature_url) {
+            return errorResponse('This template requires your signature to approve a submission.', 400);
         }
 
         // 2. Insert into Approval table

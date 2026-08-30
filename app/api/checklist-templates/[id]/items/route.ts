@@ -136,7 +136,12 @@ export async function POST(
             syncWarning = 'Item saved, but it could not be added to already-open shifts. Their checklists may be out of date.';
         }
 
-        return successResponse(item, syncWarning ?? 'Item added successfully', 201);
+        // See the note on the same field in the [itemId] route.
+        return successResponse(
+            { ...item, sync_warning: syncWarning },
+            syncWarning ?? 'Item added successfully',
+            201
+        );
     } catch (err) {
         console.error('Add template item error:', err);
         return errorResponse('Internal server error', 500);

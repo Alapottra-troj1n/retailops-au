@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -54,25 +54,39 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
     const [logToDelete, setLogToDelete] = useState<any>(null);
     const [selectedReport, setSelectedReport] = useState<any>(null);
     const [templateId, setTemplateId] = useState("");
-    const [department, setDepartment] = useState("");
-    const [category, setCategory] = useState("");
     const [status, setStatus] = useState("");
     const [dateFrom, setDateFrom] = useState("");
     const [dateTo, setDateTo] = useState("");
 
-    const { data: reports = [], isLoading } = useQuery({
-        queryKey: ["compliance-reports", templateId, department, category, status, dateFrom, dateTo],
+    /*
+     * The list is paged now. `limit` grows rather than the offset moving, so
+     * the table stays a single continuous list — the CSV export and the print
+     * view both read from what is on screen, and a windowed page would have
+     * silently exported one page of a year's logs.
+     */
+    const PAGE_SIZE = 50;
+    const [limit, setLimit] = useState(PAGE_SIZE);
+
+    // Any filter change starts the list again from the top.
+    useEffect(() => { setLimit(PAGE_SIZE); }, [templateId, status, dateFrom, dateTo]);
+
+    const { data: page, isLoading, isFetching } = useQuery({
+        queryKey: ["compliance-reports", templateId, status, dateFrom, dateTo, limit],
         queryFn: () => {
             let path = "/compliance-reports?";
             if (templateId) path += `template_id=${templateId}&`;
-            if (department) path += `department=${department}&`;
-            if (category) path += `category=${category}&`;
             if (status) path += `status=${status}&`;
             if (dateFrom) path += `date_from=${dateFrom}&`;
             if (dateTo) path += `date_to=${dateTo}&`;
-            return apiGet<any[]>(path);
-        }
+            path += `limit=${limit}&`;
+            return apiGet<{ submissions: any[]; total: number; limit: number; offset: number; has_more: boolean }>(path);
+        },
+        placeholderData: (prev) => prev
     });
+
+    const reports = page?.submissions ?? [];
+    const totalReports = page?.total ?? 0;
+    const hasMore = page?.has_more ?? false;
 
     const deleteLogMutation = useMutation({
         mutationFn: (id: string) => apiDelete(`/compliance-submissions/${id}`),
@@ -93,10 +107,10 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
     });
 
     const activeFilterCount =
-        [templateId, department, category, status, dateFrom, dateTo].filter(Boolean).length;
+        [templateId, status, dateFrom, dateTo].filter(Boolean).length;
 
     const clearFilters = () => {
-        setTemplateId(""); setDepartment(""); setCategory("");
+        setTemplateId("");
         setStatus(""); setDateFrom(""); setDateTo("");
     };
 
@@ -106,7 +120,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
             return;
         }
 
-        const headers = ["Date Logged", "Template Name", "Submitted By", "Department", "Category", "Status", "Corrective Action Logged", "Approved By", "Notes"];
+        const headers = ["Date Logged", "Template Name", "Submitted By", "Status", "Corrective Action Logged", "Approved By", "Notes"];
         const rows = reports.map((rep: any) => {
             const hasCa = rep.corrective_actions?.length > 0 ? rep.corrective_actions[0].action_taken : "None";
             const app = rep.approvals?.length > 0 ? `${rep.approvals[0].manager?.first_name || ""} ${rep.approvals[0].manager?.last_name || ""}`.trim() : "N/A";
@@ -116,8 +130,6 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                 new Date(rep.submitted_at).toLocaleDateString(),
                 rep.template?.name || "",
                 rep.submitted_by_name || "Unknown",
-                rep.template?.department || "General",
-                rep.template?.category || "Uncategorized",
                 rep.status,
                 hasCa,
                 app,
@@ -230,36 +242,6 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                             </div>
 
                             <div className="space-y-1">
-                                <Label className="text-xs text-slate-600 font-semibold">Department</Label>
-                                <NativeSelect
-                                    value={department}
-                                    onChange={(e) => setDepartment(e.target.value)}
-                                    className="rounded-lg border-slate-200 text-slate-700 lg:h-8 lg:text-xs"
-                                >
-                                    <option value="">All Departments</option>
-                                    <option value="Bakery">Bakery</option>
-                                    <option value="Deli">Deli</option>
-                                    <option value="Fresh Produce">Fresh Produce</option>
-                                    <option value="Meat">Meat</option>
-                                    <option value="Dairy &amp; Frozen">Dairy &amp; Frozen</option>
-                                </NativeSelect>
-                            </div>
-
-                            <div className="space-y-1">
-                                <Label className="text-xs text-slate-600 font-semibold">Category</Label>
-                                <NativeSelect
-                                    value={category}
-                                    onChange={(e) => setCategory(e.target.value)}
-                                    className="rounded-lg border-slate-200 text-slate-700 lg:h-8 lg:text-xs"
-                                >
-                                    <option value="">All Categories</option>
-                                    <option value="Food Safety">Food Safety</option>
-                                    <option value="Work Health &amp; Safety">WHS</option>
-                                    <option value="Scale &amp; Calibration">Calibration</option>
-                                </NativeSelect>
-                            </div>
-
-                            <div className="space-y-1">
                                 <Label className="text-xs text-slate-600 font-semibold">Review Status</Label>
                                 <NativeSelect
                                     value={status}
@@ -361,10 +343,6 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                     <div className="flex items-start justify-between gap-3">
                                         <div className="min-w-0">
                                             <p className="truncate font-bold text-slate-800">{rep.template?.name}</p>
-                                            <p className="mt-0.5 text-[11px] text-slate-400">
-                                                {rep.template?.department || "General"}
-                                                {rep.template?.category ? ` · ${rep.template.category}` : ""}
-                                            </p>
                                         </div>
                                         <span className={`shrink-0 rounded border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${statusClass}`}>
                                             {statusLabel}
@@ -443,7 +421,6 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                     <th className="px-4 py-3 font-semibold">Date Logged</th>
                                     <th className="px-4 py-3 font-semibold">Template</th>
                                     <th className="px-4 py-3 font-semibold">Staff Member</th>
-                                    <th className="px-4 py-3 font-semibold">Dept / Category</th>
                                     <th className="px-4 py-3 font-semibold">Status</th>
                                     <th className="px-4 py-3 font-semibold">Readings / Logs</th>
                                     <th className="px-4 py-3 font-semibold">Exceptions / Corrective Actions</th>
@@ -466,10 +443,6 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                             <td className="px-4 py-3 align-top font-medium text-slate-600">{dateStr}</td>
                                             <td className="px-4 py-3 align-top font-bold text-slate-800">{rep.template?.name}</td>
                                             <td className="px-4 py-3 align-top">{staff}</td>
-                                            <td className="px-4 py-3 align-top whitespace-nowrap">
-                                                <span className="block">{rep.template?.department || "General"}</span>
-                                                <span className="text-[10px] text-slate-400 block">{rep.template?.category}</span>
-                                            </td>
                                             <td className="px-4 py-3 align-top">
                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${rep.status === 'approved' ? "bg-emerald-50 text-emerald-600 border-emerald-200" :
                                                     rep.status === 'rejected' ? "bg-rose-50 text-rose-600 border-rose-200" :
@@ -560,6 +533,27 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                 })}
                             </tbody>
                         </table>
+                    </div>
+                )}
+
+                {/* Paging. Hidden while there is nothing more to fetch, so a
+                    short list looks exactly as it did before. */}
+                {reports.length > 0 && (
+                    <div className="flex flex-col items-center gap-2 pt-4 print:hidden">
+                        <p className="text-[11px] font-semibold text-slate-400">
+                            Showing {reports.length} of {totalReports}
+                        </p>
+                        {hasMore && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setLimit((n) => n + PAGE_SIZE)}
+                                disabled={isFetching}
+                                className="h-10 rounded-xl border-slate-200 bg-white px-6 font-bold text-slate-600 hover:bg-slate-50"
+                            >
+                                {isFetching ? "Loading..." : "Load more"}
+                            </Button>
+                        )}
                     </div>
                 )}
             </div>

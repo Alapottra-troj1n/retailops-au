@@ -213,7 +213,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         description: 'Compliance logs, submissions and reports.',
         icon: 'ShieldCheck',
         paths: ['/manager/compliance', '/owner/compliance'],
-        api: ['/api/compliance-templates', '/api/compliance-reports'],
+        api: ['/api/compliance-templates', '/api/compliance-reports', '/api/compliance-analytics'],
     },
     visitor_log: {
         label: 'Visitor Log',

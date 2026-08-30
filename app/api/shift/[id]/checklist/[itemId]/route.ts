@@ -73,7 +73,34 @@ export async function PATCH(
             }
         }
 
-        // 2. Authorization & Validation
+        // 2. A compliance task is completed by FILLING THE LOG IN, never by
+        //    ticking it.
+        //
+        // The employee's screen routes the Done button into the form, but that
+        // is a courtesy of one client. This route is the actual gate, and it was
+        // open: a manager on the roster or attendance screen — neither of which
+        // knows what a compliance task is — could set status 'done' on an item
+        // with no compliance_submission_id behind it. That writes a record
+        // asserting a check was carried out with nothing recorded, which is the
+        // precise failure this module exists to prevent, and it is unfalsifiable
+        // afterwards because the row looks identical to a genuine one.
+        //
+        // submitComplianceLog() completes the item itself, through the admin
+        // client, so a real submission is unaffected. 'not_done' and
+        // 'not_applicable' stay open — a fridge out of service is a legitimate
+        // answer, and 'not_done' already demands a reason.
+        if (
+            currentItem.item_type === 'compliance_log' &&
+            body.status === 'done' &&
+            !currentItem.compliance_submission_id
+        ) {
+            return errorResponse(
+                'This task is a compliance log. Open the compliance form and submit it — it cannot be marked done directly.',
+                400
+            );
+        }
+
+        // 3. Authorization & Validation
         const isManager = authUser.role === 'owner' || authUser.role === 'manager';
         const updates: any = { updated_at: new Date().toISOString() };
 

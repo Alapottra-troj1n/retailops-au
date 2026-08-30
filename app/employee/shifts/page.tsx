@@ -60,11 +60,27 @@ export default function EmployeeShiftsPage() {
     const [selectedComplianceTemplateId, setSelectedComplianceTemplateId] = useState<string | null>(null);
     const [selectedChecklistItemId, setSelectedChecklistItemId] = useState<string | null>(null);
 
-    const { data: complianceTemplate } = useQuery({
+    const { data: complianceTemplate, isLoading: isComplianceTemplateLoading, error: complianceTemplateError } = useQuery({
         queryKey: ["compliance-template-details", selectedComplianceTemplateId],
         queryFn: () => selectedComplianceTemplateId ? apiGet<any>(`/compliance-templates/${selectedComplianceTemplateId}`) : Promise.resolve(null),
-        enabled: !!selectedComplianceTemplateId
+        enabled: !!selectedComplianceTemplateId,
+        retry: false
     });
+
+    /*
+     * A failed template load used to be indistinguishable from doing nothing:
+     * the dialog is gated on `complianceTemplate`, so a 401 or 404 left the task
+     * looking unresponsive — tap "Open Compliance Form", nothing happens, no
+     * error anywhere. Say what went wrong and drop the selection, so the button
+     * can be tried again rather than staying stuck on a template that will not
+     * load.
+     */
+    useEffect(() => {
+        if (!complianceTemplateError) return;
+        toast.error((complianceTemplateError as Error)?.message || "This compliance form could not be loaded. Please contact your manager.");
+        setSelectedComplianceTemplateId(null);
+        setSelectedChecklistItemId(null);
+    }, [complianceTemplateError]);
 
 
     // Refs for scrolling
@@ -1468,20 +1484,30 @@ export default function EmployeeShiftsPage() {
                                                                             Go to Orders →
                                                                         </button>
                                                                     )}
-                                                                    {task.item_type === 'compliance_log' && task.compliance_template_id && (
-                                                                        <button
-                                                                            type="button"
-                                                                            disabled={!isEditable}
-                                                                            onClick={(e) => {
-                                                                                e.stopPropagation();
-                                                                                setSelectedComplianceTemplateId(task.compliance_template_id);
-                                                                                setSelectedChecklistItemId(task.checklist_item_id);
-                                                                            }}
-                                                                            className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
-                                                                        >
-                                                                            {task.status === 'done' ? "View Submitted Log →" : "Open Compliance Form →"}
-                                                                        </button>
-                                                                    )}
+                                                                    {task.item_type === 'compliance_log' && task.compliance_template_id && (() => {
+                                                                        // Reading back a log you already filled in is not an edit, so it
+                                                                        // stays available after the shift — the clock-in gate only has to
+                                                                        // hold for filling one IN.
+                                                                        const isSubmitted = !!task.compliance_submission_id;
+                                                                        const canOpen = isEditable || isSubmitted;
+                                                                        return (
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={!canOpen}
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    setSelectedComplianceTemplateId(task.compliance_template_id);
+                                                                                    setSelectedChecklistItemId(task.checklist_item_id);
+                                                                                }}
+                                                                                className={cn(
+                                                                                    "text-[10px] font-bold mt-1 block",
+                                                                                    canOpen ? "text-[hsl(var(--brand))] hover:underline" : "text-slate-300 cursor-not-allowed"
+                                                                                )}
+                                                                            >
+                                                                                {isSubmitted ? "View Submitted Log →" : "Open Compliance Form →"}
+                                                                            </button>
+                                                                        );
+                                                                    })()}
                                                                     {task.status === 'not_done' && task.reason && (
                                                                         <p className="text-[9px] text-rose-500 font-medium mt-1">
                                                                             Reason: <span className="italic">"{task.reason}"</span>
@@ -1683,6 +1709,15 @@ export default function EmployeeShiftsPage() {
                 </DialogContent>
             </Dialog>
 
+            {selectedComplianceTemplateId && isComplianceTemplateLoading && (
+                <div className="fixed inset-0 z-9999 flex items-center justify-center bg-slate-900/20 backdrop-blur-[1px]">
+                    <div className="flex items-center gap-2 rounded-xl bg-white px-4 py-3 shadow-lg">
+                        <Loader2 size={16} className="animate-spin text-[hsl(var(--brand))]" />
+                        <span className="text-xs font-bold text-slate-600">Loading compliance form...</span>
+                    </div>
+                </div>
+            )}
+
             {selectedComplianceTemplateId && complianceTemplate && (() => {
                 const selectedTask = detailsChecklist.find((t: any) => t.checklist_item_id === selectedChecklistItemId);
                 const submissionId = selectedTask?.compliance_submission_id || null;
@@ -1690,6 +1725,7 @@ export default function EmployeeShiftsPage() {
                     <FormRunner
                         template={complianceTemplate}
                         shiftId={selectedShiftDetails?.shift_id}
+                        checklistItemId={selectedChecklistItemId}
                         submissionId={submissionId}
                         open={!!selectedComplianceTemplateId}
                         onClose={() => {

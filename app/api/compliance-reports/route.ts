@@ -17,11 +17,33 @@ export async function GET(request: NextRequest) {
 
         const { searchParams } = new URL(request.url);
         const templateId = searchParams.get('template_id');
-        const department = searchParams.get('department');
-        const category = searchParams.get('category');
         const status = searchParams.get('status');
         const dateFrom = searchParams.get('date_from');
         const dateTo = searchParams.get('date_to');
+
+        /*
+         * Paging.
+         *
+         * This query was unbounded, and it is not a cheap row: each submission
+         * drags its values, every value's field, corrective actions, approvals
+         * with the approving manager, and signatures. At the current two
+         * submissions that is invisible; a year of daily logs across a handful
+         * of templates is tens of thousands of rows with their children, in one
+         * response, rendered into one table.
+         *
+         * Capped rather than optional, so a client that has not been updated
+         * gets a bounded response instead of the old behaviour.
+         */
+        const MAX_LIMIT = 200;
+        const DEFAULT_LIMIT = 50;
+        const requestedLimit = Number(searchParams.get('limit'));
+        const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+            ? Math.min(Math.trunc(requestedLimit), MAX_LIMIT)
+            : DEFAULT_LIMIT;
+        const requestedOffset = Number(searchParams.get('offset'));
+        const offset = Number.isFinite(requestedOffset) && requestedOffset > 0
+            ? Math.trunc(requestedOffset)
+            : 0;
 
         const supabase = await createClient();
 
@@ -29,7 +51,7 @@ export async function GET(request: NextRequest) {
             .from('ComplianceSubmission')
             .select(`
                 *,
-                template:ComplianceLogTemplate(name, department, category),
+                template:ComplianceLogTemplate(name),
                 values:ComplianceSubmissionValue(
                     *,
                     field:ComplianceField(label, field_type)
@@ -37,7 +59,7 @@ export async function GET(request: NextRequest) {
                 corrective_actions:CorrectiveAction(*),
                 approvals:Approval(*, manager:User(first_name, last_name)),
                 signatures:DigitalSignature(*)
-            `)
+            `, { count: 'exact' })
             .eq('business_id', authUser.business_id)
             .order('submitted_at', { ascending: false });
 
@@ -60,7 +82,8 @@ export async function GET(request: NextRequest) {
             query = query.lte('submitted_at', `${dateTo}T23:59:59.999Z`);
         }
 
-        const { data: submissions, error } = await query;
+        // Applied last, so every filter above narrows the count as well.
+        const { data: submissions, error, count } = await query.range(offset, offset + limit - 1);
 
         if (error) return errorResponse(error.message, 400);
 
@@ -94,15 +117,18 @@ export async function GET(request: NextRequest) {
             };
         });
 
-        // Client-side filtering for template fields (department/category) since postgrest filtering on nested tables can be tricky
-        if (department) {
-            formattedSubmissions = formattedSubmissions.filter((s: any) => s.template?.department === department);
-        }
-        if (category) {
-            formattedSubmissions = formattedSubmissions.filter((s: any) => s.template?.category === category);
-        }
+        const total = count ?? formattedSubmissions.length;
 
-        return successResponse(formattedSubmissions, `Found ${formattedSubmissions.length} report submission(s)`);
+        return successResponse(
+            {
+                submissions: formattedSubmissions,
+                total,
+                limit,
+                offset,
+                has_more: offset + formattedSubmissions.length < total
+            },
+            `Showing ${formattedSubmissions.length} of ${total} report submission(s)`
+        );
     } catch (err) {
         console.error('Compliance reports fetch error:', err);
         return errorResponse('Internal server error', 500);

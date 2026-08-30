@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
+import { assertBelongsToBusiness } from '@/lib/tenant';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
 import { generateDailyOrderTasks } from '@/lib/order-guide-engine';
 
@@ -114,6 +115,38 @@ export async function POST(
 
         const newSortOrder = (lastItem?.sort_order ?? -1) + 1;
 
+        /*
+         * A one-off task may be a compliance log.
+         *
+         * Previously this route wrote neither item_type nor
+         * compliance_template_id, so the only way to put a compliance form on a
+         * shift was to build a checklist template for it — no way to say "check
+         * the cool room on tonight's shift only", after a delivery or a
+         * breakdown, which is exactly when an unscheduled check is wanted. It
+         * also left item_type NULL rather than 'task' on every ad-hoc row.
+         *
+         * The template id arrives in the request body and is used below, so it
+         * is proven to belong to this business first.
+         */
+        const isComplianceLog = body.item_type === 'compliance_log';
+
+        if (isComplianceLog) {
+            if (!body.compliance_template_id) {
+                return errorResponse('A compliance task needs a compliance_template_id.', 400);
+            }
+
+            const belongs = await assertBelongsToBusiness(
+                supabase,
+                'ComplianceLogTemplate',
+                'template_id',
+                body.compliance_template_id,
+                authUser.business_id
+            );
+            if (!belongs) {
+                return errorResponse('Invalid compliance_template_id for this business.', 403);
+            }
+        }
+
         const { data: item, error } = await supabase
             .from('ShiftChecklistItem')
             .insert({
@@ -123,7 +156,9 @@ export async function POST(
                 instructions: body.instructions || null,
                 is_required: body.is_required === true,
                 sort_order: body.sort_order ?? newSortOrder,
-                status: 'pending'
+                status: 'pending',
+                item_type: isComplianceLog ? 'compliance_log' : 'task',
+                compliance_template_id: isComplianceLog ? body.compliance_template_id : null
             })
             .select()
             .single();
@@ -286,7 +321,14 @@ export async function PUT(
                     sort_order: currentSortOrder++,
                     status: 'pending',
                     source_template_id: item.template_id,
-                    source_item_id: item.item_id
+                    source_item_id: item.item_id,
+                    // What KIND of task this is travels with it, exactly as it
+                    // does in copyTemplateTasksToShift and the sync paths.
+                    // Without these two, a template's compliance task arrived on
+                    // the shift as an ordinary tick-box: same wording, no form
+                    // behind it and no way to open one.
+                    item_type: item.item_type || 'task',
+                    compliance_template_id: item.compliance_template_id || null
                 })));
             }
         }

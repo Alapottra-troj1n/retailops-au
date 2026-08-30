@@ -6,6 +6,10 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Plus, Trash2, Settings2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
+import { FormRunner } from "@/components/compliance/form-runner";
+import { useQuery } from "@tanstack/react-query";
+import { apiGet } from "@/lib/api-client";
+import { cn } from "@/lib/utils";
 
 interface FormBuilderProps {
     initialData?: any;
@@ -13,18 +17,32 @@ interface FormBuilderProps {
     isSaving?: boolean;
 }
 
+/** A real ComplianceField.field_id, as opposed to the Math.random() id a
+ *  not-yet-saved field carries in local state. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Field types whose answer must come from a list the author configures. */
+const CHOICE_TYPES = ["dropdown", "checklist"];
+
 export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuilderProps) {
     const [name, setName] = useState(initialData?.name || "");
     const [description, setDescription] = useState(initialData?.description || "");
-    const [department, setDepartment] = useState(initialData?.department || "Deli");
-    const [category, setCategory] = useState(initialData?.category || "Food Safety");
-    const [frequency, setFrequency] = useState(initialData?.frequency || "daily");
-    const [shiftType, setShiftType] = useState(initialData?.shift_type || "any");
     const [managerApprovalRequired, setManagerApprovalRequired] = useState(initialData?.manager_approval_required || false);
     const [employeeSignatureRequired, setEmployeeSignatureRequired] = useState(initialData?.employee_signature_required || false);
     const [managerSignatureRequired, setManagerSignatureRequired] = useState(initialData?.manager_signature_required || false);
     const [photoRequired, setPhotoRequired] = useState(initialData?.photo_required || false);
     const [correctiveActionRequired, setCorrectiveActionRequired] = useState(initialData?.corrective_action_required || false);
+    const [notificationRecipients, setNotificationRecipients] = useState<string[]>(
+        Array.isArray(initialData?.notification_recipients) ? initialData.notification_recipients : []
+    );
+
+    // Who a failure or a sign-off request can be routed to. Owners and managers
+    // only — they are the roles that can act on one.
+    const { data: possibleRecipients = [] } = useQuery({
+        queryKey: ["compliance-recipients"],
+        queryFn: () => apiGet<{ user_id: string; name: string; role: string }[]>("/compliance-templates/recipients"),
+        staleTime: 5 * 60 * 1000,
+    });
 
     const [fields, setFields] = useState<any[]>(
         initialData?.fields?.map((f: any) => ({
@@ -34,6 +52,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
             instructions: f.instructions || "",
             is_required: f.is_required !== false,
             grid_columns_json: f.grid_columns_json || [],
+            options_json: Array.isArray(f.options_json) ? f.options_json : [],
             validation: (() => {
                 const valObj = Array.isArray(f.validation) ? f.validation[0] : f.validation;
                 return valObj ? {
@@ -69,6 +88,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
             instructions: "",
             is_required: true,
             grid_columns_json: [],
+            options_json: [],
             validation: {
                 min_value: "",
                 max_value: "",
@@ -107,6 +127,35 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
             }
             return f;
         }));
+    };
+
+    /*
+     * Choice-list editing. Options are plain strings — the answer a form stores
+     * IS the label, so there is no separate value to keep in step, and renaming
+     * an option is a deliberate change to what past logs mean rather than a
+     * silent one.
+     */
+    const handleAddFieldOption = (fieldId: string) => {
+        setFields(fields.map(f =>
+            f.id === fieldId ? { ...f, options_json: [...(f.options_json || []), ""] } : f
+        ));
+    };
+
+    const handleUpdateFieldOption = (fieldId: string, index: number, value: string) => {
+        setFields(fields.map(f => {
+            if (f.id !== fieldId) return f;
+            const next = [...(f.options_json || [])];
+            next[index] = value;
+            return { ...f, options_json: next };
+        }));
+    };
+
+    const handleRemoveFieldOption = (fieldId: string, index: number) => {
+        setFields(fields.map(f =>
+            f.id === fieldId
+                ? { ...f, options_json: (f.options_json || []).filter((_: string, i: number) => i !== index) }
+                : f
+        ));
     };
 
     const handleAddFieldGridColumn = (fieldId: string) => {
@@ -168,6 +217,28 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
             return;
         }
 
+        // "Photo Proof Required" is now enforced by the server as "at least one
+        // photo field must be filled in". Turning it on for a template with no
+        // photo field would therefore build a form nobody can ever submit.
+        if (photoRequired && !fields.some(f => f.field_type === "photo")) {
+            toast.error('Photo Proof Required needs at least one "Photo Upload" field on the form.');
+            return;
+        }
+
+        // A dropdown or checklist with nothing in it renders as an empty control
+        // the employee cannot answer, which then fails the required check on a
+        // form they have no way to complete. Caught here rather than there.
+        const emptyChoices = fields.filter(
+            f => CHOICE_TYPES.includes(f.field_type) &&
+                (f.options_json || []).filter((o: string) => o.trim()).length === 0
+        );
+        if (emptyChoices.length > 0) {
+            toast.error(
+                `Add at least one option to: ${emptyChoices.map((f: any) => f.label || "Unnamed field").join(", ")}`
+            );
+            return;
+        }
+
         // Clean validation numbers
         const cleanedFields = fields.map((f, index) => {
             const hasValidation = f.validation.min_value !== "" ||
@@ -190,12 +261,30 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
             } : null;
 
             return {
+                /*
+                 * Identify a field that already exists so the server can UPDATE
+                 * it instead of dropping and recreating it. ComplianceField is
+                 * the parent of every recorded reading
+                 * (ComplianceSubmissionValue.field_id, ON DELETE CASCADE), so a
+                 * rebuild-from-scratch save silently erased the contents of
+                 * every past submission of this template. New rows carry a
+                 * client-side random id and must not be sent as a field_id.
+                 */
+                field_id: UUID_RE.test(f.id) ? f.id : null,
+                /* Conditional rules point at this, not at field_id, because a
+                   brand-new field has no field_id yet. The server maps it. */
+                client_id: f.id,
                 label: f.label,
                 field_type: f.field_type,
                 instructions: f.instructions || null,
                 is_required: f.is_required,
                 sort_order: index,
                 grid_columns_json: f.field_type === "grid" ? f.grid_columns_json : null,
+                // Blank rows are dropped here rather than saved and filtered on
+                // read, so what the author sees listed is what staff are offered.
+                options_json: CHOICE_TYPES.includes(f.field_type)
+                    ? (f.options_json || []).map((o: string) => o.trim()).filter(Boolean)
+                    : null,
                 validation: cleanedVal
             };
         });
@@ -203,15 +292,14 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
         onSave({
             name,
             description,
-            department,
-            category,
-            frequency,
-            shift_type: shiftType,
             manager_approval_required: managerApprovalRequired,
             employee_signature_required: employeeSignatureRequired,
             manager_signature_required: managerSignatureRequired,
             photo_required: photoRequired,
             corrective_action_required: correctiveActionRequired,
+            // Empty means "everyone who can act on it" — the engine falls back
+            // to all owners and managers rather than alerting nobody.
+            notification_recipients: notificationRecipients.length > 0 ? notificationRecipients : null,
             fields: cleanedFields
         });
     };
@@ -245,67 +333,6 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                 placeholder="Describe what the staff must do..."
                                 className="bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-1 focus:ring-[hsl(var(--brand))]/50 focus:border-[hsl(var(--brand))]/50"
                             />
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-4 min-[420px]:grid-cols-2 md:grid-cols-4">
-                        <div className="space-y-2">
-                            <Label className="text-slate-700 font-medium">Department</Label>
-                            <NativeSelect
-                                value={department}
-                                onChange={(e) => setDepartment(e.target.value)}
-                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
-                            >
-                                <option value="Bakery">Bakery</option>
-                                <option value="Deli">Deli</option>
-                                <option value="Fresh Produce">Fresh Produce</option>
-                                <option value="Dairy & Frozen">Dairy & Frozen</option>
-                                <option value="Meat">Meat</option>
-                                <option value="Front End">Front End</option>
-                                <option value="Back of House">Back of House</option>
-                            </NativeSelect>
-                        </div>
-                        <div className="space-y-2">
-                            <Label className="text-slate-700 font-medium">Category</Label>
-                            <NativeSelect
-                                value={category}
-                                onChange={(e) => setCategory(e.target.value)}
-                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
-                            >
-                                <option value="Food Safety">Food Safety</option>
-                                <option value="Work Health & Safety">WHS (Safety)</option>
-                                <option value="Quality Checks">Quality Checks</option>
-                                <option value="Scale & Calibration">Calibration</option>
-                                <option value="Cleaning Log">Cleaning Log</option>
-                            </NativeSelect>
-                        </div>
-                        <div className="space-y-2">
-                            <Label className="text-slate-700 font-medium">Frequency</Label>
-                            <NativeSelect
-                                value={frequency}
-                                onChange={(e) => setFrequency(e.target.value)}
-                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
-                            >
-                                <option value="daily">Daily</option>
-                                <option value="twice_daily">Twice Daily</option>
-                                <option value="weekly">Weekly</option>
-                                <option value="fortnightly">Fortnightly</option>
-                                <option value="monthly">Monthly</option>
-                                <option value="custom">Custom (On demand)</option>
-                            </NativeSelect>
-                        </div>
-                        <div className="space-y-2">
-                            <Label className="text-slate-700 font-medium">Shift Assignment</Label>
-                            <NativeSelect
-                                value={shiftType}
-                                onChange={(e) => setShiftType(e.target.value)}
-                                className="rounded-md border-slate-200 text-slate-800 sm:h-10"
-                            >
-                                <option value="any">Any Shift</option>
-                                <option value="morning">Morning Shift</option>
-                                <option value="afternoon">Afternoon Shift</option>
-                                <option value="evening">Evening Shift</option>
-                            </NativeSelect>
                         </div>
                     </div>
 
@@ -374,6 +401,51 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                             </label>
                         </div>
                     </div>
+
+                    <div className="pt-4 border-t border-slate-100">
+                        <Label className="text-slate-400 text-[10px] uppercase tracking-wider font-bold">Alert Recipients</Label>
+                        <p className="mt-1 text-xs text-slate-500">
+                            Who gets told when a reading fails validation or a log needs sign-off.
+                            Leave all unticked to alert every owner and manager.
+                        </p>
+                        {possibleRecipients.length === 0 ? (
+                            <p className="mt-3 text-xs italic text-slate-400">No owners or managers found.</p>
+                        ) : (
+                            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                {possibleRecipients.map((r) => {
+                                    const checked = notificationRecipients.includes(r.user_id);
+                                    return (
+                                        <label
+                                            key={r.user_id}
+                                            className={cn(
+                                                "flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 transition-all select-none",
+                                                checked
+                                                    ? "border-[hsl(var(--brand))]/40 bg-[hsl(var(--brand-light))]/15"
+                                                    : "border-slate-100 bg-slate-50 hover:bg-slate-100/70"
+                                            )}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={(e) =>
+                                                    setNotificationRecipients((prev) =>
+                                                        e.target.checked
+                                                            ? [...prev, r.user_id]
+                                                            : prev.filter((id) => id !== r.user_id)
+                                                    )
+                                                }
+                                                className="h-4 w-4 rounded border-slate-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
+                                            />
+                                            <span className="min-w-0">
+                                                <span className="block truncate text-sm font-bold text-slate-700">{r.name}</span>
+                                                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">{r.role}</span>
+                                            </span>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
                 </CardContent>
             </Card>
 
@@ -390,6 +462,17 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                     </Button>
                 </div>
 
+                {/*
+                  * Editor left, preview right, on a wide screen.
+                  *
+                  * They collapse to one column below `lg`, where the preview
+                  * follows the fields rather than pushing them off the screen.
+                  * The preview sticks to the top of its column so it stays in
+                  * view while a long form is scrolled — the point of it is
+                  * watching a field change as it is configured.
+                  */}
+                <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]">
+                    <div className="min-w-0 space-y-4">
                 {fields.length === 0 ? (
                     <div className="py-12 border-2 border-dashed border-slate-200 rounded-lg text-center text-sm text-slate-400 bg-white shadow-sm">
                         No fields defined. Click "Add Field" to start building.
@@ -469,6 +552,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                     <option value="temperature">Temperature (°C)</option>
                                                     <option value="weight">Weight (kg)</option>
                                                     <option value="dropdown">Dropdown Select</option>
+                                                    <option value="checklist">Checklist (Tick Several)</option>
                                                     <option value="checkbox">Checkbox (Toggle)</option>
                                                     <option value="yesno">Yes/No Radio</option>
                                                     <option value="signature">Handwritten Signature</option>
@@ -488,6 +572,57 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                             </div>
                                         </div>
                                     </div>
+
+                                    {/* Choice list for dropdown / checklist */}
+                                    {CHOICE_TYPES.includes(field.field_type) && (
+                                        <div className="p-4 bg-slate-50 rounded-md border border-slate-200 space-y-3">
+                                            <div className="flex items-center justify-between">
+                                                <Label className="text-[hsl(var(--brand))] text-xs font-bold uppercase">
+                                                    {field.field_type === "dropdown" ? "Dropdown Options" : "Checklist Items"}
+                                                </Label>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    onClick={() => handleAddFieldOption(field.id)}
+                                                    className="bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold px-3"
+                                                >
+                                                    Add Option
+                                                </Button>
+                                            </div>
+
+                                            {(field.options_json || []).length === 0 ? (
+                                                <div className="text-center text-xs text-slate-400 py-4 italic">
+                                                    No options yet. Staff would see an empty {field.field_type === "dropdown" ? "dropdown" : "checklist"} — click Add Option.
+                                                </div>
+                                            ) : (
+                                                <div className="space-y-2">
+                                                    {(field.options_json || []).map((opt: string, index: number) => (
+                                                        <div key={index} className="flex items-center gap-2">
+                                                            <span className="w-5 shrink-0 text-center text-[10px] font-bold text-slate-400 tabular-nums">
+                                                                {index + 1}
+                                                            </span>
+                                                            <Input
+                                                                value={opt}
+                                                                onChange={(e) => handleUpdateFieldOption(field.id, index, e.target.value)}
+                                                                placeholder={field.field_type === "dropdown" ? "e.g. Pass" : "e.g. Benches wiped down"}
+                                                                className="flex-1 border-slate-200 bg-white text-slate-800 sm:text-xs"
+                                                            />
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                aria-label="Remove option"
+                                                                onClick={() => handleRemoveFieldOption(field.id, index)}
+                                                                className="shrink-0 rounded-lg text-red-500 hover:bg-red-50 hover:text-red-600"
+                                                            >
+                                                                <Trash2 className="h-4 w-4" />
+                                                            </Button>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
 
                                     {/* Grid columns section */}
                                     {field.field_type === "grid" && (
@@ -718,6 +853,49 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                         ))}
                     </div>
                 )}
+                    </div>
+
+                    <div className="min-w-0 lg:sticky lg:top-4">
+                    {/*
+                      * Live preview.
+                      *
+                      * Rendered by FormRunner itself in preview mode, not by a
+                      * second set of inputs written for the builder — an author
+                      * sees precisely the form staff will be given, including the
+                      * warning strip a choice field shows while it has no options.
+                      */}
+                    <div className="space-y-2">
+                        <Label className="text-[hsl(var(--brand))] text-xs font-bold uppercase tracking-wider">
+                            Staff Preview
+                        </Label>
+                        <FormRunner
+                            preview
+                            open={false}
+                            onClose={() => {}}
+                            template={{
+                                template_id: "preview",
+                                name,
+                                description,
+                                corrective_action_required: correctiveActionRequired,
+                                employee_signature_required: employeeSignatureRequired,
+                                fields: fields.map((f, index) => ({
+                                    field_id: f.id,
+                                    label: f.label || "Untitled field",
+                                    field_type: f.field_type,
+                                    instructions: f.instructions || null,
+                                    is_required: f.is_required,
+                                    sort_order: index,
+                                    grid_columns_json: f.field_type === "grid" ? f.grid_columns_json : null,
+                                    options_json: CHOICE_TYPES.includes(f.field_type)
+                                        ? (f.options_json || []).map((o: string) => o.trim()).filter(Boolean)
+                                        : null,
+                                    validation: [],
+                                })),
+                            }}
+                        />
+                    </div>
+                    </div>
+                </div>
             </div>
 
             <div className="flex justify-end pt-4">
