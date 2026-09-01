@@ -227,8 +227,8 @@ export default function OwnerRosterPage() {
             <>
                 <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                     <DialogContent className="max-w-md sm:max-w-xl p-0 overflow-hidden rounded-2xl border-none shadow-2xl bg-white">
-                        <Tabs defaultValue="details" className="w-full">
-                            <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2">
+                        <Tabs defaultValue="details" className="w-full flex flex-col">
+                            <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2 shrink-0 sticky top-0 z-10">
                                 <DialogHeader className="mb-4">
                                     <DialogTitle className="text-2xl font-bold flex items-center justify-between">
                                         <span>{editingShiftId ? "Edit Shift" : "Add New Shift"}</span>
@@ -265,8 +265,8 @@ export default function OwnerRosterPage() {
                                 </TabsList>
                             </div>
 
-                            <TabsContent value="details" className="p-6 m-0 flex flex-col h-120">
-                                <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1">
+                            <TabsContent value="details" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
+                                <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1 no-scrollbar">
                                     <Input
                                         label="Shift Date"
                                         type="date"
@@ -517,7 +517,7 @@ export default function OwnerRosterPage() {
                                 </DialogFooter>
                             </TabsContent>
 
-                            <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-120">
+                            <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
                                 <div className="flex items-center justify-between mb-4 shrink-0">
                                     <h3 className="font-bold text-sm">Tasks Snapshot</h3>
                                     <div className="flex items-center gap-2">
@@ -2498,8 +2498,8 @@ export default function OwnerRosterPage() {
         <>
             <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                 <DialogContent className="max-w-md sm:max-w-xl p-0 overflow-hidden rounded-2xl border-none shadow-2xl bg-white">
-                    <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="w-full">
-                        <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2">
+                    <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="w-full flex flex-col">
+                        <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2 shrink-0 sticky top-0 z-10">
                             <DialogHeader className="mb-4">
                                 <DialogTitle className="text-2xl font-bold flex items-center justify-between">
                                     <span>{editingShiftId ? "Edit Shift" : "Add New Shift"}</span>
@@ -2536,8 +2536,8 @@ export default function OwnerRosterPage() {
                             </TabsList>
                         </div>
 
-                        <TabsContent value="details" className="p-6 m-0 flex flex-col h-120">
-                            <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1">
+                        <TabsContent value="details" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
+                            <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1 no-scrollbar">
                                 <Input
                                     label="Shift Date"
                                     type="date"
@@ -2788,7 +2788,7 @@ export default function OwnerRosterPage() {
                             </DialogFooter>
                         </TabsContent>
 
-                        <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-120">
+                        <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
                             <div className="flex items-center justify-between mb-4 shrink-0">
                                 <h3 className="font-bold text-sm">Tasks Snapshot</h3>
                                 <div className="flex items-center gap-2">

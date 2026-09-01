@@ -53,25 +53,31 @@ const DialogContent = React.forwardRef<
             <DialogPrimitive.Content
                 ref={ref}
                 className={cn(
-                    "fixed z-100 border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-xl focus:outline-none",
+                    "fixed z-100 border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl focus:outline-none flex flex-col overflow-hidden p-0",
                     isSheet
                         ? [
                             // Phone: docked to the bottom edge, full width, rounded on top only.
-                            // dvh, not vh — on mobile Safari vh counts the area behind the URL
-                            // bar, so a 92vh sheet hides its own footer buttons under it.
                             "bottom-0 left-0 right-0 top-auto max-h-[92dvh] w-full",
                             "rounded-t-2xl rounded-b-none",
-                            "flex flex-col p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]",
-                            // Tablet and up: back to the centred panel.
-                            "sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:w-full sm:max-w-lg",
+                            // Tablet, laptop, and desktop (big screens):
+                            "sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:w-[calc(100vw-2rem)] sm:max-w-lg",
                             "sm:-translate-x-1/2 sm:-translate-y-1/2",
-                            "sm:rounded-2xl sm:p-6",
+                            "sm:rounded-2xl",
+                            "sm:max-h-[calc(100dvh-3.5rem)]",
                             "animate-sheet-in",
                         ]
                         : [
-                            "left-1/2 top-1/2 w-[92%] sm:w-full max-w-lg -translate-x-1/2 -translate-y-1/2",
-                            "rounded-2xl p-6 animate-scale-in",
+                            "left-1/2 top-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg -translate-x-1/2 -translate-y-1/2",
+                            "max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3.5rem)]",
+                            "rounded-2xl animate-scale-in",
                         ],
+                    // Automatically supply horizontal px padding and scroll bounds to any middle content
+                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:px-5 sm:[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:px-6",
+                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:flex-1",
+                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:min-h-0",
+                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:overflow-y-auto",
+                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:overscroll-contain",
+                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:no-scrollbar",
                     className
                 )}
                 {...props}
@@ -82,7 +88,7 @@ const DialogContent = React.forwardRef<
                 {isSheet && (
                     <div
                         aria-hidden
-                        className="mx-auto mb-3 h-1 w-10 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))]/25 sm:hidden"
+                        className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))]/25 sm:hidden"
                     />
                 )}
 
@@ -90,10 +96,10 @@ const DialogContent = React.forwardRef<
 
                 <DialogPrimitive.Close
                     className={cn(
-                        "absolute rounded-lg text-[hsl(var(--muted-foreground))] opacity-70 transition-all hover:opacity-100 hover:bg-[hsl(var(--muted))] focus:outline-none",
+                        "absolute rounded-lg text-[hsl(var(--muted-foreground))] opacity-70 transition-all hover:opacity-100 hover:bg-[hsl(var(--muted))] focus:outline-none z-40",
                         isSheet
-                            ? "right-3 top-3 flex h-10 w-10 items-center justify-center sm:right-4 sm:top-4 sm:h-8 sm:w-8"
-                            : "right-4 top-4 p-1"
+                            ? "right-3.5 top-3.5 flex h-8 w-8 items-center justify-center sm:right-4 sm:top-4"
+                            : "right-4 top-4 flex h-8 w-8 items-center justify-center"
                     )}
                 >
                     <X className="h-4 w-4" />
@@ -106,15 +112,14 @@ const DialogContent = React.forwardRef<
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
 /**
- * Scrollable middle section of a sheet dialog, pairing with DialogHeader above
- * and DialogFooter below. The sheet is a flex column with a bounded height, so
- * the body — not the whole panel — is what scrolls; that is what keeps the
- * submit buttons pinned in view on a phone instead of stranded below the fold.
+ * Scrollable middle section of a dialog, pairing with DialogHeader above
+ * and DialogFooter below. The middle area scrolls smoothly while hiding the scrollbar.
  */
 const DialogBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div
+        data-slot="body"
         className={cn(
-            "-mx-4 flex-1 overflow-y-auto overscroll-contain px-4 sm:mx-0 sm:px-0",
+            "flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:py-5 no-scrollbar",
             className
         )}
         {...props}
@@ -122,21 +127,25 @@ const DialogBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement
 );
 DialogBody.displayName = "DialogBody";
 
-// shrink-0 on the header and footer so that inside a sheet — a bounded flex
-// column — the DialogBody between them absorbs the overflow and these two keep
-// their full height instead of being compressed away.
+// Sticky header flush at the top of the modal on big screens with space reserved for close button
 const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div
-        className={cn("flex shrink-0 flex-col space-y-1.5 text-left pr-8 sm:pr-0", className)}
+        data-slot="header"
+        className={cn(
+            "sticky top-0 z-30 flex shrink-0 flex-col space-y-1.5 bg-[hsl(var(--card))] px-5 pt-5 pb-4 text-left border-b border-[hsl(var(--border))]/40 pr-12 sm:px-6 sm:pt-6 sm:pb-4 sm:pr-12",
+            className
+        )}
         {...props}
     />
 );
 DialogHeader.displayName = "DialogHeader";
 
+// Sticky footer flush at the bottom of the modal on big screens
 const DialogFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div
+        data-slot="footer"
         className={cn(
-            "mt-6 flex shrink-0 flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3",
+            "sticky bottom-0 z-30 mt-auto flex shrink-0 flex-col-reverse gap-2.5 bg-[hsl(var(--card))] px-5 py-4 border-t border-[hsl(var(--border))]/40 sm:flex-row sm:justify-end sm:gap-3 sm:px-6",
             className
         )}
         {...props}

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { DialogFooter } from "@/components/ui/dialog";
 import { OrderSupplier, OrderingMethod } from "@/types/database";
 import { cn } from "@/lib/utils";
 import { Clock } from "lucide-react";
@@ -108,8 +109,9 @@ export function SupplierForm({ initialData = {}, onSubmit, onCancel, isLoading }
     };
 
     return (
-        <form onSubmit={handleFormSubmit} className="space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <form onSubmit={handleFormSubmit} className="flex flex-col flex-1 min-h-0">
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-6 no-scrollbar">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Supplier Name */}
                 <div className="space-y-2">
                     <Label htmlFor="supplier_name" className="text-sm font-semibold">
@@ -359,15 +361,16 @@ export function SupplierForm({ initialData = {}, onSubmit, onCancel, isLoading }
                     />
                 </div>
             </div>
+            </div>
 
-            <div className="flex justify-end gap-2 border-t pt-4">
+            <DialogFooter className="px-5 sm:px-6 py-4 border-t border-[hsl(var(--border))]/50 bg-[hsl(var(--card))] shrink-0 sticky bottom-0 z-20">
                 <Button type="button" variant="outline" onClick={onCancel} disabled={isLoading}>
                     Cancel
                 </Button>
-                <Button type="submit" loading={isLoading}>
+                <Button type="submit" loading={isLoading} className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]">
                     {initialData.supplier_id ? "Save Changes" : "Create Supplier"}
                 </Button>
-            </div>
+            </DialogFooter>
         </form>
     );
 }

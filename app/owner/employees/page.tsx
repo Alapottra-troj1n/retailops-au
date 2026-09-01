@@ -1124,7 +1124,7 @@ export default function OwnerEmployeesPage() {
 
             {/* Manual Add Dialog */}
             <Dialog open={manualAddOpen} onOpenChange={setManualAddOpen}>
-                <DialogContent className="max-w-3xl overflow-hidden p-0 border-0 rounded-2xl shadow-2xl [&>button]:text-white [&>button]:font-black [&>button]:z-50 [&>button]:right-6 [&>button]:top-6 [&>button]:scale-125">
+                <DialogContent className="max-w-3xl flex flex-col overflow-hidden p-0 border-0 rounded-2xl shadow-2xl [&>button]:text-white [&>button]:font-black [&>button]:z-50 [&>button]:right-6 [&>button]:top-6 [&>button]:scale-125">
                     <div className="p-6 bg-[hsl(var(--brand))] text-white relative overflow-hidden shrink-0">
                         <div className="relative z-10 flex items-center gap-3">
                             <div className="h-12 w-12 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center border border-white/30">
@@ -1142,7 +1142,7 @@ export default function OwnerEmployeesPage() {
                         <div className="absolute right-20 bottom-0 h-16 w-16 bg-white/10 rounded-full blur-2xl" />
                     </div>
 
-                    <div className="overflow-y-auto max-h-[calc(90vh-160px)] p-6 space-y-8 custom-scrollbar">
+                    <div className="flex-1 min-h-0 overflow-y-auto max-h-[calc(88dvh-160px)] p-6 space-y-8 custom-scrollbar">
                         {/* Access Level Selector */}
                         <div className="bg-slate-50 border border-slate-100 p-5 rounded-2xl space-y-4">
                             <div className="flex items-center gap-3 border-b border-slate-200/50 pb-3">

@@ -238,8 +238,8 @@ export function EditAttendanceModal({
 
     return (
         <Dialog open={isOpen} onOpenChange={onClose}>
-            <DialogContent className="max-w-md p-0 overflow-hidden border-none shadow-2xl">
-                <div className="bg-[hsl(var(--warning))] p-5 sm:p-6 text-[hsl(var(--warning-foreground))] relative">
+            <DialogContent className="max-w-md p-0 overflow-hidden border-none shadow-2xl flex flex-col" data-no-px>
+                <div className="bg-[hsl(var(--warning))] p-5 sm:p-6 text-[hsl(var(--warning-foreground))] shrink-0 sticky top-0 z-20">
                     <DialogTitle className="text-lg sm:text-xl font-bold flex items-center gap-2">
                         <Clock size={20} className="shrink-0" />
                         Edit Session
@@ -249,8 +249,8 @@ export function EditAttendanceModal({
                     </DialogDescription>
                 </div>
 
-                <div className="max-h-[80vh] overflow-y-auto custom-scrollbar">
-                    <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5 sm:space-y-6">
+                <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+                    <div className="p-5 sm:p-6 space-y-5 sm:space-y-6 flex-1 min-h-0 overflow-y-auto no-scrollbar">
                         {error && (
                             <div className="p-3 bg-red-50 text-red-700 rounded-xl text-[11px] sm:text-xs flex items-center gap-2 animate-in fade-in slide-in-from-top-1">
                                 <AlertCircle size={14} className="shrink-0" />
@@ -536,35 +536,32 @@ export function EditAttendanceModal({
                                 rows={2}
                             />
                         </div>
+                    </div>
 
-                        <div className="flex flex-col sm:flex-row gap-3 pt-2">
-                            {mayDeleteSession && (
-                                <button
-                                    type="button"
-                                    onClick={handleDelete}
-                                    disabled={mutation.isPending || deleteMutation.isPending}
-                                    className="flex-1 py-3.5 rounded-xl border border-red-200 bg-red-50 text-red-600 font-bold hover:bg-red-100 transition-all flex items-center justify-center gap-2 text-xs sm:text-sm"
-                                >
-                                    {deleteMutation.isPending ? "Deleting..." : "Delete Session"}
-                                </button>
-                            )}
+                    {/* Footer Actions */}
+                    <div className="flex gap-3 p-5 sm:p-6 border-t border-[hsl(var(--border))]/50 bg-[hsl(var(--background))] shrink-0 sticky bottom-0 z-20">
+                        {mayDeleteSession && (
                             <button
-                                type="submit"
-                                disabled={mutation.isPending || deleteMutation.isPending}
-                                className={cn(
-                                    "py-3.5 rounded-xl font-bold shadow-lg transition-all flex items-center justify-center gap-2 text-xs sm:text-sm",
-                                    // Follows mayDeleteSession, not `role`: this is the
-                                    // "is there a Delete button beside me" question, and
-                                    // keying it on role left a half-width Save floating in
-                                    // an otherwise empty row for a custom role.
-                                    mayDeleteSession ? "flex-[1.5] bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90" : "w-full bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90"
-                                )}
+                                type="button"
+                                onClick={() => setIsDeleteConfirmOpen(true)}
+                                disabled={deleteMutation.isPending || mutation.isPending}
+                                className="flex-1 py-3.5 rounded-xl border border-red-200 bg-red-50 text-red-600 font-bold hover:bg-red-100 transition-colors flex items-center justify-center gap-2 text-xs sm:text-sm"
                             >
-                                {mutation.isPending ? "Saving..." : <><Save size={16} /> Update Session</>}
+                                <Trash2 size={16} /> Delete
                             </button>
-                        </div>
-                    </form>
-                </div>
+                        )}
+                        <button
+                            type="submit"
+                            disabled={mutation.isPending || deleteMutation.isPending}
+                            className={cn(
+                                "py-3.5 rounded-xl font-bold shadow-lg transition-all flex items-center justify-center gap-2 text-xs sm:text-sm",
+                                mayDeleteSession ? "flex-[1.5] bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90" : "w-full bg-[hsl(var(--warning))] text-[hsl(var(--warning-foreground))] hover:opacity-90"
+                            )}
+                        >
+                            {mutation.isPending ? "Saving..." : <><Save size={16} /> Update Session</>}
+                        </button>
+                    </div>
+                </form>
             </DialogContent>
 
             <ConfirmationModal

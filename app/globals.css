@@ -266,11 +266,31 @@ body {
 
 /* ==================== Custom Utilities ==================== */
 .no-scrollbar::-webkit-scrollbar {
-  display: none;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
 .no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+}
+
+/* Completely hide scrollbars in all dialogs and modals across all browsers */
+[data-radix-dialog-content]::-webkit-scrollbar,
+[data-radix-dialog-content] *::-webkit-scrollbar,
+[role="dialog"]::-webkit-scrollbar,
+[role="dialog"] *::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+[data-radix-dialog-content],
+[data-radix-dialog-content] *,
+[role="dialog"],
+[role="dialog"] * {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
 }
 
 /* Hide Microsoft Edge default password reveal and clear buttons to prevent duplicate eye icons */

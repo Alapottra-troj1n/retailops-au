@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { DialogFooter } from "@/components/ui/dialog";
 import { OrderCategory, OrderSupplier, OrderingMethod } from "@/types/database";
 import { cn } from "@/lib/utils";
 import { Clock } from "lucide-react";
@@ -129,332 +130,334 @@ export function CategoryForm({ initialData = {}, suppliers, onSubmit, onCancel, 
     };
 
     return (
-        <form onSubmit={handleFormSubmit} className="space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Category Name */}
-                <div className="space-y-2 md:col-span-2">
-                    <Label htmlFor="category_name" className="text-sm font-semibold">
-                        Category Name <span className="text-danger">*</span>
-                    </Label>
-                    <Input
-                        id="category_name"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="e.g. Fruit & Veg, Bread, Dairy"
-                        disabled={isLoading}
-                        className={errors.category_name ? "border-danger" : ""}
-                    />
-                    {errors.category_name && (
-                        <p className="text-xs text-danger">{errors.category_name}</p>
-                    )}
-                </div>
-
-                {/* Default Supplier */}
-                <div className="space-y-2">
-                    <Label htmlFor="default_supplier" className="text-sm font-semibold">
-                        Default Supplier
-                    </Label>
-                    <select
-                        id="default_supplier"
-                        value={supplierId}
-                        onChange={(e) => setSupplierId(e.target.value)}
-                        disabled={isLoading}
-                        className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
-                    >
-                        <option value="">-- No default supplier --</option>
-                        {suppliers.map((s) => (
-                            <option key={s.supplier_id} value={s.supplier_id}>
-                                {s.supplier_name}
-                            </option>
-                        ))}
-                    </select>
-                </div>
-
-                {/* Default Ordering Method */}
-                <div className="space-y-2">
-                    <Label htmlFor="default_method" className="text-sm font-semibold">
-                        Default Ordering Method
-                    </Label>
-                    <select
-                        id="default_method"
-                        value={method}
-                        onChange={(e) => setMethod(e.target.value as OrderingMethod | "")}
-                        disabled={isLoading}
-                        className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
-                    >
-                        <option value="">-- Pick default method --</option>
-                        {ORDERING_METHODS.map((m) => (
-                            <option key={m.value} value={m.value}>
-                                {m.label}
-                            </option>
-                        ))}
-                    </select>
-                </div>
-
-                {/* Responsible Role Checklist */}
-                <div className="space-y-2 md:col-span-2">
-                    <Label className="text-sm font-semibold">
-                        Responsible Role & Access Permissions
-                    </Label>
-                    <p className="text-xs text-muted-foreground mb-3">
-                        Select the roles allowed to manage and order products from this category. Access levels are cumulative (checking Employee allows Manager and Owner).
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        {/* Owner Checkbox (always checked, minimum permission) */}
-                        <label className={cn(
-                            "flex items-center gap-3 p-3 rounded-lg border bg-muted/20 cursor-not-allowed opacity-80"
-                        )}>
-                            <input
-                                type="checkbox"
-                                checked={true}
-                                disabled={true}
-                                className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-not-allowed"
-                            />
-                            <div className="flex flex-col">
-                                <span className="text-sm font-semibold">Owner</span>
-                                <span className="text-xs text-muted-foreground">Always permitted</span>
-                            </div>
-                        </label>
-
-                        {/* Manager Checkbox */}
-                        <label className={cn(
-                            "flex items-center gap-3 p-3 rounded-lg border cursor-pointer hover:bg-muted/10 transition-colors",
-                            (role === "manager" || role === "employee") ? "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand))]/5" : "bg-[hsl(var(--background))]"
-                        )}>
-                            <input
-                                type="checkbox"
-                                checked={role === "manager" || role === "employee"}
-                                onChange={() => handleRoleCheckboxChange("manager")}
-                                disabled={isLoading}
-                                className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-pointer"
-                            />
-                            <div className="flex flex-col">
-                                <span className="text-sm font-semibold">Manager</span>
-                                <span className="text-xs text-muted-foreground">Managers & Owners</span>
-                            </div>
-                        </label>
-
-                        {/* Employee Checkbox */}
-                        <label className={cn(
-                            "flex items-center gap-3 p-3 rounded-lg border cursor-pointer hover:bg-muted/10 transition-colors",
-                            role === "employee" ? "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand))]/5" : "bg-[hsl(var(--background))]"
-                        )}>
-                            <input
-                                type="checkbox"
-                                checked={role === "employee"}
-                                onChange={() => handleRoleCheckboxChange("employee")}
-                                disabled={isLoading}
-                                className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-pointer"
-                            />
-                            <div className="flex flex-col">
-                                <span className="text-sm font-semibold">Employee</span>
-                                <span className="text-xs text-muted-foreground">All roles (Public)</span>
-                            </div>
-                        </label>
-                    </div>
-                </div>
-
-                {/* Cut-off Time */}
-                <div className="space-y-3 p-3 rounded-lg border bg-muted/20">
-                    <div className="flex items-center justify-between">
-                        <div className="space-y-0.5">
-                            <Label htmlFor="has_cutoff" className="text-sm font-semibold cursor-pointer">
-                                Enable Ordering Cut-off Time
-                            </Label>
-                            <p className="text-xs text-muted-foreground">
-                                Set a daily cut-off time for this category.
-                            </p>
-                        </div>
-                        <Switch
-                            id="has_cutoff"
-                            checked={hasCutoff}
-                            onCheckedChange={setHasCutoff}
+        <form onSubmit={handleFormSubmit} className="flex flex-col flex-1 min-h-0">
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-6 no-scrollbar">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Category Name */}
+                    <div className="space-y-2 md:col-span-2">
+                        <Label htmlFor="category_name" className="text-sm font-semibold">
+                            Category Name <span className="text-danger">*</span>
+                        </Label>
+                        <Input
+                            id="category_name"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="e.g. Fruit & Veg, Bread, Dairy"
                             disabled={isLoading}
+                            className={errors.category_name ? "border-danger" : ""}
                         />
+                        {errors.category_name && (
+                            <p className="text-xs text-danger">{errors.category_name}</p>
+                        )}
                     </div>
-                    {hasCutoff && (
-                        <div className="space-y-1.5 relative pt-2 border-t border-border/50">
+
+                    {/* Default Supplier */}
+                    <div className="space-y-2">
+                        <Label htmlFor="default_supplier" className="text-sm font-semibold">
+                            Default Supplier
+                        </Label>
+                        <select
+                            id="default_supplier"
+                            value={supplierId}
+                            onChange={(e) => setSupplierId(e.target.value)}
+                            disabled={isLoading}
+                            className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
+                        >
+                            <option value="">-- No default supplier --</option>
+                            {suppliers.map((s) => (
+                                <option key={s.supplier_id} value={s.supplier_id}>
+                                    {s.supplier_name}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    {/* Default Ordering Method */}
+                    <div className="space-y-2">
+                        <Label htmlFor="default_method" className="text-sm font-semibold">
+                            Default Ordering Method
+                        </Label>
+                        <select
+                            id="default_method"
+                            value={method}
+                            onChange={(e) => setMethod(e.target.value as OrderingMethod | "")}
+                            disabled={isLoading}
+                            className="flex h-10 w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 disabled:opacity-50"
+                        >
+                            <option value="">-- Pick default method --</option>
+                            {ORDERING_METHODS.map((m) => (
+                                <option key={m.value} value={m.value}>
+                                    {m.label}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    {/* Responsible Role Checklist */}
+                    <div className="space-y-2 md:col-span-2">
+                        <Label className="text-sm font-semibold">
+                            Responsible Role & Access Permissions
+                        </Label>
+                        <p className="text-xs text-muted-foreground mb-3">
+                            Select the roles allowed to manage and order products from this category. Access levels are cumulative (checking Employee allows Manager and Owner).
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            {/* Owner Checkbox (always checked, minimum permission) */}
+                            <label className={cn(
+                                "flex items-center gap-3 p-3 rounded-lg border bg-muted/20 cursor-not-allowed opacity-80"
+                            )}>
+                                <input
+                                    type="checkbox"
+                                    checked={true}
+                                    disabled={true}
+                                    className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-not-allowed"
+                                />
+                                <div className="flex flex-col">
+                                    <span className="text-sm font-semibold">Owner</span>
+                                    <span className="text-xs text-muted-foreground">Always permitted</span>
+                                </div>
+                            </label>
+
+                            {/* Manager Checkbox */}
+                            <label className={cn(
+                                "flex items-center gap-3 p-3 rounded-lg border cursor-pointer hover:bg-muted/10 transition-colors",
+                                (role === "manager" || role === "employee") ? "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand))]/5" : "bg-[hsl(var(--background))]"
+                            )}>
+                                <input
+                                    type="checkbox"
+                                    checked={role === "manager" || role === "employee"}
+                                    onChange={() => handleRoleCheckboxChange("manager")}
+                                    disabled={isLoading}
+                                    className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-pointer"
+                                />
+                                <div className="flex flex-col">
+                                    <span className="text-sm font-semibold">Manager</span>
+                                    <span className="text-xs text-muted-foreground">Managers & Owners</span>
+                                </div>
+                            </label>
+
+                            {/* Employee Checkbox */}
+                            <label className={cn(
+                                "flex items-center gap-3 p-3 rounded-lg border cursor-pointer hover:bg-muted/10 transition-colors",
+                                role === "employee" ? "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand))]/5" : "bg-[hsl(var(--background))]"
+                            )}>
+                                <input
+                                    type="checkbox"
+                                    checked={role === "employee"}
+                                    onChange={() => handleRoleCheckboxChange("employee")}
+                                    disabled={isLoading}
+                                    className="rounded border-gray-300 text-brand focus:ring-brand h-4 w-4 cursor-pointer"
+                                />
+                                <div className="flex flex-col">
+                                    <span className="text-sm font-semibold">Employee</span>
+                                    <span className="text-xs text-muted-foreground">All roles (Public)</span>
+                                </div>
+                            </label>
+                        </div>
+                    </div>
+
+                    {/* Cut-off Time */}
+                    <div className="space-y-3 p-3 rounded-lg border bg-muted/20">
+                        <div className="flex items-center justify-between">
+                            <div className="space-y-0.5">
+                                <Label htmlFor="has_cutoff" className="text-sm font-semibold cursor-pointer">
+                                    Enable Ordering Cut-off Time
+                                </Label>
+                                <p className="text-xs text-muted-foreground">
+                                    Set a daily cut-off time for this category.
+                                </p>
+                            </div>
+                            <Switch
+                                id="has_cutoff"
+                                checked={hasCutoff}
+                                onCheckedChange={setHasCutoff}
+                                disabled={isLoading}
+                            />
+                        </div>
+                        {hasCutoff && (
+                            <div className="space-y-1.5 relative pt-2 border-t border-border/50">
+                                <button
+                                    type="button"
+                                    onClick={() => !isLoading && setIsTimeDropdownOpen(!isTimeDropdownOpen)}
+                                    disabled={isLoading}
+                                    className={cn(
+                                        "flex h-10 w-full md:w-48 rounded-lg border border-[hsl(var(--input))] bg-[hsl(var(--background))] px-3 py-2 text-sm items-center justify-between focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]",
+                                        isLoading && "opacity-50 cursor-not-allowed"
+                                    )}
+                                >
+                                    <span>{cutoffTime}</span>
+                                    <Clock size={14} className="text-[hsl(var(--muted-foreground))]" />
+                                </button>
+
+                                {isTimeDropdownOpen && (
+                                    <>
+                                        <div className="fixed inset-0 z-40" onClick={() => setIsTimeDropdownOpen(false)} />
+                                        <div className="absolute top-full mt-1 left-0 w-full md:w-48 bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-xl shadow-2xl z-50 overflow-hidden flex flex-col animate-in slide-in-from-bottom-2 duration-200">
+                                            <div className="p-2 border-b bg-[hsl(var(--muted))]/30 sticky top-0">
+                                                <input
+                                                    autoFocus
+                                                    type="text"
+                                                    placeholder="Search time..."
+                                                    value={timeSearch}
+                                                    onChange={e => setTimeSearch(e.target.value)}
+                                                    className="w-full h-8 px-2 text-xs rounded-md border bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+                                                />
+                                            </div>
+                                            <div className="max-h-48 overflow-y-auto p-1" ref={el => {
+                                                if (el && !el.dataset.scrolled) {
+                                                    const selected = el.querySelector('[data-selected="true"]');
+                                                    if (selected) {
+                                                        selected.scrollIntoView({ block: "center" });
+                                                        el.dataset.scrolled = "true";
+                                                    }
+                                                }
+                                            }}>
+                                                {(() => {
+                                                    const filtered = TIME_OPTIONS.filter(t => t.includes(timeSearch));
+                                                    if (filtered.length === 0) {
+                                                        return <div className="text-center py-2 text-xs text-muted-foreground">No matches</div>;
+                                                    }
+                                                    return filtered.map(time => (
+                                                        <button
+                                                            key={time}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setCutoffTime(time);
+                                                                setIsTimeDropdownOpen(false);
+                                                                setTimeSearch("");
+                                                            }}
+                                                            data-selected={cutoffTime === time}
+                                                            className={cn(
+                                                                "w-full text-left px-3 py-2 text-xs rounded-lg transition-colors font-semibold",
+                                                                cutoffTime === time
+                                                                    ? "bg-[hsl(var(--brand))] text-white"
+                                                                    : "hover:bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                                                            )}
+                                                        >
+                                                            {time}
+                                                        </button>
+                                                    ));
+                                                })()}
+                                            </div>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Ordering Schedule Type */}
+                    <div className="space-y-2 md:col-span-2">
+                        <Label className="text-sm font-semibold">Ordering Schedule</Label>
+                        <div className="flex gap-2">
                             <button
                                 type="button"
-                                onClick={() => !isLoading && setIsTimeDropdownOpen(!isTimeDropdownOpen)}
+                                onClick={() => {
+                                    setScheduleType("daily");
+                                    setOrderDays([]);
+                                }}
                                 disabled={isLoading}
-                                className={cn(
-                                    "flex h-10 w-full md:w-48 rounded-lg border border-[hsl(var(--input))] bg-[hsl(var(--background))] px-3 py-2 text-sm items-center justify-between focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))]",
-                                    isLoading && "opacity-50 cursor-not-allowed"
-                                )}
+                                className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all border ${
+                                    scheduleType === "daily"
+                                        ? "bg-[hsl(var(--brand))] text-white border-[hsl(var(--brand))]"
+                                        : "bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))] hover:bg-muted/10"
+                                }`}
                             >
-                                <span>{cutoffTime}</span>
-                                <Clock size={14} className="text-[hsl(var(--muted-foreground))]" />
+                                Daily
                             </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setScheduleType("specific");
+                                    if (orderDays.length === 0) {
+                                        setOrderDays(["Mon"]);
+                                    }
+                                }}
+                                disabled={isLoading}
+                                className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all border ${
+                                    scheduleType === "specific"
+                                        ? "bg-[hsl(var(--brand))] text-white border-[hsl(var(--brand))]"
+                                        : "bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))] hover:bg-muted/10"
+                                }`}
+                            >
+                                Specific Days
+                            </button>
+                        </div>
+                    </div>
 
-                            {isTimeDropdownOpen && (
-                                <>
-                                    <div className="fixed inset-0 z-40" onClick={() => setIsTimeDropdownOpen(false)} />
-                                    <div className="absolute top-full mt-1 left-0 w-full md:w-48 bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-xl shadow-2xl z-50 overflow-hidden flex flex-col animate-in slide-in-from-bottom-2 duration-200">
-                                        <div className="p-2 border-b bg-[hsl(var(--muted))]/30 sticky top-0">
-                                            <input
-                                                autoFocus
-                                                type="text"
-                                                placeholder="Search time..."
-                                                value={timeSearch}
-                                                onChange={e => setTimeSearch(e.target.value)}
-                                                className="w-full h-8 px-2 text-xs rounded-md border bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
-                                            />
-                                        </div>
-                                        <div className="max-h-48 overflow-y-auto p-1" ref={el => {
-                                            if (el && !el.dataset.scrolled) {
-                                                const selected = el.querySelector('[data-selected="true"]');
-                                                if (selected) {
-                                                    selected.scrollIntoView({ block: "center" });
-                                                    el.dataset.scrolled = "true";
-                                                }
-                                            }
-                                        }}>
-                                            {(() => {
-                                                const filtered = TIME_OPTIONS.filter(t => t.includes(timeSearch));
-                                                if (filtered.length === 0) {
-                                                    return <div className="text-center py-2 text-xs text-muted-foreground">No matches</div>;
-                                                }
-                                                return filtered.map(time => (
-                                                    <button
-                                                        key={time}
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setCutoffTime(time);
-                                                            setIsTimeDropdownOpen(false);
-                                                            setTimeSearch("");
-                                                        }}
-                                                        data-selected={cutoffTime === time}
-                                                        className={cn(
-                                                            "w-full text-left px-3 py-2 text-xs rounded-lg transition-colors font-semibold",
-                                                            cutoffTime === time
-                                                                ? "bg-[hsl(var(--brand))] text-white"
-                                                                : "hover:bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
-                                                        )}
-                                                    >
-                                                        {time}
-                                                    </button>
-                                                ));
-                                            })()}
-                                        </div>
-                                    </div>
-                                </>
+                    {/* Specific Days checklist, visible only when scheduleType is 'specific' */}
+                    {scheduleType === "specific" && (
+                        <div className="space-y-2 md:col-span-2 animate-in fade-in duration-200">
+                            <Label className="text-sm font-semibold">Select Order Days</Label>
+                            <div className="flex flex-wrap gap-2 pt-1">
+                                {DAYS_OF_WEEK.map((day) => {
+                                    const isSelected = orderDays.includes(day);
+                                    return (
+                                        <button
+                                            key={day}
+                                            type="button"
+                                            onClick={() => handleDayToggle(day)}
+                                            disabled={isLoading}
+                                            className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all ${
+                                                isSelected
+                                                    ? "bg-[hsl(var(--brand))] text-white shadow-sm"
+                                                    : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]/80"
+                                            }`}
+                                        >
+                                            {day}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            {errors.order_days && (
+                                <p className="text-xs text-danger mt-1">{errors.order_days}</p>
                             )}
                         </div>
                     )}
-                </div>
 
-                {/* Ordering Schedule Type */}
-                <div className="space-y-2 md:col-span-2">
-                    <Label className="text-sm font-semibold">Ordering Schedule</Label>
-                    <div className="flex gap-2">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setScheduleType("daily");
-                                setOrderDays([]);
-                            }}
-                            disabled={isLoading}
-                            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all border ${
-                                scheduleType === "daily"
-                                    ? "bg-[hsl(var(--brand))] text-white border-[hsl(var(--brand))]"
-                                    : "bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))] hover:bg-muted/10"
-                            }`}
-                        >
-                            Daily
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setScheduleType("specific");
-                                if (orderDays.length === 0) {
-                                    setOrderDays(["Mon"]);
-                                }
-                            }}
-                            disabled={isLoading}
-                            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all border ${
-                                scheduleType === "specific"
-                                    ? "bg-[hsl(var(--brand))] text-white border-[hsl(var(--brand))]"
-                                    : "bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))] hover:bg-muted/10"
-                            }`}
-                        >
-                            Specific Days
-                        </button>
-                    </div>
-                </div>
-
-                {/* Specific Days checklist, visible only when scheduleType is 'specific' */}
-                {scheduleType === "specific" && (
-                    <div className="space-y-2 md:col-span-2 animate-in fade-in duration-200">
-                        <Label className="text-sm font-semibold">Select Order Days</Label>
-                        <div className="flex flex-wrap gap-2 pt-1">
-                            {DAYS_OF_WEEK.map((day) => {
-                                const isSelected = orderDays.includes(day);
-                                return (
-                                    <button
-                                        key={day}
-                                        type="button"
-                                        onClick={() => handleDayToggle(day)}
-                                        disabled={isLoading}
-                                        className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all ${
-                                            isSelected
-                                                ? "bg-[hsl(var(--brand))] text-white shadow-sm"
-                                                : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]/80"
-                                        }`}
-                                    >
-                                        {day}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                        {errors.order_days && (
-                            <p className="text-xs text-danger mt-1">{errors.order_days}</p>
-                        )}
-                    </div>
-                )}
-
-                {/* Sort Order */}
-                <div className="space-y-2">
-                    <Label htmlFor="sort_order" className="text-sm font-semibold">
-                        Sort Order Position
-                    </Label>
-                    <Input
-                        id="sort_order"
-                        type="number"
-                        min="0"
-                        value={sortOrder}
-                        onChange={(e) => setSortOrder(Number(e.target.value))}
-                        disabled={isLoading}
-                    />
-                </div>
-
-                {/* Status toggle */}
-                <div className="flex items-center justify-between p-3 rounded-lg border bg-muted/20 md:col-span-2">
-                    <div className="space-y-0.5">
-                        <Label htmlFor="is_active" className="text-sm font-semibold cursor-pointer">
-                            Active Status
+                    {/* Sort Order */}
+                    <div className="space-y-2">
+                        <Label htmlFor="sort_order" className="text-sm font-semibold">
+                            Sort Order Position
                         </Label>
-                        <p className="text-xs text-muted-foreground">
-                            Inactive categories won't show in the employee ordering screens.
-                        </p>
+                        <Input
+                            id="sort_order"
+                            type="number"
+                            min="0"
+                            value={sortOrder}
+                            onChange={(e) => setSortOrder(Number(e.target.value))}
+                            disabled={isLoading}
+                        />
                     </div>
-                    <Switch
-                        id="is_active"
-                        checked={isActive}
-                        onCheckedChange={setIsActive}
-                        disabled={isLoading}
-                    />
+
+                    {/* Status toggle */}
+                    <div className="flex items-center justify-between p-3 rounded-lg border bg-muted/20 md:col-span-2">
+                        <div className="space-y-0.5">
+                            <Label htmlFor="is_active" className="text-sm font-semibold cursor-pointer">
+                                Active Status
+                            </Label>
+                            <p className="text-xs text-muted-foreground">
+                                Inactive categories won't show in the employee ordering screens.
+                            </p>
+                        </div>
+                        <Switch
+                            id="is_active"
+                            checked={isActive}
+                            onCheckedChange={setIsActive}
+                            disabled={isLoading}
+                        />
+                    </div>
                 </div>
             </div>
 
-            <div className="flex justify-end gap-2 border-t pt-4">
+            <DialogFooter className="px-5 sm:px-6 py-4 border-t border-[hsl(var(--border))]/50 bg-[hsl(var(--card))] shrink-0 sticky bottom-0 z-20">
                 <Button type="button" variant="outline" onClick={onCancel} disabled={isLoading}>
                     Cancel
                 </Button>
-                <Button type="submit" loading={isLoading}>
+                <Button type="submit" loading={isLoading} className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]">
                     {initialData.category_id ? "Save Changes" : "Create Category"}
                 </Button>
-            </div>
+            </DialogFooter>
         </form>
     );
 }
