@@ -11,7 +11,7 @@ import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { Pencil, CheckCircle, XCircle, Palmtree, FileText } from "lucide-react";
+import { Pencil, CheckCircle, XCircle, Umbrella, FileText } from "lucide-react";
 import type { LeaveBalance, LeaveRequest } from "@/types/database";
 
 interface LeaveBalanceWithType extends LeaveBalance {
@@ -151,7 +151,7 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
                         </div>
                     ) : (
                         <div className="text-center py-6 text-[hsl(var(--muted-foreground))]">
-                            <Palmtree size={28} className="mx-auto mb-2 opacity-50" />
+                            <Umbrella size={28} className="mx-auto mb-2 opacity-50" />
                             No leave balances found for this employee.
                         </div>
                     )}

@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { apiGet } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { createBusinessTimestamp } from "@/lib/timezone-utils";
-import { CalendarDays, Clock, Palmtree, DollarSign, ClipboardList } from "lucide-react";
+import { CalendarDays, Clock, Umbrella, DollarSign, ClipboardList } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
@@ -180,7 +180,7 @@ export default function EmployeeDashboardPage() {
                 <MetricCard
                     title="Leave Balance"
                     value={formatDecimalHours(totalLeaveHours)}
-                    icon={<Palmtree size={24} />}
+                    icon={<Umbrella size={24} />}
                 />
                 <MetricCard
                     title="This Week Hours"

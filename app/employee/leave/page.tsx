@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { apiGet, apiPost, apiDelete, apiUpload } from "@/lib/api-client";
 import { toast } from "sonner";
-import { Palmtree, Plus, Calendar, Trash2, FileText, Upload } from "lucide-react";
+import { Umbrella, Plus, Calendar, Trash2, FileText, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveType, LeaveBalance } from "@/types/database";
 
@@ -206,7 +206,7 @@ export default function EmployeeLeavePage() {
             ) : leaveRequests.length === 0 ? (
                 <Card>
                     <CardContent className="p-8 text-center">
-                        <Palmtree size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
+                        <Umbrella size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
                         <p className="text-[hsl(var(--muted-foreground))]">No leave requests yet</p>
                     </CardContent>
                 </Card>

@@ -14,7 +14,7 @@ import { apiGet, apiPost, apiPut, apiDelete } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import {
-    CheckCircle, XCircle, Palmtree, Calendar, Clock, Plus,
+    CheckCircle, XCircle, Umbrella, Calendar, Clock, Plus,
     Settings2, FileText, ToggleLeft, ToggleRight, Pencil, Trash2
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -242,7 +242,7 @@ export default function OwnerLeavePage() {
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
                         <MetricCard title="Total Requests" value={leaveRequests.length} icon={<Calendar size={24} />} />
                         <MetricCard title="Pending" value={counts.pending} icon={<Clock size={24} />} />
-                        <MetricCard title="Pending Hours" value={`${totalPendingHours}h`} icon={<Palmtree size={24} />} />
+                        <MetricCard title="Pending Hours" value={`${totalPendingHours}h`} icon={<Umbrella size={24} />} />
                         <MetricCard title="Approved" value={counts.approved} icon={<CheckCircle size={24} />} />
                     </div>
 
@@ -283,7 +283,7 @@ export default function OwnerLeavePage() {
                     ) : filtered.length === 0 ? (
                         <Card>
                             <CardContent className="p-12 text-center">
-                                <Palmtree size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
+                                <Umbrella size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
                                 <p className="text-[hsl(var(--muted-foreground))]">
                                     {statusTab === "all" ? "No leave requests" : `No ${statusTab} leave requests`}
                                 </p>
@@ -392,7 +392,7 @@ export default function OwnerLeavePage() {
                                                 </div>
                                             </div>
                                             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
-                                                <Palmtree size={18} />
+                                                <Umbrella size={18} />
                                             </div>
                                         </div>
                                         <div className="flex items-center gap-2 mb-4">
