@@ -53,38 +53,29 @@ const DialogContent = React.forwardRef<
             <DialogPrimitive.Content
                 ref={ref}
                 className={cn(
-                    "fixed z-100 border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl focus:outline-none flex flex-col overflow-hidden p-0",
+                    "fixed z-100 border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl focus:outline-none flex flex-col overflow-hidden",
                     isSheet
                         ? [
                             // Phone: docked to the bottom edge, full width, rounded on top only.
-                            "bottom-0 left-0 right-0 top-auto max-h-[92dvh] w-full",
+                            "bottom-0 left-0 right-0 top-auto max-h-[92dvh] w-full p-0",
                             "rounded-t-2xl rounded-b-none",
                             // Tablet, laptop, and desktop (big screens):
                             "sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:w-[calc(100vw-2rem)] sm:max-w-lg",
                             "sm:-translate-x-1/2 sm:-translate-y-1/2",
-                            "sm:rounded-2xl",
+                            "sm:rounded-2xl sm:p-0",
                             "sm:max-h-[calc(100dvh-3.5rem)]",
                             "animate-sheet-in",
                         ]
                         : [
-                            "left-1/2 top-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg -translate-x-1/2 -translate-y-1/2",
+                            "left-1/2 top-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg -translate-x-1/2 -translate-y-1/2 p-0",
                             "max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3.5rem)]",
                             "rounded-2xl animate-scale-in",
                         ],
-                    // Automatically supply horizontal px padding and scroll bounds to any middle content
-                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:px-5 sm:[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:px-6",
-                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:flex-1",
-                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:min-h-0",
-                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:overflow-y-auto",
-                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:overscroll-contain",
-                    "[&>*:not([data-slot=header]):not([data-slot=footer]):not([data-no-px])]:no-scrollbar",
                     className
                 )}
                 {...props}
             >
-                {/* Grab handle — the affordance that reads "drag/scroll me" on a
-                    phone. Purely visual; the sheet is dismissed by the close
-                    button, the overlay or Esc. */}
+                {/* Grab handle on phone sheet */}
                 {isSheet && (
                     <div
                         aria-hidden
@@ -94,15 +85,14 @@ const DialogContent = React.forwardRef<
 
                 {children}
 
+                {/* Prominent top-right close button */}
                 <DialogPrimitive.Close
                     className={cn(
-                        "absolute rounded-lg text-[hsl(var(--muted-foreground))] opacity-70 transition-all hover:opacity-100 hover:bg-[hsl(var(--muted))] focus:outline-none z-40",
-                        isSheet
-                            ? "right-3.5 top-3.5 flex h-8 w-8 items-center justify-center sm:right-4 sm:top-4"
-                            : "right-4 top-4 flex h-8 w-8 items-center justify-center"
+                        "absolute right-4 top-4 z-50 rounded-lg p-1.5 text-slate-500 opacity-70 transition-all hover:opacity-100 hover:bg-slate-100 hover:text-slate-900 focus:outline-none flex items-center justify-center cursor-pointer",
+                        isSheet && "right-3.5 top-3.5 sm:right-4 sm:top-4"
                     )}
                 >
-                    <X className="h-4 w-4" />
+                    <X className="h-5 w-5" />
                     <span className="sr-only">Close</span>
                 </DialogPrimitive.Close>
             </DialogPrimitive.Content>

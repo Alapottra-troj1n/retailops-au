@@ -2682,8 +2682,8 @@ export default function ManagerRosterPage() {
                             </TabsList>
                         </div>
 
-                        <TabsContent value="details" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
-                            <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1 no-scrollbar">
+                        <TabsContent value="details" className="m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
+                            <div className="space-y-4 px-6 py-4 flex-1 overflow-y-auto no-scrollbar">
                                 <Input
                                     label="Shift Date"
                                     type="date"
@@ -2863,7 +2863,7 @@ export default function ManagerRosterPage() {
                                 </div>
                             </div>
 
-                            <DialogFooter className="flex items-center justify-between sm:justify-between w-full pt-4 shrink-0 border-t border-slate-100/50 mt-4">
+                            <DialogFooter className="flex items-center justify-between sm:justify-between w-full px-6 py-4 shrink-0 border-t border-slate-100 mt-auto sticky bottom-0 bg-white z-10">
                                 <div className="flex items-center gap-2">
                                     {editingShiftId && !readOnly && canDeleteShift && (
                                         <Button
@@ -2961,8 +2961,9 @@ export default function ManagerRosterPage() {
                             </DialogFooter>
                         </TabsContent>
 
-                        <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
-                            <div className="flex items-center justify-between mb-4 shrink-0">
+                        <TabsContent value="checklist" className="m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
+                            <div className="p-6 flex-1 min-h-0 flex flex-col overflow-hidden">
+                                <div className="flex items-center justify-between mb-4 shrink-0">
                                 <h3 className="font-bold text-sm">
                                     {isTemplatesPanelOpen ? "Templates Library" : "Tasks Snapshot"}
                                 </h3>
@@ -3273,11 +3274,12 @@ export default function ManagerRosterPage() {
                                 )}
                             </div>
 
-                            <div className="mt-4 pt-4 border-t border-slate-100 shrink-0">
-                                <p className="text-[10px] text-slate-400 leading-tight">
-                                    <Info size={10} className="inline mr-1" />
-                                    This is a shift-specific snapshot. Changes here will not affect the original template, and updating the template later will not affect this shift.
-                                </p>
+                                <div className="mt-4 pt-4 border-t border-slate-100 shrink-0">
+                                    <p className="text-[10px] text-slate-400 leading-tight">
+                                        <Info size={10} className="inline mr-1" />
+                                        This is a shift-specific snapshot. Changes here will not affect the original template, and updating the template later will not affect this shift.
+                                    </p>
+                                </div>
                             </div>
                         </TabsContent>
                     </Tabs>
