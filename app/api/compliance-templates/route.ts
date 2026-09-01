@@ -44,6 +44,14 @@ export async function GET(request: NextRequest) {
 
         if (error) return errorResponse(error.message, 400);
 
+        if (templates && Array.isArray(templates)) {
+            templates.forEach((t: any) => {
+                if (Array.isArray(t.fields)) {
+                    t.fields.sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+                }
+            });
+        }
+
         return successResponse(templates, `Found ${templates.length} template(s)`);
     } catch (err) {
         console.error('List compliance templates error:', err);
