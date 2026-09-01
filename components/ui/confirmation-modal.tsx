@@ -43,7 +43,7 @@ export function ConfirmationModal({
     return (
         <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
             <DialogContent className="sm:max-w-100">
-                <DialogHeader className="flex flex-col items-center text-center space-y-4">
+                <DialogHeader className="flex flex-col items-center text-center space-y-4 border-b-0 pb-0 pt-6 px-6">
                     <div className={cn(
                         "flex h-12 w-12 items-center justify-center rounded-full",
                         variant === "danger" ? "bg-red-50 text-red-600" :
@@ -62,7 +62,7 @@ export function ConfirmationModal({
                         </DialogDescription>
                     </div>
                 </DialogHeader>
-                <DialogFooter className="flex flex-row gap-3 mt-8">
+                <DialogFooter className="flex flex-row gap-3 border-t-0 pt-6 pb-6 px-6">
                     <button
                         type="button"
                         onClick={onClose}

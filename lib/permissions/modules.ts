@@ -162,7 +162,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     leave: {
         label: 'Leave',
         description: 'Leave requests and balances. Full access can approve them.',
-        icon: 'Palmtree',
+        icon: 'Umbrella',
         paths: ['/manager/leave', '/owner/leave'],
         api: ['/api/leave'],
         aliases: ['holiday', 'annual leave', 'sick', 'time off', 'absence'],

@@ -387,7 +387,7 @@ export default function SupplierManagement() {
 
                 {/* Create Modal */}
                 <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-                    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+                    <DialogContent className="max-w-lg">
                         <DialogHeader>
                             <DialogTitle>Add Delivery Supplier</DialogTitle>
                             <DialogDescription>
@@ -404,7 +404,7 @@ export default function SupplierManagement() {
 
                 {/* Edit Modal */}
                 <Dialog open={!!editingSupplier} onOpenChange={(open) => !open && setEditingSupplier(null)}>
-                    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+                    <DialogContent className="max-w-lg">
                         <DialogHeader>
                             <DialogTitle>Edit Supplier Details</DialogTitle>
                             <DialogDescription>

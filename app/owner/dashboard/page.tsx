@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
 import {
-    Users, CalendarDays, FileText, Palmtree, DollarSign, AlertTriangle,
+    Users, CalendarDays, FileText, Umbrella, DollarSign, AlertTriangle,
     ArrowLeftRight, CheckCircle, XCircle, ShieldCheck, TrendingUp,
     Clock, ClipboardList, ArrowRight
 } from "lucide-react";
@@ -126,7 +126,7 @@ export default function OwnerDashboardPage() {
                 <MetricCard
                     title="Pending Leave"
                     value={isLoading ? "—" : summary?.pending_leave ?? 0}
-                    icon={<Palmtree size={24} />}
+                    icon={<Umbrella size={24} />}
                 />
             </div>
 
@@ -164,7 +164,7 @@ export default function OwnerDashboardPage() {
                         </div>
                     </div>
 
-                    <div className="h-[300px] w-full">
+                    <div className="h-75 w-full">
                         <ResponsiveContainer width="100%" height="100%">
                             <BarChart
                                 data={labourData?.chart_data?.length > 0 ? labourData.chart_data : [
@@ -225,7 +225,7 @@ export default function OwnerDashboardPage() {
                                 </div>
                                 <div>
                                     <h3 className="text-xl font-bold text-[hsl(var(--success))]">Fully Compliant</h3>
-                                    <p className="text-sm text-[hsl(var(--success))]/70 font-medium max-w-[200px] mt-1 leading-relaxed">
+                                    <p className="text-sm text-[hsl(var(--success))]/70 font-medium max-w-50 mt-1 leading-relaxed">
                                         Your business is 100% ready for Australian payroll.
                                     </p>
                                 </div>
@@ -247,7 +247,7 @@ export default function OwnerDashboardPage() {
                                     </div>
                                 </div>
 
-                                <div className="flex-1 max-h-[120px] overflow-y-auto pr-2 custom-scrollbar">
+                                <div className="flex-1 max-h-30 overflow-y-auto pr-2 custom-scrollbar">
                                     {compliance?.alerts?.length > 0 ? (
                                         <ul className="space-y-3">
                                             {compliance.alerts.map((alert: string, idx: number) => (

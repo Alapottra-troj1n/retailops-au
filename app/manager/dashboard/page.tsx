@@ -7,9 +7,9 @@ import { MetricCard } from "@/components/ui/card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPut } from "@/lib/api-client";
-import { 
-    Users, CalendarDays, FileText, Palmtree, Clock, MonitorPlay, 
-    ArrowLeftRight, TrendingUp, CheckCircle, XCircle, ClipboardList 
+import {
+    Users, CalendarDays, FileText, Umbrella, Clock, MonitorPlay,
+    ArrowLeftRight, TrendingUp, CheckCircle, XCircle, ClipboardList
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -32,7 +32,7 @@ export default function ManagerDashboardPage() {
     const pendingLeave = dashboard?.pending_leave ?? [];
     const nextShift = dashboard?.next_shift ?? null;
 
-    const pendingTeamSwaps = (dashboard?.pending_swaps ?? []).filter((swap: any) => 
+    const pendingTeamSwaps = (dashboard?.pending_swaps ?? []).filter((swap: any) =>
         swap.status === 'pending_approval' && !!swap.target_employee_id
     );
 
@@ -54,25 +54,25 @@ export default function ManagerDashboardPage() {
         >
             {/* Core Metrics */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-                <MetricCard 
-                    title="Active Team" 
-                    value={isLoadingDashboard ? "—" : summary?.active_employees ?? 0} 
-                    icon={<Users size={24} />} 
+                <MetricCard
+                    title="Active Team"
+                    value={isLoadingDashboard ? "—" : summary?.active_employees ?? 0}
+                    icon={<Users size={24} />}
                 />
-                <MetricCard 
-                    title="Shifts Today" 
-                    value={isLoadingDashboard ? "—" : summary?.shifts_today ?? 0} 
-                    icon={<CalendarDays size={24} />} 
+                <MetricCard
+                    title="Shifts Today"
+                    value={isLoadingDashboard ? "—" : summary?.shifts_today ?? 0}
+                    icon={<CalendarDays size={24} />}
                 />
-                <MetricCard 
-                    title="Pending Timesheets" 
-                    value={isLoadingDashboard ? "—" : summary?.pending_timesheets ?? 0} 
-                    icon={<FileText size={24} />} 
+                <MetricCard
+                    title="Pending Timesheets"
+                    value={isLoadingDashboard ? "—" : summary?.pending_timesheets ?? 0}
+                    icon={<FileText size={24} />}
                 />
-                <MetricCard 
-                    title="Pending Leave" 
-                    value={isLoadingDashboard ? "—" : summary?.pending_leave ?? 0} 
-                    icon={<Palmtree size={24} />} 
+                <MetricCard
+                    title="Pending Leave"
+                    value={isLoadingDashboard ? "—" : summary?.pending_leave ?? 0}
+                    icon={<Umbrella size={24} />}
                 />
             </div>
 
@@ -149,29 +149,29 @@ export default function ManagerDashboardPage() {
                             <p className="text-sm text-[hsl(var(--muted-foreground))]">Weekly labour vs daily revenue</p>
                         </div>
                     </div>
-                    
-                    <div className="h-[300px] w-full">
+
+                    <div className="h-75 w-full">
                         <ResponsiveContainer width="100%" height="100%">
                             <BarChart
                                 data={labourData?.chart_data?.length > 0 ? labourData.chart_data : []}
                                 margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
                             >
                                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                                <XAxis 
-                                    dataKey="date" 
-                                    axisLine={false} 
-                                    tickLine={false} 
-                                    tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 12 }} 
+                                <XAxis
+                                    dataKey="date"
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 12 }}
                                 />
-                                <YAxis 
-                                    axisLine={false} 
-                                    tickLine={false} 
-                                    tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 12 }} 
+                                <YAxis
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 12 }}
                                 />
-                                <Tooltip 
+                                <Tooltip
                                     cursor={{ fill: 'hsl(var(--muted))', opacity: 0.4 }}
-                                    contentStyle={{ 
-                                        borderRadius: '12px', 
+                                    contentStyle={{
+                                        borderRadius: '12px',
                                         border: '1px solid hsl(var(--border))',
                                         boxShadow: '0 4px 12px rgba(0,0,0,0.05)'
                                     }}
@@ -213,17 +213,17 @@ export default function ManagerDashboardPage() {
                                             </div>
                                         </div>
                                         <div className="flex gap-2">
-                                            <Button 
-                                                variant="outline" 
-                                                size="sm" 
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
                                                 className="flex-1 h-8 text-[10px] font-bold"
                                                 onClick={() => swapMutation.mutate({ id: swap.request_id, action: "reject" })}
                                             >
                                                 <XCircle size={12} className="mr-1" /> Deny
                                             </Button>
-                                            <Button 
-                                                variant="success" 
-                                                size="sm" 
+                                            <Button
+                                                variant="success"
+                                                size="sm"
                                                 className="flex-1 h-8 text-[10px] font-bold"
                                                 onClick={() => swapMutation.mutate({ id: swap.request_id, action: "approve" })}
                                             >
@@ -243,7 +243,7 @@ export default function ManagerDashboardPage() {
                 <Card>
                     <CardHeader>
                         <CardTitle className="text-base flex items-center gap-2">
-                             <Clock size={18} /> Pending Timesheets
+                            <Clock size={18} /> Pending Timesheets
                         </CardTitle>
                     </CardHeader>
                     <CardContent>
@@ -277,7 +277,7 @@ export default function ManagerDashboardPage() {
                 <Card>
                     <CardHeader>
                         <CardTitle className="text-base flex items-center gap-2">
-                             <Palmtree size={18} /> Leave Requests
+                            <Umbrella size={18} /> Leave Requests
                         </CardTitle>
                     </CardHeader>
                     <CardContent>
@@ -293,7 +293,7 @@ export default function ManagerDashboardPage() {
                                             </div>
                                             <div>
                                                 <p className="text-sm font-bold">{lr.Employee?.first_name} {lr.Employee?.last_name}</p>
-                                                <p className="text-[10px] text-[hsl(var(--muted-foreground))] truncate max-w-[150px]">
+                                                <p className="text-[10px] text-[hsl(var(--muted-foreground))] truncate max-w-37.5">
                                                     {new Date(lr.start_date).toLocaleDateString()} - {new Date(lr.end_date).toLocaleDateString()}
                                                 </p>
                                             </div>

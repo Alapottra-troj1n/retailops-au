@@ -123,10 +123,10 @@ export function AttendanceRequestModal({
             <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
             <div
-                className="relative w-full max-w-md rounded-2xl bg-[hsl(var(--background))] p-0 shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200"
+                className="relative w-full max-w-md max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3.5rem)] flex flex-col rounded-2xl bg-[hsl(var(--background))] p-0 shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200"
                 onClick={(e) => e.stopPropagation()}
             >
-                <div className="bg-[hsl(var(--brand))] p-6 text-white">
+                <div className="bg-[hsl(var(--brand))] p-6 text-white shrink-0 sticky top-0 z-20">
                     <button onClick={onClose} className="absolute right-4 top-4 rounded-full p-1.5 hover:bg-black/10 transition-colors">
                         <X size={20} />
                     </button>
@@ -137,9 +137,10 @@ export function AttendanceRequestModal({
                     <p className="text-sm opacity-80 mt-1">Submit corrections for manager approval</p>
                 </div>
 
-                <form onSubmit={handleSubmit} className="p-6 space-y-6">
-                    {error && <div className="p-3 bg-red-50 text-red-700 rounded-lg text-xs flex items-center gap-2"><AlertCircle size={14} />{error}</div>}
-                    {success && <div className="p-3 bg-green-50 text-green-700 rounded-lg text-xs flex items-center gap-2"><CheckCircle size={14} />{success}</div>}
+                <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+                    <div className="p-6 space-y-6 flex-1 min-h-0 overflow-y-auto no-scrollbar">
+                        {error && <div className="p-3 bg-red-50 text-red-700 rounded-lg text-xs flex items-center gap-2"><AlertCircle size={14} />{error}</div>}
+                        {success && <div className="p-3 bg-green-50 text-green-700 rounded-lg text-xs flex items-center gap-2"><CheckCircle size={14} />{success}</div>}
 
                     {/* Clock In Section */}
                     <div className="space-y-3">
@@ -288,7 +289,9 @@ export function AttendanceRequestModal({
                             rows={3}
                         />
                     </div>
+                </div>
 
+                <div className="p-6 border-t border-[hsl(var(--border))]/50 bg-[hsl(var(--background))] shrink-0 sticky bottom-0 z-20">
                     <button
                         type="submit"
                         disabled={mutation.isPending}
@@ -296,6 +299,7 @@ export function AttendanceRequestModal({
                     >
                         {mutation.isPending ? "Submitting..." : <><Send size={18} /> Submit Request</>}
                     </button>
+                </div>
                 </form>
             </div>
         </div>

@@ -242,9 +242,9 @@ export function ManualEntryModal({
         <div className="fixed inset-0 z-100 flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
-            <div className="relative w-full max-w-lg rounded-2xl bg-[hsl(var(--background))] p-0 shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div className="relative w-full max-w-lg max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3.5rem)] flex flex-col rounded-2xl bg-[hsl(var(--background))] p-0 shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
                 {/* Header */}
-                <div className="bg-[hsl(var(--brand))] p-6 text-white">
+                <div className="bg-[hsl(var(--brand))] p-6 text-white shrink-0 sticky top-0 z-20">
                     <button
                         onClick={onClose}
                         className="absolute right-4 top-4 rounded-full p-1.5 hover:bg-white/10 transition-colors"
@@ -255,14 +255,15 @@ export function ManualEntryModal({
                     <p className="text-white/80 text-sm mt-1">Record unscheduled attendance for compliance</p>
                 </div>
 
-                <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[85vh] overflow-y-auto">
-                    {/* Error / Success Messages */}
-                    {error && (
-                        <div className="flex items-center gap-3 rounded-xl bg-red-50 border border-red-100 p-4 animate-in slide-in-from-top-2">
-                            <AlertCircle size={20} className="shrink-0 text-red-600" />
-                            <p className="text-sm font-medium text-red-700">{error}</p>
-                        </div>
-                    )}
+                <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+                    <div className="p-6 space-y-4 flex-1 min-h-0 overflow-y-auto no-scrollbar">
+                        {/* Error / Success Messages */}
+                        {error && (
+                            <div className="flex items-center gap-3 rounded-xl bg-red-50 border border-red-100 p-4 animate-in slide-in-from-top-2">
+                                <AlertCircle size={20} className="shrink-0 text-red-600" />
+                                <p className="text-sm font-medium text-red-700">{error}</p>
+                            </div>
+                        )}
 
                     {/* 1. Employee Search & Select */}
                     <div className="space-y-2">
@@ -696,8 +697,10 @@ export function ManualEntryModal({
                         />
                     </div>
 
+                    </div>
+
                     {/* Actions */}
-                    <div className="flex gap-3 pt-2">
+                    <div className="flex gap-3 p-6 border-t border-[hsl(var(--border))]/50 bg-[hsl(var(--background))] shrink-0 sticky bottom-0 z-20">
                         <button
                             type="button"
                             onClick={onClose}

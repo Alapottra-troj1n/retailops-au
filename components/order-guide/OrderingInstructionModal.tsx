@@ -270,7 +270,7 @@ export function OrderingInstructionModal({
 
     return (
         <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-            <DialogContent className="max-w-lg">
+            <DialogContent className="max-w-lg flex flex-col">
                 <DialogHeader>
                     <div className="flex items-center gap-2 text-brand">
                         <MessageSquare className="h-5 w-5" />
@@ -281,7 +281,7 @@ export function OrderingInstructionModal({
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="py-4 border-t border-b my-2 max-h-[60vh] overflow-y-auto">
+                <div className="py-4 border-t border-b my-2 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                     {renderMethodInstructions()}
                 </div>
 

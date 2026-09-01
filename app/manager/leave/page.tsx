@@ -14,7 +14,7 @@ import { apiGet, apiPut, apiPost, apiDelete, apiUpload } from "@/lib/api-client"
 import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import {
-    CheckCircle, XCircle, Palmtree, Calendar, Clock, Plus, Upload, Trash2, FileText
+    CheckCircle, XCircle, Umbrella, Calendar, Clock, Plus, Upload, Trash2, FileText
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveRequest, LeaveType, LeaveBalance } from "@/types/database";
@@ -221,7 +221,7 @@ export default function ManagerLeavePage() {
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
                 <MetricCard title="Total Requests" value={leaveRequests.length} icon={<Calendar size={24} />} />
                 <MetricCard title="Pending" value={counts.pending} icon={<Clock size={24} />} />
-                <MetricCard title="Pending Hours" value={`${totalPendingHours}h`} icon={<Palmtree size={24} />} />
+                <MetricCard title="Pending Hours" value={`${totalPendingHours}h`} icon={<Umbrella size={24} />} />
                 <MetricCard title="Approved" value={counts.approved} icon={<CheckCircle size={24} />} />
             </div>
 
@@ -262,7 +262,7 @@ export default function ManagerLeavePage() {
             ) : filtered.length === 0 ? (
                 <Card>
                     <CardContent className="p-12 text-center">
-                        <Palmtree size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
+                        <Umbrella size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
                         <p className="text-[hsl(var(--muted-foreground))]">
                             {statusTab === "all" ? "No leave requests" : `No ${statusTab} leave requests`}
                         </p>

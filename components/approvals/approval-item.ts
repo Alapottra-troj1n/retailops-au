@@ -1,4 +1,4 @@
-import { Palmtree, ArrowLeftRight, Edit3, type LucideIcon } from "lucide-react";
+import { Umbrella, ArrowLeftRight, Edit3, type LucideIcon } from "lucide-react";
 import { shiftDateKey } from "@/lib/calendar-period";
 
 /* ============================================
@@ -95,7 +95,7 @@ export interface ApprovalItem {
 }
 
 export const TYPE_META: Record<ApprovalType, { label: string; icon: LucideIcon }> = {
-    leave: { label: "Leave", icon: Palmtree },
+    leave: { label: "Leave", icon: Umbrella },
     swap: { label: "Shift Request", icon: ArrowLeftRight },
     attendance_edit: { label: "Attendance Edit", icon: Edit3 },
 };
