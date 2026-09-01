@@ -424,15 +424,17 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
 
     /*
      * The fields, rendered once and used twice — inside the dialog the
-     * employee fills in, and inline in the template builder's preview. Kept
-     * as one expression deliberately: the builder previewing a form drawn by
-     * different code from the one staff answer is how a field type came to
-     * exist in the builder with no input behind it.
+     * employee fills in, and inline in the template builder's preview.
      */
+    const sortedFields = React.useMemo(() => {
+        if (!template?.fields || !Array.isArray(template.fields)) return [];
+        return [...template.fields].sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+    }, [template?.fields]);
+
     const fieldsBody = (
         <>
         {/* Render Fields */}
-        {template.fields?.map((field: any) => {
+        {sortedFields.map((field: any) => {
             if (field.field_type === "header") {
                 return (
                     <div key={field.field_id} className="pt-2 border-b border-slate-100 pb-1">

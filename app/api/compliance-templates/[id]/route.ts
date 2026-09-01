@@ -46,6 +46,10 @@ export async function GET(
             return errorResponse(error?.message || 'Compliance template not found', 404);
         }
 
+        if (template.fields && Array.isArray(template.fields)) {
+            template.fields.sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+        }
+
         return successResponse(template, 'Compliance template details loaded');
     } catch (err) {
         console.error('Get compliance template details error:', err);
