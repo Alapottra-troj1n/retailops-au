@@ -1666,27 +1666,27 @@ export default function ChecklistsPage() {
                         </TabsContent>
 
                         <TabsContent value="defaults" className="flex-1 overflow-y-auto overscroll-contain py-4 sm:py-6 md:p-6 pb-36 md:pb-6 m-0 no-scrollbar md:custom-scrollbar">
-                            <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-                                <div className="bg-[hsl(var(--brand-light))]/30 p-4 sm:p-8 rounded-3xl sm:rounded-4xl border border-[hsl(var(--brand-light))] shadow-sm flex flex-col sm:flex-row items-center gap-4 sm:gap-6 text-center sm:text-left">
-                                    <div className="bg-[hsl(var(--brand))] p-4 rounded-2xl shadow-xl shadow-[hsl(var(--brand))]/20 shrink-0">
-                                        <Settings2 size={32} className="text-white" />
+                            <div className="max-w-4xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                                <div className="bg-[hsl(var(--card))] p-4 sm:p-5 rounded-2xl border border-[hsl(var(--border))] shadow-xs flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
+                                    <div className="w-10 h-10 rounded-xl bg-[hsl(var(--muted))] flex items-center justify-center text-[hsl(var(--foreground))] shrink-0">
+                                        <Settings2 size={20} />
                                     </div>
                                     <div>
-                                        <h3 className="text-lg sm:text-xl font-black mb-1">Shift Type Defaults</h3>
-                                        <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] font-medium leading-relaxed">
-                                            Assign templates to specific shift types. New shifts will automatically copy all tasks from their assigned default templates.
+                                        <h3 className="text-sm font-bold text-[hsl(var(--foreground))]">Shift Type Defaults</h3>
+                                        <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5">
+                                            Assign templates to specific shift types. New shifts will automatically copy tasks from their assigned default templates.
                                         </p>
                                     </div>
                                 </div>
 
-                                <div className="bg-white p-6 rounded-3xl border border-[hsl(var(--border))] shadow-sm space-y-4">
-                                    <h4 className="text-xs font-black uppercase text-slate-400 tracking-wider">Configure Custom Shift Type</h4>
-                                    <div className="flex gap-3">
+                                <div className="bg-[hsl(var(--card))] p-4 sm:p-5 rounded-2xl border border-[hsl(var(--border))] shadow-xs space-y-3">
+                                    <h4 className="text-[11px] font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">Configure Custom Shift Type</h4>
+                                    <div className="flex gap-2.5">
                                         <Input
                                             placeholder="Enter new shift type name (e.g. Night, Holiday, Stock Count)..."
                                             value={newShiftTypeName}
                                             onChange={e => setNewShiftTypeName(e.target.value)}
-                                            className="rounded-xl"
+                                            className="rounded-xl border-[hsl(var(--border))] bg-[hsl(var(--background))] text-xs h-9"
                                         />
                                         <Button
                                             type="button"
@@ -1704,7 +1704,7 @@ export default function ChecklistsPage() {
                                                 setNewShiftTypeName("");
                                                 toast.success(`"${cleaned}" added! Assign a template to save it permanently.`);
                                             }}
-                                            className="rounded-xl font-black text-xs px-6"
+                                            className="rounded-xl font-bold text-xs h-9 px-4 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white"
                                         >
                                             Add Type
                                         </Button>
@@ -1715,7 +1715,7 @@ export default function ChecklistsPage() {
                                     {dynamicShiftTypes.map(shiftType => {
                                         const typeMappings = mappings.filter(m => m.shift_type === shiftType);
                                         return (
-                                            <div key={shiftType} className="p-5 bg-white border border-[hsl(var(--border))] rounded-3xl shadow-sm hover:shadow-md transition-all">
+                                            <div key={shiftType} className="bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-2xl p-4 shadow-xs space-y-3 transition-all">
                                                 {(() => {
                                                     const isCollapsed = collapsedShiftTypes[shiftType] !== false;
                                                     return (
@@ -1727,25 +1727,27 @@ export default function ChecklistsPage() {
                                                                         [shiftType]: prev[shiftType] === false ? true : false
                                                                     }));
                                                                 }}
-                                                                className="flex items-center justify-between cursor-pointer hover:bg-slate-50/80 p-2 -m-2 rounded-2xl select-none transition-colors"
+                                                                className="flex items-center justify-between cursor-pointer p-1 -m-1 rounded-xl hover:bg-[hsl(var(--muted))]/50 select-none transition-colors"
                                                             >
-                                                                <h4 className="font-black capitalize flex items-center gap-2 text-sm text-slate-800">
-                                                                    <ChevronDown
-                                                                        size={16}
-                                                                        className={cn("transition-transform duration-200 text-slate-500", isCollapsed ? "-rotate-90" : "")}
-                                                                    />
-                                                                    <Clock size={16} className="text-[hsl(var(--brand))]" />
-                                                                    {shiftType} Shift
-                                                                </h4>
                                                                 <div className="flex items-center gap-2">
-                                                                    <Badge variant="secondary" className="bg-slate-100 text-slate-500 border-none font-bold text-[10px]">
+                                                                    <ChevronDown
+                                                                        size={14}
+                                                                        className={cn("transition-transform duration-200 text-[hsl(var(--muted-foreground))]", isCollapsed ? "-rotate-90" : "")}
+                                                                    />
+                                                                    <Clock size={14} className="text-[hsl(var(--muted-foreground))]" />
+                                                                    <h4 className="font-bold capitalize text-xs text-[hsl(var(--foreground))]">
+                                                                        {shiftType} Shift
+                                                                    </h4>
+                                                                </div>
+                                                                <div className="flex items-center gap-2">
+                                                                    <Badge variant="secondary" className="bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] border-none font-semibold text-[10px] px-2 py-0.5 rounded-md">
                                                                         {typeMappings.length} assigned
                                                                     </Badge>
                                                                     {customShiftTypes.includes(shiftType) && (
                                                                         <Button
                                                                             variant="ghost"
                                                                             size="icon"
-                                                                            className="h-6 w-6 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 rounded-full shrink-0 transition-colors"
+                                                                            className="h-6 w-6 text-[hsl(var(--muted-foreground))] hover:text-red-600 hover:bg-red-500/10 rounded-full shrink-0 transition-colors"
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
                                                                                 if (typeMappings.length > 0) {
@@ -1763,7 +1765,7 @@ export default function ChecklistsPage() {
                                                             </div>
 
                                                             {!isCollapsed && (
-                                                                <div className="space-y-2 mt-4 pt-4 border-t border-[hsl(var(--border))]">
+                                                                <div className="space-y-1.5 pt-2 border-t border-[hsl(var(--border))]">
                                                                     {templates.map(t => {
                                                                         const isAssigned = typeMappings.some(m => m.template_id === t.template_id);
                                                                         return (
@@ -1777,10 +1779,10 @@ export default function ChecklistsPage() {
                                                                                     });
                                                                                 }}
                                                                                 className={cn(
-                                                                                    "w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-xs font-bold transition-all",
+                                                                                    "w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-xs transition-all",
                                                                                     isAssigned
-                                                                                        ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border border-[hsl(var(--brand))]/20"
-                                                                                        : "bg-slate-50 dark:bg-slate-900/40 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent"
+                                                                                        ? "bg-[hsl(var(--card))] border border-[hsl(var(--brand))] text-[hsl(var(--foreground))] font-medium shadow-xs ring-1 ring-[hsl(var(--brand))]/20"
+                                                                                        : "bg-[hsl(var(--muted))]/30 hover:bg-[hsl(var(--muted))]/70 border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] font-normal"
                                                                                 )}
                                                                             >
                                                                                 <div className="flex items-center gap-2 min-w-0 flex-1 pr-2">
@@ -1788,13 +1790,19 @@ export default function ChecklistsPage() {
                                                                                     {(() => {
                                                                                         const catStyle = getCategoryColor(t.category);
                                                                                         return (
-                                                                                            <span className={cn("text-[9px] uppercase font-black px-1.5 py-0.5 rounded-md border shrink-0", catStyle.bg, catStyle.text, catStyle.border)}>
+                                                                                            <span className={cn("text-[9px] uppercase font-bold px-1.5 py-0.5 rounded border shrink-0", catStyle.bg, catStyle.text, catStyle.border)}>
                                                                                                 {t.category}
                                                                                             </span>
                                                                                         );
                                                                                     })()}
                                                                                 </div>
-                                                                                {isAssigned ? <CheckCircle2 size={14} className="shrink-0 text-[hsl(var(--brand))]" /> : <div className="w-3.5 h-3.5 border-2 border-slate-200 dark:border-slate-700 rounded-full shrink-0" />}
+                                                                                {isAssigned ? (
+                                                                                    <div className="w-4 h-4 rounded bg-[hsl(var(--brand))] text-white flex items-center justify-center shrink-0 shadow-xs">
+                                                                                        <Check size={11} strokeWidth={3} />
+                                                                                    </div>
+                                                                                ) : (
+                                                                                    <div className="w-4 h-4 rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] shrink-0" />
+                                                                                )}
                                                                             </button>
                                                                         );
                                                                     })}
@@ -1888,7 +1896,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4">
+                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"
@@ -2046,7 +2054,7 @@ export default function ChecklistsPage() {
 
                     {/* Task Quote Box */}
                     {taskToDelete?.text && (
-                        <div className="my-2 p-3.5 bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))] rounded-xl text-left">
+                        <div className="my-2 mx-5 sm:mx-6 p-3.5 bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))] rounded-xl text-left">
                             <span className="text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))] block mb-1">Task Content</span>
                             <p className="text-xs sm:text-sm font-semibold text-[hsl(var(--foreground))] leading-snug wrap-break-word">
                                 "{taskToDelete.text}"
@@ -2084,7 +2092,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4">
+                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
                         <Input
                             label="Task Title"
                             placeholder="e.g. Turn off oven and grills"
@@ -2163,7 +2171,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-3 py-3 sm:py-4 max-h-75 overflow-y-auto pr-1">
+                    <div className="space-y-3 py-3 sm:py-4 px-5 sm:px-6 max-h-75 overflow-y-auto pr-1">
                         {orderCategories.map((c: any) => {
                             const isSelected = dialogSelectedCategories.includes(c.category_id);
                             return (
@@ -2247,7 +2255,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4">
+                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"

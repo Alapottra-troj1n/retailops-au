@@ -4,6 +4,33 @@ import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
 
+function packDescription(description: string | null | undefined, category: string, selected_categories: any): string | null {
+    const rawDesc = (description || '').replace(/\s*\[schedule:[0-9]+\]\s*/g, '').trim();
+    if (['weekly', 'fortnightly', 'monthly'].includes(category)) {
+        const day = Array.isArray(selected_categories) && selected_categories[0] ? selected_categories[0] : '1';
+        return rawDesc ? `${rawDesc} [schedule:${day}]` : `[schedule:${day}]`;
+    }
+    return rawDesc || null;
+}
+
+function unpackTemplate(t: any) {
+    if (!t) return t;
+    if (['weekly', 'fortnightly', 'monthly'].includes(t.category)) {
+        let scheduleDay = '1';
+        if (t.description) {
+            const match = t.description.match(/\[schedule:([0-9]+)\]/);
+            if (match) scheduleDay = match[1];
+        }
+        const cleanDesc = t.description ? t.description.replace(/\s*\[schedule:[0-9]+\]\s*/g, '').trim() : null;
+        return {
+            ...t,
+            description: cleanDesc || null,
+            selected_categories: [scheduleDay]
+        };
+    }
+    return t;
+}
+
 /**
  * GET /api/checklist-templates/[id]
  * 
@@ -39,7 +66,7 @@ export async function GET(
             template.items.sort((a: any, b: any) => a.sort_order - b.sort_order);
         }
 
-        return successResponse(template, 'Template retrieved successfully');
+        return successResponse(unpackTemplate(template), 'Template retrieved successfully');
     } catch (err) {
         console.error('Get template error:', err);
         return errorResponse('Internal server error', 500);
@@ -76,12 +103,14 @@ export async function PUT(
         if (fetchError) return errorResponse(fetchError.message, 400);
         if (!currentTemplate) return errorResponse('Template not found', 404);
 
+        const packedDesc = packDescription(body.description, body.category, body.selected_categories);
+
         const { data: template, error } = await supabase
             .from('ChecklistTemplate')
             .update({
                 name: body.name,
                 category: body.category,
-                description: body.description,
+                description: packedDesc,
                 is_active: body.is_active,
                 selected_categories: body.category === 'ordering' ? (body.selected_categories || null) : null,
                 updated_at: new Date().toISOString()
