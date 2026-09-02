@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
@@ -12,10 +11,13 @@ import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import {
+    Select, SelectContent, SelectItem, SelectTrigger, SelectValue
+} from "@/components/ui/select";
 import { apiGet, apiPut } from "@/lib/api-client";
 import { toast } from "sonner";
 import {
-    CheckCircle, XCircle, Clock, ArrowUpRight,
+    CheckCircle, XCircle,
     List as ListIcon, CalendarRange, Inbox,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -49,6 +51,13 @@ const TYPE_FOR_PARAM: Record<string, ApprovalType> = {
 };
 
 const STATUSES: ApprovalStatus[] = ["all", "pending", "approved", "rejected"];
+
+const STATUS_OPTIONS: { value: ApprovalStatus; label: string }[] = [
+    { value: "all", label: "All Status" },
+    { value: "pending", label: "Pending" },
+    { value: "approved", label: "Approved" },
+    { value: "rejected", label: "Rejected" },
+];
 
 export function ApprovalsHub({ role }: ApprovalsHubProps) {
     const queryClient = useQueryClient();
@@ -247,7 +256,11 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
      * before clicking it.
      */
     const statusChips = (
-        <div role="group" aria-label="Filter by status" className="flex flex-wrap items-center gap-1.5">
+        <div
+            role="group"
+            aria-label="Filter by status"
+            className="no-scrollbar -mx-4 flex items-center gap-1.5 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0 sm:flex-wrap"
+        >
             {STATUSES.map(status => {
                 const selected = statusFilter === status;
                 return (
@@ -256,13 +269,13 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                         onClick={() => setStatusFilter(status)}
                         aria-pressed={selected}
                         className={cn(
-                            "flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold capitalize transition-colors",
+                            "flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold capitalize transition-all",
                             selected
-                                ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand))] text-white shadow-sm"
+                                ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand))] text-white shadow-sm font-bold"
                                 // Foreground, not --muted-foreground: on the card
                                 // surface these are the labels you scan, and a grey
                                 // chip beside a filled one reads as disabled.
-                                : "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+                                : "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] active:scale-95"
                         )}
                     >
                         {status}
@@ -310,105 +323,173 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                 onValueChange={value => setActiveType(value as ApprovalType)}
                 className="w-full"
             >
-                {/*
-                  h-auto and p-1: the shared TabsList is a 36px pill built for
-                  short text labels, and these carry an icon, a two-word name and
-                  a count. At 36px the row clipped its own contents.
-                */}
-                <TabsList className="grid h-auto w-full grid-cols-3 gap-1 rounded-xl p-1">
-                    {APPROVAL_TABS.map(type => {
-                        const { label, icon: Icon } = TYPE_META[type];
-                        const count = pendingCounts[type];
-                        return (
-                            <TabsTrigger
-                                key={type}
-                                value={type}
-                                // The whole phrase, because "Leave 4" read aloud
-                                // does not say what the 4 is.
-                                aria-label={count > 0 ? `${label}, ${count} pending` : `${label}, none pending`}
-                                className={cn(
-                                    "h-11 min-w-0 gap-1.5 rounded-lg px-2 text-xs font-semibold sm:text-sm",
-                                    // Inactive labels sat at --muted-foreground on
-                                    // --muted: grey on grey, and 4.3:1 — under the
-                                    // 4.5:1 floor for body text. hsl(215 20% 40%) is
-                                    // the value the secondary badge already uses to
-                                    // stay legible on this exact surface.
-                                    "text-[hsl(215_20%_40%)]",
-                                    "data-[state=active]:bg-[hsl(var(--card))] data-[state=active]:font-bold data-[state=active]:text-[hsl(var(--foreground))] data-[state=active]:shadow-sm"
-                                )}
-                            >
-                                <Icon size={15} aria-hidden="true" className="shrink-0" />
-                                {/* Never wraps to a second line, and never
-                                    disappears entirely — "Attendance Edits" loses
-                                    its second word below `sm` rather than its
-                                    first, which is the half that identifies it. */}
-                                <span className="truncate">
-                                    <span className="sm:hidden">{label.split(" ")[0]}</span>
-                                    <span className="hidden sm:inline">{label}</span>
-                                </span>
-                                {count > 0 && (
-                                    <span
-                                        aria-hidden="true"
-                                        // --danger-fg, not --danger: white on
-                                        // --danger (0 84% 60%) is about 3.7:1, under
-                                        // the floor for 10px text. The darker
-                                        // foreground token clears 7:1 and still
-                                        // reads as "needs attention".
-                                        className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--danger-fg))] px-1.5 text-[10px] font-black tabular-nums text-white"
-                                    >
-                                        {count}
+                {/* Sticky Header on Mobile: holds page name, module tabs, and right-aligned actions (static on desktop) */}
+                <div className="sticky top-0 z-30 -mx-4 px-4 pt-3 pb-2.5 bg-[hsl(var(--background))]/95 backdrop-blur-md border-b border-[hsl(var(--border))]/40 mb-3 sm:static sm:z-auto sm:mx-0 sm:px-0 sm:pt-0 sm:pb-0 sm:bg-transparent sm:backdrop-blur-none sm:border-0 sm:mb-4 transition-all">
+                    {/* Mobile Header: provides natural gap and title context on mobile screens (hidden on lg where DashboardLayout renders title) */}
+                    <div className="lg:hidden pb-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                            <div>
+                                <h1 className="text-xl font-bold tracking-tight text-[hsl(var(--foreground))]">
+                                    Approvals
+                                </h1>
+                                <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5">
+                                    {totalPending === 0
+                                        ? "Nothing awaiting review"
+                                        : `${totalPending} request${totalPending === 1 ? "" : "s"} awaiting review`}
+                                </p>
+                            </div>
+                            {totalPending > 0 && (
+                                <span className="flex items-center gap-1.5 rounded-full bg-[hsl(var(--warning))]/15 border border-[hsl(var(--warning))]/30 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--warning-fg))] shadow-xs">
+                                    <span className="relative flex h-2 w-2">
+                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[hsl(var(--warning))] opacity-75" />
+                                        <span className="relative inline-flex rounded-full h-2 w-2 bg-[hsl(var(--warning))]" />
                                     </span>
-                                )}
-                            </TabsTrigger>
-                        );
-                    })}
-                </TabsList>
-
-                {/*
-                  Where the fourth tab went.
-
-                  Removing a tab silently leaves anyone who used it looking for
-                  something that is no longer there, and the answer — the
-                  Timesheet module — is a different page rather than a different
-                  tab. One line, naming the destination and linking to it.
-                */}
-                <p className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg bg-[hsl(var(--muted))]/60 px-3 py-2 text-xs text-[hsl(215_20%_40%)]">
-                    <Clock size={13} aria-hidden="true" className="shrink-0" />
-                    Timesheets are approved in the Timesheet module, where the hours and flags are.
-                    <Link
-                        href={`/${role}/timesheets`}
-                        className="inline-flex items-center gap-0.5 font-bold text-[hsl(var(--brand))] underline-offset-2 hover:underline"
-                    >
-                        Open Timesheets
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                    </Link>
-                </p>
-
-                {/* Toolbar: how you are looking on the left, what you are looking
-                    at on the right. Shared by both views so the filter cannot mean
-                    one thing in the list and another in the grid. */}
-                <div className="mt-4 mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5">
-                        {([["list", "List", ListIcon], ["calendar", "Calendar", CalendarRange]] as const).map(([mode, label, Icon]) => (
-                            <button
-                                key={mode}
-                                onClick={() => setViewMode(mode)}
-                                aria-pressed={viewMode === mode}
-                                aria-label={`${label} view`}
-                                className={cn(
-                                    "flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition-colors",
-                                    viewMode === mode
-                                        ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                                        : "text-[hsl(215_20%_40%)] hover:text-[hsl(var(--foreground))]"
-                                )}
-                            >
-                                <Icon size={15} aria-hidden="true" />
-                                <span className="hidden sm:inline">{label}</span>
-                            </button>
-                        ))}
+                                    {totalPending} Pending
+                                </span>
+                            )}
+                        </div>
                     </div>
 
-                    {statusChips}
+                    {/*
+                      h-auto and p-1: the shared TabsList is a 36px pill built for
+                      short text labels, and these carry an icon, a two-word name and
+                      a count. At 36px the row clipped its own contents.
+                    */}
+                    <TabsList className="grid h-auto w-full grid-cols-3 gap-1 rounded-xl p-1 bg-[hsl(var(--muted))] border border-[hsl(var(--border))]/50">
+                        {APPROVAL_TABS.map(type => {
+                            const { label, icon: Icon } = TYPE_META[type];
+                            const count = pendingCounts[type];
+                            return (
+                                <TabsTrigger
+                                    key={type}
+                                    value={type}
+                                    // The whole phrase, because "Leave 4" read aloud
+                                    // does not say what the 4 is.
+                                    aria-label={count > 0 ? `${label}, ${count} pending` : `${label}, none pending`}
+                                    className={cn(
+                                        "h-10 sm:h-12 min-w-0 gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2 text-xs font-semibold sm:text-sm transition-all",
+                                        // Inactive labels sat at --muted-foreground on
+                                        // --muted: grey on grey, and 4.3:1 — under the
+                                        // 4.5:1 floor for body text. hsl(215 20% 40%) is
+                                        // the value the secondary badge already uses to
+                                        // stay legible on this exact surface.
+                                        "text-[hsl(215_20%_40%)]",
+                                        "data-[state=active]:bg-[hsl(var(--card))] data-[state=active]:font-bold data-[state=active]:text-[hsl(var(--foreground))] data-[state=active]:shadow-sm data-[state=active]:border-[hsl(var(--border))]/30"
+                                    )}
+                                >
+                                    <Icon size={15} aria-hidden="true" className="shrink-0" />
+                                    {/* Never wraps to a second line, and never
+                                        disappears entirely — "Attendance Edits" loses
+                                        its second word below `sm` rather than its
+                                        first, which is the half that identifies it. */}
+                                    <span className="truncate">
+                                        <span className="sm:hidden">{label.split(" ")[0]}</span>
+                                        <span className="hidden sm:inline">{label}</span>
+                                    </span>
+                                    {count > 0 && (
+                                        <span
+                                            aria-hidden="true"
+                                            // --danger-fg, not --danger: white on
+                                            // --danger (0 84% 60%) is about 3.7:1, under
+                                            // the floor for 10px text. The darker
+                                            // foreground token clears 7:1 and still
+                                            // reads as "needs attention".
+                                            className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--danger-fg))] px-1.5 text-[10px] font-black tabular-nums text-white shadow-xs"
+                                        >
+                                            {count}
+                                        </span>
+                                    )}
+                                </TabsTrigger>
+                            );
+                        })}
+                    </TabsList>
+
+                    {/* Toolbar:
+                        - Big screens (sm+): View mode on the left, status chips on the right (untouched big screen UI).
+                        - Mobile: View mode and Status dropdown aligned together on the RIGHT side.
+                    */}
+                    <div className="mt-2.5 sm:mt-4 flex items-center justify-end sm:justify-between gap-2.5 sm:gap-3">
+                        {/* Big Screen: View Mode (left) */}
+                        <div className="hidden sm:flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5 border border-[hsl(var(--border))]/40">
+                            {([["list", "List", ListIcon], ["calendar", "Calendar", CalendarRange]] as const).map(([mode, label, Icon]) => (
+                                <button
+                                    key={mode}
+                                    onClick={() => setViewMode(mode)}
+                                    aria-pressed={viewMode === mode}
+                                    aria-label={`${label} view`}
+                                    className={cn(
+                                        "flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition-colors",
+                                        viewMode === mode
+                                            ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-xs font-bold"
+                                            : "text-[hsl(215_20%_40%)] hover:text-[hsl(var(--foreground))]"
+                                    )}
+                                >
+                                    <Icon size={14} aria-hidden="true" className="sm:w-3.75 sm:h-3.75" />
+                                    <span>{label}</span>
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Big Screen: Status Chips (right) */}
+                        <div className="hidden sm:block">
+                            {statusChips}
+                        </div>
+
+                        {/* Mobile App UI: Both View Mode and Status Dropdown aligned on the RIGHT side */}
+                        <div className="flex sm:hidden items-center justify-end gap-2 w-full">
+                            {/* View Mode Switcher */}
+                            <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5 border border-[hsl(var(--border))]/40 shrink-0">
+                                {([["list", "List", ListIcon], ["calendar", "Calendar", CalendarRange]] as const).map(([mode, label, Icon]) => (
+                                    <button
+                                        key={mode}
+                                        onClick={() => setViewMode(mode)}
+                                        aria-pressed={viewMode === mode}
+                                        aria-label={`${label} view`}
+                                        className={cn(
+                                            "flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-semibold transition-colors",
+                                            viewMode === mode
+                                                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-xs font-bold"
+                                                : "text-[hsl(215_20%_40%)] hover:text-[hsl(var(--foreground))]"
+                                        )}
+                                    >
+                                        <Icon size={14} aria-hidden="true" />
+                                        <span>{label}</span>
+                                    </button>
+                                ))}
+                            </div>
+
+                            {/* Status Dropdown */}
+                            <div className="shrink-0">
+                                <Select
+                                    value={statusFilter}
+                                    onValueChange={(val) => setStatusFilter(val as ApprovalStatus)}
+                                >
+                                    <SelectTrigger className="h-8 w-auto min-w-28 max-w-44 bg-[hsl(var(--card))] border-[hsl(var(--border))] rounded-lg text-xs font-semibold px-2.5 gap-1.5 shadow-xs">
+                                        <div className="flex items-center gap-1.5 truncate">
+                                            <span className="capitalize text-[hsl(var(--foreground))] truncate">
+                                                {statusFilter === "all" ? "All" : statusFilter}
+                                            </span>
+                                            <span className="rounded-full bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-black text-[hsl(215_20%_40%)] tabular-nums shrink-0">
+                                                {statusCounts[statusFilter]}
+                                            </span>
+                                        </div>
+                                    </SelectTrigger>
+                                    <SelectContent align="end" className="w-44">
+                                        {STATUS_OPTIONS.map(opt => (
+                                            <SelectItem key={opt.value} value={opt.value} className="text-xs font-medium cursor-pointer">
+                                                <div className="flex items-center justify-between w-full gap-2">
+                                                    <span className="capitalize">{opt.label}</span>
+                                                    <span className="rounded-full bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-black text-[hsl(215_20%_40%)] tabular-nums">
+                                                        {statusCounts[opt.value]}
+                                                    </span>
+                                                </div>
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
                 {/* One content panel per tab, all rendering the same two views —
@@ -529,7 +610,7 @@ function RequestList({
 
     if (items.length === 0) {
         return (
-            <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-12 text-center">
+            <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 sm:p-12 text-center">
                 <Inbox size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
                 {/* Names the filter that produced the emptiness. "No requests
                     found" under a Rejected filter reads as "there are none at
@@ -556,46 +637,53 @@ function RequestList({
                     <article
                         key={`${item.type}-${item.id}`}
                         className={cn(
-                            "rounded-2xl border bg-[hsl(var(--card))] p-4 transition-colors",
+                            "rounded-2xl border bg-[hsl(var(--card))] p-3.5 sm:p-4 transition-all duration-150",
                             // Pending rows carry a warning edge, so the queue can
                             // be read down the left margin without parsing each
                             // badge. Decided rows stay quiet.
                             item.isPending
-                                ? "border-[hsl(var(--warning))]/50 shadow-xs"
-                                : "border-[hsl(var(--border))]"
+                                ? "border-[hsl(var(--warning))]/50 shadow-xs hover:border-[hsl(var(--warning))]/70"
+                                : "border-[hsl(var(--border))] hover:border-[hsl(var(--border))]/80"
                         )}
                     >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                             <div className="flex min-w-0 flex-1 items-start gap-3">
                                 <span
                                     aria-hidden="true"
-                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
+                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border border-[hsl(var(--brand))]/15 shadow-xs"
                                 >
                                     <Icon size={19} />
                                 </span>
 
                                 <div className="min-w-0 flex-1">
-                                    <p className="truncate font-bold text-[hsl(var(--foreground))]">
-                                        {item.employeeName}
-                                    </p>
+                                    <div className="flex items-center justify-between gap-2 sm:block">
+                                        <p className="truncate font-bold text-sm sm:text-base text-[hsl(var(--foreground))]">
+                                            {item.employeeName}
+                                        </p>
+                                        {/* Status Badge in header for mobile */}
+                                        <div className="sm:hidden shrink-0">
+                                            <StatusBadge status={item.status} />
+                                        </div>
+                                    </div>
                                     {/* Foreground, not muted: the request itself is
                                         the thing being decided, and it was rendering
                                         in the same grey as the secondary metadata. */}
-                                    <p className="mt-0.5 text-sm font-medium text-[hsl(var(--foreground))]">
+                                    <p className="mt-0.5 text-xs sm:text-sm font-medium text-[hsl(var(--foreground))]">
                                         {item.title}
                                     </p>
                                     <p className="mt-0.5 text-xs text-[hsl(215_20%_40%)]">
                                         {item.detail}
                                     </p>
                                     {item.reason && (
-                                        <p className="mt-1.5 border-l-2 border-[hsl(var(--border))] pl-2 text-xs italic text-[hsl(215_20%_40%)]">
+                                        <p className="mt-1.5 rounded-md bg-[hsl(var(--muted))]/40 border-l-2 border-[hsl(var(--border))] px-2.5 py-1 text-xs italic text-[hsl(215_20%_40%)]">
                                             &ldquo;{item.reason}&rdquo;
                                         </p>
                                     )}
                                 </div>
                             </div>
 
-                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {/* Desktop status badge + action buttons (hidden sm:flex keeps desktop identical) */}
+                            <div className="hidden sm:flex shrink-0 items-center gap-2">
                                 <StatusBadge status={item.status} />
                                 {item.isPending && (
                                     <>
@@ -620,6 +708,30 @@ function RequestList({
                                     </>
                                 )}
                             </div>
+
+                            {/* Mobile Action Buttons: full width touch targets at bottom of card */}
+                            {item.isPending && (
+                                <div className="grid grid-cols-2 gap-2 pt-2.5 mt-1 border-t border-[hsl(var(--border))]/40 sm:hidden">
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={pending}
+                                        onClick={() => onReject(item)}
+                                        className="h-10 w-full justify-center gap-1.5 border-[hsl(var(--danger))]/40 text-[hsl(var(--danger-fg))] active:scale-[0.98] font-semibold text-xs"
+                                    >
+                                        <XCircle size={14} aria-hidden="true" /> Reject
+                                    </Button>
+                                    <Button
+                                        variant="success"
+                                        size="sm"
+                                        disabled={pending}
+                                        onClick={() => onApprove(item)}
+                                        className="h-10 w-full justify-center gap-1.5 active:scale-[0.98] font-semibold text-xs shadow-xs"
+                                    >
+                                        <CheckCircle size={14} aria-hidden="true" /> Approve
+                                    </Button>
+                                </div>
+                            )}
                         </div>
                     </article>
                 );
