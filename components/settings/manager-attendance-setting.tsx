@@ -25,7 +25,13 @@ export function ManagerAttendanceSetting() {
     const mutation = useMutation({
         mutationFn: (updates: Record<string, boolean>) =>
             apiPatch("/business/settings", updates),
-        onSuccess: () => {
+        onSuccess: (_data, variables) => {
+            // Synchronously update the cache so switches reflect the new value
+            // immediately, without waiting for the invalidateQueries refetch.
+            queryClient.setQueryData(["business-settings"], (old: any = {}) => ({
+                ...old,
+                ...variables,
+            }));
             queryClient.invalidateQueries({ queryKey: ["business-settings"] });
             toast.success("Settings updated successfully");
         },

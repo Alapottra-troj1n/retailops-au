@@ -1,29 +1,33 @@
 import { NextRequest } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { getAuthUser } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
  * GET /api/notifications/preferences
- * 
- * Fetch notification preferences for the current user
+ *
+ * Fetch notification preferences for the current user.
+ *
+ * Uses the admin client (service-role key, bypasses RLS) because
+ * UserNotificationPreference has RLS policies that previously caused
+ * reads to silently return [] on permission errors — making every
+ * toggle snap back to its default (true) immediately after being saved.
  */
 export async function GET() {
     try {
         const authUser = await getAuthUser();
         if (!authUser) return errorResponse('Unauthorized', 401);
 
-        const supabase = await createClient();
-        
-        // Try to fetch from UserNotificationPreference table
-        const { data: preferences, error } = await supabase
+        const adminClient = createAdminClient();
+
+        const { data: preferences, error } = await adminClient
             .from('UserNotificationPreference')
             .select('type, is_enabled')
             .eq('user_id', authUser.user_id);
 
         if (error) {
-            // If table doesn't exist yet, return empty array (defaults will be used)
-            console.warn('UserNotificationPreference table might not exist:', error.message);
+            // If the table doesn't exist yet, return empty array (defaults apply in the UI)
+            console.warn('UserNotificationPreference fetch error:', error.message);
             return successResponse([]);
         }
 
@@ -36,9 +40,13 @@ export async function GET() {
 
 /**
  * PATCH /api/notifications/preferences
- * 
- * Update notification preferences
+ *
+ * Update a single notification preference for the current user.
  * Body: { type: string, is_enabled: boolean }
+ *
+ * Uses the admin client to guarantee the upsert succeeds regardless of
+ * the caller's RLS context (previously a createClient() write could be
+ * silently dropped by a missing policy, while still returning 200 OK).
  */
 export async function PATCH(request: NextRequest) {
     try {
@@ -49,20 +57,20 @@ export async function PATCH(request: NextRequest) {
         const { type, is_enabled } = body;
 
         if (!type) return errorResponse('Notification type is required', 400);
+        if (typeof is_enabled !== 'boolean') return errorResponse('is_enabled must be a boolean', 400);
 
-        const supabase = await createClient();
+        const adminClient = createAdminClient();
 
-        // Upsert the preference
-        const { error } = await supabase
+        const { error } = await adminClient
             .from('UserNotificationPreference')
             .upsert({
                 user_id: authUser.user_id,
                 business_id: authUser.business_id,
                 type,
                 is_enabled,
-                updated_at: new Date().toISOString()
+                updated_at: new Date().toISOString(),
             }, {
-                onConflict: 'user_id,type'
+                onConflict: 'user_id,type',
             });
 
         if (error) {

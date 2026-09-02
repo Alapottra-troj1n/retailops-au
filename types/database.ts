@@ -104,6 +104,14 @@ export interface Business {
   timezone: string | null;
   /** Global toggle: allow managers/supervisors to receive attendance clock notifications */
   notify_managers_attendance: boolean;
+  /** Global toggle: allow managers to receive SHIFT_SWAP_REQUESTED notifications */
+  notify_managers_shifts?: boolean;
+  /** Global toggle: allow managers to receive TIMESHEET_SUBMITTED notifications */
+  notify_managers_timesheets?: boolean;
+  /** Global toggle: allow managers to receive LEAVE_REQUESTED notifications */
+  notify_managers_leave?: boolean;
+  /** Global toggle: allow managers to receive EMPLOYEE_JOINED notifications */
+  notify_managers_new_members?: boolean;
 }
 
 export interface User {

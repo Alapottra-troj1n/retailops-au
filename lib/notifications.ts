@@ -1,4 +1,5 @@
 import { createClient } from './supabase/server';
+import { createAdminClient } from './supabase/admin';
 import { logAudit } from './audit';
 import { sendEmail } from './email';
 import { sendPushNotification } from './push-notifications';
@@ -57,19 +58,80 @@ export async function createNotification(params: CreateNotificationParams) {
     try {
         const supabase = supabaseClient || await createClient();
 
-        // Check user preferences if it's not a broadcast
+        // ── Step 1: Business-level manager notification policy ────────────────
+        // The owner can disable an entire notification category for all managers
+        // via the "Manager Notification Settings" panel. When disabled, managers
+        // are removed from the recipient list regardless of individual preferences.
+        //
+        // Map each notification type to its Business table toggle column.
+        // Types not listed here are not subject to business-level manager gating.
+        const MANAGER_TOGGLE_MAP: Partial<Record<NotificationType, string>> = {
+            'ATTENDANCE_CLOCK_EVENT':   'notify_managers_attendance',
+            'SHIFT_SWAP_REQUESTED':     'notify_managers_shifts',
+            'SHIFT_SWAP_ACCEPTED':      'notify_managers_shifts',
+            'SHIFT_SWAP_REJECTED':      'notify_managers_shifts',
+            'SHIFT_SWAP_APPROVED':      'notify_managers_shifts',
+            'SHIFT_TRANSFER_OFFERED':   'notify_managers_shifts',
+            'SHIFT_TRANSFER_ACCEPTED':  'notify_managers_shifts',
+            'SHIFT_TRANSFER_APPROVED':  'notify_managers_shifts',
+            'TIMESHEET_SUBMITTED':      'notify_managers_timesheets',
+            'TIMESHEET_APPROVED':       'notify_managers_timesheets',
+            'TIMESHEET_REJECTED':       'notify_managers_timesheets',
+            'EMPLOYEE_JOINED':          'notify_managers_new_members',
+        };
+
         let filteredUserIds = [...user_ids];
+        const toggleColumn = MANAGER_TOGGLE_MAP[type];
+
+        if (toggleColumn) {
+            const adminClient = createAdminClient();
+
+            // Fetch the business toggle setting
+            const { data: businessRow } = await adminClient
+                .from('Business')
+                .select(toggleColumn)
+                .eq('business_id', business_id)
+                .single();
+
+            const isAllowedForManagers: boolean = (businessRow as any)?.[toggleColumn] ?? true;
+
+            if (!isAllowedForManagers) {
+                // Fetch manager/supervisor user IDs in this business so we can
+                // exclude them. Owners always receive regardless of this toggle.
+                const { data: managerRows } = await adminClient
+                    .from('User')
+                    .select('user_id')
+                    .eq('business_id', business_id)
+                    .in('role', ['manager', 'supervisor', 'custom']);
+
+                if (managerRows && managerRows.length > 0) {
+                    const managerIdSet = new Set(managerRows.map((m: any) => m.user_id));
+                    filteredUserIds = filteredUserIds.filter(uid => !managerIdSet.has(uid));
+                }
+            }
+        }
+
+        if (filteredUserIds.length === 0) {
+            return { success: true, message: 'All recipients filtered by business-level manager policy' };
+        }
+
+        // ── Step 2: Individual user notification preferences ──────────────────
+        // Check user preferences if it's not a broadcast.
+        // Use the admin client specifically for this lookup so that RLS on
+        // UserNotificationPreference never causes disabled preferences to be
+        // silently ignored (which would send notifications the user turned off).
         if (type !== 'BROADCAST') {
-            const { data: disabledPrefs } = await supabase
+            const adminClient = createAdminClient();
+            const { data: disabledPrefs } = await adminClient
                 .from('UserNotificationPreference')
                 .select('user_id')
-                .in('user_id', user_ids)
+                .in('user_id', filteredUserIds)
                 .eq('type', type)
                 .eq('is_enabled', false);
 
             if (disabledPrefs && disabledPrefs.length > 0) {
                 const disabledUserIds = new Set(disabledPrefs.map((p: any) => p.user_id));
-                filteredUserIds = user_ids.filter(uid => !disabledUserIds.has(uid));
+                filteredUserIds = filteredUserIds.filter(uid => !disabledUserIds.has(uid));
             }
         }
 
