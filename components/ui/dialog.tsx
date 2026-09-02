@@ -44,7 +44,7 @@ interface DialogContentProps
 const DialogContent = React.forwardRef<
     React.ComponentRef<typeof DialogPrimitive.Content>,
     DialogContentProps
->(({ className, children, variant = "sheet", ...props }, ref) => {
+>(({ className, children, variant = "center", ...props }, ref) => {
     const isSheet = variant === "sheet";
 
     return (
@@ -67,7 +67,7 @@ const DialogContent = React.forwardRef<
                             "animate-sheet-in",
                         ]
                         : [
-                            "left-1/2 top-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg -translate-x-1/2 -translate-y-1/2 p-0",
+                            "left-1/2 top-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg -translate-x-1/2 -translate-y-1/2 p-6",
                             "max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3.5rem)]",
                             "rounded-2xl animate-scale-in",
                         ],
@@ -109,7 +109,7 @@ const DialogBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement
     <div
         data-slot="body"
         className={cn(
-            "flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:py-5 no-scrollbar",
+            "flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-4 no-scrollbar",
             className
         )}
         {...props}
@@ -117,12 +117,11 @@ const DialogBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement
 );
 DialogBody.displayName = "DialogBody";
 
-// Sticky header flush at the top of the modal on big screens with space reserved for close button
 const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div
         data-slot="header"
         className={cn(
-            "sticky top-0 z-30 flex shrink-0 flex-col space-y-1.5 bg-[hsl(var(--card))] px-5 pt-5 pb-4 text-left border-b border-[hsl(var(--border))]/40 pr-12 sm:px-6 sm:pt-6 sm:pb-4 sm:pr-12",
+            "flex flex-col space-y-1.5 text-left pr-8",
             className
         )}
         {...props}
@@ -130,12 +129,11 @@ const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivEleme
 );
 DialogHeader.displayName = "DialogHeader";
 
-// Sticky footer flush at the bottom of the modal on big screens
 const DialogFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div
         data-slot="footer"
         className={cn(
-            "sticky bottom-0 z-30 mt-auto flex shrink-0 flex-col-reverse gap-2.5 bg-[hsl(var(--card))] px-5 py-4 border-t border-[hsl(var(--border))]/40 sm:flex-row sm:justify-end sm:gap-3 sm:px-6",
+            "flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-2",
             className
         )}
         {...props}
