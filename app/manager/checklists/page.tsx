@@ -1888,7 +1888,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4">
+                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"
@@ -2046,7 +2046,7 @@ export default function ChecklistsPage() {
 
                     {/* Task Quote Box */}
                     {taskToDelete?.text && (
-                        <div className="my-2 p-3.5 bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))] rounded-xl text-left">
+                        <div className="my-2 mx-5 sm:mx-6 p-3.5 bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))] rounded-xl text-left">
                             <span className="text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))] block mb-1">Task Content</span>
                             <p className="text-xs sm:text-sm font-semibold text-[hsl(var(--foreground))] leading-snug wrap-break-word">
                                 "{taskToDelete.text}"
@@ -2084,7 +2084,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4">
+                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
                         <Input
                             label="Task Title"
                             placeholder="e.g. Turn off oven and grills"
@@ -2163,7 +2163,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-3 py-3 sm:py-4 max-h-75 overflow-y-auto pr-1">
+                    <div className="space-y-3 py-3 sm:py-4 px-5 sm:px-6 max-h-75 overflow-y-auto pr-1">
                         {orderCategories.map((c: any) => {
                             const isSelected = dialogSelectedCategories.includes(c.category_id);
                             return (
@@ -2247,7 +2247,7 @@ export default function ChecklistsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4">
+                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"

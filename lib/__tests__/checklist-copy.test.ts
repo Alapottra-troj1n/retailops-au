@@ -198,3 +198,164 @@ describe('copyTemplateTasksToShift — ordering task generation', () => {
         }
     });
 });
+
+describe('copyTemplateTasksToShift — weekly, fortnightly, monthly, and daily frequency filtering', () => {
+    const WEEKLY_TEMPLATE = {
+        template_id: 'tpl-weekly',
+        name: 'Sunday Deep Clean',
+        category: 'weekly',
+        selected_categories: ['0'], // 0 = Sunday
+    };
+
+    const MONTHLY_TEMPLATE = {
+        template_id: 'tpl-monthly',
+        name: 'Monthly Stocktake & Pest Audit',
+        category: 'monthly',
+        selected_categories: ['15'], // 15th of the month
+    };
+
+    const DAILY_TEMPLATE = {
+        template_id: 'tpl-daily',
+        name: 'Daily Closing Tasks',
+        category: 'closing',
+        selected_categories: null,
+    };
+
+    const WEEKLY_ITEM = {
+        item_id: 'item-w-1',
+        template_id: 'tpl-weekly',
+        task_text: 'Deep clean fryers and grease filters',
+        instructions: 'Scrub all filters and drain grease',
+        is_required: true,
+        proof_image_required: false,
+        sort_order: 1,
+        is_active: true,
+    };
+
+    const MONTHLY_ITEM = {
+        item_id: 'item-m-1',
+        template_id: 'tpl-monthly',
+        task_text: 'Inspect pest stations and calibrate thermometers',
+        instructions: 'Fill pest log sheet',
+        is_required: true,
+        proof_image_required: true,
+        sort_order: 1,
+        is_active: true,
+    };
+
+    const DAILY_ITEM = {
+        item_id: 'item-d-1',
+        template_id: 'tpl-daily',
+        task_text: 'Lock front doors and turn off lights',
+        instructions: 'Check all locks',
+        is_required: true,
+        proof_image_required: false,
+        sort_order: 1,
+        is_active: true,
+    };
+
+    it('attaches weekly template tasks only when shift_date matches the scheduled day of the week', async () => {
+        // 2026-08-09 is Sunday (day 0)
+        const sundayShift = {
+            shift_date: '2026-08-09',
+            employee_id: 'EMP001',
+            Employee: { employee_id: 'EMP001', role: 'employee' }
+        };
+
+        const { log, promise } = run({
+            ShiftTypeTemplateDefault: { data: [{ template_id: 'tpl-weekly' }], error: null },
+            ChecklistTemplate: { data: [WEEKLY_TEMPLATE], error: null },
+            ChecklistTemplateItem: { data: [WEEKLY_ITEM], error: null },
+            Shift: { data: sundayShift, error: null },
+        });
+        await promise;
+
+        const items = insertedItems(log);
+        expect(items.length).toBe(1);
+        expect(items[0].task_text).toBe('Deep clean fryers and grease filters');
+        expect(items[0].source_template_id).toBe('tpl-weekly');
+    });
+
+    it('does NOT attach weekly template tasks when shift_date is on a non-scheduled day', async () => {
+        // 2026-08-10 is Monday (day 1), but template is scheduled for Sunday (day 0)
+        const mondayShift = {
+            shift_date: '2026-08-10',
+            employee_id: 'EMP001',
+            Employee: { employee_id: 'EMP001', role: 'employee' }
+        };
+
+        const { log, promise } = run({
+            ShiftTypeTemplateDefault: { data: [{ template_id: 'tpl-weekly' }], error: null },
+            ChecklistTemplate: { data: [WEEKLY_TEMPLATE], error: null },
+            ChecklistTemplateItem: { data: [WEEKLY_ITEM], error: null },
+            Shift: { data: mondayShift, error: null },
+        });
+        await promise;
+
+        const items = insertedItems(log);
+        expect(items.length).toBe(0);
+    });
+
+    it('attaches monthly template tasks only on the scheduled day of the month', async () => {
+        // 2026-08-15 is the 15th
+        const fifteenthShift = {
+            shift_date: '2026-08-15',
+            employee_id: 'EMP001',
+            Employee: { employee_id: 'EMP001', role: 'employee' }
+        };
+
+        const { log, promise } = run({
+            ShiftTypeTemplateDefault: { data: [{ template_id: 'tpl-monthly' }], error: null },
+            ChecklistTemplate: { data: [MONTHLY_TEMPLATE], error: null },
+            ChecklistTemplateItem: { data: [MONTHLY_ITEM], error: null },
+            Shift: { data: fifteenthShift, error: null },
+        });
+        await promise;
+
+        const items = insertedItems(log);
+        expect(items.length).toBe(1);
+        expect(items[0].task_text).toBe('Inspect pest stations and calibrate thermometers');
+        expect(items[0].source_template_id).toBe('tpl-monthly');
+    });
+
+    it('does NOT attach monthly template tasks on other days of the month', async () => {
+        // 2026-08-16 is the 16th (template is for 15th)
+        const sixteenthShift = {
+            shift_date: '2026-08-16',
+            employee_id: 'EMP001',
+            Employee: { employee_id: 'EMP001', role: 'employee' }
+        };
+
+        const { log, promise } = run({
+            ShiftTypeTemplateDefault: { data: [{ template_id: 'tpl-monthly' }], error: null },
+            ChecklistTemplate: { data: [MONTHLY_TEMPLATE], error: null },
+            ChecklistTemplateItem: { data: [MONTHLY_ITEM], error: null },
+            Shift: { data: sixteenthShift, error: null },
+        });
+        await promise;
+
+        const items = insertedItems(log);
+        expect(items.length).toBe(0);
+    });
+
+    it('always attaches standard (daily/opening/closing) templates on every shift regardless of day', async () => {
+        const mondayShift = {
+            shift_date: '2026-08-10',
+            employee_id: 'EMP001',
+            Employee: { employee_id: 'EMP001', role: 'employee' }
+        };
+
+        const { log, promise } = run({
+            ShiftTypeTemplateDefault: { data: [{ template_id: 'tpl-daily' }], error: null },
+            ChecklistTemplate: { data: [DAILY_TEMPLATE], error: null },
+            ChecklistTemplateItem: { data: [DAILY_ITEM], error: null },
+            Shift: { data: mondayShift, error: null },
+        });
+        await promise;
+
+        const items = insertedItems(log);
+        expect(items.length).toBe(1);
+        expect(items[0].task_text).toBe('Lock front doors and turn off lights');
+    });
+});
+

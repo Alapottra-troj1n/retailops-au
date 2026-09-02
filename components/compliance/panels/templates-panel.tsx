@@ -240,7 +240,7 @@ export function TemplatesPanel({
                             Archiving the template <strong>{templateToArchive?.name}</strong> will hide it from employees so they can no longer start new logs using it.
                         </DialogDescription>
                     </DialogHeader>
-                    <div className="my-4 p-3 bg-amber-50/50 rounded-xl border border-amber-100 text-[11px] text-amber-700 space-y-1">
+                    <div className="my-4 mx-4 sm:mx-6 p-3 bg-amber-50/50 rounded-xl border border-amber-100 text-[11px] text-amber-700 space-y-1">
                         <p className="font-semibold">What happens to historical logs?</p>
                         <p>All historic compliance submission logs, readings, manager approvals, corrective actions, and employee signatures will remain fully preserved and visible in the reports tab.</p>
                         <p className="mt-1 font-semibold">Can I restore it?</p>
@@ -281,7 +281,7 @@ export function TemplatesPanel({
                             Are you sure you want to permanently delete the template <strong>{templateToDelete?.name}</strong>?
                         </DialogDescription>
                     </DialogHeader>
-                    <div className="my-4 p-3 bg-red-50/60 rounded-xl border border-red-100 text-[11px] text-red-700 space-y-1">
+                    <div className="my-4 mx-4 sm:mx-6 p-3 bg-red-50/60 rounded-xl border border-red-100 text-[11px] text-red-700 space-y-1">
                         <p className="font-semibold">⚠️ Warning:</p>
                         <p>• Associated checklist tasks will be <strong>permanently deleted</strong> from checklist templates and active shift checklists.</p>
                         <p>• Historical compliance logs, readings, values, and signatures will <strong>NOT</strong> be deleted and remain preserved for auditing. However, they will be disconnected from this template.</p>
