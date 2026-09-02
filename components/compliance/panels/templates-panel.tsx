@@ -27,7 +27,17 @@ import {
  * Previously app/{owner,manager}/compliance-templates/page.tsx, two files that
  * differed only in `role=` and three route strings.
  */
-export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
+interface TemplatesPanelProps {
+    role: "owner" | "manager";
+    showArchived?: boolean;
+    setShowArchived?: (show: boolean) => void;
+}
+
+export function TemplatesPanel({
+    role,
+    showArchived: propShowArchived,
+    setShowArchived: propSetShowArchived,
+}: TemplatesPanelProps) {
     /*
       Archive/restore are PATCHes and Delete is a DELETE, and
       /api/compliance-templates/[id] gates them at 'write' and 'delete'
@@ -37,7 +47,9 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
     const { canWrite, canDelete } = useModulePermissions("compliance");
     const router = useRouter();
     const queryClient = useQueryClient();
-    const [showArchived, setShowArchived] = useState(false);
+    const [localShowArchived, setLocalShowArchived] = useState(false);
+    const showArchived = propShowArchived !== undefined ? propShowArchived : localShowArchived;
+    const setShowArchived = propSetShowArchived ?? setLocalShowArchived;
     const [templateToArchive, setTemplateToArchive] = useState<any>(null);
     const [templateToDelete, setTemplateToDelete] = useState<any>(null);
 
@@ -88,40 +100,38 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
 
     return (
         <>
-            <div className="space-y-6">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                    {/* Each half takes an equal share of the width on a phone so
-                        both labels fit and both get a full-height tap target. */}
-                    <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 sm:flex sm:items-center">
+            <div className="space-y-4 sm:space-y-6">
+                {/* Desktop Toolbar: Active/Archive Toggle and Create Template button (on mobile, rendered in sticky header) */}
+                <div className="hidden sm:flex sm:items-center sm:justify-between sm:gap-4">
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
                         <button
                             onClick={() => setShowArchived(false)}
                             className={cn(
-                                "h-10 rounded-md px-3 text-xs font-semibold transition-all sm:h-auto sm:px-4 sm:py-2",
+                                "rounded-md px-4 py-2 text-xs font-semibold transition-all",
                                 !showArchived
                                     ? "bg-white text-slate-800 shadow-sm"
                                     : "text-slate-500 hover:text-slate-800"
                             )}
                         >
-                            Active
-                            <span className="hidden sm:inline"> Templates</span>
+                            Active Templates
                         </button>
                         <button
                             onClick={() => setShowArchived(true)}
                             className={cn(
-                                "h-10 rounded-md px-3 text-xs font-semibold transition-all sm:h-auto sm:px-4 sm:py-2",
+                                "rounded-md px-4 py-2 text-xs font-semibold transition-all",
                                 showArchived
                                     ? "bg-white text-slate-800 shadow-sm"
                                     : "text-slate-500 hover:text-slate-800"
                             )}
                         >
-                            Archived
-                            <span className="hidden sm:inline"> Templates</span>
+                            Archived Templates
                         </button>
                     </div>
+
                     {canWrite && (
                         <Button
                             onClick={() => router.push(`/${role}/compliance/templates/create`)}
-                            className="flex h-11 w-full items-center justify-center gap-2 bg-[hsl(var(--brand))] font-semibold text-white shadow-sm hover:bg-[hsl(var(--brand))]/90 sm:h-10 sm:w-auto"
+                            className="flex h-10 items-center justify-center gap-2 bg-[hsl(var(--brand))] font-semibold text-white shadow-sm hover:bg-[hsl(var(--brand))]/90 w-auto"
                         >
                             <Plus className="h-4 w-4" />
                             <span>Create Template</span>
@@ -142,27 +152,25 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
                 ) : (
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-6 lg:grid-cols-3">
                         {templates.map((template: any) => (
-                            <Card key={template.template_id} className="border border-slate-200 bg-white text-slate-800 relative overflow-hidden group hover:border-[hsl(var(--brand))]/40 hover:shadow-md transition-all shadow-sm">
-                                <CardContent className="pt-6 space-y-4">
-                                    <div className="flex justify-between items-start">
-                                        <div className="space-y-1">
-                                            <h4 className="font-bold text-base text-slate-800 tracking-wide group-hover:text-[hsl(var(--brand))] transition-colors">{template.name}</h4>
-                                            <p className="text-xs text-slate-500 line-clamp-2">{template.description || "No description provided."}</p>
+                            <Card key={template.template_id} className="border border-slate-200 bg-white text-slate-800 relative overflow-hidden group hover:border-[hsl(var(--brand))]/40 hover:shadow-md transition-all shadow-xs rounded-xl sm:rounded-2xl">
+                                <CardContent className="p-3.5 sm:pt-6 sm:p-6 space-y-2.5 sm:space-y-4">
+                                    <div className="flex justify-between items-start gap-2">
+                                        <div className="space-y-0.5 sm:space-y-1 min-w-0">
+                                            <h4 className="font-bold text-sm sm:text-base text-slate-800 tracking-wide group-hover:text-[hsl(var(--brand))] transition-colors truncate">{template.name}</h4>
+                                            <p className="text-xs text-slate-500 line-clamp-1 sm:line-clamp-2">{template.description || "No description provided."}</p>
                                         </div>
                                         <StatusBadge status={template.is_active ? "active" : "inactive"} />
                                     </div>
 
-                                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs text-slate-600">
+                                    <div className="flex items-center gap-2 pt-1.5 sm:pt-2 border-t border-slate-100 text-xs text-slate-600">
                                         <div className="flex items-center space-x-1">
                                             <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--brand))]" />
                                             <span>{template.fields?.length || 0} fields defined</span>
                                         </div>
                                     </div>
 
-                                    {/* Two equal halves on a phone, each a full-height
-                                        target, rather than two small buttons crowded
-                                        against the right edge. */}
-                                    <div className="grid grid-cols-2 items-center gap-2 pt-4 sm:flex sm:justify-end">
+                                    {/* Action buttons */}
+                                    <div className="grid grid-cols-2 items-center gap-2 pt-1 sm:pt-4 sm:flex sm:justify-end">
                                         {!showArchived ? (
                                             <>
                                                 {canWrite && (
@@ -170,7 +178,7 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
                                                         size="sm"
                                                         variant="outline"
                                                         onClick={() => router.push(`/${role}/compliance/templates/${template.template_id}/edit`)}
-                                                        className="h-10 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 sm:h-8"
+                                                        className="h-8 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold"
                                                     >
                                                         <Edit className="h-3.5 w-3.5 mr-1" />
                                                         Edit
@@ -180,7 +188,7 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
                                                     <Button
                                                         size="sm"
                                                         onClick={() => setTemplateToArchive(template)}
-                                                        className="h-10 border border-amber-100 bg-amber-50 text-amber-600 shadow-sm hover:bg-amber-100 sm:h-8"
+                                                        className="h-8 border border-amber-100 bg-amber-50 text-amber-600 shadow-xs hover:bg-amber-100 text-xs font-semibold"
                                                     >
                                                         <Archive className="h-3.5 w-3.5 mr-1" />
                                                         Archive
@@ -194,20 +202,17 @@ export function TemplatesPanel({ role }: { role: "owner" | "manager" }) {
                                                         size="sm"
                                                         variant="outline"
                                                         onClick={() => restoreMutation.mutate(template.template_id)}
-                                                        className="h-10 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 sm:h-8"
+                                                        className="h-8 border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold"
                                                     >
                                                         <RotateCcw className="h-3.5 w-3.5 mr-1" />
                                                         Restore
                                                     </Button>
                                                 )}
-                                                {/* Deleting an archived template is the one
-                                                    irreversible action here, so it is the one
-                                                    the 'Add & edit' level does not get. */}
                                                 {canDelete && (
                                                     <Button
                                                         size="sm"
                                                         onClick={() => setTemplateToDelete(template)}
-                                                        className="h-10 border border-red-100 bg-red-50 text-red-600 shadow-sm hover:bg-red-100 sm:h-8"
+                                                        className="h-8 border border-red-100 bg-red-50 text-red-600 shadow-xs hover:bg-red-100 text-xs font-semibold"
                                                     >
                                                         <Trash2 className="h-3.5 w-3.5 mr-1" />
                                                         Delete
