@@ -838,32 +838,28 @@ export async function syncTemplateItemUpdate(
                 .eq('source_item_id', itemId)
                 .in('shift_id', modifiableShiftIds);
 
-            // Reactivate/Add if shift should have template but does not have this item
-            const { data: existingItems } = await supabase
-                .from('ShiftChecklistItem')
-                .select('shift_id')
-                .eq('source_item_id', itemId)
-                .in('shift_id', modifiableShiftIds);
+            // Concurrently fetch existing items, default mappings, and manual attachments
+            const [existingItemsRes, defaultMappingsRes, manualShiftsRes] = await Promise.all([
+                supabase
+                    .from('ShiftChecklistItem')
+                    .select('shift_id')
+                    .eq('source_item_id', itemId)
+                    .in('shift_id', modifiableShiftIds),
+                supabase
+                    .from('ShiftTypeTemplateDefault')
+                    .select('shift_type')
+                    .eq('business_id', businessId)
+                    .eq('template_id', item.template_id),
+                supabase
+                    .from('ShiftChecklistItem')
+                    .select('shift_id')
+                    .eq('source_template_id', item.template_id)
+                    .in('shift_id', modifiableShiftIds)
+            ]);
 
-            const shiftsWithItem = new Set((existingItems || []).map(ei => ei.shift_id));
-
-            // Fetch default mapping
-            const { data: defaultMappings } = await supabase
-                .from('ShiftTypeTemplateDefault')
-                .select('shift_type')
-                .eq('business_id', businessId)
-                .eq('template_id', item.template_id);
-
-            const defaultShiftTypes = new Set((defaultMappings || []).map(m => m.shift_type.toLowerCase()));
-
-            // Fetch manual attachments
-            const { data: manualShifts } = await supabase
-                .from('ShiftChecklistItem')
-                .select('shift_id')
-                .eq('source_template_id', item.template_id)
-                .in('shift_id', modifiableShiftIds);
-
-            const shiftsWithTemplate = new Set((manualShifts || []).map(ms => ms.shift_id));
+            const shiftsWithItem = new Set((existingItemsRes.data || []).map(ei => ei.shift_id));
+            const defaultShiftTypes = new Set((defaultMappingsRes.data || []).map(m => m.shift_type.toLowerCase()));
+            const shiftsWithTemplate = new Set((manualShiftsRes.data || []).map(ms => ms.shift_id));
 
             const shiftsToInsert = modifiableShifts.filter(s => {
                 const isMappedDefault = defaultShiftTypes.has(s.shift_type.toLowerCase());
@@ -876,7 +872,6 @@ export async function syncTemplateItemUpdate(
                 const dateStr = s.shift_date.includes('T') ? s.shift_date.split('T')[0] : s.shift_date;
                 const date = new Date(dateStr);
                 const dayOfWeek = date.getUTCDay();
-                const dayOfMonth = date.getUTCDate();
 
                 if (category === 'weekly') {
                     return dayOfWeek === parseInt(scheduleDay, 10);
@@ -894,34 +889,41 @@ export async function syncTemplateItemUpdate(
             });
 
             if (shiftsToInsert.length > 0) {
-                for (const shift of shiftsToInsert) {
-                    const { data: lastItem } = await supabase
-                        .from('ShiftChecklistItem')
-                        .select('sort_order')
-                        .eq('shift_id', shift.shift_id)
-                        .order('sort_order', { ascending: false })
-                        .limit(1)
-                        .maybeSingle();
+                const shiftIdsToInsert = shiftsToInsert.map(s => s.shift_id);
+                const { data: existingSortOrders } = await supabase
+                    .from('ShiftChecklistItem')
+                    .select('shift_id, sort_order')
+                    .in('shift_id', shiftIdsToInsert)
+                    .order('sort_order', { ascending: false });
 
-                    const newSortOrder = (lastItem?.sort_order ?? -1) + 1;
-
-                    await supabase
-                        .from('ShiftChecklistItem')
-                        .insert({
-                            shift_id: shift.shift_id,
-                            business_id: businessId,
-                            task_text: item.task_text,
-                            instructions: item.instructions,
-                            is_required: item.is_required,
-                            proof_image_required: item.proof_image_required || false,
-                            sort_order: newSortOrder,
-                            status: 'pending',
-                            source_template_id: item.template_id,
-                            source_item_id: item.item_id,
-                            item_type: item.item_type || 'task',
-                            compliance_template_id: item.compliance_template_id || null
-                        });
+                const maxSortMap = new Map<string, number>();
+                if (existingSortOrders) {
+                    for (const row of existingSortOrders) {
+                        if (!maxSortMap.has(row.shift_id)) {
+                            maxSortMap.set(row.shift_id, row.sort_order ?? 0);
+                        }
+                    }
                 }
+
+                const itemsToInsert = shiftsToInsert.map(shift => {
+                    const currentMax = maxSortMap.get(shift.shift_id) ?? -1;
+                    return {
+                        shift_id: shift.shift_id,
+                        business_id: businessId,
+                        task_text: item.task_text,
+                        instructions: item.instructions,
+                        is_required: item.is_required,
+                        proof_image_required: item.proof_image_required || false,
+                        sort_order: currentMax + 1,
+                        status: 'pending',
+                        source_template_id: item.template_id,
+                        source_item_id: item.item_id,
+                        item_type: item.item_type || 'task',
+                        compliance_template_id: item.compliance_template_id || null
+                    };
+                });
+
+                await supabase.from('ShiftChecklistItem').insert(itemsToInsert);
             }
         }
     } catch (err) {

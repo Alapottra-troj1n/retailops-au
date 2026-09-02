@@ -310,14 +310,39 @@ export default function ChecklistsPage() {
     const updateItemMutation = useMutation({
         mutationFn: ({ id, itemId, data }: { id: string, itemId: string, data: any }) =>
             apiPut<any>(`/checklist-templates/${id}/items/${itemId}`, data),
+        onMutate: async ({ id, itemId, data }) => {
+            await queryClient.cancelQueries({ queryKey: ["checklist-template", id] });
+            const previousTemplate = queryClient.getQueryData(["checklist-template", id]);
+
+            queryClient.setQueryData(["checklist-template", id], (old: any) => {
+                if (!old || !old.items) return old;
+                return {
+                    ...old,
+                    items: old.items.map((item: any) =>
+                        item.item_id === itemId ? { ...item, ...data } : item
+                    )
+                };
+            });
+
+            return { previousTemplate, id };
+        },
+        onError: (err: any, variables, context: any) => {
+            if (context?.previousTemplate && context?.id) {
+                queryClient.setQueryData(["checklist-template", context.id], context.previousTemplate);
+            }
+            toast.error(err.message || "Failed to update item");
+        },
         onSuccess: (res: any) => {
             // The template row saved but the open shifts did not pick it up.
             // Silently swallowing this is how a compliance form linked to a task
             // could go missing from the shift it was meant for.
             if (res?.sync_warning) toast.warning(res.sync_warning);
-            queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
         },
-        onError: (err: any) => toast.error(err.message),
+        onSettled: (data, error, variables) => {
+            if (variables?.id) {
+                queryClient.invalidateQueries({ queryKey: ["checklist-template", variables.id] });
+            }
+        },
     });
 
     const reorderItemsMutation = useMutation({
