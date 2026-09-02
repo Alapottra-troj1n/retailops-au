@@ -294,27 +294,26 @@ export function ApprovalsPanel() {
                                         setHasSigned(false);
                                         padRef.current?.clear();
                                     }}
-                                    className={`w-full text-left p-4 rounded-2xl border transition-all shadow-sm flex items-start space-x-3.5 ${isSelected
+                                    className={`w-full text-left p-3 sm:p-4 rounded-xl sm:rounded-2xl border transition-all shadow-xs flex items-center sm:items-start gap-3 sm:gap-3.5 ${isSelected
                                         ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/40 ring-2 ring-[hsl(var(--brand))]/10"
                                         : "border-slate-200 bg-white hover:border-slate-300 hover:shadow hover:-translate-y-px"
                                         }`}
                                 >
-                                    <div className={`h-9 w-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${isSelected ? "bg-[hsl(var(--brand))] text-white" : "bg-slate-100 text-slate-600"
+                                    <div className={`h-9 w-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${isSelected ? "bg-[hsl(var(--brand))] text-white" : "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
                                         }`}>
                                         {initials}
                                     </div>
 
-                                    <div className="flex-1 min-w-0 space-y-1">
-                                        <div className="font-black text-sm text-slate-800 truncate leading-snug" title={sub.template?.name}>
+                                    <div className="flex-1 min-w-0 space-y-0.5 sm:space-y-1">
+                                        <div className="font-bold text-sm text-slate-800 truncate leading-snug" title={sub.template?.name}>
                                             {sub.template?.name}
                                         </div>
-                                        <div className="flex justify-between items-center text-[10px] text-slate-400 pt-1.5 font-bold">
-                                            <span className="flex items-center gap-1">
-                                                <Calendar className="h-3.5 w-3.5 text-slate-300" />
-                                                {new Date(sub.submitted_at).toLocaleDateString()}
+                                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-medium">
+                                            <span className="tabular-nums font-medium text-slate-700">
+                                                {new Date(sub.submitted_at).toLocaleDateString("en-AU", { day: "2-digit", month: "short" })}
                                             </span>
-                                            <span className="flex items-center gap-1 truncate max-w-24">
-                                                <User className="h-3.5 w-3.5 text-slate-300" />
+                                            <span>·</span>
+                                            <span className="truncate max-w-28 text-slate-500">
                                                 {sub.submitted_by_name || "Unknown"}
                                             </span>
                                         </div>
@@ -322,7 +321,7 @@ export function ApprovalsPanel() {
 
                                     {/* Mobile only: the tap opens a sheet, so say so.
                                         On desktop the card just highlights in place. */}
-                                    <ChevronRight className="h-5 w-5 shrink-0 self-center text-slate-300 lg:hidden" />
+                                    <ChevronRight className="h-4 w-4 shrink-0 self-center text-slate-400 lg:hidden" />
                                 </button>
                             );
                         })}

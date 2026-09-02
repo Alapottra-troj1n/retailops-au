@@ -316,96 +316,85 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                     </div>
                 ) : isMobile ? (
                     /*
-                     * A card per submission instead of the nine-column table.
-                     * Inside overflow-x-auto that table was about three phone
-                     * widths across, so status, corrective actions and the
-                     * delete control all sat off-screen — and the readings
-                     * column, the reason anyone opens this tab, was the widest
-                     * of them. The card leads with what identifies the log and
-                     * puts the readings underneath it, in full.
+                     * Mobile Card: Simple, compact and high-density compliance log card.
+                     * Tapping opens the full detail sheet.
                      */
-                    <div className="space-y-3">
+                    <div className="space-y-2">
                         {reports.map((rep: any) => {
                             const hasCa = rep.corrective_actions?.length > 0;
-                            const statusLabel = rep.status === 'pending_approval' ? 'pending sign-off' : rep.status;
+                            const isPending = rep.status === 'pending_approval';
+                            const isApproved = rep.status === 'approved';
+                            const isRejected = rep.status === 'rejected';
+                            const statusLabel = isPending ? 'Pending' : rep.status;
                             const statusClass =
-                                rep.status === 'approved' ? "bg-emerald-50 text-emerald-600 border-emerald-200" :
-                                    rep.status === 'rejected' ? "bg-rose-50 text-rose-600 border-rose-200" :
-                                        rep.status === 'pending_approval' ? "bg-amber-50 text-amber-600 border-amber-200" :
-                                            "bg-slate-50 text-slate-500 border-slate-200";
+                                isApproved ? "bg-emerald-50 text-emerald-600 border-emerald-200" :
+                                    isRejected ? "bg-rose-50 text-rose-600 border-rose-200" :
+                                        isPending ? "bg-amber-50 text-amber-700 border-amber-200" :
+                                            "bg-slate-50 text-slate-600 border-slate-200";
+
+                            const initials = (rep.template?.name || "C")
+                                .split(" ")
+                                .map((n: string) => n[0])
+                                .filter(Boolean)
+                                .slice(0, 2)
+                                .join("")
+                                .toUpperCase();
 
                             return (
                                 <div
                                     key={rep.submission_id}
                                     onClick={() => setSelectedReport(rep)}
-                                    className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition-transform active:scale-[0.99]"
+                                    className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-white shadow-xs transition-all active:bg-slate-50 cursor-pointer"
                                 >
-                                    <div className="flex items-start justify-between gap-3">
-                                        <div className="min-w-0">
-                                            <p className="truncate font-bold text-slate-800">{rep.template?.name}</p>
+                                    {/* Left Template Avatar */}
+                                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs font-bold">
+                                        {initials}
+                                    </div>
+
+                                    {/* Center Details */}
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5 truncate">
+                                            <p className="truncate text-sm font-semibold text-slate-800">
+                                                {rep.template?.name}
+                                            </p>
                                         </div>
-                                        <span className={`shrink-0 rounded border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${statusClass}`}>
+
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                            <span className="tabular-nums font-medium text-slate-700">
+                                                {new Date(rep.submitted_at).toLocaleDateString("en-AU", { day: "2-digit", month: "short" })}
+                                            </span>
+                                            <span>·</span>
+                                            <span className="truncate max-w-28">{rep.submitted_by_name || "Unknown"}</span>
+                                            <span>·</span>
+                                            {hasCa ? (
+                                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-600">
+                                                    Action Logged
+                                                </span>
+                                            ) : (
+                                                <span className="text-[10px] text-emerald-600 font-semibold">
+                                                    Clean
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* Right Status Badge & Delete */}
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold capitalize ${statusClass}`}>
                                             {statusLabel}
                                         </span>
-                                    </div>
-
-                                    <div className="mt-2 flex items-center gap-2 text-[11px] font-semibold text-slate-500">
-                                        <span>{new Date(rep.submitted_at).toLocaleDateString()}</span>
-                                        <span className="text-slate-300">·</span>
-                                        <span className="truncate">{rep.submitted_by_name || "Unknown"}</span>
-                                    </div>
-
-                                    {rep.values?.length > 0 && (
-                                        <div className="mt-3 space-y-1 rounded-lg bg-slate-50/70 p-2.5">
-                                            {rep.values.map((val: any) => {
-                                                const label = val.field?.label || "Value";
-                                                let displayVal = val.value_text;
-
-                                                if (val.field?.field_type === "grid" && val.value_text) {
-                                                    try {
-                                                        const rowObj = JSON.parse(val.value_text);
-                                                        displayVal = Object.entries(rowObj).map(([k, v]) => `${k}: ${v}`).join(", ");
-                                                    } catch { /* leave the raw text as-is */ }
-                                                }
-
-                                                return (
-                                                    <div key={val.value_id} className="flex justify-between gap-3 text-[11px]">
-                                                        <span className="min-w-0 truncate text-slate-400">{label}</span>
-                                                        <span className={cn(
-                                                            "shrink-0 text-right",
-                                                            val.is_valid ? "font-medium text-slate-700" : "font-black text-amber-600"
-                                                        )}>
-                                                            {displayVal}
-                                                        </span>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-
-                                    {hasCa && (
-                                        <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-700">
-                                            <span className="block font-bold">Corrective action taken:</span>
-                                            <span>&quot;{rep.corrective_actions[0].action_taken}&quot;</span>
-                                        </div>
-                                    )}
-
-                                    <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
-                                        <span className="text-[11px] font-semibold text-[hsl(var(--brand))]">
-                                            View full log
-                                        </span>
-                                        {/* stopPropagation: the card opens the detail dialog. */}
                                         {canDelete && (
                                             <Button
                                                 size="sm"
+                                                variant="ghost"
                                                 onClick={(e) => {
                                                     e.stopPropagation();
                                                     setLogToDelete(rep);
                                                 }}
-                                                className="h-9 w-9 rounded-lg border border-red-100 bg-red-50 p-0 text-red-600 shadow-sm hover:bg-red-100"
+                                                className="h-7 w-7 p-0 text-rose-600 hover:bg-rose-50 rounded-lg"
                                                 aria-label="Delete log"
                                             >
-                                                <Trash2 className="h-4 w-4" />
+                                                <Trash2 className="h-3.5 w-3.5" />
                                             </Button>
                                         )}
                                     </div>

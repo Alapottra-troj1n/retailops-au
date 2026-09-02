@@ -2171,23 +2171,68 @@ export default function ManagerRosterPage() {
     const updateTaskMutation = useMutation({
         mutationFn: ({ itemId, data }: { itemId: string, data: any }) =>
             apiPatch(`/shift/${editingShiftId}/checklist/${itemId}`, data),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ["shift-checklist", editingShiftId] });
-            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+        onMutate: async ({ itemId, data }) => {
+            const shiftId = editingShiftId;
+            if (!shiftId) return;
+
+            await queryClient.cancelQueries({ queryKey: ["shift-checklist", shiftId] });
+            const previousChecklist = queryClient.getQueryData(["shift-checklist", shiftId]);
+
+            queryClient.setQueryData(["shift-checklist", shiftId], (old: any[] = []) =>
+                old.map((item: any) =>
+                    item.checklist_item_id === itemId ? { ...item, ...data } : item
+                )
+            );
+
+            return { previousChecklist, shiftId };
+        },
+        onError: (err: any, variables, context: any) => {
+            if (context?.previousChecklist && context?.shiftId) {
+                queryClient.setQueryData(["shift-checklist", context.shiftId], context.previousChecklist);
+            }
+            toast.error(err.message || "Failed to update task");
+        },
+        onSettled: (data, error, variables, context: any) => {
+            const targetShiftId = context?.shiftId || editingShiftId;
+            if (targetShiftId) {
+                queryClient.invalidateQueries({ queryKey: ["shift-checklist", targetShiftId] });
+            }
             queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
         },
-        onError: (err: any) => toast.error(err.message),
     });
 
     const deleteTaskMutation = useMutation({
         mutationFn: (itemId: string) => apiDelete(`/shift/${editingShiftId}/checklist/${itemId}`),
+        onMutate: async (itemId: string) => {
+            const shiftId = editingShiftId;
+            if (!shiftId) return;
+
+            await queryClient.cancelQueries({ queryKey: ["shift-checklist", shiftId] });
+            const previousChecklist = queryClient.getQueryData(["shift-checklist", shiftId]);
+
+            queryClient.setQueryData(["shift-checklist", shiftId], (old: any[] = []) =>
+                old.filter((item: any) => item.checklist_item_id !== itemId)
+            );
+
+            return { previousChecklist, shiftId };
+        },
+        onError: (err: any, itemId, context: any) => {
+            if (context?.previousChecklist && context?.shiftId) {
+                queryClient.setQueryData(["shift-checklist", context.shiftId], context.previousChecklist);
+            }
+            toast.error(err.message || "Failed to remove task");
+        },
         onSuccess: () => {
             toast.success("Task removed");
-            queryClient.invalidateQueries({ queryKey: ["shift-checklist", editingShiftId] });
+        },
+        onSettled: (data, error, itemId, context: any) => {
+            const targetShiftId = context?.shiftId || editingShiftId;
+            if (targetShiftId) {
+                queryClient.invalidateQueries({ queryKey: ["shift-checklist", targetShiftId] });
+            }
             queryClient.invalidateQueries({ queryKey: ["shifts"] });
             queryClient.invalidateQueries({ queryKey: ["checklist-review"] });
         },
-        onError: (err: any) => toast.error(err.message),
     });
 
     const attachTemplateMutation = useMutation({
