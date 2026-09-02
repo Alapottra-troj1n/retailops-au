@@ -124,19 +124,22 @@ export function MobileNav({ role }: MobileNavProps) {
                                     // now that the bar spans the screen.
                                     "flex flex-1 flex-col items-center justify-center gap-1 min-h-11 py-1.5 px-1 rounded-xl transition-all duration-200",
                                     isActive
-                                        ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/50 font-medium"
+                                        ? "text-[hsl(var(--brand))]"
                                         : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                                 )}
                             >
                                 <span
                                     className={cn(
                                         "transition-transform duration-200",
-                                        isActive && "scale-110"
+                                        isActive && "scale-110 text-[hsl(var(--brand))]"
                                     )}
                                 >
                                     {moduleIcon(item.icon)}
                                 </span>
-                                <span className="w-full truncate px-0.5 text-center text-[10px] font-medium leading-none">
+                                <span className={cn(
+                                    "w-full truncate px-0.5 text-center text-[10px] leading-none",
+                                    isActive ? "font-bold text-[hsl(var(--brand))]" : "font-medium"
+                                )}>
                                     {item.label}
                                 </span>
                             </Link>
@@ -149,14 +152,17 @@ export function MobileNav({ role }: MobileNavProps) {
                         className={cn(
                             "flex flex-1 flex-col items-center justify-center gap-1 min-h-11 py-1.5 px-1 rounded-xl transition-all duration-200",
                             isMoreActive || moreOpen
-                                ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/50 font-medium"
+                                ? "text-[hsl(var(--brand))]"
                                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                         )}
                     >
-                        <span className={cn("transition-transform duration-200", moreOpen && "scale-110")}>
+                        <span className={cn("transition-transform duration-200", (moreOpen || isMoreActive) && "scale-110 text-[hsl(var(--brand))]")}>
                             <Menu size={20} />
                         </span>
-                        <span className="text-[10px] font-medium leading-none">More</span>
+                        <span className={cn(
+                            "text-[10px] leading-none",
+                            isMoreActive || moreOpen ? "font-bold text-[hsl(var(--brand))]" : "font-medium"
+                        )}>More</span>
                     </button>
                 </div>
             </nav>
@@ -329,7 +335,7 @@ export function MobileNav({ role }: MobileNavProps) {
                                         className="flex w-full items-center gap-4 px-4 py-3.5 text-sm font-semibold text-amber-600 transition-colors hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-60 dark:text-amber-400"
                                     >
                                         {isExiting ? (
-                                            <span className="h-[18px] w-[18px] shrink-0 animate-spin rounded-full border-2 border-amber-500/40 border-t-amber-500" />
+                                            <span className="size-4.5 w-4.5 shrink-0 animate-spin rounded-full border-2 border-amber-500/40 border-t-amber-500" />
                                         ) : (
                                             <Eye size={18} />
                                         )}

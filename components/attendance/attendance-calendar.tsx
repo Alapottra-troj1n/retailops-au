@@ -266,7 +266,7 @@ export function AttendanceCalendar({
                     >
                         <ChevronLeft size={18} />
                     </button>
-                    <span className="text-sm font-semibold min-w-[180px] text-center text-[hsl(var(--foreground))]">
+                    <span className="text-sm font-semibold min-w-45 text-center text-[hsl(var(--foreground))]">
                         {rangeLabel}
                     </span>
                     <button
@@ -284,6 +284,33 @@ export function AttendanceCalendar({
                 </div>
             </div>
 
+            {/* Mobile Legend: visible on top of table on mobile screens */}
+            <div className="sm:hidden flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-[hsl(var(--border))]/60 bg-[hsl(var(--card))] text-[10px] shadow-xs">
+                <span className="uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider">Legend:</span>
+                <div className="flex items-center gap-1">
+                    <div className="w-2.5 h-2.5 rounded-xs bg-emerald-100 border border-emerald-300" />
+                    <span className="text-[hsl(var(--muted-foreground))]">Completed</span>
+                </div>
+                <div className="flex items-center gap-1">
+                    <div className="w-2.5 h-2.5 rounded-xs bg-amber-100 border border-amber-300" />
+                    <span className="text-[hsl(var(--muted-foreground))]">Partial</span>
+                </div>
+                <div className="flex items-center gap-1">
+                    <div className="w-2.5 h-2.5 rounded-xs bg-[hsl(var(--muted))]/50 border border-[hsl(var(--border))]" />
+                    <span className="text-[hsl(var(--muted-foreground))]">No Record</span>
+                </div>
+                <div className="flex items-center gap-1">
+                    <div className="w-2 h-2 rounded-full bg-blue-500" />
+                    <span className="text-[hsl(var(--muted-foreground))]">Manual</span>
+                </div>
+                <div className="flex items-center gap-1 pl-1 border-l border-[hsl(var(--border))]">
+                    <span className="text-[hsl(var(--muted-foreground))] font-medium">WR: Worked</span>
+                </div>
+                <div className="flex items-center gap-1">
+                    <span className="text-[hsl(var(--muted-foreground))] font-medium">RH: Rostered</span>
+                </div>
+            </div>
+
             {/* Calendar Grid */}
             <div className="relative rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm overflow-hidden">
                 {/* Loading Overlay */}
@@ -296,10 +323,10 @@ export function AttendanceCalendar({
                     </div>
                 )}
                 <div className="overflow-x-auto">
-                    <table className="w-full border-collapse min-w-[600px]">
+                    <table className="w-full border-collapse min-w-150">
                         <thead>
                             <tr className="bg-[hsl(var(--muted))]/40">
-                                <th className="sticky left-0 z-10 bg-[hsl(var(--muted))]/60 backdrop-blur-sm px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))] min-w-[160px] border-r border-[hsl(var(--border))]/50">
+                                <th className="sticky left-0 z-10 bg-[hsl(var(--muted))]/60 backdrop-blur-sm px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))] min-w-40 border-r border-[hsl(var(--border))]/50">
                                     Employee
                                 </th>
                                 {dates.map((dateStr) => {
@@ -310,7 +337,7 @@ export function AttendanceCalendar({
                                         <th
                                             key={dateStr}
                                             className={cn(
-                                                "px-1 py-3 text-center min-w-[60px] border-r border-[hsl(var(--border))]/30 last:border-r-0",
+                                                "px-1 py-3 text-center min-w-15 border-r border-[hsl(var(--border))]/30 last:border-r-0",
                                                 isToday && "bg-[hsl(var(--brand))]/8",
                                                 weekend && !isToday && "bg-[hsl(var(--muted))]/30"
                                             )}
@@ -397,8 +424,8 @@ export function AttendanceCalendar({
                 </div>
             </div>
 
-            {/* Legend */}
-            <div className="flex flex-wrap items-center gap-4 px-1">
+            {/* Desktop Legend: kept at bottom on big screens */}
+            <div className="hidden sm:flex flex-wrap items-center gap-4 px-1">
                 <span className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider">Legend:</span>
                 <div className="flex items-center gap-1.5">
                     <div className="w-3 h-3 rounded-sm bg-emerald-100 border border-emerald-300" />
@@ -455,7 +482,7 @@ function CalendarCell({
     const totalBreakMinutes = records.reduce((sum, r) => sum + r.total_break_minutes, 0);
     const isPartial = records.some((r) => r.sessions.some((s: any) => !s.clock_in || !s.clock_out));
     const isManual = records.some((r) => r.is_manual);
-    
+
     // Parent sorts records DESCENDING (newest first)
     // For a single day's cell:
     // records[0] is the LATEST session

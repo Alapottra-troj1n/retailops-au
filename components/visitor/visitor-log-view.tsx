@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
     UserCheck, Plus, SlidersHorizontal, PenLine, Building2, Clock, MonitorSmartphone,
-    List, CalendarDays,
+    List, CalendarDays, ChevronRight,
 } from "lucide-react";
 
 import { DashboardLayout } from "@/components/layout";
@@ -485,7 +485,7 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
     );
 
     const pageActions = (
-        <div className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto">
+        <div className="flex items-center gap-1.5 sm:gap-2 w-auto shrink-0">
             {/*
               Hands the screen to the visitor rather than the staff member:
               full-screen form, no register behind it, resets itself after each
@@ -495,15 +495,19 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
             <Button
                 variant="outline"
                 onClick={() => router.push(`/${role}/visitor-log/kiosk`)}
-                className="h-11 w-full gap-1.5 lg:h-10 lg:w-auto"
+                className="h-9 px-2.5 sm:px-3 text-xs sm:text-sm font-semibold gap-1.5 lg:h-10 shrink-0"
             >
-                <MonitorSmartphone size={16} /> Kiosk Mode
+                <MonitorSmartphone size={15} />
+                <span className="hidden xs:inline">Kiosk</span>
+                <span className="hidden sm:inline">Mode</span>
             </Button>
             <Button
                 onClick={() => setRecordOpen(true)}
-                className="h-11 w-full gap-1.5 lg:h-10 lg:w-auto"
+                className="h-9 px-2.5 sm:px-3 text-xs sm:text-sm font-semibold gap-1.5 lg:h-10 shrink-0"
             >
-                <Plus size={16} /> Record Visitor
+                <Plus size={15} />
+                <span>Record</span>
+                <span className="hidden sm:inline">Visitor</span>
             </Button>
         </div>
     );
@@ -515,16 +519,28 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
             pageDescription="Record and review non-employees entering the venue."
         >
             <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-3">
+                {/* Mobile Header: provides natural top gap and title context on mobile screens */}
+                <div className="lg:hidden pt-3 pb-1 sm:pt-4 sm:pb-2">
+                    <div>
+                        <h1 className="text-xl font-bold tracking-tight text-[hsl(var(--foreground))]">
+                            Visitor Log
+                        </h1>
+                        <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5">
+                            Record and review non-employees entering the venue.
+                        </p>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     <Card className="p-3 sm:p-4">
                         <p className="text-[11px] text-[hsl(var(--muted-foreground))] sm:text-xs">
                             Visitors in range
                         </p>
-                        <p className="mt-1 text-xl font-bold sm:text-2xl">{counts?.total ?? "—"}</p>
+                        <p className="mt-1 text-lg font-bold sm:text-2xl">{counts?.total ?? "—"}</p>
                     </Card>
                     <Card className="p-3 sm:p-4">
                         <p className="text-[11px] text-[hsl(var(--muted-foreground))] sm:text-xs">Signed</p>
-                        <p className="mt-1 text-xl font-bold sm:text-2xl">
+                        <p className="mt-1 text-lg font-bold sm:text-2xl">
                             {counts ? `${counts.signed} / ${counts.total}` : "—"}
                         </p>
                     </Card>
@@ -552,111 +568,109 @@ export function VisitorLogView({ role }: { role: "owner" | "manager" | "employee
                 )}
 
                 {viewMode === "list" && (
-                <DataTable<VisitorRow>
-                    columns={columns}
-                    data={visits}
-                    loading={isLoading}
-                    searchable
-                    searchPlaceholder={isMobile
-                        ? "Search name, company or time"
-                        : "Search name, company, time (14:30) or date..."}
-                    onSearch={setSearch}
-                    filters={filters}
-                    actions={pageActions}
-                    serverPagination
-                    totalItems={data?.meta?.total_count ?? 0}
-                    pageSize={PAGE_SIZE}
-                    page={page}
-                    onPageChange={setPage}
-                    onSort={(key, dir) => setSort({ by: key, dir })}
-                    onRowClick={(row) => setDetailId(row.visit_id)}
-                    emptyIcon={<UserCheck size={40} />}
-                    emptyMessage="No visitors recorded for these filters"
-                    /*
-                     * Without this the mobile fallback stacks all eight columns as
-                     * label/value rows — including the actions cell, which renders
-                     * its two buttons squashed against the right edge under the
-                     * heading "". This picks the four facts that identify a visit
-                     * and puts the whole card behind the row tap that opens the
-                     * detail sheet.
-                     */
-                    mobileCardRender={(row) => {
-                        const voided = row.record_status === "voided";
-                        return (
-                            <div className="flex flex-col gap-2.5 p-4 active:bg-[hsl(var(--muted))]/30">
-                                <div className="flex items-start justify-between gap-3">
-                                    <div className={cn("min-w-0", voided && "opacity-60")}>
-                                        <p className={cn(
-                                            "truncate font-bold text-[hsl(var(--foreground))]",
-                                            voided && "line-through"
-                                        )}>
-                                            {row.visitor_name}
-                                        </p>
-                                        {row.visitor_company && (
-                                            <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-[hsl(var(--muted-foreground))]">
-                                                <Building2 size={11} className="shrink-0" />
-                                                {row.visitor_company}
+                    <DataTable<VisitorRow>
+                        columns={columns}
+                        data={visits}
+                        loading={isLoading}
+                        searchable
+                        searchPlaceholder={isMobile
+                            ? "Search name, company or time"
+                            : "Search name, company, time (14:30) or date..."}
+                        onSearch={setSearch}
+                        filters={filters}
+                        actions={pageActions}
+                        serverPagination
+                        totalItems={data?.meta?.total_count ?? 0}
+                        pageSize={PAGE_SIZE}
+                        page={page}
+                        onPageChange={setPage}
+                        onSort={(key, dir) => setSort({ by: key, dir })}
+                        onRowClick={(row) => setDetailId(row.visit_id)}
+                        emptyIcon={<UserCheck size={40} />}
+                        emptyMessage="No visitors recorded for these filters"
+                        /*
+                         * Mobile Card: Simple, compact and high-density visitor card
+                         * designed specifically for mobile touch screens.
+                         */
+                        mobileCardRender={(row) => {
+                            const voided = row.record_status === "voided";
+                            const initials = row.visitor_name
+                                ? row.visitor_name.split(" ").map(n => n[0]).filter(Boolean).slice(0, 2).join("").toUpperCase()
+                                : "V";
+
+                            return (
+                                <div className="flex items-center gap-3 p-3 active:bg-[hsl(var(--muted))]/30 transition-colors">
+                                    {/* Left Avatar / Initials */}
+                                    <div className={cn(
+                                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-all",
+                                        voided
+                                            ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+                                            : "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
+                                    )}>
+                                        {initials}
+                                    </div>
+
+                                    {/* Center Visitor Details */}
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5 truncate">
+                                            <p className={cn(
+                                                "truncate text-sm font-semibold text-[hsl(var(--foreground))]",
+                                                voided && "line-through opacity-60"
+                                            )}>
+                                                {row.visitor_name}
                                             </p>
+                                            {row.visitor_company && (
+                                                <span className="truncate text-xs text-[hsl(var(--muted-foreground))] shrink-0 max-w-30">
+                                                    · {row.visitor_company}
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                                            <span className="tabular-nums font-medium text-[hsl(var(--foreground))]">
+                                                {formatInTimezone(row.arrived_at, ARRIVED_FORMAT, businessTimezone)}
+                                            </span>
+                                            <span>·</span>
+                                            <span className="capitalize">{VISITOR_TYPE_LABELS[row.visitor_type] ?? row.visitor_type}</span>
+                                            <span>·</span>
+                                            {row.visitor_signature_url ? (
+                                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[hsl(var(--success-fg))]">
+                                                    <PenLine size={10} /> Signed
+                                                </span>
+                                            ) : (
+                                                <span className="text-[10px] text-[hsl(var(--muted-foreground))]/80">
+                                                    Unsigned
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* Right Status / Action */}
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                        {voided ? (
+                                            <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-600">
+                                                Voided
+                                            </span>
+                                        ) : mayVoid ? (
+                                            <Button
+                                                size="sm"
+                                                variant="ghost"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setVoidTarget(row);
+                                                }}
+                                                className="h-7 px-2 text-xs text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                                            >
+                                                Void
+                                            </Button>
+                                        ) : (
+                                            <ChevronRight size={16} className="text-[hsl(var(--muted-foreground))]/60" />
                                         )}
                                     </div>
-                                    <span className="shrink-0 text-right text-xs font-bold tabular-nums text-[hsl(var(--brand))]">
-                                        {formatInTimezone(row.arrived_at, ARRIVED_FORMAT, businessTimezone)}
-                                    </span>
                                 </div>
-
-                                {row.visit_purpose && (
-                                    <p className="line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]">
-                                        {row.visit_purpose}
-                                    </p>
-                                )}
-
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                    <StatusBadge
-                                        status={row.visitor_type}
-                                        label={VISITOR_TYPE_LABELS[row.visitor_type]}
-                                    />
-                                    {row.visitor_signature_url ? (
-                                        <span className="flex items-center gap-1 rounded-full bg-[hsl(var(--success-light))]/30 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[hsl(var(--success))]">
-                                            <PenLine size={10} /> Signed
-                                        </span>
-                                    ) : (
-                                        <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-                                            Unsigned
-                                        </span>
-                                    )}
-                                    {voided && (
-                                        <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-600">
-                                            Voided
-                                        </span>
-                                    )}
-                                </div>
-
-                                <div className="flex items-center justify-between gap-2 border-t border-[hsl(var(--border))] pt-2.5">
-                                    <span className="truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-                                        {row.recorded_by_name
-                                            ? `By ${row.recorded_by_name}`
-                                            : "Recorder unknown"}
-                                    </span>
-                                    {mayVoid && !voided && (
-                                        // stopPropagation for the same reason as the desktop
-                                        // actions column: the card itself opens the detail sheet.
-                                        <Button
-                                            size="sm"
-                                            variant="ghost"
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                setVoidTarget(row);
-                                            }}
-                                            className="h-9 shrink-0 px-3 text-rose-600 hover:bg-rose-50"
-                                        >
-                                            Void
-                                        </Button>
-                                    )}
-                                </div>
-                            </div>
-                        );
-                    }}
-                />
+                            );
+                        }}
+                    />
                 )}
             </div>
 

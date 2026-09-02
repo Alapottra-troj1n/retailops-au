@@ -151,7 +151,29 @@ export function ApprovalsCalendar({
 
             {/* Names the span in text, so the grid is never just a wall of numbers
                 you have to decode from the column headers. */}
-            <p className="text-sm font-semibold text-[hsl(var(--foreground))]">{rangeLabel}</p>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <p className="text-sm font-semibold text-[hsl(var(--foreground))]">{rangeLabel}</p>
+
+                {/* Mobile Legend: visible at top of table on mobile screens */}
+                <div className="sm:hidden flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-[hsl(var(--border))]/60 bg-[hsl(var(--card))] p-2.5 text-[10px] text-[hsl(215_20%_40%)] shadow-xs">
+                    {(Object.keys(TYPE_META) as Array<keyof typeof TYPE_META>).map(type => {
+                        const Icon = TYPE_META[type].icon;
+                        return (
+                            <span key={type} className="flex shrink-0 items-center gap-1">
+                                <Icon size={12} aria-hidden="true" />
+                                {TYPE_META[type].label}
+                            </span>
+                        );
+                    })}
+                    <span aria-hidden="true" className="h-3 w-px bg-[hsl(var(--border))]" />
+                    {(["pending", "approved", "rejected"] as const).map(s => (
+                        <span key={s} className="flex shrink-0 items-center gap-1">
+                            <span className={cn("h-2.5 w-2.5 rounded border", STATUS_CHIP[s])} aria-hidden="true" />
+                            <span className="capitalize">{s}</span>
+                        </span>
+                    ))}
+                </div>
+            </div>
 
             <div className="overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
                 {loading ? (
@@ -276,9 +298,8 @@ export function ApprovalsCalendar({
                 )}
             </div>
 
-            {/* Colour is never the only carrier of meaning, so both axes of the
-                cell — what kind of request, and what state — are stated. */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[hsl(215_20%_40%)]">
+            {/* Desktop Legend: kept at bottom on big screens */}
+            <div className="hidden sm:flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[hsl(215_20%_40%)]">
                 {(Object.keys(TYPE_META) as Array<keyof typeof TYPE_META>).map(type => {
                     const Icon = TYPE_META[type].icon;
                     return (
