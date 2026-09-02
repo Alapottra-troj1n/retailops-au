@@ -40,6 +40,21 @@ function getWeekNumberSundayStart(d: Date) {
     return getWeekNumber(shifted);
 }
 
+export function extractScheduleDay(template: { selected_categories?: string[] | null; description?: string | null } | null | undefined): string {
+    if (!template) return "1";
+    if (template.selected_categories && template.selected_categories.length > 0) {
+        const first = template.selected_categories[0];
+        if (first && !first.includes('-')) {
+            return first;
+        }
+    }
+    if (template.description) {
+        const match = template.description.match(/\[schedule:([0-9]+)\]/);
+        if (match) return match[1];
+    }
+    return "1";
+}
+
 export async function copyTemplateTasksToShift(
     shiftId: string,
     shiftType: string,
@@ -67,7 +82,7 @@ export async function copyTemplateTasksToShift(
         // Fetch templates to distinguish category types
         const { data: templates, error: templatesError } = await supabase
             .from('ChecklistTemplate')
-            .select('template_id, name, category, selected_categories')
+            .select('template_id, name, category, description, selected_categories')
             .in('template_id', templateIds);
 
         if (templatesError || !templates) {
@@ -118,7 +133,7 @@ export async function copyTemplateTasksToShift(
             const dayOfWeek = date.getUTCDay(); // 0 = Sunday, 1 = Monday, etc.
             const dayOfMonth = date.getUTCDate(); // 1 - 31
 
-            const scheduleDay = t.selected_categories?.[0] || "1"; // Default to 1 (Monday/1st)
+            const scheduleDay = extractScheduleDay(t);
 
             if (t.category === 'weekly') {
                 return dayOfWeek === parseInt(scheduleDay, 10);
@@ -649,12 +664,12 @@ export async function syncTemplateItemInsert(
         // Fetch template category to apply frequency scheduling rules
         const { data: template } = await supabase
             .from('ChecklistTemplate')
-            .select('category, selected_categories')
+            .select('category, description, selected_categories')
             .eq('template_id', item.template_id)
             .single();
 
         const category = template?.category;
-        const scheduleDay = template?.selected_categories?.[0] || "1";
+        const scheduleDay = extractScheduleDay(template);
 
         // Fetch default mapping for this template
         const { data: defaultMappings } = await supabase
@@ -816,12 +831,12 @@ export async function syncTemplateItemUpdate(
             // Fetch template category to apply frequency scheduling rules
             const { data: template } = await supabase
                 .from('ChecklistTemplate')
-                .select('category, selected_categories')
+                .select('category, description, selected_categories')
                 .eq('template_id', item.template_id)
                 .single();
 
             const category = template?.category;
-            const scheduleDay = template?.selected_categories?.[0] || "1";
+            const scheduleDay = extractScheduleDay(template);
 
             // Update existing checklist items in modifiable shifts
             await supabase

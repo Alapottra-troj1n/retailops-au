@@ -4,6 +4,33 @@ import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
 
+function packDescription(description: string | null | undefined, category: string, selected_categories: any): string | null {
+    const rawDesc = (description || '').replace(/\s*\[schedule:[0-9]+\]\s*/g, '').trim();
+    if (['weekly', 'fortnightly', 'monthly'].includes(category)) {
+        const day = Array.isArray(selected_categories) && selected_categories[0] ? selected_categories[0] : '1';
+        return rawDesc ? `${rawDesc} [schedule:${day}]` : `[schedule:${day}]`;
+    }
+    return rawDesc || null;
+}
+
+function unpackTemplate(t: any) {
+    if (!t) return t;
+    if (['weekly', 'fortnightly', 'monthly'].includes(t.category)) {
+        let scheduleDay = '1';
+        if (t.description) {
+            const match = t.description.match(/\[schedule:([0-9]+)\]/);
+            if (match) scheduleDay = match[1];
+        }
+        const cleanDesc = t.description ? t.description.replace(/\s*\[schedule:[0-9]+\]\s*/g, '').trim() : null;
+        return {
+            ...t,
+            description: cleanDesc || null,
+            selected_categories: [scheduleDay]
+        };
+    }
+    return t;
+}
+
 /**
  * GET /api/checklist-templates
  * 
@@ -42,13 +69,13 @@ export async function GET(request: NextRequest) {
 
         if (error) return errorResponse(error.message, 400);
 
-        // Format item_count properly
-        const formattedTemplates = templates.map((t: any) => {
+        // Format item_count properly and unpack schedule info
+        const formattedTemplates = (templates || []).map((t: any) => {
             let count = (t.item_count as any)?.[0]?.count || 0;
-            return {
+            return unpackTemplate({
                 ...t,
                 item_count: count
-            };
+            });
         });
 
         return successResponse(formattedTemplates, `Found ${formattedTemplates.length} template(s)`);
@@ -89,13 +116,15 @@ export async function POST(request: NextRequest) {
 
         const nextSortOrder = (maxOrderData?.sort_order ?? -1) + 1;
 
+        const packedDesc = packDescription(description, category, selected_categories);
+
         const { data: template, error } = await supabase
             .from('ChecklistTemplate')
             .insert({
                 business_id: authUser.business_id,
                 name,
                 category,
-                description: description || null,
+                description: packedDesc,
                 is_active: is_active !== false,
                 sort_order: nextSortOrder,
                 created_by: authUser.user_id,
@@ -128,7 +157,7 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        return successResponse(template, 'Template created successfully', 201);
+        return successResponse(unpackTemplate(template), 'Template created successfully', 201);
     } catch (err) {
         console.error('Create template error:', err);
         return errorResponse('Internal server error', 500);
