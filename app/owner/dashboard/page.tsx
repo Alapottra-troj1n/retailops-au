@@ -107,23 +107,27 @@ export default function OwnerDashboardPage() {
             )}
 
             {/* Metric Cards — Row 1: Core stats */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-3 sm:mb-4">
                 <MetricCard
+                    compact
                     title="Active Employees"
                     value={isLoading ? "—" : summary?.active_employees ?? 0}
                     icon={<Users size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Shifts Today"
                     value={isLoading ? "—" : summary?.shifts_today ?? 0}
                     icon={<CalendarDays size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Pending Timesheets"
                     value={isLoading ? "—" : summary?.pending_timesheets ?? 0}
                     icon={<FileText size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Pending Leave"
                     value={isLoading ? "—" : summary?.pending_leave ?? 0}
                     icon={<Umbrella size={24} />}
@@ -131,19 +135,22 @@ export default function OwnerDashboardPage() {
             </div>
 
             {/* Metric Cards — Row 2: Financial + Swaps */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 mb-6 sm:mb-8">
                 <MetricCard
+                    compact
                     title="Est. Labour Cost Today"
                     value={isLoading ? "—" : `$${(summary?.estimated_labour_cost_today ?? 0).toLocaleString()}`}
                     icon={<DollarSign size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Labour %"
                     value={labourData ? `${labourData?.labour_percentage?.toFixed(1) ?? "—"}%` : (isLoading ? "—" : "N/A")}
                     description={labourData ? `Target: ${labourData?.threshold_min ?? 25}% – ${labourData?.threshold_max ?? 35}%` : undefined}
                     icon={<TrendingUp size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Pending Swaps"
                     value={isLoading ? "—" : shiftSwaps.length ?? 0}
                     icon={<ArrowLeftRight size={24} />}

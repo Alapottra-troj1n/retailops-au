@@ -139,13 +139,13 @@ export function DashboardLayout({
                       you moved between modules.
                     */
                     style={{ scrollbarGutter: "stable" }}
-                    className="flex-1 flex flex-col overflow-y-auto px-4 lg:px-6 pt-0 lg:pt-6 pb-28 lg:pb-6"
+                    className="flex-1 flex flex-col overflow-y-auto px-4 lg:px-6 pt-3 sm:pt-4 lg:pt-6 pb-28 lg:pb-6"
                 >
                     {/* Page Content with fade-in animation */}
                     {(pageTitle || actions) && (
                         <div className={cn(
-                            "justify-between mb-4 lg:mb-8 gap-4",
-                            actions ? "flex flex-col md:flex-row md:items-center pt-3 lg:pt-0" : "hidden lg:flex lg:flex-row lg:items-center"
+                            "justify-between mb-4 lg:mb-8 gap-3 sm:gap-4",
+                            actions ? "flex flex-col sm:flex-row sm:items-center" : "hidden lg:flex lg:flex-row lg:items-center"
                         )}>
                             <div className="hidden lg:block">
                                 <h1 className="text-2xl font-bold tracking-tight text-[hsl(var(--foreground))]">{pageTitle}</h1>
@@ -154,7 +154,7 @@ export function DashboardLayout({
                                 )}
                             </div>
                             {actions && (
-                                <div className="flex items-center gap-3 shrink-0">
+                                <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
                                     {actions}
                                 </div>
                             )}

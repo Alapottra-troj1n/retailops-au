@@ -81,58 +81,50 @@ function MetricCard({ title, value, description, icon, trend, className, compact
     const dense = isMobile && compact;
 
     return (
-        <Card className={cn("animate-slide-up overflow-hidden", className)} title={dense ? title : undefined}>
-            <CardContent className={cn("p-6", isMobile && "p-4", dense && "p-2.5")}>
+        <Card className={cn("animate-slide-up overflow-hidden", className)} title={title}>
+            <CardContent className={cn("p-3.5 sm:p-5 lg:p-6", dense && "p-2.5 sm:p-3.5")}>
                 <div className={cn(
-                    "flex items-start justify-between gap-3",
-                    dense && "flex-row-reverse items-center justify-end gap-2"
+                    "flex items-start justify-between gap-2 sm:gap-3",
+                    dense && "items-center justify-between gap-2"
                 )}>
-                    <div className={cn("space-y-1", dense && "min-w-0 space-y-0")}>
+                    <div className={cn("min-w-0 flex-1 space-y-0.5 sm:space-y-1", dense && "space-y-0")}>
                         <p className={cn(
-                            "text-sm font-medium text-[hsl(var(--muted-foreground))]",
-                            isMobile && "text-xs",
-                            // Dense drops the visible label — the icon carries it —
-                            // but keeps it in the accessibility tree. A bare "8"
-                            // with no name is meaningless to a screen reader, and
-                            // the icon beside it is aria-hidden decoration. The
-                            // card also gets a `title` so the label is recoverable
-                            // by hover or long-press.
-                            dense && "sr-only"
+                            "text-xs sm:text-sm font-medium text-[hsl(var(--muted-foreground))] truncate",
+                            dense && "text-[11px] leading-tight"
                         )}>
                             {title}
                         </p>
                         <p className={cn(
-                            "text-3xl font-bold tracking-tight",
-                            isMobile && "text-2xl",
-                            dense && "truncate text-xl leading-tight"
+                            "text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight truncate",
+                            dense && "text-base sm:text-lg lg:text-2xl leading-tight"
                         )}>
                             {value}
                         </p>
-                        {description && (
-                            <p className="text-xs text-[hsl(var(--muted-foreground))]">{description}</p>
+                        {description && !dense && (
+                            <p className="text-[11px] sm:text-xs text-[hsl(var(--muted-foreground))] line-clamp-1">{description}</p>
                         )}
                         {trend && (
-                            <div className="flex items-center gap-1 mt-1">
+                            <div className="flex items-center gap-1 mt-0.5 sm:mt-1">
                                 <span
                                     className={cn(
-                                        "text-xs font-medium",
+                                        "text-[10px] sm:text-xs font-medium",
                                         trend.value >= 0 ? "text-[hsl(var(--success))]" : "text-[hsl(var(--danger))]"
                                     )}
                                 >
                                     {trend.value >= 0 ? "↑" : "↓"} {Math.abs(trend.value)}%
                                 </span>
-                                <span className="text-xs text-[hsl(var(--muted-foreground))]">{trend.label}</span>
+                                <span className="text-[10px] sm:text-xs text-[hsl(var(--muted-foreground))] truncate">{trend.label}</span>
                             </div>
                         )}
                     </div>
                     {icon && (
                         <div className={cn(
-                            "flex shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]",
-                            isMobile ? "h-10 w-10" : "h-12 w-12",
-                            dense && "h-9 w-9 rounded-lg"
+                            "flex shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]",
+                            "h-9 w-9 sm:h-10 sm:w-10 lg:h-12 lg:w-12",
+                            dense && "h-7.5 w-7.5 sm:h-9 sm:w-9 rounded-md sm:rounded-lg"
                         )}>
                             {React.isValidElement(icon)
-                                ? React.cloneElement(icon as React.ReactElement<any>, { size: dense ? 18 : isMobile ? 20 : 24 })
+                                ? React.cloneElement(icon as React.ReactElement<any>, { size: dense ? 15 : isMobile ? 18 : 24 })
                                 : icon
                             }
                         </div>

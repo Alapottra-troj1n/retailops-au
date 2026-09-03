@@ -688,7 +688,7 @@ function OwnerAttendanceContent() {
                         <StatusBadge status="manual" label="Manual" ghost />
                         {row.override_reason && (
                             <p
-                                className="text-[10px] text-[hsl(var(--muted-foreground))] italic truncate max-w-[80px]"
+                                className="text-[10px] text-[hsl(var(--muted-foreground))] italic truncate max-w-20"
                                 title={row.override_reason}
                             >
                                 {row.override_reason}
@@ -749,68 +749,56 @@ function OwnerAttendanceContent() {
             pageDescription="Review employee clock in/out records"
         >
             {/* Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-                <div className="flex items-center gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-sm">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
-                        <Clock size={24} />
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-4 sm:mb-6">
+                <div className="flex items-center gap-2.5 sm:gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:p-5 shadow-sm">
+                    <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
+                        <Clock size={18} className="sm:w-6 sm:h-6" />
                     </div>
-                    <div>
-                        <p className="text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">
+                    <div className="min-w-0">
+                        <p className="text-[10px] sm:text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider truncate">
                             Total Shifts
                         </p>
-                        <p className="text-2xl font-bold mt-0.5">{totalSessions}</p>
+                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">{totalSessions}</p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-sm">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[hsl(var(--success-light))] text-[hsl(var(--success))]">
-                        <Timer size={24} />
+                <div className="flex items-center gap-2.5 sm:gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:p-5 shadow-sm">
+                    <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--success-light))] text-[hsl(var(--success))]">
+                        <Timer size={18} className="sm:w-6 sm:h-6" />
                     </div>
-                    <div>
-                        <p className="text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">
+                    <div className="min-w-0">
+                        <p className="text-[10px] sm:text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider truncate">
                             Total Hours
                         </p>
-                        <p className="text-2xl font-bold mt-0.5">
+                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">
                             {formatDuration(totalWorkedMinutes)}
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-sm">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
-                        <Coffee size={24} />
+                <div className="flex items-center gap-2.5 sm:gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:p-5 shadow-sm">
+                    <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-amber-50 text-amber-600">
+                        <Coffee size={18} className="sm:w-6 sm:h-6" />
                     </div>
-                    <div>
-                        <p className="text-xs font-semibold text-amber-600 uppercase tracking-wider">
+                    <div className="min-w-0">
+                        <p className="text-[10px] sm:text-xs font-semibold text-amber-600 uppercase tracking-wider truncate">
                             Total Breaks
                         </p>
-                        <p className="text-2xl font-bold mt-0.5">
+                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">
                             {formatDuration(totalBreakMinutesAll)}
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-sm">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[hsl(var(--warning-light))] text-[hsl(var(--warning))]">
-                        <AlertCircle size={24} />
+                <div className="flex items-center gap-2.5 sm:gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:p-5 shadow-sm">
+                    <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--warning-light))] text-[hsl(var(--warning))]">
+                        <AlertCircle size={18} className="sm:w-6 sm:h-6" />
                     </div>
-                    <div>
-                        <p className="text-xs font-semibold text-[hsl(var(--warning))] uppercase tracking-wider">
+                    <div className="min-w-0">
+                        <p className="text-[10px] sm:text-xs font-semibold text-[hsl(var(--warning))] uppercase tracking-wider truncate">
                             Incomplete
                         </p>
-                        <p className="text-2xl font-bold mt-0.5">{missingPunch}</p>
-                    </div>
-                </div>
-
-                <div className="flex items-center gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-sm">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[hsl(var(--info-light))] text-[hsl(var(--info))]">
-                        <Monitor size={24} />
-                    </div>
-                    <div>
-                        <p className="text-xs font-semibold text-[hsl(var(--info))] uppercase tracking-wider">
-                            Manual Entries
-                        </p>
-                        <p className="text-2xl font-bold mt-0.5">{manualEntries}</p>
+                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">{missingPunch}</p>
                     </div>
                 </div>
             </div>
@@ -1387,7 +1375,7 @@ function OwnerAttendanceContent() {
                                         })()}
 
                                         {/* Tasks List grouped by template, collapsible, and scrollable */}
-                                        <div className="max-h-[350px] overflow-y-auto pr-1.5 space-y-3">
+                                        <div className="max-h-87.5 overflow-y-auto pr-1.5 space-y-3">
                                             {groupedChecklist.map((group) => {
                                                 const isCollapsed = collapsedGroups[group.id] === true;
                                                 return (

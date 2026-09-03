@@ -171,23 +171,27 @@ export default function EmployeeDashboardPage() {
             pageDescription="Your work at a glance"
         >
             {/* Metric Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-4 sm:mb-8">
                 <MetricCard
+                    compact
                     title="Upcoming Shifts"
                     value={upcomingShifts.length}
                     icon={<CalendarDays size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Leave Balance"
                     value={formatDecimalHours(totalLeaveHours)}
                     icon={<Umbrella size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="This Week Hours"
                     value={formatDecimalHours(timesheets.reduce((s: number, t: any) => s + (t.actual_hours || 0), 0))}
                     icon={<Clock size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Last Pay"
                     value={latestTimesheet ? `$${latestTimesheet.gross_pay?.toFixed(2)}` : "—"}
                     icon={<DollarSign size={24} />}
@@ -195,25 +199,25 @@ export default function EmployeeDashboardPage() {
             </div>
 
             {/* Next Shift Card */}
-            <Card className="mb-6">
-                <CardContent className="p-6">
-                    <h2 className="text-lg font-semibold mb-4">Next Shift</h2>
+            <Card className="mb-4 sm:mb-6">
+                <CardContent className="p-4 sm:p-6">
+                    <h2 className="text-base sm:text-lg font-semibold mb-3 sm:mb-4">Next Shift</h2>
                     {nextShift ? (
-                        <div className="flex items-center gap-4">
-                            <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))]">
-                                <CalendarDays size={28} className="text-[hsl(var(--brand))]" />
+                        <div className="flex items-center gap-3 sm:gap-4">
+                            <div className="flex h-10 w-10 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))]">
+                                <CalendarDays size={20} className="sm:w-7 sm:h-7 text-[hsl(var(--brand))]" />
                             </div>
-                             <div>
-                                <p className="font-semibold text-lg">
+                            <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-sm sm:text-lg truncate">
                                     {new Date(nextShift.start_time).toLocaleDateString("en-AU", { weekday: "long", month: "short", day: "numeric" })}
                                 </p>
-                                <p className="text-[hsl(var(--muted-foreground))]">
+                                <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
                                     {new Date(nextShift.start_time).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hour12: false })}
                                     {" – "}
                                     {new Date(nextShift.end_time).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hour12: false })}
                                 </p>
                                 {nextShift.ShiftChecklistItem && nextShift.ShiftChecklistItem.length > 0 && (
-                                    <div className="mt-2 flex items-center gap-1.5">
+                                    <div className="mt-1.5 sm:mt-2 flex items-center gap-1.5">
                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[10px] uppercase">
                                             <ClipboardList size={11} className="shrink-0" />
                                             {nextShift.ShiftChecklistItem.length} Tasks
@@ -221,12 +225,12 @@ export default function EmployeeDashboardPage() {
                                     </div>
                                 )}
                             </div>
-                            <div className="ml-auto">
-                                 <StatusBadge status={getShiftStatus(nextShift)} />
+                            <div className="ml-auto shrink-0">
+                                <StatusBadge status={getShiftStatus(nextShift)} />
                             </div>
                         </div>
                     ) : (
-                        <p className="text-[hsl(var(--muted-foreground))]">No upcoming shifts scheduled.</p>
+                        <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">No upcoming shifts scheduled.</p>
                     )}
                 </CardContent>
             </Card>
@@ -234,13 +238,13 @@ export default function EmployeeDashboardPage() {
             {/* Leave Balances */}
             {leaveBalances.length > 0 && (
                 <Card>
-                    <CardContent className="p-6">
-                        <h2 className="text-lg font-semibold mb-4">Leave Balances</h2>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                    <CardContent className="p-4 sm:p-6">
+                        <h2 className="text-base sm:text-lg font-semibold mb-3 sm:mb-4">Leave Balances</h2>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4">
                             {leaveBalances.map((lb: any) => (
-                                <div key={lb.balance_id} className="rounded-xl bg-[hsl(var(--muted))] p-4 text-center">
-                                    <p className="text-2xl font-bold">{formatDecimalHours(lb.balance_hours)}</p>
-                                    <p className="text-xs text-[hsl(var(--muted-foreground))] mt-1">{lb.leave_type || "Leave"}</p>
+                                <div key={lb.balance_id} className="rounded-xl bg-[hsl(var(--muted))] p-3 sm:p-4 text-center">
+                                    <p className="text-lg sm:text-2xl font-bold text-[hsl(var(--foreground))]">{formatDecimalHours(lb.balance_hours)}</p>
+                                    <p className="text-[11px] sm:text-xs text-[hsl(var(--muted-foreground))] mt-0.5 sm:mt-1 truncate">{lb.leave_type || "Leave"}</p>
                                 </div>
                             ))}
                         </div>

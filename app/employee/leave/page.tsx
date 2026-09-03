@@ -162,10 +162,10 @@ export default function EmployeeLeavePage() {
             }
         >
             {/* Leave Balances */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4 mb-4 sm:mb-8">
                 {leaveBalances.length === 0 ? (
                     <Card className="col-span-full animate-slide-up">
-                        <CardContent className="p-5 text-center text-[hsl(var(--muted-foreground))]">
+                        <CardContent className="p-4 sm:p-5 text-center text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
                             No leave balances set up yet
                         </CardContent>
                     </Card>
@@ -176,15 +176,15 @@ export default function EmployeeLeavePage() {
                         const pct = total > 0 ? Math.min((remaining / total) * 100, 100) : 0;
                         return (
                             <Card key={lb.balance_id} className="animate-slide-up">
-                                <CardContent className="p-5 text-center">
-                                    <p className="text-3xl font-bold text-[hsl(var(--brand))]">{remaining}h</p>
-                                    <p className="text-sm text-[hsl(var(--muted-foreground))] mt-1">
+                                <CardContent className="p-3 sm:p-5 text-center">
+                                    <p className="text-xl sm:text-3xl font-bold text-[hsl(var(--brand))]">{remaining}h</p>
+                                    <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] mt-0.5 sm:mt-1 font-medium truncate">
                                         {lb.LeaveType?.name || "Leave"}
                                     </p>
-                                    <div className="text-[10px] text-[hsl(var(--muted-foreground))] mt-1">
+                                    <div className="text-[10px] text-[hsl(var(--muted-foreground))] mt-0.5 sm:mt-1 truncate">
                                         {lb.taken_hours || 0}h used · {total}h accrued
                                     </div>
-                                    <div className="h-1.5 w-full rounded-full bg-[hsl(var(--muted))] mt-3">
+                                    <div className="h-1 sm:h-1.5 w-full rounded-full bg-[hsl(var(--muted))] mt-2 sm:mt-3">
                                         <div
                                             className="h-full rounded-full bg-[hsl(var(--brand))] transition-all"
                                             style={{ width: `${pct}%` }}
@@ -198,39 +198,39 @@ export default function EmployeeLeavePage() {
             </div>
 
             {/* Leave Requests */}
-            <h2 className="text-lg font-semibold mb-4">My Requests</h2>
+            <h2 className="text-base sm:text-lg font-semibold mb-3 sm:mb-4">My Requests</h2>
             {isLoading ? (
-                <div className="space-y-3">
+                <div className="space-y-2.5 sm:space-y-3">
                     {[1, 2, 3].map((i) => <div key={i} className="skeleton h-20 rounded-xl" />)}
                 </div>
             ) : leaveRequests.length === 0 ? (
                 <Card>
-                    <CardContent className="p-8 text-center">
-                        <Umbrella size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
-                        <p className="text-[hsl(var(--muted-foreground))]">No leave requests yet</p>
+                    <CardContent className="p-6 sm:p-8 text-center">
+                        <Umbrella size={36} className="mx-auto mb-2 sm:mb-3 text-[hsl(var(--muted-foreground))]" />
+                        <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">No leave requests yet</p>
                     </CardContent>
                 </Card>
             ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5 sm:space-y-3">
                     {leaveRequests.map((lr: any) => (
                         <Card key={lr.request_id} className="animate-slide-up">
-                            <CardContent className="p-4">
+                            <CardContent className="p-3 sm:p-4">
                                 <div className="flex items-center justify-between flex-wrap gap-3">
-                                    <div className="flex items-center gap-4">
-                                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--info-light))]">
-                                            <Calendar size={18} className="text-[hsl(var(--info))]" />
+                                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                                        <div className="flex h-8 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--info-light))]">
+                                            <Calendar size={16} className="text-[hsl(var(--info))]" />
                                         </div>
-                                        <div>
-                                            <p className="font-medium capitalize">
+                                        <div className="min-w-0 flex-1">
+                                            <p className="font-medium text-sm sm:text-base capitalize truncate">
                                                 {lr.LeaveType?.name || lr.leave_type || "Leave"}
                                             </p>
-                                            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                                            <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
                                                 {new Date(lr.start_date).toLocaleDateString("en-AU")} – {new Date(lr.end_date).toLocaleDateString("en-AU")}
                                                 {" · "}{lr.total_hours}h
                                             </p>
                                             <div className="flex flex-wrap gap-2 mt-1">
                                                 {lr.reason && (
-                                                    <p className="text-xs text-[hsl(var(--muted-foreground))] italic">"{lr.reason}"</p>
+                                                    <p className="text-xs text-[hsl(var(--muted-foreground))] italic truncate max-w-xs sm:max-w-md">"{lr.reason}"</p>
                                                 )}
                                                 {lr.document_url && (
                                                     <a
@@ -250,13 +250,13 @@ export default function EmployeeLeavePage() {
                                             )}
                                         </div>
                                     </div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2 shrink-0">
                                         <StatusBadge status={lr.status} />
                                         {lr.status === "pending" && (
                                             <Button
                                                 variant="ghost"
                                                 size="sm"
-                                                className="text-[hsl(var(--danger))]"
+                                                className="h-8 text-[hsl(var(--danger))]"
                                                 onClick={() => setCancelId(lr.request_id)}
                                             >
                                                 <Trash2 size={14} />
@@ -272,18 +272,22 @@ export default function EmployeeLeavePage() {
 
             {/* Request Leave Dialog */}
             <Dialog open={requestOpen} onOpenChange={setRequestOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Request Time Off</DialogTitle>
-                        <DialogDescription>Submit a new leave request for review</DialogDescription>
-                    </DialogHeader>
-                    <div className="space-y-4 py-2">
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">Request Time Off</DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                Submit a new leave request for review
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-5 sm:p-6 space-y-4 max-h-[60vh] overflow-y-auto">
                         <div className="space-y-1.5">
-                            <label className="text-sm font-medium">Leave Type</label>
+                            <label className="text-xs sm:text-sm font-medium">Leave Type</label>
                             <select
                                 value={selectedTypeId}
                                 onChange={(e) => setLeaveTypeId(e.target.value)}
-                                className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]"
+                                className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]"
                             >
                                 <option value="" disabled>Select leave type</option>
                                 {leaveTypes.map((lt) => (
@@ -314,7 +318,7 @@ export default function EmployeeLeavePage() {
 
                         {selectedType?.requires_doc && (
                             <div className="space-y-1.5">
-                                <label className="text-sm font-medium">
+                                <label className="text-xs sm:text-sm font-medium">
                                     Supporting Document
                                     <span className="text-[hsl(var(--danger))] ml-1">*</span>
                                 </label>
@@ -330,7 +334,7 @@ export default function EmployeeLeavePage() {
                                         <label
                                             htmlFor="leave-doc"
                                             className={cn(
-                                                "flex h-10 w-full cursor-pointer items-center justify-between rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-sm transition-colors hover:bg-[hsl(var(--muted))]",
+                                                "flex h-10 w-full cursor-pointer items-center justify-between rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-xs sm:text-sm transition-colors hover:bg-[hsl(var(--muted))]",
                                                 file ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]"
                                             )}
                                         >
@@ -350,35 +354,43 @@ export default function EmployeeLeavePage() {
                             </div>
                         )}
                     </div>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => { setRequestOpen(false); resetForm(); }}>Cancel</Button>
-                        <Button
-                            onClick={handleSubmit}
-                            loading={requestMutation.isPending || uploading}
-                        >
-                            {uploading ? "Uploading..." : "Submit Request"}
-                        </Button>
-                    </DialogFooter>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => { setRequestOpen(false); resetForm(); }}>Cancel</Button>
+                            <Button
+                                onClick={handleSubmit}
+                                loading={requestMutation.isPending || uploading}
+                            >
+                                {uploading ? "Uploading..." : "Submit Request"}
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
 
             {/* Confirm Cancel Dialog */}
             <Dialog open={!!cancelId} onOpenChange={() => setCancelId(null)}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Cancel Leave Request?</DialogTitle>
-                        <DialogDescription>This will delete your pending leave request. This action cannot be undone.</DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setCancelId(null)}>Keep It</Button>
-                        <Button
-                            variant="danger"
-                            loading={cancelMutation.isPending}
-                            onClick={() => cancelId && cancelMutation.mutate(cancelId)}
-                        >
-                            Yes, Cancel Request
-                        </Button>
-                    </DialogFooter>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">Cancel Leave Request?</DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                This will delete your pending leave request. This action cannot be undone.
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => setCancelId(null)}>Keep It</Button>
+                            <Button
+                                variant="danger"
+                                loading={cancelMutation.isPending}
+                                onClick={() => cancelId && cancelMutation.mutate(cancelId)}
+                            >
+                                Yes, Cancel Request
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
         </DashboardLayout>

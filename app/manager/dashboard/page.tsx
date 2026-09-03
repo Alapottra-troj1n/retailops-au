@@ -53,23 +53,27 @@ export default function ManagerDashboardPage() {
             pageDescription="Manage your team and operations"
         >
             {/* Core Metrics */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-3 sm:mb-4">
                 <MetricCard
+                    compact
                     title="Active Team"
                     value={isLoadingDashboard ? "—" : summary?.active_employees ?? 0}
                     icon={<Users size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Shifts Today"
                     value={isLoadingDashboard ? "—" : summary?.shifts_today ?? 0}
                     icon={<CalendarDays size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Pending Timesheets"
                     value={isLoadingDashboard ? "—" : summary?.pending_timesheets ?? 0}
                     icon={<FileText size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Pending Leave"
                     value={isLoadingDashboard ? "—" : summary?.pending_leave ?? 0}
                     icon={<Umbrella size={24} />}
@@ -77,19 +81,22 @@ export default function ManagerDashboardPage() {
             </div>
 
             {/* Performance Metrics */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 mb-6 sm:mb-8">
                 <MetricCard
+                    compact
                     title="Labour %"
                     value={labourData ? `${labourData?.labour_percentage?.toFixed(1) ?? "—"}%` : "—"}
                     description={labourData ? `Target: ${labourData?.threshold_min}% – ${labourData?.threshold_max}%` : "Efficiency tracking"}
                     icon={<TrendingUp size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Est. Labour Cost Today"
                     value={isLoadingDashboard ? "—" : `$${(summary?.estimated_labour_cost_today ?? 0).toLocaleString()}`}
                     icon={<Clock size={24} />}
                 />
                 <MetricCard
+                    compact
                     title="Team Swaps"
                     value={pendingTeamSwaps.length}
                     icon={<ArrowLeftRight size={24} />}
