@@ -11,6 +11,7 @@ import { SignaturePad, SignaturePadHandle } from "@/components/ui/signature-pad"
 import { RequiredMark } from "@/components/ui/required-mark";
 import { apiPost, apiUpload } from "@/lib/api-client";
 import { useAuth } from "@/hooks/use-auth";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getTimeInTimezone } from "@/lib/timezone-utils";
 import { cn } from "@/lib/utils";
@@ -66,6 +67,7 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
     const { user, fullName } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
     const padRef = React.useRef<SignaturePadHandle>(null);
+    const isMobile = useIsMobile();
 
     const [form, setForm] = React.useState(emptyForm);
     const [hasSignature, setHasSignature] = React.useState(false);
@@ -170,10 +172,10 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
     return (
         <div className="flex min-h-screen flex-col bg-[hsl(var(--background))]">
             {/* Header */}
-            <header className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-4">
+            <header className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 sm:px-6 sm:py-4">
                 <div className="min-w-0">
-                    <p className="truncate text-lg font-bold tracking-tight sm:text-xl">{venue}</p>
-                    <p className="text-sm text-[hsl(var(--muted-foreground))]">Visitor sign-in</p>
+                    <p className="truncate text-base font-bold tracking-tight sm:text-xl">{venue}</p>
+                    <p className="text-xs text-[hsl(var(--muted-foreground))] sm:text-sm">Visitor sign-in</p>
                 </div>
 
                 <div className="flex items-center gap-4">
@@ -224,31 +226,31 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
             </header>
 
             {step === "done" ? (
-                <main className="flex flex-1 flex-col items-center justify-center gap-6 p-8 text-center">
-                    <CheckCircle2 size={96} className="text-[hsl(var(--success))]" />
+                <main className="flex flex-1 flex-col items-center justify-center gap-5 p-6 text-center sm:gap-6 sm:p-8">
+                    <CheckCircle2 className="h-20 w-20 text-[hsl(var(--success))] sm:h-24 sm:w-24" />
                     <div className="space-y-2">
-                        <h1 className="text-4xl font-bold tracking-tight">Thank you</h1>
-                        <p className="max-w-md text-lg text-[hsl(var(--muted-foreground))]">
+                        <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Thank you</h1>
+                        <p className="max-w-md text-base text-[hsl(var(--muted-foreground))] sm:text-lg">
                             You are signed in. Please make yourself known to a staff member.
                         </p>
                     </div>
-                    <Button size="lg" className="h-14 px-8 text-lg" onClick={resetForm}>
+                    <Button size="lg" className="h-12 px-6 text-base sm:h-14 sm:px-8 sm:text-lg" onClick={resetForm}>
                         <UserPlus size={20} /> Sign in another visitor
                     </Button>
                 </main>
             ) : (
-                <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-8">
-                    <h1 className="text-3xl font-bold tracking-tight">Welcome</h1>
-                    <p className="mt-1 text-[hsl(var(--muted-foreground))]">
+                <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+                    <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Welcome</h1>
+                    <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))] sm:text-base">
                         Please sign in below before entering.
                     </p>
 
-                    <div className="mt-8 space-y-6">
+                    <div className="mt-6 space-y-5 sm:mt-8 sm:space-y-6">
                         <div className="space-y-2">
                             {/* text-base minimum on every input: iOS Safari zooms
                                 the whole page in on focus for anything smaller,
                                 which on a wall-mounted screen never zooms back. */}
-                            <Label className="text-base">
+                            <Label className="text-sm sm:text-base">
                                 Your name <RequiredMark filled={nameFilled} />
                             </Label>
                             <Input
@@ -257,26 +259,26 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
                                 value={form.visitor_name}
                                 onChange={(e) => set("visitor_name", e.target.value)}
                                 placeholder="Jordan Blake"
-                                className="h-14 text-base"
+                                className="h-12 text-base sm:h-14"
                                 disabled={busy}
                             />
                         </div>
 
-                        <div className="grid gap-6 sm:grid-cols-2">
+                        <div className="grid gap-5 sm:grid-cols-2 sm:gap-6">
                             <div className="space-y-2">
-                                <Label className="text-base">Company</Label>
+                                <Label className="text-sm sm:text-base">Company</Label>
                                 <Input
                                     maxLength={MAX_LENGTHS.visitor_company}
                                     value={form.visitor_company}
                                     onChange={(e) => set("visitor_company", e.target.value)}
                                     placeholder="Acme Refrigeration"
-                                    className="h-14 text-base"
+                                    className="h-12 text-base sm:h-14"
                                     disabled={busy}
                                 />
                             </div>
 
                             <div className="space-y-2">
-                                <Label className="text-base">Phone</Label>
+                                <Label className="text-sm sm:text-base">Phone</Label>
                                 {/*
                                   Same reasoning as the staff dialog: type="tel"
                                   with a digit filter, never type="number", which
@@ -290,7 +292,7 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
                                     value={form.visitor_phone}
                                     onChange={(e) => set("visitor_phone", e.target.value.replace(/[^\d+()\s-]/g, ""))}
                                     placeholder="0412 345 678"
-                                    className="h-14 text-base"
+                                    className="h-12 text-base sm:h-14"
                                     disabled={busy}
                                 />
                             </div>
@@ -302,7 +304,7 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
                           dismiss, and six options fit on screen anyway.
                         */}
                         <div className="space-y-2">
-                            <Label className="text-base">Reason for visit</Label>
+                            <Label className="text-sm sm:text-base">Reason for visit</Label>
                             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                                 {VISITOR_TYPES.map((type) => {
                                     const active = form.visitor_type === type;
@@ -314,7 +316,7 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
                                             aria-pressed={active}
                                             onClick={() => set("visitor_type", type)}
                                             className={cn(
-                                                "rounded-xl border-2 px-4 py-4 text-base font-medium transition-colors disabled:opacity-50",
+                                                "rounded-xl border-2 px-3 py-3 text-sm font-medium transition-colors disabled:opacity-50 sm:px-4 sm:py-4 sm:text-base",
                                                 active
                                                     ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
                                                     : "border-[hsl(var(--border))] hover:border-[hsl(var(--brand))]/40",
@@ -328,33 +330,33 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
                         </div>
 
                         <div className="space-y-2">
-                            <Label className="text-base">Who are you visiting, or why?</Label>
+                            <Label className="text-sm sm:text-base">Who are you visiting, or why?</Label>
                             <Input
                                 maxLength={MAX_LENGTHS.visit_purpose}
                                 value={form.visit_purpose}
                                 onChange={(e) => set("visit_purpose", e.target.value)}
                                 placeholder="Fridge repair — booked with Sam"
-                                className="h-14 text-base"
+                                className="h-12 text-base sm:h-14"
                                 disabled={busy}
                             />
                         </div>
 
                         <div className="space-y-2">
-                            <Label className="flex items-center gap-2 text-base">
+                            <Label className="flex items-center gap-2 text-sm sm:text-base">
                                 <PenLine size={16} /> Signature
                             </Label>
                             <SignaturePad
                                 ref={padRef}
                                 onChange={setHasSignature}
                                 disabled={busy}
-                                height={200}
+                                height={isMobile ? 160 : 200}
                                 label="Sign inside the box"
                             />
                         </div>
 
                         <Button
                             size="lg"
-                            className="h-16 w-full text-lg"
+                            className="h-14 w-full text-base sm:h-16 sm:text-lg"
                             disabled={!nameFilled || busy}
                             loading={busy}
                             onClick={() => save.mutate()}
@@ -366,7 +368,7 @@ export function VisitorKiosk({ role }: { role: "owner" | "manager" | "employee" 
                             not anonymous — and so staff can see whose kiosk this
                             is without leaving the screen. */}
                         {fullName && (
-                            <p className="pb-4 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                            <p className="pb-4 text-center text-xs text-[hsl(var(--muted-foreground))] sm:text-sm">
                                 Kiosk running under {fullName}
                             </p>
                         )}
