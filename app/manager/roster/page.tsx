@@ -20,6 +20,7 @@ import { EmployeeSearchPicker } from "@/components/roster/employee-search-picker
 import { ShiftSelectionBar } from "@/components/roster/shift-selection-bar";
 import { CopySelectedDialog } from "@/components/roster/copy-selected-dialog";
 import { BulkDeleteDialog } from "@/components/roster/bulk-delete-dialog";
+import { BulkPublishDialog } from "@/components/roster/bulk-publish-dialog";
 import { setShiftDragData, getShiftDragId, isCopyDrop, buildMoveShiftPayload, isShiftMovable } from "@/lib/shift-dnd";
 import { useEffect } from "react";
 import { toast } from "sonner";
@@ -334,6 +335,7 @@ export default function ManagerRosterPage() {
     const [selectedShiftIds, setSelectedShiftIds] = useState<string[]>([]);
     const [copySelectedOpen, setCopySelectedOpen] = useState(false);
     const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+    const [bulkPublishOpen, setBulkPublishOpen] = useState(false);
     const [dragShiftId, setDragShiftId] = useState<string | null>(null);
     const [dropTarget, setDropTarget] = useState<{ empId: string; date: string } | null>(null);
     const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
@@ -1151,6 +1153,35 @@ export default function ManagerRosterPage() {
         },
     });
 
+    const bulkPublishMutation = useMutation({
+        mutationFn: (ids: string[]) => apiPost<any>("/shift/publish-many", { ids }),
+        onMutate: async (ids) => {
+            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
+            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
+                old.map((s: any) => ids.includes(s.shift_id) ? { ...s, shift_status: 'published' } : s)
+            );
+            return { previousShifts };
+        },
+        onSuccess: (res: any) => {
+            const published = res?.publishedCount ?? 0;
+            const notified = res?.notifiedCount ?? 0;
+            toast.success(published === 0
+                ? "Those shifts were already published"
+                : `${published} shift${published === 1 ? "" : "s"} published${notified > 0 ? `, ${notified} employee${notified === 1 ? "" : "s"} notified` : ""}`);
+            setBulkPublishOpen(false);
+            setSelectedShiftIds([]);
+        },
+        onError: (err: Error, _ids, context: any) => {
+            toast.error(err.message);
+            if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+        },
+        onSettled: () => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+        },
+    });
+
     const moveShiftMutation = useMutation({
         mutationFn: ({ shiftId, ...data }: any) => apiPut<any>(`/shift/${shiftId}`, data),
         onMutate: async ({ shiftId, ...data }: any) => {
@@ -1523,6 +1554,10 @@ export default function ManagerRosterPage() {
         () => shifts.filter((s: any) => selectedShiftIds.includes(s.shift_id)),
         [shifts, selectedShiftIds]
     );
+    const selectedDraftCount = useMemo(
+        () => selectedShifts.filter((s: any) => s.shift_status !== 'published').length,
+        [selectedShifts]
+    );
 
     /** Drop of a dragged shift card onto a grid cell: plain drop moves, Alt/Ctrl drop copies. */
     const handleShiftDrop = (e: React.DragEvent, targetEmpId: string, targetDate: string) => {
@@ -1631,8 +1666,10 @@ export default function ManagerRosterPage() {
         <>
             <ShiftSelectionBar
                 count={selectedShiftIds.length}
-                busy={copyShiftsMutation.isPending || bulkDeleteMutation.isPending}
+                busy={copyShiftsMutation.isPending || bulkDeleteMutation.isPending || bulkPublishMutation.isPending}
                 onCopy={() => setCopySelectedOpen(true)}
+                draftCount={selectedDraftCount}
+                onPublish={readOnly ? undefined : () => setBulkPublishOpen(true)}
                 onDelete={canDeleteShift ? () => setBulkDeleteOpen(true) : undefined}
                 onClear={clearShiftSelection}
             />
@@ -1646,6 +1683,13 @@ export default function ManagerRosterPage() {
                 rosterPeriod={rosterPeriod}
                 busy={copyShiftsMutation.isPending}
                 onConfirm={({ target_start, employee_id }) => copyShiftsMutation.mutate({ ids: selectedShiftIds, target_start, employee_id })}
+            />
+            <BulkPublishDialog
+                open={bulkPublishOpen}
+                onOpenChange={setBulkPublishOpen}
+                shifts={selectedShifts}
+                busy={bulkPublishMutation.isPending}
+                onConfirm={() => bulkPublishMutation.mutate(selectedShifts.filter((s: any) => s.shift_status !== 'published').map((s: any) => s.shift_id))}
             />
             <BulkDeleteDialog
                 open={bulkDeleteOpen}

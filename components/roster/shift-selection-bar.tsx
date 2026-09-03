@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy, ListChecks, Trash2, X } from "lucide-react";
+import { Bell, Copy, ListChecks, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface ShiftSelectionBarProps {
@@ -8,6 +8,10 @@ interface ShiftSelectionBarProps {
     onCopy: () => void;
     /** Omit when the current user may not delete shifts. */
     onDelete?: () => void;
+    /** Number of drafts in the selection; the Publish action shows only when > 0. */
+    draftCount?: number;
+    /** Omit when the current user may not publish shifts. */
+    onPublish?: () => void;
     onClear: () => void;
     busy?: boolean;
 }
@@ -18,7 +22,7 @@ interface ShiftSelectionBarProps {
  * Phone: docked above the bottom navigation, kept clear of the floating
  * "add shift" button on the right. Larger screens: centred pill at the bottom.
  */
-export function ShiftSelectionBar({ count, onCopy, onDelete, onClear, busy }: ShiftSelectionBarProps) {
+export function ShiftSelectionBar({ count, onCopy, onDelete, draftCount = 0, onPublish, onClear, busy }: ShiftSelectionBarProps) {
     if (count === 0) return null;
 
     return (
@@ -43,6 +47,17 @@ export function ShiftSelectionBar({ count, onCopy, onDelete, onClear, busy }: Sh
                 >
                     <Copy size={12} /> Copy to…
                 </Button>
+
+                {onPublish && draftCount > 0 && (
+                    <Button
+                        size="sm"
+                        onClick={onPublish}
+                        disabled={busy}
+                        className="h-9 flex-1 rounded-xl text-xs font-bold bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))] sm:flex-none"
+                    >
+                        <Bell size={12} /> Publish {draftCount}
+                    </Button>
+                )}
 
                 {onDelete && (
                     <Button
