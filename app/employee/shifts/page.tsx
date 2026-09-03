@@ -31,10 +31,12 @@ import { FormRunner } from "@/components/compliance/form-runner";
 import {
     Dialog,
     DialogContent,
+    DialogBody,
     DialogDescription,
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    sheetHeaderClass,
 } from "@/components/ui/dialog";
 
 export default function EmployeeShiftsPage() {
@@ -421,7 +423,8 @@ export default function EmployeeShiftsPage() {
     });
 
     const handleUploadProof = async (itemId: string, file: File) => {
-        const task = detailsChecklist.find((t: any) => t.checklist_item_id === itemId);
+        if (!itemId || !selectedShiftDetails?.shift_id) return;
+        const task = (detailsChecklist || []).find((t: any) => t?.checklist_item_id === itemId);
         const currentUrls = task?.proof_image_url ? task.proof_image_url.split(',') : [];
 
         setUploadingItemId(itemId);
@@ -454,7 +457,8 @@ export default function EmployeeShiftsPage() {
     };
 
     const handleDeleteProof = async (itemId: string, targetUrl: string) => {
-        const task = detailsChecklist.find((t: any) => t.checklist_item_id === itemId);
+        if (!itemId || !selectedShiftDetails?.shift_id) return;
+        const task = (detailsChecklist || []).find((t: any) => t?.checklist_item_id === itemId);
         const currentUrls = task?.proof_image_url ? task.proof_image_url.split(',') : [];
         const nextUrls = currentUrls.filter((u: string) => u !== targetUrl).join(',');
 
@@ -462,7 +466,7 @@ export default function EmployeeShiftsPage() {
             await toggleTaskMutation.mutateAsync({
                 shiftId: selectedShiftDetails.shift_id,
                 id: itemId,
-                status: nextUrls ? task.status : 'pending',
+                status: nextUrls ? (task?.status || 'done') : 'pending',
                 proof_image_url: nextUrls || null
             });
             toast.success("Proof image removed");
@@ -1227,9 +1231,9 @@ export default function EmployeeShiftsPage() {
                 </div>
 
                 <Dialog open={!!selectedShiftDetails} onOpenChange={(open) => { if (!open) setSelectedShiftDetails(null); }}>
-                    <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white border-none shadow-2xl p-6">
-                        <DialogHeader className="pb-4 border-b border-slate-100">
-                            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                    <DialogContent variant="sheet" className="sm:max-w-2xl">
+                        <DialogHeader className={cn(sheetHeaderClass, "px-5 sm:px-6 pt-5 sm:pt-6 pb-2")}>
+                            <DialogTitle className="text-lg sm:text-xl font-bold flex items-center gap-2 text-slate-800">
                                 <CalendarDays className="text-[hsl(var(--brand))]" size={22} />
                                 {isMobile && detailsChecklist.length > 0 ? "Shift Tasks" : "Shift Details"}
                             </DialogTitle>
@@ -1240,8 +1244,9 @@ export default function EmployeeShiftsPage() {
                             </DialogDescription>
                         </DialogHeader>
 
+                        <DialogBody className="space-y-5 px-5 sm:px-6 py-3">
                         {selectedShiftDetails && (
-                            <div className="space-y-6 py-4">
+                            <div className="space-y-6">
                                 {/* Shift Details Summary */}
                                 {(!isMobile || detailsChecklist.length === 0) && (
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
@@ -1600,8 +1605,9 @@ export default function EmployeeShiftsPage() {
                                 </div>
                             </div>
                         )}
-                        <DialogFooter className="border-t border-slate-100 pt-4 flex justify-end">
-                            <Button className="h-10 rounded-xl animate-in fade-in" onClick={() => setSelectedShiftDetails(null)}>Close</Button>
+                        </DialogBody>
+                        <DialogFooter className="px-5 sm:px-6 py-3.5 sm:py-4 border-t border-slate-100 flex justify-end">
+                            <Button className="h-10 w-full sm:w-auto rounded-xl animate-in fade-in" onClick={() => setSelectedShiftDetails(null)}>Close</Button>
                         </DialogFooter>
                     </DialogContent>
                 </Dialog>
@@ -1644,12 +1650,14 @@ export default function EmployeeShiftsPage() {
                                 disabled={!reasonText.trim()}
                                 className="h-10 rounded-xl px-5"
                                 onClick={() => {
-                                    toggleTaskMutation.mutate({
-                                        shiftId: selectedShiftDetails.shift_id,
-                                        id: reasonPromptTask.checklist_item_id,
-                                        status: 'not_done',
-                                        reason: reasonText
-                                    });
+                                    if (selectedShiftDetails?.shift_id && reasonPromptTask?.checklist_item_id) {
+                                        toggleTaskMutation.mutate({
+                                            shiftId: selectedShiftDetails.shift_id,
+                                            id: reasonPromptTask.checklist_item_id,
+                                            status: 'not_done',
+                                            reason: reasonText
+                                        });
+                                    }
                                     setReasonPromptTask(null);
                                     setReasonText("");
                                 }}

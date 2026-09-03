@@ -60,22 +60,14 @@ export async function GET(request: NextRequest) {
         const SENSITIVE_COLUMNS = ['abn', 'tfn', 'bank_account_name', 'bank_bsb', 'bank_account_number'];
 
         /*
-          Does this caller hold Employees itself, or did they only arrive here
-          through another module that needs the staff list?
-
-          Granting a custom role "Roster" implies READ on `employees`, because a
-          roster page with no staff on it is not a roster — see
-          impliedReadModules(). That implication must NOT also hand over every
-          colleague's TFN, ABN and bank account, so the sensitive columns are
-          selected only for a caller with a DIRECT grant. hasAccess is the
-          direct-only question; requirePermission above already accepted the
-          implied one.
-
-          Built-in roles are unaffected: they have no matrix, and their access to
-          this route is decided by the fallback list exactly as before.
+          Does this caller hold Employees directly (Owner, Manager, or Custom role with employees:read)?
+          Employees and non-manager custom roles viewing colleagues for shift swaps, roster, or directory
+          receive safe directory columns only — sensitive financial/tax identifiers are excluded.
         */
         const holdsEmployeesDirectly =
-            authUser.role !== 'custom' || hasAccess(authUser.permissions, 'employees', 'read');
+            authUser.role === 'owner' ||
+            authUser.role === 'manager' ||
+            (authUser.role === 'custom' && hasAccess(authUser.permissions, 'employees', 'read'));
 
         // Explicitly list ALL columns we need to avoid PostgREST join ambiguity/conflicts
         const columns = [
@@ -88,29 +80,12 @@ export async function GET(request: NextRequest) {
         let selectFields = columns.join(', ');
 
         /*
-          WHICH CLIENT READS Employee, AND WHY IT IS NOT ALWAYS THE USER'S.
-
-          RLS on Employee is deliberately strict: owner, manager, or your own
-          row. A custom role is none of those, so through the user client it
-          sees exactly one row — itself — and a roster granted "Full access"
-          renders with one person on it.
-
-          The obvious fix was to widen the policy. It was the wrong one:
-          Postgres RLS grants access by ROW, and has no conditional column
-          security, so widening rows also hands out `tfn`, `abn` and the bank
-          columns to anyone who calls PostgREST directly with the public anon
-          key — bypassing this route and the redaction below entirely. Verified,
-          not assumed.
-
-          So the policy stays strict and a custom role is served here instead,
-          where their access has ALREADY been decided by requirePermission()
-          above and the columns are chosen by holdsEmployeesDirectly. The
-          business_id filter on the query is then the load-bearing tenant guard
-          — the same trade this codebase already makes in /api/roles.
-
-          Built-in roles keep the user client and stay backed by RLS.
+          The Employee table has strict DB-level RLS to prevent public anon key / direct PostgREST
+          data leaks. Within the server-side API route, we use createAdminClient() strictly scoped
+          to authUser.business_id to serve authorized colleague directory lookups, shift swaps,
+          and rosters with column-level PII redaction enforced above.
         */
-        const employeeDb = authUser.role === 'custom' ? createAdminClient() : supabase;
+        const employeeDb = createAdminClient();
 
         let query = employeeDb
             .from('Employee')
@@ -144,14 +119,15 @@ export async function GET(request: NextRequest) {
 
         // Available for Swap - Conflict Exclusion (collect IDs, filter in-memory later)
         if (excludeConflictsForShift) {
-            const { data: targetShift } = await supabase
+            const { data: targetShift } = await employeeDb
                 .from('Shift')
                 .select('start_time, end_time')
                 .eq('shift_id', excludeConflictsForShift)
+                .eq('business_id', authUser.business_id)
                 .single();
 
             if (targetShift) {
-                const { data: overlappingShifts } = await supabase
+                const { data: overlappingShifts } = await employeeDb
                     .from('Shift')
                     .select('employee_id')
                     .eq('business_id', authUser.business_id)
@@ -161,24 +137,21 @@ export async function GET(request: NextRequest) {
                 (overlappingShifts || []).forEach((s: any) => {
                     if (s.employee_id) busyEmployeeIds.add(s.employee_id);
                 });
-
-
             }
         }
 
         // Filter for employees who HAVE upcoming/available shifts (for Swap)
         if (onlyWithShifts) {
-            // Only count PUBLISHED upcoming shifts (ensures colleague actually has a visible swappable shift)
-            const todayStart = new Date();
-            todayStart.setHours(0, 0, 0, 0);
-            const now = todayStart.toISOString();
+            // Only count PUBLISHED future shifts starting at least 2 hours from now
+            const now = new Date();
+            const minStartTime = new Date(now.getTime() + (2 * 60 * 60 * 1000)).toISOString();
 
-            const { data: employeesWithShifts } = await supabase
+            const { data: employeesWithShifts } = await employeeDb
                 .from('Shift')
                 .select('employee_id')
                 .eq('business_id', authUser.business_id)
                 .eq('shift_status', 'published')
-                .gt('start_time', now);
+                .gte('start_time', minStartTime);
 
             // Filter out the requester themselves
             const requesterEmpId = authUser.employee_id;
@@ -189,22 +162,15 @@ export async function GET(request: NextRequest) {
             ));
 
             if (eligibleEmployeeIds.length === 0) {
-
                 // Return empty if no one else has published shifts
                 return successResponse([], 'No colleagues with available shifts found');
             }
-
         }
 
         // First determine eligible employees if onlyWithShifts or excludeConflictsForShift
-        // Only run these complex in-memory filters if needed
         let doInMemoryFilter = busyEmployeeIds.size > 0 || eligibleEmployeeIds !== null || excludeSelf;
 
         if (doInMemoryFilter) {
-            // Apply IDs directly inside the DB query if it's less than thousands of IDs (safest fallback)
-            // But PostgREST has a limit on 'in' / 'not.in' array size.
-            // If we have to do memory filtering, we might need all employees.
-            // For now, let's inject valid IDs if possible
             if (eligibleEmployeeIds !== null) {
                 query = query.in('employee_id', eligibleEmployeeIds);
             }
@@ -216,10 +182,13 @@ export async function GET(request: NextRequest) {
         
         query = query.order(safeSortBy, { ascending: sortDir === 'asc' });
 
-        // Only paginate if not applying dynamic in-memory exclude list (which requires all available before slice)
-        // Note: exclude_self can safely just exclude the requester by DB query.
         if (excludeSelf) {
-            query = query.neq('user_id', authUser.user_id);
+            if (authUser.user_id) {
+                query = query.neq('user_id', authUser.user_id);
+            }
+            if (authUser.employee_id) {
+                query = query.neq('employee_id', authUser.employee_id);
+            }
         }
 
         if (busyEmployeeIds.size > 0) {
@@ -252,6 +221,23 @@ export async function GET(request: NextRequest) {
 
         let filtered = employees || [];
 
+        // Additional in-memory safety filters
+        if (excludeSelf) {
+            filtered = filtered.filter((emp: any) => 
+                (!authUser.user_id || emp.user_id !== authUser.user_id) &&
+                (!authUser.employee_id || emp.employee_id !== authUser.employee_id)
+            );
+        }
+
+        if (busyEmployeeIds.size > 0 && !onlyWithShifts) {
+            filtered = filtered.filter((emp: any) => !busyEmployeeIds.has(emp.employee_id));
+        }
+
+        if (eligibleEmployeeIds !== null) {
+            const eligibleSet = new Set(eligibleEmployeeIds);
+            filtered = filtered.filter((emp: any) => eligibleSet.has(emp.employee_id));
+        }
+
         // Collect all user IDs needed for role resolution
         const allValidUserIds = Array.from(new Set([
             ...filtered.map((e: any) => e.user_id),
@@ -262,7 +248,7 @@ export async function GET(request: NextRequest) {
         /** user_id -> the owner-defined role they hold, if any. */
         let customRoleIdMap = new Map<string, string | null>();
         if (allValidUserIds.length > 0) {
-            let userRes: any = await supabase
+            let userRes: any = await employeeDb
                 .from('User')
                 .select('user_id, role, custom_role_id')
                 .in('user_id', allValidUserIds as string[]);
@@ -270,7 +256,7 @@ export async function GET(request: NextRequest) {
             // Same tolerance the detail route has: a database without migration
             // 027 has no custom_role_id column, and the list must still load.
             if (userRes.error && /custom_role_id/.test(userRes.error.message || '')) {
-                userRes = await supabase
+                userRes = await employeeDb
                     .from('User')
                     .select('user_id, role')
                     .in('user_id', allValidUserIds as string[]);
@@ -302,7 +288,7 @@ export async function GET(request: NextRequest) {
         );
 
         if (heldRoleIds.length > 0) {
-            const { data: roleRows } = await supabase
+            const { data: roleRows } = await employeeDb
                 .from('CustomRole')
                 .select('role_id, name')
                 .eq('business_id', authUser.business_id)

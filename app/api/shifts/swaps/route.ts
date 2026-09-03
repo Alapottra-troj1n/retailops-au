@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { requireRole, getAuthUser } from '@/lib/auth';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { getAuthUser } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { createNotification } from '@/lib/notifications';
@@ -9,7 +9,7 @@ import { createNotification } from '@/lib/notifications';
  * GET /api/shifts/swaps
  * 
  * List swap requests
- * Access: Owner, Manager, Employee (own)
+ * Access: Owner, Manager, Employee (own + open pool)
  */
 export async function GET(request: NextRequest) {
     try {
@@ -21,11 +21,10 @@ export async function GET(request: NextRequest) {
             return errorResponse('Valid employee profile required to view shift swaps.', 401);
         }
 
-        const supabase = await createClient();
-        const { searchParams } = new URL(request.url);
+        const adminDb = createAdminClient();
 
-        // Query shift swap requests (without problematic joins)
-        let query = supabase
+        // Query shift swap requests for this business
+        let query = adminDb
             .from('ShiftSwapRequest')
             .select('*')
             .eq('business_id', authUser.business_id)
@@ -33,9 +32,8 @@ export async function GET(request: NextRequest) {
 
         // Employees see only their relevant requests AND open pool offers
         if (authUser.role === 'employee') {
-            const employeeId = authUser.employee_id!; // Now guaranteed to exist
-            // PostgREST .or() needs quotes for string literals with letters
-            const orFilter = `requester_id.eq."${employeeId}",target_employee_id.eq."${employeeId}",target_employee_id.is.null`;
+            const employeeId = authUser.employee_id!;
+            const orFilter = `requester_id.eq.${employeeId},target_employee_id.eq.${employeeId},target_employee_id.is.null`;
             query = query.or(orFilter);
         }
 
@@ -54,7 +52,7 @@ export async function GET(request: NextRequest) {
 
         let filteredSwaps = swaps || [];
 
-        // Fetch related data separately (no problematic joins)
+        // Fetch related data separately (clean lookups scoped to business)
         const shiftIds = filteredSwaps.map((s: any) => s.shift_id).filter(Boolean) as string[];
         const targetShiftIds = filteredSwaps.map((s: any) => s.target_shift_id).filter(Boolean) as string[];
         const requesterIds = filteredSwaps.map((s: any) => s.requester_id).filter(Boolean) as string[];
@@ -62,42 +60,26 @@ export async function GET(request: NextRequest) {
 
         // Fetch all related shifts
         const shifts = new Map();
-        if (shiftIds.length > 0) {
-            const { data: fetchedShifts } = await supabase
+        const allShiftIds = [...new Set([...shiftIds, ...targetShiftIds])];
+        if (allShiftIds.length > 0) {
+            const { data: fetchedShifts } = await adminDb
                 .from('Shift')
                 .select('*')
-                .in('shift_id', shiftIds);
-            (fetchedShifts || []).forEach((s: any) => shifts.set(s.shift_id, s));
-        }
-        if (targetShiftIds.length > 0) {
-            const { data: fetchedShifts } = await supabase
-                .from('Shift')
-                .select('*')
-                .in('shift_id', targetShiftIds);
+                .eq('business_id', authUser.business_id)
+                .in('shift_id', allShiftIds);
             (fetchedShifts || []).forEach((s: any) => shifts.set(s.shift_id, s));
         }
 
-        // Fetch employees (requesters and targets)
+        // Fetch employees (requesters and targets) with names and role titles
         const employees = new Map();
         const allEmpIds = [...new Set([...requesterIds, ...targetEmpIds])];
         if (allEmpIds.length > 0) {
-            const { data: fetchedEmps } = await supabase
+            const { data: fetchedEmps } = await adminDb
                 .from('Employee')
-                .select('employee_id, first_name, last_name, user_id')
+                .select('employee_id, first_name, last_name, user_id, role_title')
+                .eq('business_id', authUser.business_id)
                 .in('employee_id', allEmpIds);
             (fetchedEmps || []).forEach((e: any) => employees.set(e.employee_id, e));
-        }
-
-        // Fetch roles for requesters
-        const requesterEmps = requesterIds.map(id => employees.get(id)).filter(Boolean);
-        const requesterUserIds = requesterEmps.map(e => e.user_id).filter(Boolean);
-        const roleMap = new Map<string, string>();
-        if (requesterUserIds.length > 0) {
-            const { data: userRoles } = await supabase
-                .from('User')
-                .select('user_id, role')
-                .in('user_id', requesterUserIds);
-            (userRoles || []).forEach((u: any) => roleMap.set(u.user_id, u.role));
         }
 
         // Enrich swap data with related objects
@@ -131,7 +113,7 @@ export async function GET(request: NextRequest) {
 /**
  * POST /api/shifts/swaps
  * 
- * Initiate a shift swap or drop
+ * Initiate a shift swap, transfer, or drop to pool
  * Access: Employee, Manager, Owner
  */
 export async function POST(request: NextRequest) {
@@ -150,10 +132,10 @@ export async function POST(request: NextRequest) {
             return errorResponse('You do not have an employee profile linked to your account.', 403);
         }
 
-        const supabase = await createClient();
+        const adminDb = createAdminClient();
 
-        // 1. Verify ownership of the shift (No join to User here to avoid PGRST200)
-        const { data: shift, error: shiftError } = await supabase
+        // 1. Verify ownership of the shift
+        const { data: shift, error: shiftError } = await adminDb
             .from('Shift')
             .select('*')
             .eq('shift_id', shift_id)
@@ -164,47 +146,6 @@ export async function POST(request: NextRequest) {
             console.error('Shift query error:', shiftError);
             return errorResponse('Shift not found or access denied.', 404);
         }
-
-        // Fetch the employee linked to the shift separately to avoid join errors
-        const { data: shiftEmployee } = await supabase
-            .from('Employee')
-            .select('user_id')
-            .eq('employee_id', shift.employee_id)
-            .single();
-
-        // --- ROLE VALIDATIONS (Manual Lookups) ---
-        let requesterRole = 'employee';
-        if (shiftEmployee?.user_id) {
-            const { data: userData } = await supabase
-                .from('User')
-                .select('role')
-                .eq('user_id', shiftEmployee.user_id)
-                .single();
-            if (userData) requesterRole = userData.role;
-        }
-
-        if (target_employee_id) {
-            const { data: targetEmployee } = await supabase
-                .from('Employee')
-                .select('user_id')
-                .eq('employee_id', target_employee_id)
-                .single();
-
-            if (!targetEmployee) return errorResponse('Target employee not found.', 404);
-
-            let targetRole = 'employee';
-            if (targetEmployee.user_id) {
-                const { data: userData } = await supabase
-                    .from('User')
-                    .select('role')
-                    .eq('user_id', targetEmployee.user_id)
-                    .single();
-                if (userData) targetRole = userData.role;
-            }
-
-            // Removed role restriction: employees and managers can now swap/transfer with each other.
-        }
-        // ------------------------
 
         // --- TIME VALIDATION ---
         const startTime = new Date(shift.start_time);
@@ -225,10 +166,11 @@ export async function POST(request: NextRequest) {
         }
 
         // 1b. Prevent duplicate active requests for the same shift
-        const { data: existingRequest } = await supabase
+        const { data: existingRequest } = await adminDb
             .from('ShiftSwapRequest')
             .select('request_id')
             .eq('shift_id', shift_id)
+            .eq('business_id', authUser.business_id)
             .in('status', ['pending_acceptance', 'pending_approval'])
             .limit(1)
             .maybeSingle();
@@ -237,18 +179,33 @@ export async function POST(request: NextRequest) {
             return errorResponse('This shift already has an active swap or transfer request.', 409);
         }
 
+        let targetEmployeeUser: { user_id: string | null; first_name: string | null } | null = null;
+
+        if (target_employee_id) {
+            const { data: targetEmployee } = await adminDb
+                .from('Employee')
+                .select('user_id, employee_id, first_name, last_name')
+                .eq('employee_id', target_employee_id)
+                .eq('business_id', authUser.business_id)
+                .single();
+
+            if (!targetEmployee) return errorResponse('Target employee not found.', 404);
+            targetEmployeeUser = { user_id: targetEmployee.user_id, first_name: targetEmployee.first_name };
+        }
+
         // --- SWAP-SPECIFIC VALIDATIONS ---
         if (target_shift_id) {
             if (!target_employee_id) {
                 return errorResponse('A target employee must be specified for a two-way swap.', 400);
             }
 
-            // Verify target shift belongs to target employee
-            const { data: targetShift, error: targetShiftError } = await supabase
+            // Verify target shift belongs to target employee and this business
+            const { data: targetShift, error: targetShiftError } = await adminDb
                 .from('Shift')
                 .select('*')
                 .eq('shift_id', target_shift_id)
                 .eq('employee_id', target_employee_id)
+                .eq('business_id', authUser.business_id)
                 .single();
 
             if (targetShiftError || !targetShift) {
@@ -260,10 +217,11 @@ export async function POST(request: NextRequest) {
                 return errorResponse('These shifts have identical times. Swapping is redundant.', 400);
             }
 
-            // Check if requester has a conflict with the new shift (Sarah takes Angela's 1-5)
-            const { data: requesterConflictingShifts } = await supabase
+            // Check if requester has a conflict with the new shift
+            const { data: requesterConflictingShifts } = await adminDb
                 .from('Shift')
                 .select('shift_id')
+                .eq('business_id', authUser.business_id)
                 .eq('employee_id', employeeId || shift.employee_id)
                 .neq('shift_id', shift_id) // Exclude the shift being given away
                 .lt('start_time', targetShift.end_time)
@@ -273,10 +231,11 @@ export async function POST(request: NextRequest) {
                 return errorResponse('The shift you are taking conflicts with your other existing shifts.', 400);
             }
 
-            // Check if target employee has a conflict with Sarah's shift (Angela takes Sarah's 9-1)
-            const { data: targetConflictingShifts } = await supabase
+            // Check if target employee has a conflict with the offered shift
+            const { data: targetConflictingShifts } = await adminDb
                 .from('Shift')
                 .select('shift_id')
+                .eq('business_id', authUser.business_id)
                 .eq('employee_id', target_employee_id)
                 .neq('shift_id', target_shift_id) // Exclude the shift they are giving away
                 .lt('start_time', shift.end_time)
@@ -289,7 +248,7 @@ export async function POST(request: NextRequest) {
         // ---------------------------------
 
         // 2. Create the request
-        const { data: swapRequest, error: swapError } = await supabase
+        const { data: swapRequest, error: swapError } = await adminDb
             .from('ShiftSwapRequest')
             .insert({
                 business_id: authUser.business_id,
@@ -309,11 +268,10 @@ export async function POST(request: NextRequest) {
         try {
             if (target_employee_id) {
                 // Direct request
-                const { data: tEmp } = await supabase.from('Employee').select('user_id').eq('employee_id', target_employee_id).single();
-                if (tEmp?.user_id) {
+                if (targetEmployeeUser?.user_id) {
                     await createNotification({
                         business_id: authUser.business_id,
-                        user_ids: [tEmp.user_id],
+                        user_ids: [targetEmployeeUser.user_id],
                         actor_id: authUser.user_id,
                         type: 'SHIFT_SWAP_REQUESTED',
                         title: target_shift_id ? 'Shift Swap Request' : 'Shift Transfer Request',
@@ -327,24 +285,26 @@ export async function POST(request: NextRequest) {
             } else {
                 // Pool request: Find all available employees and notify them
                 // 1. Find employees in this business who DON'T have an overlapping shift
-                const { data: busyEmps } = await supabase
+                const { data: busyEmps } = await adminDb
                     .from('Shift')
                     .select('employee_id')
                     .eq('business_id', authUser.business_id)
                     .lt('start_time', shift.end_time)
                     .gt('end_time', shift.start_time);
                 
-                const busyIds = new Set((busyEmps || []).map((s: any) => s.employee_id));
+                const busyList = Array.isArray(busyEmps) ? busyEmps : [];
+                const busyIds = new Set(busyList.map((s: any) => s.employee_id));
                 
                 // 2. Get all active employees who are not the requester
-                const { data: allEmps } = await supabase
+                const { data: allEmps } = await adminDb
                     .from('Employee')
                     .select('user_id, employee_id')
                     .eq('business_id', authUser.business_id)
                     .eq('status', 'active')
                     .neq('employee_id', employeeId || shift.employee_id);
                 
-                const eligibleUserIds = (allEmps || [])
+                const allList = Array.isArray(allEmps) ? allEmps : [];
+                const eligibleUserIds = allList
                     .filter((e: any) => !busyIds.has(e.employee_id) && e.user_id)
                     .map((e: any) => e.user_id as string);
                 
