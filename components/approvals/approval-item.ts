@@ -43,13 +43,26 @@ export interface LeaveRow {
     [key: string]: unknown;
 }
 
+export interface SwapShiftDetail {
+    shift_id?: string | null;
+    shift_date?: string | null;
+    start_time?: string | null;
+    end_time?: string | null;
+    shift_type?: string | null;
+    [key: string]: unknown;
+}
+
 export interface SwapRow {
     request_id: string;
     requester_id?: string | null;
     Requester?: Person | null;
+    target_employee_id?: string | null;
     TargetEmployee?: Person | null;
+    shift_id?: string | null;
+    Shift?: SwapShiftDetail | null;
     target_shift_id?: string | null;
-    Shift?: { start_time?: string | null; end_time?: string | null } | null;
+    TargetShift?: SwapShiftDetail | null;
+    manager_note?: string | null;
     reason?: string | null;
     status?: string | null;
     [key: string]: unknown;
@@ -141,24 +154,47 @@ function dateSpan(start: unknown, end: unknown): string[] {
     return out;
 }
 
-const personName = (p: Person | null | undefined, fallback = "Unknown"): string => {
+export const personName = (p: Person | null | undefined, fallback = "Unknown"): string => {
     if (!p) return fallback;
     return `${p.first_name ?? ""} ${p.last_name ?? ""}`.replace(/\s+/g, " ").trim() || fallback;
 };
 
-const shortDate = (value: unknown): string => {
+export const shortDate = (value: unknown): string => {
     const d = new Date(String(value));
     return Number.isNaN(d.getTime())
         ? "—"
-        : d.toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+        : d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
 };
 
-const shortTime = (value: unknown): string => {
+export const fullDate = (value: unknown): string => {
+    const d = new Date(String(value));
+    return Number.isNaN(d.getTime())
+        ? "—"
+        : d.toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+};
+
+export const shortTime = (value: unknown): string => {
     const d = new Date(String(value));
     return Number.isNaN(d.getTime())
         ? "—"
         : d.toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hour12: false });
 };
+
+export function formatShiftSpan(start: unknown, end: unknown): { date: string; fullDate: string; time: string; hours: string } {
+    if (!start || !end) return { date: "—", fullDate: "—", time: "—", hours: "0h" };
+    const s = new Date(String(start));
+    const e = new Date(String(end));
+    if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) {
+        return { date: "—", fullDate: "—", time: "—", hours: "0h" };
+    }
+    const date = s.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+    const fullDateStr = s.toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "short", year: "numeric" });
+    const sTime = s.toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const eTime = e.toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const diffHours = Math.max(0, (e.getTime() - s.getTime()) / (1000 * 60 * 60));
+    const hours = diffHours % 1 === 0 ? `${diffHours}h` : `${diffHours.toFixed(1)}h`;
+    return { date, fullDate: fullDateStr, time: `${sTime}–${eTime}`, hours };
+}
 
 export function toLeaveItem(lr: LeaveRow): ApprovalItem {
     const dates = dateSpan(lr.start_date, lr.end_date);
@@ -181,22 +217,31 @@ export function toLeaveItem(lr: LeaveRow): ApprovalItem {
 
 export function toSwapItem(swap: SwapRow): ApprovalItem {
     const date = localDateKey(swap.Shift?.start_time);
-    // "Swap" trades two rostered shifts; "Transfer" hands one over. The two read
-    // identically on a card without the word, and they are not the same decision.
     const isSwap = !!swap.target_shift_id;
     const target = swap.TargetEmployee ? personName(swap.TargetEmployee) : "the pool";
+    const requesterName = personName(swap.Requester);
+
+    const s1 = formatShiftSpan(swap.Shift?.start_time, swap.Shift?.end_time);
+    const s2 = swap.TargetShift ? formatShiftSpan(swap.TargetShift.start_time, swap.TargetShift.end_time) : null;
+
+    let detail = "";
+    if (isSwap && s2) {
+        detail = `${requesterName}: ${s1.date} (${s1.time}) ⇄ ${target}: ${s2.date} (${s2.time})`;
+    } else if (swap.Shift?.start_time) {
+        detail = `${s1.date} · ${s1.time} (${s1.hours})${swap.Shift?.shift_type ? ` · ${swap.Shift.shift_type}` : ""}`;
+    } else {
+        detail = "Shift details unavailable";
+    }
 
     return {
         id: String(swap.request_id),
         type: "swap",
         employeeId: swap.requester_id ?? swap.Requester?.employee_id ?? null,
-        employeeName: personName(swap.Requester),
+        employeeName: requesterName,
         dates: date ? [date] : [],
         title: isSwap ? `Swap with ${target}` : `Transfer to ${target}`,
-        detail: swap.Shift?.start_time
-            ? `${shortDate(swap.Shift.start_time)} · ${shortTime(swap.Shift.start_time)}–${shortTime(swap.Shift.end_time)}`
-            : "Shift details unavailable",
-        reason: swap.reason ?? null,
+        detail,
+        reason: swap.reason ?? swap.manager_note ?? null,
         status: String(swap.status ?? "pending_approval"),
         isPending: isPendingStatus(swap.status),
         raw: swap,

@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
 import { getDateInTimezone } from '@/lib/timezone-utils';
@@ -22,6 +22,8 @@ export async function GET(request: NextRequest) {
 
         const { searchParams } = new URL(request.url);
         const employee_id = searchParams.get('employee_id');
+        const exclude_start_time = searchParams.get('exclude_start_time');
+        const exclude_end_time = searchParams.get('exclude_end_time');
         let from = searchParams.get('from');
         
         if (!from) {
@@ -33,10 +35,10 @@ export async function GET(request: NextRequest) {
             return errorResponse('employee_id is required', 400);
         }
 
-        const supabase = await createClient();
+        const adminDb = createAdminClient();
 
-        // Security: verify the colleague belongs to the same business
-        const { data: colleague } = await supabase
+        // Security: verify the colleague belongs to the caller's business
+        const { data: colleague } = await adminDb
             .from('Employee')
             .select('employee_id')
             .eq('employee_id', employee_id)
@@ -48,7 +50,7 @@ export async function GET(request: NextRequest) {
         }
 
         // Fetch published upcoming shifts for the colleague
-        const { data: shifts, error } = await supabase
+        const { data: shifts, error } = await adminDb
             .from('Shift')
             .select(`
                 shift_id,
@@ -70,7 +72,25 @@ export async function GET(request: NextRequest) {
             return errorResponse(error.message, 400);
         }
 
-        return successResponse(shifts ?? [], `Found ${(shifts ?? []).length} shift(s)`);
+        // Filter out shifts that have already started, are ongoing, or start within 2 hours
+        const now = new Date();
+        const twoHoursFromNow = new Date(now.getTime() + (2 * 60 * 60 * 1000));
+
+        const upcomingTradeableShifts = (shifts ?? []).filter((s: any) => {
+            if (!s.start_time) return false;
+            const start = new Date(s.start_time);
+            if (start.getTime() < twoHoursFromNow.getTime()) return false;
+            
+            // Cannot swap with a shift scheduled at the exact same start and end time
+            if (exclude_start_time && exclude_end_time) {
+                if (s.start_time === exclude_start_time && s.end_time === exclude_end_time) {
+                    return false;
+                }
+            }
+            return true;
+        });
+
+        return successResponse(upcomingTradeableShifts, `Found ${upcomingTradeableShifts.length} tradeable shift(s)`);
     } catch (err) {
         console.error('Colleague shifts error:', err);
         return errorResponse('Internal server error', 500);

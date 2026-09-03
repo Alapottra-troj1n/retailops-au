@@ -30,10 +30,12 @@ import { FormRunner } from "@/components/compliance/form-runner";
 import {
     Dialog,
     DialogContent,
+    DialogBody,
     DialogDescription,
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    sheetHeaderClass,
 } from "@/components/ui/dialog";
 
 export default function ManagerShiftsPage() {
@@ -753,7 +755,7 @@ export default function ManagerShiftsPage() {
                                                                     key={s.shift_id}
                                                                     onClick={() => setSelectedShiftDetails(s)}
                                                                     className={cn(
-                                                                        "w-full sm:w-[200px] shrink-0 p-2 rounded-lg border border-[hsl(var(--border))]/40 bg-white hover:-translate-y-0.5 hover:shadow-md hover:border-[hsl(var(--brand))]/25 transition-all duration-200 cursor-pointer relative overflow-hidden flex flex-col justify-between",
+                                                                        "w-full sm:w-50 shrink-0 p-2 rounded-lg border border-[hsl(var(--border))]/40 bg-white hover:-translate-y-0.5 hover:shadow-md hover:border-[hsl(var(--brand))]/25 transition-all duration-200 cursor-pointer relative overflow-hidden flex flex-col justify-between",
                                                                         accentColor,
                                                                         isOngoing && "bg-[hsl(var(--brand-light))]/15 border-[hsl(var(--brand))]/20 shadow-sm shadow-[hsl(var(--brand-light))]/10",
                                                                         isUpcoming && "bg-emerald-50/80 border-emerald-300/80 shadow-sm shadow-emerald-500/5",
@@ -838,8 +840,8 @@ export default function ManagerShiftsPage() {
                                         {isMobile ? (
                                             <div className="space-y-3">
                                                 {data.length === 0 ? (
-                                                    <div className="flex flex-col items-center justify-center min-h-[350px] w-full text-center text-[hsl(var(--muted-foreground))] rounded-xl px-4 bg-white/10">
-                                                        <div className="flex flex-col items-center gap-2 max-w-[280px]">
+                                                    <div className="flex flex-col items-center justify-center min-h-87.5 w-full text-center text-[hsl(var(--muted-foreground))] rounded-xl px-4 bg-white/10">
+                                                        <div className="flex flex-col items-center gap-2 max-w-70">
                                                             <CalendarDays size={32} className="text-[hsl(var(--muted-foreground))]/40" />
                                                             <p className="text-sm font-semibold text-[hsl(var(--muted-foreground))]/80 capitalize">
                                                                 No {tabKey} shifts found
@@ -1075,9 +1077,9 @@ export default function ManagerShiftsPage() {
                 />
 
                 <Dialog open={!!selectedShiftDetails} onOpenChange={(open) => { if (!open) setSelectedShiftDetails(null); }}>
-                    <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white border-none shadow-2xl p-6">
-                        <DialogHeader className="pb-4 border-b border-slate-100">
-                            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                    <DialogContent variant="sheet" className="sm:max-w-2xl">
+                        <DialogHeader className={cn(sheetHeaderClass, "px-5 sm:px-6 pt-5 sm:pt-6 pb-2")}>
+                            <DialogTitle className="text-lg sm:text-xl font-bold flex items-center gap-2 text-slate-800">
                                 <CalendarDays className="text-[hsl(var(--brand))]" size={22} />
                                 {isMobile && detailsChecklist.length > 0 ? "Shift Tasks" : "Shift Details"}
                             </DialogTitle>
@@ -1088,367 +1090,369 @@ export default function ManagerShiftsPage() {
                             </DialogDescription>
                         </DialogHeader>
 
-                        {selectedShiftDetails && (
-                            <div className="space-y-6 py-4">
-                                {/* Shift Details Summary */}
-                                {(!isMobile || detailsChecklist.length === 0) && (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
-                                        <div>
-                                            <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
-                                            <p className="text-sm font-bold text-slate-800 mt-1">
-                                                {new Date(selectedShiftDetails.start_time).toLocaleDateString("en-AU", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
-                                            </p>
-                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase mt-2">
-                                                {selectedShiftDetails.shift_type}
-                                            </span>
-                                        </div>
-                                        <div>
-                                            <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Hours</p>
-                                            <p className="text-sm font-bold text-[hsl(var(--brand))] mt-1 flex items-center gap-1.5">
-                                                <Clock size={16} />
-                                                {selectedShiftDetails.start_time?.split('T')[1]?.substring(0, 5)}
-                                                {" – "}
-                                                {selectedShiftDetails.end_time?.split('T')[1]?.substring(0, 5)}
-                                            </p>
-                                            <div className="mt-2 flex items-center gap-2">
-                                                <span className="text-[10px] text-slate-400 font-medium">Status:</span>
-                                                <StatusBadge status={getShiftStatus(selectedShiftDetails)} />
-                                            </div>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {/* Shift Actions */}
-                                {(!isMobile || detailsChecklist.length === 0) && getShiftStatus(selectedShiftDetails) === 'upcoming' && (
-                                    <div className="flex justify-end border-b border-slate-100 pb-4">
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            className="text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
-                                            onClick={() => {
-                                                const shift = selectedShiftDetails;
-                                                setSelectedShiftDetails(null);
-                                                setSelectedShift(shift);
-                                                setSwapDialogOpen(true);
-                                            }}
-                                            disabled={!!(swapRequests || []).find((sr: any) =>
-                                                String(sr.shift_id) === String(selectedShiftDetails.shift_id) &&
-                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                            )}
-                                        >
-                                            <ArrowLeftRight size={12} /> Shift Actions / Swap Request
-                                        </Button>
-                                    </div>
-                                )}
-
-                                {/* Checklist Section */}
-                                <div>
-                                    <div className={`flex items-center justify-between mb-3 ${isMobile && detailsChecklist.length > 0 ? "justify-end" : ""}`}>
-                                        {(!isMobile || detailsChecklist.length === 0) && (
-                                            <h3 className="text-sm font-bold flex items-center gap-2 text-slate-800">
-                                                <ClipboardList size={18} className="text-[hsl(var(--brand))]" />
-                                                Shift Tasks
-                                            </h3>
-                                        )}
-                                        {detailsChecklist.length > 0 && (
-                                            <div className="flex items-center gap-2 px-2.5 py-0.5 bg-white border border-slate-200 rounded-full shadow-sm">
-                                                <div className="w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
-                                                    <div
-                                                        className="h-full bg-emerald-500 transition-all duration-500"
-                                                        style={{ width: `${Math.round((detailsChecklist.filter((t: any) => t.status === 'done').length / detailsChecklist.length) * 100)}%` }}
-                                                    />
-                                                </div>
-                                                <span className="text-[9px] font-black text-slate-500 tabular-nums">
-                                                    {detailsChecklist.filter((t: any) => t.status === 'done').length}/{detailsChecklist.length}
+                        <DialogBody className="space-y-5 px-5 sm:px-6 py-3">
+                            {selectedShiftDetails && (
+                                <div className="space-y-6">
+                                    {/* Shift Details Summary */}
+                                    {(!isMobile || detailsChecklist.length === 0) && (
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
+                                            <div>
+                                                <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
+                                                <p className="text-sm font-bold text-slate-800 mt-1">
+                                                    {new Date(selectedShiftDetails.start_time).toLocaleDateString("en-AU", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                                                </p>
+                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase mt-2">
+                                                    {selectedShiftDetails.shift_type}
                                                 </span>
                                             </div>
-                                        )}
-                                    </div>
-
-                                    {isLoadingDetailsChecklist ? (
-                                        <div className="py-8 text-center text-xs text-slate-400">Loading checklist...</div>
-                                    ) : detailsChecklist.length === 0 ? (
-                                        <div className="py-8 text-center text-xs text-slate-400 italic bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                                            No tasks configured for this shift.
-                                        </div>
-                                    ) : (
-                                        <div className="space-y-3">
-                                            {/* Alert lock warning */}
-                                            {(!isClockedIn || selectedShiftDetails.shift_id !== activeShift?.shift_id) && (
-                                                <div className="p-3 bg-amber-50/80 border border-amber-200/60 rounded-xl flex items-start gap-2.5 text-amber-800 shadow-sm animate-in fade-in duration-300">
-                                                    <Lock size={16} className="shrink-0 mt-0.5 text-amber-500" />
-                                                    <div className="text-[11px] font-semibold leading-relaxed">
-                                                        {selectedShiftDetails.shift_id !== activeShift?.shift_id
-                                                            ? "Tasks are locked because this is not your active shift."
-                                                            : "Tasks are locked because you are not actively clocked in."}
-                                                    </div>
+                                            <div>
+                                                <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Hours</p>
+                                                <p className="text-sm font-bold text-[hsl(var(--brand))] mt-1 flex items-center gap-1.5">
+                                                    <Clock size={16} />
+                                                    {selectedShiftDetails.start_time?.split('T')[1]?.substring(0, 5)}
+                                                    {" – "}
+                                                    {selectedShiftDetails.end_time?.split('T')[1]?.substring(0, 5)}
+                                                </p>
+                                                <div className="mt-2 flex items-center gap-2">
+                                                    <span className="text-[10px] text-slate-400 font-medium">Status:</span>
+                                                    <StatusBadge status={getShiftStatus(selectedShiftDetails)} />
                                                 </div>
-                                            )}
-
-                                            <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100 bg-white">
-                                                {detailsChecklist.map((task: any) => {
-                                                    const isEditable = isClockedIn && selectedShiftDetails.shift_id === activeShift?.shift_id;
-                                                    return (
-                                                        <div
-                                                            key={task.checklist_item_id}
-                                                            className={cn(
-                                                                "flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 transition-all hover:bg-slate-50/50",
-                                                                task.status !== 'pending' && "bg-slate-50/20"
-                                                            )}
-                                                        >
-                                                            <div className="flex items-start gap-2.5 flex-1 min-w-0">
-                                                                <div className="shrink-0 mt-0.5">
-                                                                    {task.status === 'done' && <CheckCircle2 className="w-4.5 h-4.5 text-emerald-500 animate-in zoom-in-50" />}
-                                                                    {task.status === 'not_done' && <XCircle className="w-4.5 h-4.5 text-rose-500 animate-in zoom-in-50" />}
-                                                                    {task.status === 'not_applicable' && <MinusCircle className="w-4.5 h-4.5 text-slate-400 animate-in zoom-in-50" />}
-                                                                    {task.status === 'pending' && <ClipboardList className="w-4.5 h-4.5 text-slate-300" />}
-                                                                </div>
-
-                                                                <div className="flex-1 min-w-0">
-                                                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                                                        <p className={cn(
-                                                                            "text-xs font-bold transition-all",
-                                                                            task.status === 'done' ? "text-slate-400 line-through" : "text-slate-700"
-                                                                        )}>
-                                                                            {task.task_text}
-                                                                        </p>
-                                                                        {task.is_required && (
-                                                                            <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-amber-500 bg-amber-50 px-1 py-0.5 rounded border border-amber-200">
-                                                                                Required
-                                                                            </span>
-                                                                        )}
-                                                                        {task.proof_image_required && (
-                                                                            <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-rose-500 bg-rose-50 px-1 py-0.5 rounded border border-rose-200">
-                                                                                Photo Required
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    {task.instructions && (
-                                                                        <p className="text-[9px] text-slate-400 mt-0.5">
-                                                                            {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
-                                                                        </p>
-                                                                    )}
-
-                                                                    {/* Proof Image UI */}
-                                                                    <div className="mt-2.5 flex flex-wrap items-center gap-3">
-                                                                        {(() => {
-                                                                            const urls = task.proof_image_url ? task.proof_image_url.split(',') : [];
-                                                                            return (
-                                                                                <>
-                                                                                    {urls.map((url: string, index: number) => (
-                                                                                        <div key={index} className="relative shrink-0 border border-slate-200 rounded-lg overflow-hidden w-14 h-14 bg-slate-50 shadow-sm group/img">
-                                                                                            <img
-                                                                                                src={url}
-                                                                                                alt={`proof-${index}`}
-                                                                                                className="w-full h-full object-cover cursor-zoom-in"
-                                                                                                onClick={(e) => {
-                                                                                                    e.stopPropagation();
-                                                                                                    setActiveImageUrl(url);
-                                                                                                }}
-                                                                                            />
-                                                                                            {isEditable && (
-                                                                                                <button
-                                                                                                    type="button"
-                                                                                                    className="absolute top-0.5 right-0.5 text-red-500 hover:text-red-650 transition-colors z-10 cursor-pointer p-0.5 sm:opacity-0 sm:group-hover/img:opacity-100"
-                                                                                                    onClick={(e) => {
-                                                                                                        e.stopPropagation();
-                                                                                                        setDeleteConfirmTask({ itemId: task.checklist_item_id, url });
-                                                                                                    }}
-                                                                                                >
-                                                                                                    <Trash2 size={13} />
-                                                                                                </button>
-                                                                                            )}
-                                                                                        </div>
-                                                                                    ))}
-                                                                                    {isEditable && (
-                                                                                        <div className="flex items-center">
-                                                                                            {uploadingItemId === task.checklist_item_id ? (
-                                                                                                <span className="flex items-center gap-1.5 text-[10px] font-medium text-slate-400 animate-pulse">
-                                                                                                    <Loader2 size={12} className="animate-spin text-[hsl(var(--brand))]" />
-                                                                                                    Uploading...
-                                                                                                </span>
-                                                                                            ) : (
-                                                                                                <DropdownMenu>
-                                                                                                    <DropdownMenuTrigger asChild>
-                                                                                                        <button className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
-                                                                                                            <Camera size={12} />
-                                                                                                            <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
-                                                                                                        </button>
-                                                                                                    </DropdownMenuTrigger>
-                                                                                                    <DropdownMenuContent align="end" className="bg-white border border-slate-100 shadow-lg rounded-xl p-1 z-99999">
-                                                                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
-                                                                                                            const input = document.createElement('input');
-                                                                                                            input.type = 'file';
-                                                                                                            input.accept = 'image/*';
-                                                                                                            input.capture = 'environment';
-                                                                                                            input.onchange = (e) => {
-                                                                                                                const file = (e.target as HTMLInputElement).files?.[0];
-                                                                                                                if (file) handleUploadProof(task.checklist_item_id, file);
-                                                                                                            };
-                                                                                                            input.click();
-                                                                                                        }}>
-                                                                                                            <Camera size={14} />
-                                                                                                            Take Photo
-                                                                                                        </DropdownMenuItem>
-                                                                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
-                                                                                                            const input = document.createElement('input');
-                                                                                                            input.type = 'file';
-                                                                                                            input.accept = 'image/*';
-                                                                                                            input.onchange = (e) => {
-                                                                                                                const file = (e.target as HTMLInputElement).files?.[0];
-                                                                                                                if (file) handleUploadProof(task.checklist_item_id, file);
-                                                                                                            };
-                                                                                                            input.click();
-                                                                                                        }}>
-                                                                                                            <Image size={14} />
-                                                                                                            Choose Photo
-                                                                                                        </DropdownMenuItem>
-                                                                                                    </DropdownMenuContent>
-                                                                                                </DropdownMenu>
-                                                                                            )}
-                                                                                        </div>
-                                                                                    )}
-                                                                                </>
-                                                                            );
-                                                                        })()}
-                                                                    </div>
-                                                                    {isOrderTask(task) && (
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={(e) => {
-                                                                                e.stopPropagation();
-                                                                                // One rule, shared with the other shifts page and
-                                                                                // testable on its own — see lib/orders/shift-link.ts.
-                                                                                router.push(orderLinkForTask({
-                                                                                    role: user?.role,
-                                                                                    task,
-                                                                                    shiftId: selectedShiftDetails?.shift_id,
-                                                                                    shiftDate: selectedShiftDetails?.shift_date,
-                                                                                    dailyOrderTasks: dailyOrdersData?.tasks,
-                                                                                }));
-                                                                            }}
-                                                                            className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
-                                                                        >
-                                                                            Go to Orders →
-                                                                        </button>
-                                                                    )}
-                                                                    {task.item_type === 'compliance_log' && task.compliance_template_id && (() => {
-                                                                        const isSubmitted = !!task.compliance_submission_id;
-                                                                        const canOpen = isEditable || isSubmitted;
-                                                                        return (
-                                                                            <button
-                                                                                type="button"
-                                                                                disabled={!canOpen}
-                                                                                onClick={(e) => {
-                                                                                    e.stopPropagation();
-                                                                                    setSelectedComplianceTemplateId(task.compliance_template_id);
-                                                                                    setSelectedChecklistItemId(task.checklist_item_id);
-                                                                                }}
-                                                                                className={cn(
-                                                                                    "text-[10px] font-bold mt-1 block",
-                                                                                    canOpen ? "text-[hsl(var(--brand))] hover:underline" : "text-slate-300 cursor-not-allowed"
-                                                                                )}
-                                                                            >
-                                                                                {isSubmitted ? "View Submitted Log →" : "Open Compliance Form →"}
-                                                                            </button>
-                                                                        );
-                                                                    })()}
-                                                                    {task.status === 'not_done' && task.reason && (
-                                                                        <p className="text-[9px] text-rose-500 font-medium mt-1">
-                                                                            Reason: <span className="italic">"{task.reason}"</span>
-                                                                        </p>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-
-                                                            <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
-                                                                <button
-                                                                    className={cn(
-                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
-                                                                        task.status === 'done'
-                                                                            ? (isEditable
-                                                                                ? "bg-emerald-500 border-emerald-500 text-white shadow-sm font-black"
-                                                                                : "bg-emerald-500/60 border-emerald-500/10 text-white/80 shadow-sm font-black")
-                                                                            : (isEditable
-                                                                                ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
-                                                                                : "bg-white border-slate-200 text-slate-300"),
-                                                                        !isEditable && "cursor-not-allowed"
-                                                                    )}
-                                                                    disabled={!isEditable}
-                                                                    onClick={() => {
-                                                                        // A compliance task is only done once the log behind it is
-                                                                        // filled in — the engine marks it done on submission.
-                                                                        if (task.item_type === 'compliance_log' && task.compliance_template_id) {
-                                                                            setSelectedComplianceTemplateId(task.compliance_template_id);
-                                                                            setSelectedChecklistItemId(task.checklist_item_id);
-                                                                            return;
-                                                                        }
-                                                                        if (task.proof_image_required && !task.proof_image_url) {
-                                                                            toast.error("A proof image is required to complete this task. Please upload a photo proof first!");
-                                                                            return;
-                                                                        }
-                                                                        toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'done', reason: null });
-                                                                    }}
-                                                                >
-                                                                    Done
-                                                                </button>
-
-                                                                <button
-                                                                    className={cn(
-                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
-                                                                        task.status === 'not_done'
-                                                                            ? (isEditable
-                                                                                ? "bg-rose-500 border-rose-500 text-white shadow-sm font-black"
-                                                                                : "bg-rose-500/60 border-rose-500/10 text-white/80 shadow-sm font-black")
-                                                                            : (isEditable
-                                                                                ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
-                                                                                : "bg-white border-slate-200 text-slate-300"),
-                                                                        !isEditable && "cursor-not-allowed"
-                                                                    )}
-                                                                    disabled={!isEditable}
-                                                                    onClick={() => {
-                                                                        if (task.is_required) {
-                                                                            setReasonPromptTask(task);
-                                                                            setReasonText(task.reason || "");
-                                                                        } else {
-                                                                            toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_done', reason: null });
-                                                                        }
-                                                                    }}
-                                                                >
-                                                                    Not Done
-                                                                </button>
-
-                                                                <button
-                                                                    className={cn(
-                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
-                                                                        task.status === 'not_applicable'
-                                                                            ? (isEditable
-                                                                                ? "bg-slate-500 border-slate-500 text-white shadow-sm font-black"
-                                                                                : "bg-slate-500/60 border-slate-500/10 text-white/80 shadow-sm font-black")
-                                                                            : (isEditable
-                                                                                ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
-                                                                                : "bg-white border-slate-200 text-slate-300"),
-                                                                        !isEditable && "cursor-not-allowed"
-                                                                    )}
-                                                                    disabled={!isEditable}
-                                                                    onClick={() => {
-                                                                        toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_applicable', reason: null });
-                                                                    }}
-                                                                >
-                                                                    N/A
-                                                                </button>
-                                                            </div>
-                                                        </div>
-                                                    );
-                                                })}
                                             </div>
                                         </div>
                                     )}
+
+                                    {/* Shift Actions */}
+                                    {(!isMobile || detailsChecklist.length === 0) && getShiftStatus(selectedShiftDetails) === 'upcoming' && (
+                                        <div className="flex justify-end border-b border-slate-100 pb-4">
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                className="text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
+                                                onClick={() => {
+                                                    const shift = selectedShiftDetails;
+                                                    setSelectedShiftDetails(null);
+                                                    setSelectedShift(shift);
+                                                    setSwapDialogOpen(true);
+                                                }}
+                                                disabled={!!(swapRequests || []).find((sr: any) =>
+                                                    String(sr.shift_id) === String(selectedShiftDetails.shift_id) &&
+                                                    ['pending_acceptance', 'pending_approval'].includes(sr.status)
+                                                )}
+                                            >
+                                                <ArrowLeftRight size={12} /> Shift Actions / Swap Request
+                                            </Button>
+                                        </div>
+                                    )}
+
+                                    {/* Checklist Section */}
+                                    <div>
+                                        <div className={`flex items-center justify-between mb-3 ${isMobile && detailsChecklist.length > 0 ? "justify-end" : ""}`}>
+                                            {(!isMobile || detailsChecklist.length === 0) && (
+                                                <h3 className="text-sm font-bold flex items-center gap-2 text-slate-800">
+                                                    <ClipboardList size={18} className="text-[hsl(var(--brand))]" />
+                                                    Shift Tasks
+                                                </h3>
+                                            )}
+                                            {detailsChecklist.length > 0 && (
+                                                <div className="flex items-center gap-2 px-2.5 py-0.5 bg-white border border-slate-200 rounded-full shadow-sm">
+                                                    <div className="w-16 h-1 bg-slate-100 rounded-full overflow-hidden">
+                                                        <div
+                                                            className="h-full bg-emerald-500 transition-all duration-500"
+                                                            style={{ width: `${Math.round((detailsChecklist.filter((t: any) => t.status === 'done').length / detailsChecklist.length) * 100)}%` }}
+                                                        />
+                                                    </div>
+                                                    <span className="text-[9px] font-black text-slate-500 tabular-nums">
+                                                        {detailsChecklist.filter((t: any) => t.status === 'done').length}/{detailsChecklist.length}
+                                                    </span>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {isLoadingDetailsChecklist ? (
+                                            <div className="py-8 text-center text-xs text-slate-400">Loading checklist...</div>
+                                        ) : detailsChecklist.length === 0 ? (
+                                            <div className="py-8 text-center text-xs text-slate-400 italic bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                                                No tasks configured for this shift.
+                                            </div>
+                                        ) : (
+                                            <div className="space-y-3">
+                                                {/* Alert lock warning */}
+                                                {(!isClockedIn || selectedShiftDetails.shift_id !== activeShift?.shift_id) && (
+                                                    <div className="p-3 bg-amber-50/80 border border-amber-200/60 rounded-xl flex items-start gap-2.5 text-amber-800 shadow-sm animate-in fade-in duration-300">
+                                                        <Lock size={16} className="shrink-0 mt-0.5 text-amber-500" />
+                                                        <div className="text-[11px] font-semibold leading-relaxed">
+                                                            {selectedShiftDetails.shift_id !== activeShift?.shift_id
+                                                                ? "Tasks are locked because this is not your active shift."
+                                                                : "Tasks are locked because you are not actively clocked in."}
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100 bg-white">
+                                                    {detailsChecklist.map((task: any) => {
+                                                        const isEditable = isClockedIn && selectedShiftDetails.shift_id === activeShift?.shift_id;
+                                                        return (
+                                                            <div
+                                                                key={task.checklist_item_id}
+                                                                className={cn(
+                                                                    "flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 transition-all hover:bg-slate-50/50",
+                                                                    task.status !== 'pending' && "bg-slate-50/20"
+                                                                )}
+                                                            >
+                                                                <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                                                                    <div className="shrink-0 mt-0.5">
+                                                                        {task.status === 'done' && <CheckCircle2 className="w-4.5 h-4.5 text-emerald-500 animate-in zoom-in-50" />}
+                                                                        {task.status === 'not_done' && <XCircle className="w-4.5 h-4.5 text-rose-500 animate-in zoom-in-50" />}
+                                                                        {task.status === 'not_applicable' && <MinusCircle className="w-4.5 h-4.5 text-slate-400 animate-in zoom-in-50" />}
+                                                                        {task.status === 'pending' && <ClipboardList className="w-4.5 h-4.5 text-slate-300" />}
+                                                                    </div>
+
+                                                                    <div className="flex-1 min-w-0">
+                                                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                                                            <p className={cn(
+                                                                                "text-xs font-bold transition-all",
+                                                                                task.status === 'done' ? "text-slate-400 line-through" : "text-slate-700"
+                                                                            )}>
+                                                                                {task.task_text}
+                                                                            </p>
+                                                                            {task.is_required && (
+                                                                                <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-amber-500 bg-amber-50 px-1 py-0.5 rounded border border-amber-200">
+                                                                                    Required
+                                                                                </span>
+                                                                            )}
+                                                                            {task.proof_image_required && (
+                                                                                <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-rose-500 bg-rose-50 px-1 py-0.5 rounded border border-rose-200">
+                                                                                    Photo Required
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                        {task.instructions && (
+                                                                            <p className="text-[9px] text-slate-400 mt-0.5">
+                                                                                {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
+                                                                            </p>
+                                                                        )}
+
+                                                                        {/* Proof Image UI */}
+                                                                        <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                                                                            {(() => {
+                                                                                const urls = task.proof_image_url ? task.proof_image_url.split(',') : [];
+                                                                                return (
+                                                                                    <>
+                                                                                        {urls.map((url: string, index: number) => (
+                                                                                            <div key={index} className="relative shrink-0 border border-slate-200 rounded-lg overflow-hidden w-14 h-14 bg-slate-50 shadow-sm group/img">
+                                                                                                <img
+                                                                                                    src={url}
+                                                                                                    alt={`proof-${index}`}
+                                                                                                    className="w-full h-full object-cover cursor-zoom-in"
+                                                                                                    onClick={(e) => {
+                                                                                                        e.stopPropagation();
+                                                                                                        setActiveImageUrl(url);
+                                                                                                    }}
+                                                                                                />
+                                                                                                {isEditable && (
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        className="absolute top-0.5 right-0.5 text-red-500 hover:text-red-650 transition-colors z-10 cursor-pointer p-0.5 sm:opacity-0 sm:group-hover/img:opacity-100"
+                                                                                                        onClick={(e) => {
+                                                                                                            e.stopPropagation();
+                                                                                                            setDeleteConfirmTask({ itemId: task.checklist_item_id, url });
+                                                                                                        }}
+                                                                                                    >
+                                                                                                        <Trash2 size={13} />
+                                                                                                    </button>
+                                                                                                )}
+                                                                                            </div>
+                                                                                        ))}
+                                                                                        {isEditable && (
+                                                                                            <div className="flex items-center">
+                                                                                                {uploadingItemId === task.checklist_item_id ? (
+                                                                                                    <span className="flex items-center gap-1.5 text-[10px] font-medium text-slate-400 animate-pulse">
+                                                                                                        <Loader2 size={12} className="animate-spin text-[hsl(var(--brand))]" />
+                                                                                                        Uploading...
+                                                                                                    </span>
+                                                                                                ) : (
+                                                                                                    <DropdownMenu>
+                                                                                                        <DropdownMenuTrigger asChild>
+                                                                                                            <button className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
+                                                                                                                <Camera size={12} />
+                                                                                                                <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
+                                                                                                            </button>
+                                                                                                        </DropdownMenuTrigger>
+                                                                                                        <DropdownMenuContent align="end" className="bg-white border border-slate-100 shadow-lg rounded-xl p-1 z-99999">
+                                                                                                            <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
+                                                                                                                const input = document.createElement('input');
+                                                                                                                input.type = 'file';
+                                                                                                                input.accept = 'image/*';
+                                                                                                                input.capture = 'environment';
+                                                                                                                input.onchange = (e) => {
+                                                                                                                    const file = (e.target as HTMLInputElement).files?.[0];
+                                                                                                                    if (file) handleUploadProof(task.checklist_item_id, file);
+                                                                                                                };
+                                                                                                                input.click();
+                                                                                                            }}>
+                                                                                                                <Camera size={14} />
+                                                                                                                Take Photo
+                                                                                                            </DropdownMenuItem>
+                                                                                                            <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
+                                                                                                                const input = document.createElement('input');
+                                                                                                                input.type = 'file';
+                                                                                                                input.accept = 'image/*';
+                                                                                                                input.onchange = (e) => {
+                                                                                                                    const file = (e.target as HTMLInputElement).files?.[0];
+                                                                                                                    if (file) handleUploadProof(task.checklist_item_id, file);
+                                                                                                                };
+                                                                                                                input.click();
+                                                                                                            }}>
+                                                                                                                <Image size={14} />
+                                                                                                                Choose Photo
+                                                                                                            </DropdownMenuItem>
+                                                                                                        </DropdownMenuContent>
+                                                                                                    </DropdownMenu>
+                                                                                                )}
+                                                                                            </div>
+                                                                                        )}
+                                                                                    </>
+                                                                                );
+                                                                            })()}
+                                                                        </div>
+                                                                        {isOrderTask(task) && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    // One rule, shared with the other shifts page and
+                                                                                    // testable on its own — see lib/orders/shift-link.ts.
+                                                                                    router.push(orderLinkForTask({
+                                                                                        role: user?.role,
+                                                                                        task,
+                                                                                        shiftId: selectedShiftDetails?.shift_id,
+                                                                                        shiftDate: selectedShiftDetails?.shift_date,
+                                                                                        dailyOrderTasks: dailyOrdersData?.tasks,
+                                                                                    }));
+                                                                                }}
+                                                                                className="text-[10px] font-bold text-[hsl(var(--brand))] hover:underline mt-1 block"
+                                                                            >
+                                                                                Go to Orders →
+                                                                            </button>
+                                                                        )}
+                                                                        {task.item_type === 'compliance_log' && task.compliance_template_id && (() => {
+                                                                            const isSubmitted = !!task.compliance_submission_id;
+                                                                            const canOpen = isEditable || isSubmitted;
+                                                                            return (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    disabled={!canOpen}
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        setSelectedComplianceTemplateId(task.compliance_template_id);
+                                                                                        setSelectedChecklistItemId(task.checklist_item_id);
+                                                                                    }}
+                                                                                    className={cn(
+                                                                                        "text-[10px] font-bold mt-1 block",
+                                                                                        canOpen ? "text-[hsl(var(--brand))] hover:underline" : "text-slate-300 cursor-not-allowed"
+                                                                                    )}
+                                                                                >
+                                                                                    {isSubmitted ? "View Submitted Log →" : "Open Compliance Form →"}
+                                                                                </button>
+                                                                            );
+                                                                        })()}
+                                                                        {task.status === 'not_done' && task.reason && (
+                                                                            <p className="text-[9px] text-rose-500 font-medium mt-1">
+                                                                                Reason: <span className="italic">"{task.reason}"</span>
+                                                                            </p>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+
+                                                                <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
+                                                                    <button
+                                                                        className={cn(
+                                                                            "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                            task.status === 'done'
+                                                                                ? (isEditable
+                                                                                    ? "bg-emerald-500 border-emerald-500 text-white shadow-sm font-black"
+                                                                                    : "bg-emerald-500/60 border-emerald-500/10 text-white/80 shadow-sm font-black")
+                                                                                : (isEditable
+                                                                                    ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
+                                                                                    : "bg-white border-slate-200 text-slate-300"),
+                                                                            !isEditable && "cursor-not-allowed"
+                                                                        )}
+                                                                        disabled={!isEditable}
+                                                                        onClick={() => {
+                                                                            // A compliance task is only done once the log behind it is
+                                                                            // filled in — the engine marks it done on submission.
+                                                                            if (task.item_type === 'compliance_log' && task.compliance_template_id) {
+                                                                                setSelectedComplianceTemplateId(task.compliance_template_id);
+                                                                                setSelectedChecklistItemId(task.checklist_item_id);
+                                                                                return;
+                                                                            }
+                                                                            if (task.proof_image_required && !task.proof_image_url) {
+                                                                                toast.error("A proof image is required to complete this task. Please upload a photo proof first!");
+                                                                                return;
+                                                                            }
+                                                                            toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'done', reason: null });
+                                                                        }}
+                                                                    >
+                                                                        Done
+                                                                    </button>
+
+                                                                    <button
+                                                                        className={cn(
+                                                                            "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                            task.status === 'not_done'
+                                                                                ? (isEditable
+                                                                                    ? "bg-rose-500 border-rose-500 text-white shadow-sm font-black"
+                                                                                    : "bg-rose-500/60 border-rose-500/10 text-white/80 shadow-sm font-black")
+                                                                                : (isEditable
+                                                                                    ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
+                                                                                    : "bg-white border-slate-200 text-slate-300"),
+                                                                            !isEditable && "cursor-not-allowed"
+                                                                        )}
+                                                                        disabled={!isEditable}
+                                                                        onClick={() => {
+                                                                            if (task.is_required) {
+                                                                                setReasonPromptTask(task);
+                                                                                setReasonText(task.reason || "");
+                                                                            } else {
+                                                                                toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_done', reason: null });
+                                                                            }
+                                                                        }}
+                                                                    >
+                                                                        Not Done
+                                                                    </button>
+
+                                                                    <button
+                                                                        className={cn(
+                                                                            "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                            task.status === 'not_applicable'
+                                                                                ? (isEditable
+                                                                                    ? "bg-slate-500 border-slate-500 text-white shadow-sm font-black"
+                                                                                    : "bg-slate-500/60 border-slate-500/10 text-white/80 shadow-sm font-black")
+                                                                                : (isEditable
+                                                                                    ? "bg-white border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50"
+                                                                                    : "bg-white border-slate-200 text-slate-300"),
+                                                                            !isEditable && "cursor-not-allowed"
+                                                                        )}
+                                                                        disabled={!isEditable}
+                                                                        onClick={() => {
+                                                                            toggleTaskMutation.mutate({ shiftId: selectedShiftDetails.shift_id, id: task.checklist_item_id, status: 'not_applicable', reason: null });
+                                                                        }}
+                                                                    >
+                                                                        N/A
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
-                            </div>
-                        )}
-                        <DialogFooter className="border-t border-slate-100 pt-4 flex justify-end">
-                            <Button className="h-10 rounded-xl animate-in fade-in" onClick={() => setSelectedShiftDetails(null)}>Close</Button>
+                            )}
+                        </DialogBody>
+                        <DialogFooter className="px-5 sm:px-6 py-3.5 sm:py-4 border-t border-slate-100 flex justify-end">
+                            <Button className="h-10 w-full sm:w-auto rounded-xl animate-in fade-in" onClick={() => setSelectedShiftDetails(null)}>Close</Button>
                         </DialogFooter>
                     </DialogContent>
                 </Dialog>
@@ -1463,7 +1467,7 @@ export default function ManagerShiftsPage() {
                         </DialogHeader>
                         <div className="py-4">
                             <textarea
-                                className="w-full min-h-[120px] p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))] text-sm resize-none"
+                                className="w-full min-h-30 p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))] text-sm resize-none"
                                 placeholder="e.g. Stock runout, delivery cancelled, etc."
                                 value={reasonText}
                                 onChange={(e) => setReasonText(e.target.value)}

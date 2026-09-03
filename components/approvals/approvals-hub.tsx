@@ -524,14 +524,14 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                                 pending={pending}
                                 onApprove={approveItem}
                                 onReject={setRejectTarget}
+                                onSelect={setDetailItem}
                             />
                         )}
                     </TabsContent>
                 ))}
             </Tabs>
 
-            {/* The calendar's route to the same two decisions — a day cell has no
-                room for a pair of buttons. */}
+            {/* The detail modal for deep inspection — works for both Calendar clicks and List card clicks */}
             <ApprovalDetailDialog
                 item={detailItem}
                 onClose={() => setDetailItem(null)}
@@ -591,6 +591,7 @@ function RequestList({
     pending,
     onApprove,
     onReject,
+    onSelect,
 }: {
     items: ApprovalItem[];
     loading?: boolean;
@@ -599,6 +600,7 @@ function RequestList({
     pending?: boolean;
     onApprove: (item: ApprovalItem) => void;
     onReject: (item: ApprovalItem) => void;
+    onSelect?: (item: ApprovalItem) => void;
 }) {
     if (loading) {
         return (
@@ -647,17 +649,20 @@ function RequestList({
                         )}
                     >
                         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-                            <div className="flex min-w-0 flex-1 items-start gap-3">
+                            <div 
+                                className="flex min-w-0 flex-1 items-start gap-3 cursor-pointer group"
+                                onClick={() => onSelect?.(item)}
+                            >
                                 <span
                                     aria-hidden="true"
-                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border border-[hsl(var(--brand))]/15 shadow-xs"
+                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] border border-[hsl(var(--brand))]/15 shadow-xs group-hover:scale-105 transition-transform"
                                 >
                                     <Icon size={19} />
                                 </span>
 
                                 <div className="min-w-0 flex-1">
                                     <div className="flex items-center justify-between gap-2 sm:block">
-                                        <p className="truncate font-bold text-sm sm:text-base text-[hsl(var(--foreground))]">
+                                        <p className="truncate font-bold text-sm sm:text-base text-[hsl(var(--foreground))] group-hover:text-[hsl(var(--brand))] transition-colors">
                                             {item.employeeName}
                                         </p>
                                         {/* Status Badge in header for mobile */}
@@ -668,7 +673,7 @@ function RequestList({
                                     {/* Foreground, not muted: the request itself is
                                         the thing being decided, and it was rendering
                                         in the same grey as the secondary metadata. */}
-                                    <p className="mt-0.5 text-xs sm:text-sm font-medium text-[hsl(var(--foreground))]">
+                                    <p className="mt-0.5 text-xs sm:text-sm font-semibold text-[hsl(var(--foreground))]">
                                         {item.title}
                                     </p>
                                     <p className="mt-0.5 text-xs text-[hsl(215_20%_40%)]">
