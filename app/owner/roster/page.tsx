@@ -17,6 +17,10 @@ import { useSearchParams } from "next/navigation";
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from "@/lib/api-client";
 import { getShiftTypeFromTime, calculateShiftDuration, formatDurationHours } from "@/lib/shift-utils";
 import { EmployeeSearchPicker } from "@/components/roster/employee-search-picker";
+import { ShiftSelectionBar } from "@/components/roster/shift-selection-bar";
+import { CopySelectedDialog } from "@/components/roster/copy-selected-dialog";
+import { BulkDeleteDialog } from "@/components/roster/bulk-delete-dialog";
+import { setShiftDragData, getShiftDragId, isCopyDrop, buildMoveShiftPayload, isShiftMovable } from "@/lib/shift-dnd";
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, ArrowDownAZ, ArrowDownZA, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle } from "lucide-react";
@@ -312,6 +316,16 @@ export default function OwnerRosterPage() {
     } | null>(null);
     const [resultModalOpen, setResultModalOpen] = useState(false);
     const [lastNewShiftIds, setLastNewShiftIds] = useState<string[]>([]);
+    // Which copy the result modal's Undo refers to: the period copy jumps the
+    // view a period forward, a selection copy stays put.
+    const [lastCopyKind, setLastCopyKind] = useState<'period' | 'selection'>('period');
+
+    // ── Bulk selection + drag-and-drop ──
+    const [selectedShiftIds, setSelectedShiftIds] = useState<string[]>([]);
+    const [copySelectedOpen, setCopySelectedOpen] = useState(false);
+    const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+    const [dragShiftId, setDragShiftId] = useState<string | null>(null);
+    const [dropTarget, setDropTarget] = useState<{ empId: string; date: string } | null>(null);
     const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
 
     const periodOptions = useMemo(() => getPeriodOptions(rosterPeriod), [rosterPeriod]);
@@ -867,6 +881,7 @@ export default function OwnerRosterPage() {
                 overlapDetails: res.overlapDetails
             });
             setLastNewShiftIds(res.newShiftIds || []);
+            setLastCopyKind('period');
             setResultModalOpen(true);
             setDuplicateOpen(false);
 
@@ -886,9 +901,102 @@ export default function OwnerRosterPage() {
             setUndoConfirmOpen(false);
             setResultModalOpen(false);
             // Optionally jump back?
-            setOffset(offset - 1);
+            if (lastCopyKind === 'period') setOffset(offset - 1);
         },
         onError: (err: Error) => toast.error(err.message),
+    });
+
+    // ── Bulk copy / delete of selected shifts, and drag-and-drop moves ──
+    const copyShiftsMutation = useMutation({
+        mutationFn: (data: { ids: string[]; target_start: string; employee_id?: string | null }) =>
+            apiPost<any>("/shift/copy-many", data),
+        onSuccess: (res: any) => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+            setCopySelectedOpen(false);
+            setSelectedShiftIds([]);
+            setLastNewShiftIds(res?.newShiftIds || []);
+            setLastCopyKind('selection');
+            // A clean single copy (a drag with Alt held) only needs a toast; anything
+            // bigger, or anything skipped, gets the summary with its Undo button.
+            if ((res?.copiedCount ?? 0) === 1 && (res?.overlapCount ?? 0) === 0) {
+                toast.success("Shift copied as a draft");
+                return;
+            }
+            setCopyResult({
+                copiedCount: res?.copiedCount ?? 0,
+                overlapCount: res?.overlapCount ?? 0,
+                overlapDetails: res?.overlapDetails ?? [],
+            });
+            setResultModalOpen(true);
+        },
+        onError: (err: Error) => toast.error(err.message),
+    });
+
+    const bulkDeleteMutation = useMutation({
+        mutationFn: (ids: string[]) => apiPost<any>("/shift/delete-many", { ids }),
+        onMutate: async (ids) => {
+            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
+            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
+                old.filter((s: any) => !ids.includes(s.shift_id))
+            );
+            return { previousShifts };
+        },
+        onSuccess: (res: any) => {
+            const deleted = res?.deletedCount ?? 0;
+            const skipped = res?.skippedCount ?? 0;
+            if (deleted === 0 && skipped > 0) {
+                toast.error("Nothing deleted: every selected shift has already started.");
+            } else if (skipped > 0) {
+                toast.success(`${deleted} shift${deleted === 1 ? "" : "s"} deleted, ${skipped} skipped (already started)`);
+            } else {
+                toast.success(`${deleted} shift${deleted === 1 ? "" : "s"} deleted`);
+            }
+            setBulkDeleteOpen(false);
+            setSelectedShiftIds([]);
+        },
+        onError: (err: Error, _ids, context: any) => {
+            toast.error(err.message);
+            if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+        },
+        onSettled: () => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+        },
+    });
+
+    const moveShiftMutation = useMutation({
+        mutationFn: ({ shiftId, ...data }: any) => apiPut<any>(`/shift/${shiftId}`, data),
+        onMutate: async ({ shiftId, ...data }: any) => {
+            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
+            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
+                old.map((s: any) => s.shift_id === shiftId
+                    ? { ...s, employee_id: data.employee_id, shift_date: data.shift_date, start_time: data.start_time, end_time: data.end_time }
+                    : s)
+            );
+            return { previousShifts };
+        },
+        onSuccess: (data: any, variables: any, context: any) => {
+            if (data && data.status === 'conflict') {
+                if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+                setConflictData(data.conflict);
+                setPendingForcePayload({ ...variables, __move: true });
+                setIsConflictEditing(false);
+                setConflictOpen(true);
+                return;
+            }
+            toast.success("Shift moved");
+        },
+        onError: (err: Error, _vars, context: any) => {
+            toast.error(err.message);
+            if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+        },
+        onSettled: () => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+        },
     });
 
     const publishRosterMutation = useMutation({
@@ -1125,7 +1233,11 @@ export default function OwnerRosterPage() {
             ...pendingForcePayload,
             force: true
         };
-        if (isConflictEditing && editingShiftId) {
+        if (pendingForcePayload.__move) {
+            const moveVars = { ...payload };
+            delete moveVars.__move;
+            moveShiftMutation.mutate(moveVars);
+        } else if (isConflictEditing && editingShiftId) {
             updateShiftMutation.mutate(payload);
         } else {
             createShiftMutation.mutate(payload);
@@ -1221,6 +1333,37 @@ export default function OwnerRosterPage() {
         return shift.shift_status === 'published';
     }, []);
 
+    // ── Bulk selection + drag-and-drop handlers ──
+    const toggleShiftSelected = useCallback((shiftId: string) => {
+        setSelectedShiftIds(prev => prev.includes(shiftId) ? prev.filter(id => id !== shiftId) : [...prev, shiftId]);
+    }, []);
+    const clearShiftSelection = useCallback(() => setSelectedShiftIds([]), []);
+    const selectedShifts = useMemo(
+        () => shifts.filter((s: any) => selectedShiftIds.includes(s.shift_id)),
+        [shifts, selectedShiftIds]
+    );
+
+    /** Drop of a dragged shift card onto a grid cell: plain drop moves, Alt/Ctrl drop copies. */
+    const handleShiftDrop = (e: React.DragEvent, targetEmpId: string, targetDate: string) => {
+        e.preventDefault();
+        const shiftId = getShiftDragId(e) || dragShiftId;
+        setDragShiftId(null);
+        setDropTarget(null);
+        const shift = shifts.find((s: any) => s.shift_id === shiftId);
+        if (!shift) return;
+        const sourceDate = shift.shift_date?.split("T")[0] || shift.shift_date;
+        if (shift.employee_id === targetEmpId && sourceDate === targetDate) return;
+        if (isCopyDrop(e)) {
+            copyShiftsMutation.mutate({ ids: [shift.shift_id], target_start: targetDate, employee_id: targetEmpId });
+            return;
+        }
+        if (!isShiftMovable(shift)) {
+            toast.error("This shift has already ended and can no longer be moved.");
+            return;
+        }
+        moveShiftMutation.mutate({ shiftId: shift.shift_id, ...buildMoveShiftPayload(shift, targetDate, targetEmpId, rangeStart, rangeEnd) });
+    };
+
     const statusSummary = useMemo(() => {
         let published = 0;
         let drafts = 0;
@@ -1305,6 +1448,31 @@ export default function OwnerRosterPage() {
 
     const dialogsJSX = (
         <>
+            <ShiftSelectionBar
+                count={selectedShiftIds.length}
+                busy={copyShiftsMutation.isPending || bulkDeleteMutation.isPending}
+                onCopy={() => setCopySelectedOpen(true)}
+                onDelete={() => setBulkDeleteOpen(true)}
+                onClear={clearShiftSelection}
+            />
+            <CopySelectedDialog
+                open={copySelectedOpen}
+                onOpenChange={setCopySelectedOpen}
+                shifts={selectedShifts}
+                employees={activeEmployees}
+                periods={periodOptions}
+                currentOffset={offset}
+                rosterPeriod={rosterPeriod}
+                busy={copyShiftsMutation.isPending}
+                onConfirm={({ target_start, employee_id }) => copyShiftsMutation.mutate({ ids: selectedShiftIds, target_start, employee_id })}
+            />
+            <BulkDeleteDialog
+                open={bulkDeleteOpen}
+                onOpenChange={setBulkDeleteOpen}
+                shifts={selectedShifts}
+                busy={bulkDeleteMutation.isPending}
+                onConfirm={() => bulkDeleteMutation.mutate(selectedShiftIds)}
+            />
             <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-xl">
                     <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="flex flex-col flex-1 min-h-0 w-full">
@@ -3029,6 +3197,7 @@ export default function OwnerRosterPage() {
                                                                     onClick={() => openAddShift(selectedDateStr, emp.employee_id, s)}
                                                                     className={cn(
                                                                         "p-3 rounded-xl border transition-all active:scale-[0.98] relative overflow-hidden flex items-center justify-between shadow-sm",
+                                                                        selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))]",
                                                                         isPublished
                                                                             ? "bg-[#F1F8E9] border-[#C5E1A5] text-green-900"
                                                                             : "bg-white border-[hsl(var(--border))] text-[hsl(var(--foreground))]",
@@ -3070,7 +3239,17 @@ export default function OwnerRosterPage() {
                                                                             ? "bg-green-50 text-green-600 border border-green-200"
                                                                             : "bg-amber-50 text-amber-600 border border-amber-200"
                                                                     )}>
-                                                                        <Clock size={14} className={isPublished ? "text-green-600" : "text-amber-600"} />
+                                                                        <button
+                                                                            type="button"
+                                                                            aria-label={selectedShiftIds.includes(s.shift_id) ? "Deselect shift" : "Select shift"}
+                                                                            aria-pressed={selectedShiftIds.includes(s.shift_id)}
+                                                                            onClick={(e) => { e.stopPropagation(); toggleShiftSelected(s.shift_id); }}
+                                                                            className="flex h-full w-full items-center justify-center rounded-lg"
+                                                                        >
+                                                                            {selectedShiftIds.includes(s.shift_id)
+                                                                                ? <Check size={14} strokeWidth={4} className="text-[hsl(var(--brand))]" />
+                                                                                : <span className="h-3.5 w-3.5 rounded border border-slate-300 bg-white" />}
+                                                                        </button>
                                                                     </div>
                                                                 </div>
                                                             );
@@ -3667,6 +3846,7 @@ export default function OwnerRosterPage() {
                                                                             onClick={() => openAddShift(selectedDateStr, emp.employee_id, s)}
                                                                             className={cn(
                                                                                 "p-3 rounded-xl border transition-all active:scale-[0.98] relative overflow-hidden flex items-center justify-between shadow-sm",
+                                                                                selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))]",
                                                                                 isPublished
                                                                                     ? isPastDay ? "bg-[#C8E6C9]/60 border-[#A5D6A7] text-green-900 opacity-90" : "bg-[#F1F8E9] border-[#C5E1A5] text-green-900"
                                                                                     : isPastDay ? "bg-[#EEEEEE] border-[#BDBDBD] text-gray-800 opacity-90" : "bg-white border-[hsl(var(--border))] text-[hsl(var(--foreground))]"
@@ -3701,7 +3881,17 @@ export default function OwnerRosterPage() {
                                                                                         ? "bg-green-50 text-green-600 border border-green-200"
                                                                                         : "bg-amber-50 text-amber-600 border border-amber-200"
                                                                             )}>
-                                                                                <Clock size={14} className={isPastDay ? "text-slate-400" : isPublished ? "text-green-600" : "text-amber-600"} />
+                                                                                <button
+                                                                                    type="button"
+                                                                                    aria-label={selectedShiftIds.includes(s.shift_id) ? "Deselect shift" : "Select shift"}
+                                                                                    aria-pressed={selectedShiftIds.includes(s.shift_id)}
+                                                                                    onClick={(e) => { e.stopPropagation(); toggleShiftSelected(s.shift_id); }}
+                                                                                    className="flex h-full w-full items-center justify-center rounded-lg"
+                                                                                >
+                                                                                    {selectedShiftIds.includes(s.shift_id)
+                                                                                        ? <Check size={14} strokeWidth={4} className="text-[hsl(var(--brand))]" />
+                                                                                        : <span className="h-3.5 w-3.5 rounded border border-slate-300 bg-white" />}
+                                                                                </button>
                                                                             </div>
                                                                         </div>
                                                                     );
@@ -3928,12 +4118,26 @@ export default function OwnerRosterPage() {
                                                         key={dateStr}
                                                         className={cn(
                                                             "border-b border-l border-[hsl(var(--border))] align-top transition-colors relative group/cell",
+                                                            dropTarget?.empId === emp.employee_id && dropTarget?.date === dateStr && "ring-2 ring-inset ring-[hsl(var(--brand))] bg-[hsl(var(--brand))]/10",
                                                             rosterPeriod === "monthly" ? "p-1 min-w-0" : "p-2 min-w-35",
                                                             formatDate(d) === formatDate(new Date()) ? "bg-[hsl(var(--brand-light))]/5" : "",
                                                             isPast ? "bg-[hsl(var(--muted))]/15 opacity-85 pointer-events-auto" : (!isAvailable ? "bg-[hsl(var(--danger))]/5" : "hover:bg-[hsl(var(--brand))]/5"),
                                                             "transition-opacity"
                                                         )}
                                                         title={!isAvailable ? "Not Available" : undefined}
+                                                        onDragOver={(e) => {
+                                                            if (!dragShiftId || isPast || !isAvailable) return;
+                                                            e.preventDefault();
+                                                            e.dataTransfer.dropEffect = isCopyDrop(e) ? "copy" : "move";
+                                                            if (dropTarget?.empId !== emp.employee_id || dropTarget?.date !== dateStr) {
+                                                                setDropTarget({ empId: emp.employee_id, date: dateStr });
+                                                            }
+                                                        }}
+                                                        onDragLeave={(e) => {
+                                                            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                                                            setDropTarget(null);
+                                                        }}
+                                                        onDrop={(e) => handleShiftDrop(e, emp.employee_id, dateStr)}
                                                         onClick={() => {
                                                             if (isPast || rosterPeriod === "monthly") return;
                                                             if (!isAvailable) {
@@ -3993,8 +4197,14 @@ export default function OwnerRosterPage() {
                                                                     return (
                                                                         <div
                                                                             key={s.shift_id}
+                                                                            draggable={!isPast && isShiftMovable(s)}
+                                                                            onDragStart={(e) => { setShiftDragData(e, s.shift_id); setDragShiftId(s.shift_id); }}
+                                                                            onDragEnd={() => { setDragShiftId(null); setDropTarget(null); }}
+                                                                            title={isPast ? undefined : "Drag to move · hold Alt to copy"}
                                                                             className={cn(
                                                                                 "rounded-lg px-2 py-1.5 font-bold mb-1 transition-all cursor-pointer border relative group/shift overflow-hidden flex flex-col h-full min-h-16 shadow-sm",
+                                                                                dragShiftId === s.shift_id && "opacity-40",
+                                                                                selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))] ring-offset-1",
                                                                                 isPublished
                                                                                     ? isPast ? "bg-[#C8E6C9]/70 border-[#A5D6A7] text-green-900 opacity-90" : "bg-[#E8F5E9] border-[#C8E6C9] text-green-900"
                                                                                     : isPast ? "bg-[#EEEEEE] border-[#BDBDBD] text-gray-800 opacity-90" : "bg-[#F5F5F5] border-[#E0E0E0] text-gray-700",
@@ -4005,6 +4215,23 @@ export default function OwnerRosterPage() {
                                                                                 openAddShift(dateStr, emp.employee_id, s);
                                                                             }}
                                                                         >
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-label={selectedShiftIds.includes(s.shift_id) ? "Deselect shift" : "Select shift"}
+                                                                                aria-pressed={selectedShiftIds.includes(s.shift_id)}
+                                                                                onClick={(e) => { e.stopPropagation(); toggleShiftSelected(s.shift_id); }}
+                                                                                onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                                                                                className={cn(
+                                                                                    "absolute top-1 right-1 z-10 flex h-4 w-4 items-center justify-center rounded border shadow-sm transition-opacity",
+                                                                                    selectedShiftIds.includes(s.shift_id)
+                                                                                        ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand))] text-white"
+                                                                                        : "border-slate-300 bg-white hover:border-[hsl(var(--brand))]",
+                                                                                    // Hidden until hovered, unless a selection is under way — then every box shows.
+                                                                                    !selectedShiftIds.includes(s.shift_id) && selectedShiftIds.length === 0 && "opacity-0 group-hover/shift:opacity-100 focus-visible:opacity-100"
+                                                                                )}
+                                                                            >
+                                                                                {selectedShiftIds.includes(s.shift_id) && <Check size={10} strokeWidth={4} />}
+                                                                            </button>
                                                                             <div className="flex flex-col gap-0.5">
                                                                                 <span className="text-[10px] leading-none uppercase tabular-nums">
                                                                                     {startTimeStr}
