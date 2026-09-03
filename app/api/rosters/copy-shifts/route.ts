@@ -130,14 +130,15 @@ export async function POST(request: NextRequest) {
                 continue;
             }
 
-            // Check for overlap if employee is assigned
+            // Check for overlap if employee is assigned.
+            // Compare the timestamps only: shift_date is a timestamp column, so the
+            // API sees "2026-09-04T00:00:00" while ns.shift_date is "2026-09-04" —
+            // an equality test on it never matched, which let every re-run of this
+            // copy insert the same shifts again.
             if (ns.employee_id) {
-                const conflict = existingShifts?.find((es: any) => 
-                    es.employee_id === ns.employee_id && 
-                    es.shift_date === ns.shift_date &&
-                    ((ns.start_time >= es.start_time && ns.start_time < es.end_time) ||
-                     (ns.end_time > es.start_time && ns.end_time <= es.end_time) ||
-                     (ns.start_time <= es.start_time && ns.end_time >= es.end_time))
+                const conflict = existingShifts?.find((es: any) =>
+                    es.employee_id === ns.employee_id &&
+                    ns.start_time < es.end_time && ns.end_time > es.start_time
                 );
 
                 if (conflict) {
@@ -147,6 +148,18 @@ export async function POST(request: NextRequest) {
                     const timeStr = `${d.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false })} to ${new Date(conflict.end_time).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
                     
                     overlaps.push(`Overlap detected! ${empName} already working on ${dayStr} ${timeStr}`);
+                    continue;
+                }
+            } else {
+                // Unassigned shifts have no employee to clash with, so guard against
+                // exact duplicates instead: same slot already open on that day.
+                const duplicate = existingShifts?.find((es: any) =>
+                    !es.employee_id && es.start_time === ns.start_time && es.end_time === ns.end_time
+                );
+                if (duplicate) {
+                    const d = new Date(duplicate.start_time);
+                    const dayStr = d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
+                    overlaps.push(`Skipped: an unassigned ${ns.start_time.split('T')[1]?.substring(0, 5)}–${ns.end_time.split('T')[1]?.substring(0, 5)} shift already exists on ${dayStr}`);
                     continue;
                 }
             }

@@ -8,7 +8,8 @@ import Link from "next/link";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import {
-    Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
+    Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+    sheetHeaderClass
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
@@ -16,6 +17,11 @@ import { useSearchParams } from "next/navigation";
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from "@/lib/api-client";
 import { getShiftTypeFromTime, calculateShiftDuration, formatDurationHours } from "@/lib/shift-utils";
 import { EmployeeSearchPicker } from "@/components/roster/employee-search-picker";
+import { ShiftSelectionBar } from "@/components/roster/shift-selection-bar";
+import { CopySelectedDialog } from "@/components/roster/copy-selected-dialog";
+import { BulkDeleteDialog } from "@/components/roster/bulk-delete-dialog";
+import { BulkPublishDialog } from "@/components/roster/bulk-publish-dialog";
+import { setShiftDragData, getShiftDragId, isCopyDrop, buildMoveShiftPayload, isShiftMovable } from "@/lib/shift-dnd";
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, ArrowDownAZ, ArrowDownZA, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle } from "lucide-react";
@@ -223,1243 +229,6 @@ export default function OwnerRosterPage() {
 
     // Scroll mobile day picker to selected day on mount
     useEffect(() => {
-        const dialogsJSX = (
-            <>
-                <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
-                    <DialogContent className="max-w-md sm:max-w-xl p-0 overflow-hidden rounded-2xl border-none shadow-2xl bg-white">
-                        <Tabs defaultValue="details" className="w-full flex flex-col">
-                            <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2 shrink-0 sticky top-0 z-10">
-                                <DialogHeader className="mb-4">
-                                    <DialogTitle className="text-2xl font-bold flex items-center justify-between">
-                                        <span>{editingShiftId ? "Edit Shift" : "Add New Shift"}</span>
-                                        {editingShiftId && (
-                                            <Badge variant="secondary" className={cn(
-                                                "ml-2 text-[10px] font-black uppercase tracking-widest px-2 py-0.5",
-                                                shifts.find((s: any) => s.shift_id === editingShiftId)?.shift_status === 'published'
-                                                    ? "bg-emerald-100 text-emerald-700"
-                                                    : "bg-amber-100 text-amber-700"
-                                            )}>
-                                                {shifts.find((s: any) => s.shift_id === editingShiftId)?.shift_status || 'Draft'}
-                                            </Badge>
-                                        )}
-                                    </DialogTitle>
-                                    <DialogDescription>
-                                        {editingShiftId ? "Update shift details or manage its checklist." : "Assign a shift to an employee."}
-                                    </DialogDescription>
-                                </DialogHeader>
-
-                                <TabsList className="grid w-full grid-cols-2 h-10 p-1 bg-slate-200/50 rounded-xl">
-                                    <TabsTrigger value="details" className="rounded-lg font-bold text-xs data-[state=active]:bg-white data-[state=active]:shadow-sm">
-                                        <Clock size={14} className="mr-2" />
-                                        Details
-                                    </TabsTrigger>
-                                    <TabsTrigger value="checklist" disabled={!editingShiftId} className="rounded-lg font-bold text-xs data-[state=active]:bg-white data-[state=active]:shadow-sm">
-                                        <ClipboardList size={14} className="mr-2" />
-                                        Checklist
-                                        {shiftChecklist.length > 0 && (
-                                            <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[hsl(var(--brand))] text-white text-[9px]">
-                                                {shiftChecklist.length}
-                                            </span>
-                                        )}
-                                    </TabsTrigger>
-                                </TabsList>
-                            </div>
-
-                            <TabsContent value="details" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
-                                <div className="space-y-4 py-2 flex-1 overflow-y-auto pr-1 no-scrollbar">
-                                    <Input
-                                        label="Shift Date"
-                                        type="date"
-                                        value={selectedDate}
-                                        onChange={(e) => setSelectedDate(e.target.value)}
-                                        disabled={isEditingShiftLocked}
-                                    />
-                                    <EmployeeSearchPicker
-                                        employees={activeEmployees}
-                                        value={shiftEmployee}
-                                        onChange={(id) => setShiftEmployee(id)}
-                                        disabled={isEditingShiftLocked}
-                                    />
-
-                                    <div className="grid grid-cols-2 gap-4">
-                                        <div className="space-y-1.5 relative">
-                                            <label className="text-sm font-medium">Start Time</label>
-                                            <button
-                                                type="button"
-                                                onClick={() => !isEditingShiftLocked && setIsStartDropdownOpen(!isStartDropdownOpen)}
-                                                disabled={isEditingShiftLocked}
-                                                className={cn(
-                                                    "flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-sm items-center justify-between focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]",
-                                                    isEditingShiftLocked && "opacity-50 cursor-not-allowed"
-                                                )}
-                                            >
-                                                <span>{shiftStart}</span>
-                                                <Clock size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                            </button>
-
-                                            {isStartDropdownOpen && (
-                                                <>
-                                                    <div className="fixed inset-0 z-60" onClick={() => setIsStartDropdownOpen(false)} />
-                                                    <div className="absolute top-full mb-2 left-0 w-full bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-xl shadow-2xl z-61 overflow-hidden flex flex-col animate-in slide-in-from-bottom-2 duration-200">
-                                                        <div className="p-2 border-b bg-[hsl(var(--muted))]/30 sticky top-0">
-                                                            <input
-                                                                autoFocus
-                                                                type="text"
-                                                                placeholder="Search..."
-                                                                value={timeSearch}
-                                                                onChange={e => setTimeSearch(e.target.value)}
-                                                                className="w-full h-8 px-2 text-[10px] rounded-md border bg-[hsl(var(--background))]"
-                                                            />
-                                                        </div>
-                                                        <div className="max-h-48 overflow-y-auto p-1">
-                                                            {TIME_OPTIONS.filter(t => t.includes(timeSearch)).map(time => (
-                                                                <button
-                                                                    key={time}
-                                                                    type="button"
-                                                                    onClick={() => {
-                                                                        setShiftStart(time);
-                                                                        setIsStartDropdownOpen(false);
-                                                                        setTimeSearch("");
-                                                                    }}
-                                                                    className={cn(
-                                                                        "w-full text-left px-3 py-2 text-xs rounded-lg transition-colors",
-                                                                        shiftStart === time
-                                                                            ? "bg-[hsl(var(--brand))] text-white"
-                                                                            : "hover:bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
-                                                                    )}
-                                                                >
-                                                                    {time}
-                                                                </button>
-                                                            ))}
-                                                        </div>
-                                                    </div>
-                                                </>
-                                            )}
-                                        </div>
-
-                                        <div className="space-y-1.5 relative">
-                                            <label className="text-sm font-medium">End Time</label>
-                                            <button
-                                                type="button"
-                                                onClick={() => !isEditingShiftLocked && setIsEndDropdownOpen(!isEndDropdownOpen)}
-                                                disabled={isEditingShiftLocked}
-                                                className={cn(
-                                                    "flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-sm items-center justify-between focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]",
-                                                    isEditingShiftLocked && "opacity-50 cursor-not-allowed"
-                                                )}
-                                            >
-                                                <span>{shiftEnd}</span>
-                                                <Clock size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                            </button>
-
-                                            {isEndDropdownOpen && (
-                                                <>
-                                                    <div className="fixed inset-0 z-60" onClick={() => setIsEndDropdownOpen(false)} />
-                                                    <div className="absolute top-full mb-2 left-0 w-full bg-[hsl(var(--card))] border border-[hsl(var(--border))] rounded-xl shadow-2xl z-61 overflow-hidden flex flex-col animate-in slide-in-from-bottom-2 duration-200">
-                                                        <div className="p-2 border-b bg-[hsl(var(--muted))]/30 sticky top-0">
-                                                            <input
-                                                                autoFocus
-                                                                type="text"
-                                                                placeholder="Search..."
-                                                                value={timeSearch}
-                                                                onChange={e => setTimeSearch(e.target.value)}
-                                                                className="w-full h-8 px-2 text-[10px] rounded-md border bg-[hsl(var(--background))]"
-                                                            />
-                                                        </div>
-                                                        <div className="max-h-48 overflow-y-auto p-1">
-                                                            {TIME_OPTIONS.filter(t => t.includes(timeSearch)).map(time => (
-                                                                <button
-                                                                    key={time}
-                                                                    type="button"
-                                                                    onClick={() => {
-                                                                        setShiftEnd(time);
-                                                                        setIsEndDropdownOpen(false);
-                                                                        setTimeSearch("");
-                                                                    }}
-                                                                    className={cn(
-                                                                        "w-full text-left px-3 py-2 text-xs rounded-lg transition-colors",
-                                                                        shiftEnd === time
-                                                                            ? "bg-[hsl(var(--brand))] text-white"
-                                                                            : "hover:bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
-                                                                    )}
-                                                                >
-                                                                    {time}
-                                                                </button>
-                                                            ))}
-                                                        </div>
-                                                    </div>
-                                                </>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="grid grid-cols-2 gap-3 items-center">
-                                        <div className="space-y-1.5 bg-[hsl(var(--brand-light))]/10 p-3 rounded-xl border border-[hsl(var(--brand))]/10">
-                                            <label className="text-[10px] font-black uppercase text-[hsl(var(--muted-foreground))] tracking-widest block mb-1">Shift Type</label>
-                                            <button
-                                                type="button"
-                                                onClick={() => setIsShiftTypeModalOpen(true)}
-                                                className="w-full flex items-center justify-between text-left focus:outline-none hover:opacity-85 transition-opacity"
-                                            >
-                                                <div className="flex items-center gap-2">
-                                                    <Clock size={14} className="text-[hsl(var(--brand))]" />
-                                                    <span className="text-sm font-bold capitalize text-[hsl(var(--foreground))]">
-                                                        {shiftType}
-                                                        {isShiftTypeOverridden && <span className="ml-1 text-[9px] font-black text-[hsl(var(--brand))] uppercase tracking-wider bg-[hsl(var(--brand-light))]/40 px-1.5 py-0.5 rounded">Custom</span>}
-                                                    </span>
-                                                </div>
-                                                <ChevronDown size={14} className="text-slate-400" />
-                                            </button>
-                                        </div>
-                                        <div className="space-y-1.5 bg-[hsl(var(--muted))]/30 p-3 rounded-xl border border-[hsl(var(--border))]">
-                                            <label className="text-[10px] font-black uppercase text-[hsl(var(--muted-foreground))] tracking-widest block mb-1">Total Hours</label>
-                                            <div className="flex items-center gap-2">
-                                                <FileText size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                <span className="text-sm font-bold text-[hsl(var(--foreground))]">{formatDurationHours(calculateShiftDuration(shiftStart, shiftEnd))}</span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <DialogFooter className="flex items-center justify-between sm:justify-between w-full pt-4 shrink-0 border-t border-slate-100/50 mt-4">
-                                    <div className="flex items-center gap-2">
-                                        {editingShiftId && (
-                                            <Button
-                                                variant="outline"
-                                                disabled={isEditingShiftLocked}
-                                                className="text-[hsl(var(--danger))] border-[hsl(var(--danger))]/20 hover:bg-[hsl(var(--danger))]/10 disabled:opacity-30"
-                                                onClick={() => setDeleteConfirmOpen(true)}
-                                                loading={deleteShiftMutation.isPending}
-                                            >
-                                                <Trash2 size={16} className="mr-2" /> Delete
-                                            </Button>
-                                        )}
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                        {!editingShiftId ? (
-                                            <>
-                                                <Button variant="outline" onClick={() => setAddShiftOpen(false)} disabled={isSavingDraft || isSavingPublish || isSavingUpdate}>Cancel</Button>
-                                                <Button
-                                                    variant="outline"
-                                                    className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                    onClick={() => handleAddShift(false, 'draft')}
-                                                    loading={isSavingDraft}
-                                                    disabled={isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                >
-                                                    Save Draft
-                                                </Button>
-                                                <Button
-                                                    onClick={() => handleAddShift(true, 'published')}
-                                                    loading={isSavingPublish}
-                                                    disabled={isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                    className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
-                                                >
-                                                    <Bell size={14} className="mr-2" /> Save & Publish
-                                                </Button>
-                                            </>
-                                        ) : (
-                                            <>
-                                                {isCurrentShiftDraft ? (
-                                                    <>
-                                                        <Button
-                                                            variant="outline"
-                                                            className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                            onClick={() => handleAddShift(false, 'draft')}
-                                                            loading={isSavingDraft}
-                                                            disabled={!isDirty || isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                        >
-                                                            Update
-                                                        </Button>
-                                                        <Button
-                                                            onClick={() => handleAddShift(true, 'published')}
-                                                            loading={isSavingPublish}
-                                                            disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                            className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
-                                                        >
-                                                            <Bell size={14} className="mr-2" /> Publish
-                                                        </Button>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <Button
-                                                            variant="outline"
-                                                            className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                            onClick={() => handleAddShift(false, 'draft')}
-                                                            loading={isSavingDraft}
-                                                            disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                        >
-                                                            Save as Draft
-                                                        </Button>
-                                                        <Button
-                                                            variant="outline"
-                                                            className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                            onClick={() => handleAddShift(false, 'published')}
-                                                            loading={isSavingUpdate}
-                                                            disabled={!isDirty || isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                        >
-                                                            Update
-                                                        </Button>
-                                                        {isDirty && (
-                                                            <Button
-                                                                onClick={() => handleAddShift(true, 'published')}
-                                                                loading={isSavingPublish}
-                                                                disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                                className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
-                                                            >
-                                                                <Bell size={14} className="mr-2" /> Publish Update
-                                                            </Button>
-                                                        )}
-                                                    </>
-                                                )}
-                                            </>
-                                        )}
-                                    </div>
-                                </DialogFooter>
-                            </TabsContent>
-
-                            <TabsContent value="checklist" className="p-6 m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
-                                <div className="flex items-center justify-between mb-4 shrink-0">
-                                    <h3 className="font-bold text-sm">Tasks Snapshot</h3>
-                                    <div className="flex items-center gap-2">
-                                        <Button
-                                            variant={isTemplatesPanelOpen ? "secondary" : "outline"}
-                                            size="sm"
-                                            className={cn(
-                                                "h-8 rounded-lg text-[10px] font-black uppercase transition-all duration-150",
-                                                isTemplatesPanelOpen && "bg-slate-100 text-slate-900 border-slate-200"
-                                            )}
-                                            onClick={() => {
-                                                if (!isTemplatesPanelOpen) {
-                                                    setCollapsedTemplateCategories({});
-                                                }
-                                                setIsTemplatesPanelOpen(!isTemplatesPanelOpen);
-                                            }}
-                                        >
-                                            {isTemplatesPanelOpen ? "Hide Templates" : "Attach Template"}
-                                        </Button>
-                                        <Button
-                                            size="sm"
-                                            className="h-8 rounded-lg text-[10px] font-black uppercase"
-                                            onClick={() => setIsAddTaskOpen(true)}
-                                        >
-                                            Add Task
-                                        </Button>
-                                    </div>
-                                </div>
-
-                                <div className="flex-1 min-h-0 flex gap-4 overflow-hidden">
-                                    <div
-                                        className={cn(
-                                            "flex-1 flex flex-col min-w-0 transition-all duration-200 rounded-2xl p-1 relative",
-                                            isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent",
-                                            attachTemplateMutation.isPending && "pointer-events-none opacity-60"
-                                        )}
-                                        onDragOver={(e) => {
-                                            e.preventDefault();
-                                            setIsDraggingOverChecklist(true);
-                                        }}
-                                        onDragLeave={() => {
-                                            setIsDraggingOverChecklist(false);
-                                        }}
-                                        onDrop={(e) => {
-                                            e.preventDefault();
-                                            setIsDraggingOverChecklist(false);
-                                            if (attachTemplateMutation.isPending) return;
-                                            const templateId = e.dataTransfer.getData("text/plain");
-                                            if (templateId) {
-                                                console.log('[RosterPage] Template dropped:', templateId);
-                                                attachTemplateMutation.mutate([templateId]);
-                                            }
-                                        }}
-                                    >
-                                        {isDraggingOverChecklist && (
-                                            <div className="absolute inset-0 bg-[hsl(var(--brand))]/5 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
-                                                <div className="w-10 h-10 rounded-full bg-[hsl(var(--brand))]/10 flex items-center justify-center text-[hsl(var(--brand))]">
-                                                    <ClipboardList size={20} />
-                                                </div>
-                                                <span className="text-xs font-bold text-[hsl(var(--brand))]">Drop template to attach</span>
-                                            </div>
-                                        )}
-                                        {attachTemplateMutation.isPending && (
-                                            <div className="absolute inset-0 bg-white/70 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
-                                                <RefreshCcw size={20} className="text-[hsl(var(--brand))] animate-spin" />
-                                                <span className="text-[10px] font-bold text-slate-500">Attaching template...</span>
-                                            </div>
-                                        )}
-
-                                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
-                                            {isLoadingChecklist ? (
-                                                <div className="space-y-2 py-4">
-                                                    {[1, 2, 3].map(i => <div key={i} className="h-12 bg-slate-50 rounded-xl animate-pulse" />)}
-                                                </div>
-                                            ) : shiftChecklist.length === 0 ? (
-                                                <div className="flex flex-col items-center justify-center py-12 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-100 h-full min-h-55">
-                                                    <ClipboardList size={32} className="text-slate-300 mb-2" />
-                                                    <p className="text-xs font-bold text-slate-400">No tasks for this shift yet.</p>
-                                                    <p className="text-[10px] text-slate-400 max-w-45 mt-1">Add tasks manually or attach a template.</p>
-                                                </div>
-                                            ) : (
-                                                groupedChecklist.map((group) => {
-                                                    const isCollapsed = collapsedGroups[group.id] === true;
-                                                    return (
-                                                        <div key={group.id} className="border border-slate-100 rounded-2xl overflow-hidden shadow-sm bg-white mb-3">
-                                                            <div className="w-full flex items-center justify-between px-4 py-2 bg-slate-50/50 hover:bg-slate-50 transition-colors border-b border-slate-100/50">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => toggleGroup(group.id)}
-                                                                    className="flex-1 flex items-center justify-between text-left focus:outline-none pr-4 py-1.5"
-                                                                >
-                                                                    <div className="flex items-center gap-2">
-                                                                        <span className="text-xs font-black uppercase text-slate-700 tracking-wider">
-                                                                            {group.name}
-                                                                        </span>
-                                                                        <Badge variant="secondary" className="bg-slate-200/50 text-slate-600 text-[9px] font-black tracking-tight px-1.5 py-0.5 rounded-full">
-                                                                            {group.items.length}
-                                                                        </Badge>
-                                                                    </div>
-                                                                </button>
-                                                                <div className="flex items-center gap-1 shrink-0">
-                                                                    {group.id !== 'custom' && (
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="icon"
-                                                                            className="h-7 w-7 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-                                                                            onClick={(e) => {
-                                                                                e.stopPropagation();
-                                                                                removeTemplateTasksMutation.mutate(group.id);
-                                                                            }}
-                                                                            disabled={isEditingShiftLocked}
-                                                                        >
-                                                                            <Trash2 size={14} />
-                                                                        </Button>
-                                                                    )}
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => toggleGroup(group.id)}
-                                                                        className="h-7 w-7 flex items-center justify-center text-slate-400 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
-                                                                    >
-                                                                        <ChevronDown
-                                                                            size={16}
-                                                                            className={cn("transition-transform duration-200", isCollapsed ? "" : "rotate-180")}
-                                                                        />
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-
-                                                            {!isCollapsed && (
-                                                                <div className="p-3 space-y-2 bg-white divide-y divide-slate-50">
-                                                                    {group.items.map((item) => (
-                                                                        <div
-                                                                            key={item.checklist_item_id}
-                                                                            id={`checklist-item-${item.checklist_item_id}`}
-                                                                            className={cn(
-                                                                                "group flex items-center gap-3 py-2.5 bg-white border rounded-xl px-2 transition-all",
-                                                                                item.checklist_item_id === highlightedItemId
-                                                                                    ? "border-orange-500 bg-orange-50/50 shadow-md scale-[1.01] ring-2 ring-orange-500/20 animate-pulse duration-1000"
-                                                                                    : "border-transparent hover:border-[hsl(var(--brand))]/10"
-                                                                            )}
-                                                                        >
-                                                                            <div className={cn(
-                                                                                "w-5 h-5 rounded-full flex items-center justify-center shrink-0 border-2 transition-all",
-                                                                                item.status === 'done' ? "bg-emerald-500 border-emerald-500 text-white" : "border-slate-200 text-slate-100"
-                                                                            )}>
-                                                                                {item.status === 'done' ? <Check size={12} strokeWidth={4} /> : <div className="w-1.5 h-1.5 rounded-full bg-slate-200" />}
-                                                                            </div>
-
-                                                                            <div className="flex-1 min-w-0">
-                                                                                <input
-                                                                                    className="w-full bg-transparent border-none font-bold text-xs p-0 focus:ring-0 text-slate-700 placeholder-slate-400"
-                                                                                    defaultValue={item.task_text}
-                                                                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                    onBlur={(e) => {
-                                                                                        if (e.target.value !== item.task_text) {
-                                                                                            updateTaskMutation.mutate({
-                                                                                                itemId: item.checklist_item_id,
-                                                                                                data: { task_text: e.target.value }
-                                                                                            });
-                                                                                        }
-                                                                                    }}
-                                                                                />
-                                                                                {item.instructions && (() => {
-                                                                                    const display = item.instructions.replace(/\s*\[category_id:[^\]]+\]\s*/gi, '').trim();
-                                                                                    return display ? (
-                                                                                        <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{display}</p>
-                                                                                    ) : null;
-                                                                                })()}
-                                                                            </div>
-
-                                                                            <div className="flex items-center gap-3 shrink-0">
-                                                                                <div className="flex flex-col items-center">
-                                                                                    <span className="text-[8px] font-black uppercase text-slate-400 mb-0.5 tracking-wider">Req</span>
-                                                                                    <Switch
-                                                                                        checked={item.is_required}
-                                                                                        onCheckedChange={(val) => {
-                                                                                            updateTaskMutation.mutate({
-                                                                                                itemId: item.checklist_item_id,
-                                                                                                data: { is_required: val }
-                                                                                            });
-                                                                                        }}
-                                                                                        className="scale-[0.55] data-[state=checked]:bg-[hsl(var(--brand))]"
-                                                                                    />
-                                                                                </div>
-                                                                                <Button
-                                                                                    variant="ghost"
-                                                                                    size="icon"
-                                                                                    className="h-7 w-7 rounded-full text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                                    onClick={() => deleteTaskMutation.mutate(item.checklist_item_id)}
-                                                                                >
-                                                                                    <Trash2 size={14} />
-                                                                                </Button>
-                                                                            </div>
-                                                                        </div>
-                                                                    ))}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    );
-                                                })
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {isTemplatesPanelOpen && (
-                                        <div className={cn(
-                                            "w-52.5 shrink-0 border-l border-slate-100 pl-4 flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
-                                            attachTemplateMutation.isPending && "pointer-events-none opacity-50"
-                                        )}>
-                                            <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-2 shrink-0">Templates List</span>
-                                            <div className="relative mb-2 shrink-0">
-                                                <input
-                                                    type="text"
-                                                    placeholder="Search templates..."
-                                                    value={templateSearchQuery}
-                                                    onChange={(e) => setTemplateSearchQuery(e.target.value)}
-                                                    className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))]"
-                                                />
-                                            </div>
-
-                                            {/* Auto-filter Toggle checkbox */}
-                                            <div className="flex items-center justify-between mb-2 shrink-0 px-1">
-                                                <label className="flex items-center gap-1.5 cursor-pointer select-none text-[10px] font-bold text-slate-500 hover:text-slate-700">
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={isAutoFilterEnabled}
-                                                        onChange={(e) => setIsAutoFilterEnabled(e.target.checked)}
-                                                        className="h-3.5 w-3.5 rounded border-slate-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
-                                                    />
-                                                    Filter by shift ({shiftType})
-                                                </label>
-                                            </div>
-
-                                            <div className="flex-1 overflow-y-auto space-y-4 pr-1 custom-scrollbar">
-                                                {filteredTemplates.length === 0 ? (
-                                                    <div className="p-3 text-center text-xs text-slate-400">No templates found</div>
-                                                ) : (
-                                                    CATEGORIES.map(cat => {
-                                                        const catTemplates = templatesByCategory[cat.id] || [];
-                                                        if (catTemplates.length === 0) return null;
-                                                        const isCollapsed = collapsedTemplateCategories[cat.id] !== false;
-                                                        return (
-                                                            <div key={cat.id} className="space-y-1.5">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => toggleTemplateCategory(cat.id)}
-                                                                    className="w-full px-1.5 text-[9px] font-black uppercase tracking-wider text-slate-400 hover:text-slate-600 bg-slate-100/60 hover:bg-slate-200/40 py-1 rounded flex items-center justify-between transition-colors focus:outline-none"
-                                                                >
-                                                                    <div className="flex items-center gap-1">
-                                                                        {isCollapsed ? <ChevronRight size={10} strokeWidth={3} /> : <ChevronDown size={10} strokeWidth={3} />}
-                                                                        <span>{cat.label}</span>
-                                                                    </div>
-                                                                    <span className="text-[8px] bg-slate-200 text-slate-600 px-1 rounded">{catTemplates.length}</span>
-                                                                </button>
-
-                                                                {!isCollapsed && (
-                                                                    <div className="space-y-1.5 pl-0.5 animate-in fade-in-5 duration-150">
-                                                                        {catTemplates.map(t => (
-                                                                            <div
-                                                                                key={t.template_id}
-                                                                                draggable="true"
-                                                                                onDragStart={(e) => {
-                                                                                    e.dataTransfer.setData("text/plain", t.template_id);
-                                                                                    e.dataTransfer.effectAllowed = "copy";
-                                                                                }}
-                                                                                onClick={() => {
-                                                                                    console.log('[RosterPage] Template clicked:', t.name);
-                                                                                    attachTemplateMutation.mutate([t.template_id]);
-                                                                                }}
-                                                                                className="group flex items-center justify-between px-2.5 py-2 text-xs font-bold text-slate-700 bg-slate-50 hover:bg-[hsl(var(--brand-light))]/60 border border-slate-100 hover:border-[hsl(var(--brand))]/20 rounded-xl cursor-grab active:cursor-grabbing transition-all select-none"
-                                                                            >
-                                                                                <div className="flex items-center gap-1.5 min-w-0">
-                                                                                    <div className="text-slate-300 group-hover:text-[hsl(var(--brand))]/40 shrink-0">
-                                                                                        <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
-                                                                                            <circle cx="2" cy="2" r="1" />
-                                                                                            <circle cx="2" cy="5" r="1" />
-                                                                                            <circle cx="2" cy="8" r="1" />
-                                                                                            <circle cx="5" cy="2" r="1" />
-                                                                                            <circle cx="5" cy="5" r="1" />
-                                                                                            <circle cx="5" cy="8" r="1" />
-                                                                                        </svg>
-                                                                                    </div>
-                                                                                    <span className="truncate pr-1">{t.name}</span>
-                                                                                </div>
-                                                                                <Button
-                                                                                    type="button"
-                                                                                    variant="ghost"
-                                                                                    size="icon"
-                                                                                    className="h-5 w-5 rounded-md text-slate-400 hover:text-[hsl(var(--brand))] hover:bg-white shrink-0"
-                                                                                    onClick={(e) => {
-                                                                                        e.stopPropagation();
-                                                                                        attachTemplateMutation.mutate([t.template_id]);
-                                                                                    }}
-                                                                                >
-                                                                                    <Plus size={12} strokeWidth={3} />
-                                                                                </Button>
-                                                                            </div>
-                                                                        ))}
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        );
-                                                    })
-                                                )}
-                                            </div>
-                                            <div className="mt-2 text-[9px] text-slate-400 leading-tight shrink-0 bg-slate-50 p-2 rounded-lg border border-slate-100/50">
-                                                💡 Drag a template and drop on the left, or click it to attach.
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="mt-4 pt-4 border-t border-slate-100 shrink-0">
-                                    <p className="text-[10px] text-slate-400 leading-tight">
-                                        <Info size={10} className="inline mr-1" />
-                                        This is a shift-specific snapshot. Changes here will not affect the original template, and updating the template later will not affect this shift.
-                                    </p>
-                                </div>
-                            </TabsContent>
-
-                        </Tabs>
-                    </DialogContent>
-                </Dialog>
-
-                <Dialog open={isAddTaskOpen} onOpenChange={setIsAddTaskOpen}>
-                    <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
-                        <DialogHeader>
-                            <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                                <ClipboardList className="text-[hsl(var(--brand))]" size={20} />
-                                Add Custom Task
-                            </DialogTitle>
-                            <DialogDescription className="text-xs text-slate-400">
-                                Create a custom ad-hoc task specifically for this roster shift snapshot.
-                            </DialogDescription>
-                        </DialogHeader>
-
-                        <div className="space-y-4 my-4">
-                            <div className="space-y-1.5">
-                                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Task Name</label>
-                                <Input
-                                    value={adHocTaskText}
-                                    onChange={(e) => setAdHocTaskText(e.target.value)}
-                                    placeholder="e.g. Clean the espresso machine"
-                                    className="h-10 rounded-xl border-slate-100 focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))] text-sm font-semibold"
-                                />
-                            </div>
-
-                            <div className="space-y-1.5">
-                                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Instructions (Optional)</label>
-                                <textarea
-                                    value={adHocTaskInstructions}
-                                    onChange={(e) => setAdHocTaskInstructions(e.target.value)}
-                                    placeholder="Describe step-by-step instructions..."
-                                    className="w-full min-h-20 rounded-xl border border-slate-200 focus:border-[hsl(var(--brand))] focus:ring-1 focus:ring-[hsl(var(--brand))] p-3 text-sm font-semibold outline-none resize-none"
-                                />
-                            </div>
-
-                            <div className="flex items-center justify-between p-3 bg-slate-50 border border-slate-100 rounded-xl">
-                                <div>
-                                    <p className="text-xs font-bold text-slate-700">Is Required?</p>
-                                    <p className="text-[10px] text-slate-400">Employee must complete this task before clocking out.</p>
-                                </div>
-                                <Switch
-                                    checked={adHocTaskRequired}
-                                    onCheckedChange={setAdHocTaskRequired}
-                                    className="data-[state=checked]:bg-[hsl(var(--brand))]"
-                                />
-                            </div>
-                        </div>
-
-                        <DialogFooter className="gap-2 sm:gap-2 mt-6">
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                onClick={() => setIsAddTaskOpen(false)}
-                                className="h-10 rounded-xl text-xs font-bold uppercase text-slate-400 hover:bg-slate-50 transition-colors"
-                            >
-                                Cancel
-                            </Button>
-                            <Button
-                                type="button"
-                                onClick={() => {
-                                    if (!adHocTaskText.trim()) {
-                                        toast.error("Please enter a task name");
-                                        return;
-                                    }
-                                    addTaskMutation.mutate({
-                                        task_text: adHocTaskText.trim(),
-                                        instructions: adHocTaskInstructions.trim() || null,
-                                        is_required: adHocTaskRequired
-                                    });
-                                }}
-                                disabled={addTaskMutation.isPending}
-                                className="h-10 rounded-xl text-xs font-black uppercase tracking-wider bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white shadow-lg transition-colors px-6"
-                            >
-                                {addTaskMutation.isPending ? "Adding..." : "Add Task"}
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-
-                <Dialog open={isShiftTypeModalOpen} onOpenChange={setIsShiftTypeModalOpen}>
-                    <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
-                        <DialogHeader>
-                            <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                                <Clock className="text-[hsl(var(--brand))]" size={20} />
-                                Select Shift Type
-                            </DialogTitle>
-                            <DialogDescription className="text-xs text-slate-400">
-                                Choose or type a custom shift type name for this roster shift.
-                            </DialogDescription>
-                        </DialogHeader>
-
-                        <div className="space-y-4 my-4">
-                            <div className="space-y-1.5">
-                                <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Search or Type Custom Type</label>
-                                <input
-                                    autoFocus
-                                    type="text"
-                                    placeholder="e.g. Midday, Stock Count, Saturday Night..."
-                                    value={shiftTypeSearch}
-                                    onChange={e => setShiftTypeSearch(e.target.value)}
-                                    className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-[hsl(var(--brand))] focus:ring-2 focus:ring-[hsl(var(--brand))]/20 text-sm font-semibold"
-                                    onKeyDown={(e) => {
-                                        if (e.key === 'Enter' && shiftTypeSearch.trim()) {
-                                            const customVal = shiftTypeSearch.trim().toLowerCase();
-                                            setShiftType(customVal);
-                                            setIsShiftTypeOverridden(true);
-                                            setIsShiftTypeModalOpen(false);
-                                            setShiftTypeSearch("");
-                                        }
-                                    }}
-                                />
-                                <p className="text-[9px] text-slate-400 leading-normal">Press Enter or click Add to create &apos;{shiftTypeSearch}&apos; as a custom shift type.</p>
-                            </div>
-
-                            <div className="max-h-60 overflow-y-auto space-y-2 p-1 custom-scrollbar border border-slate-100 rounded-xl bg-slate-50/50">
-                                {/* Auto-detect Suggestion Option */}
-                                {(() => {
-                                    const autoType = getShiftTypeFromTime(shiftStart);
-                                    const isActive = !isShiftTypeOverridden && shiftType === autoType;
-                                    return (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setShiftType(autoType);
-                                                setIsShiftTypeOverridden(false);
-                                                setIsShiftTypeModalOpen(false);
-                                                setShiftTypeSearch("");
-                                            }}
-                                            className={cn(
-                                                "w-full text-left px-3.5 py-2.5 text-xs font-bold rounded-xl transition-all flex items-center justify-between border",
-                                                isActive
-                                                    ? "bg-[hsl(var(--brand))] text-white border-transparent shadow-md"
-                                                    : "bg-white hover:bg-slate-50 border-slate-100 text-[hsl(var(--brand))]"
-                                            )}
-                                        >
-                                            <span className="flex items-center gap-1.5">
-                                                <span>✨ Auto-Detect Shift Type</span>
-                                            </span>
-                                            <Badge variant="outline" className={cn("text-[9px] font-black uppercase px-2 py-0.5", isActive ? "text-white border-white/30 bg-white/10" : "text-[hsl(var(--brand))] border-[hsl(var(--brand))]/20")}>
-                                                {autoType}
-                                            </Badge>
-                                        </button>
-                                    );
-                                })()}
-
-                                <div className="text-[10px] font-black uppercase text-slate-400 tracking-wider pt-2 pb-1 px-1 border-t border-slate-100/50">
-                                    Configured Shift Types
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-2">
-                                    {dynamicRosterShiftTypes
-                                        .filter(t => t.toLowerCase().includes(shiftTypeSearch.toLowerCase()))
-                                        .map(type => {
-                                            const isActive = isShiftTypeOverridden && shiftType === type;
-                                            return (
-                                                <button
-                                                    key={type}
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setShiftType(type);
-                                                        setIsShiftTypeOverridden(true);
-                                                        setIsShiftTypeModalOpen(false);
-                                                        setShiftTypeSearch("");
-                                                    }}
-                                                    className={cn(
-                                                        "text-left px-3 py-2.5 text-xs font-bold rounded-xl transition-all border capitalize flex items-center justify-between",
-                                                        isActive
-                                                            ? "bg-[hsl(var(--brand))] text-white border-transparent shadow-md"
-                                                            : "bg-white hover:bg-slate-50 border-slate-100 text-slate-700"
-                                                    )}
-                                                >
-                                                    <span>{type}</span>
-                                                </button>
-                                            );
-                                        })
-                                    }
-                                </div>
-
-                                {shiftTypeSearch.trim() && !dynamicRosterShiftTypes.some(t => t.toLowerCase() === shiftTypeSearch.trim().toLowerCase()) && (
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            const customVal = shiftTypeSearch.trim().toLowerCase();
-                                            setShiftType(customVal);
-                                            setIsShiftTypeOverridden(true);
-                                            setIsShiftTypeModalOpen(false);
-                                            setShiftTypeSearch("");
-                                        }}
-                                        className="w-full text-center py-2.5 text-xs rounded-xl bg-[hsl(var(--brand))]/10 border border-dashed border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/20 transition-all font-bold mt-2"
-                                    >
-                                        + Create &quot;{shiftTypeSearch.trim()}&quot; Custom Shift Type
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-
-                        <DialogFooter className="mt-4">
-                            <Button type="button" variant="outline" className="rounded-xl" onClick={() => setIsShiftTypeModalOpen(false)}>
-                                Cancel
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-
-                <Dialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
-                    <DialogContent>
-                        <DialogHeader>
-                            <DialogTitle>Confirm Deletion</DialogTitle>
-                            <DialogDescription>
-                                Are you sure you want to delete this shift? This action cannot be undone.
-                            </DialogDescription>
-                        </DialogHeader>
-                        <DialogFooter>
-                            <Button variant="outline" onClick={() => setDeleteConfirmOpen(false)}>Cancel</Button>
-                            <Button
-                                variant="default"
-                                className="bg-[hsl(var(--danger))] text-white hover:bg-[hsl(var(--danger))]/90"
-                                onClick={() => editingShiftId && deleteShiftMutation.mutate(editingShiftId)}
-                                loading={deleteShiftMutation.isPending}
-                            >
-                                Delete Shift
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-
-                <Dialog open={expansionOpen} onOpenChange={setExpansionOpen}>
-                    <DialogContent>
-                        <DialogHeader>
-                            <DialogTitle>Expand Roster Duration?</DialogTitle>
-                            <DialogDescription>
-                                The date you selected falls outside the current roster range ({currentRoster ? `${formatDate(currentRoster.start_date)} to ${formatDate(currentRoster.end_date)}` : ""}).
-                                Adding this shift will automatically switch and expand your current roster to a larger period (Monthly/Fortnightly).
-                                <br /><br />
-                                Do you want to switch the current roster?
-                            </DialogDescription>
-                        </DialogHeader>
-                        <DialogFooter>
-                            <Button variant="outline" onClick={() => setExpansionOpen(false)}>Decline (Cancel Add)</Button>
-                            <Button
-                                variant="default"
-                                className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
-                                onClick={confirmExpansion}
-                            >
-                                Accept & Expand
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-
-                <Dialog open={deleteRosterConfirmOpen} onOpenChange={setDeleteRosterConfirmOpen}>
-                    <DialogContent>
-                        <DialogHeader>
-                            <DialogTitle>Delete Entire Roster?</DialogTitle>
-                            <DialogDescription>
-                                Are you sure you want to delete this roster and **all its shifts**? This action cannot be undone.
-                            </DialogDescription>
-                        </DialogHeader>
-                        <DialogFooter>
-                            <Button variant="outline" onClick={() => setDeleteRosterConfirmOpen(false)}>Cancel</Button>
-                            <Button
-                                variant="default"
-                                className="bg-red-600 text-white hover:bg-red-700"
-                                onClick={() => currentRoster && deleteRosterMutation.mutate(currentRoster.roster_id)}
-                                loading={deleteRosterMutation.isPending}
-                            >
-                                Delete Roster
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-
-                <Dialog open={duplicateOpen} onOpenChange={setDuplicateOpen}>
-                    <DialogContent className="max-w-md p-0 overflow-hidden rounded-2xl border-none shadow-2xl">
-                        <div className="bg-white p-6">
-                            <DialogHeader className="mb-6">
-                                <div className="flex items-center justify-between">
-                                    <DialogTitle className="text-2xl font-bold text-[hsl(var(--foreground))]">Copy shifts</DialogTitle>
-                                </div>
-                            </DialogHeader>
-
-                            <div className="space-y-6">
-                                <div className="flex items-center justify-between pl-1">
-                                    <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Quick Copy</h3>
-                                    <button
-                                        onClick={() => setIsAdvancedCopy(!isAdvancedCopy)}
-                                        className="text-[10px] font-black text-[hsl(var(--brand))] uppercase tracking-widest flex items-center gap-1 hover:underline"
-                                    >
-                                        {isAdvancedCopy ? <ChevronUp size={12} /> : <Settings2 size={12} />}
-                                        {isAdvancedCopy ? "Simplified" : "Advanced"}
-                                    </button>
-                                </div>
-
-                                {!isAdvancedCopy ? (
-                                    <div className="grid grid-cols-2 gap-3">
-                                        {[
-                                            { id: 'next_week', label: `Next ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronRight },
-                                            { id: 'prev_week', label: `Prev ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronLeft }
-                                        ].map((opt) => (
-                                            <button
-                                                key={opt.id}
-                                                onClick={() => setCopyOption(opt.id as any)}
-                                                className={cn(
-                                                    "flex flex-col items-center justify-center gap-3 p-4 rounded-xl border-2 transition-all group",
-                                                    copyOption === opt.id
-                                                        ? "bg-[hsl(var(--brand))]/5 border-[hsl(var(--brand))] text-[hsl(var(--brand))]"
-                                                        : "bg-white border-slate-100 text-slate-500 hover:border-slate-200"
-                                                )}
-                                            >
-                                                <div className={cn(
-                                                    "w-10 h-10 rounded-full flex items-center justify-center transition-all",
-                                                    copyOption === opt.id ? "bg-[hsl(var(--brand))] text-white shadow-lg shadow-[hsl(var(--brand))]/20" : "bg-slate-50 text-slate-400"
-                                                )}>
-                                                    <opt.icon size={18} />
-                                                </div>
-                                                <span className="text-xs font-black uppercase tracking-wider">{opt.label}</span>
-                                            </button>
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <div className="space-y-4 p-4 bg-slate-50 rounded-2xl border border-slate-100 animate-in slide-in-from-top-2 duration-300">
-                                        <div className="space-y-2">
-                                            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Copy Shifts From</label>
-                                            <div className="relative group">
-                                                <select
-                                                    value={sourceOffset}
-                                                    onChange={(e) => setSourceOffset(parseInt(e.target.value))}
-                                                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] appearance-none cursor-pointer pr-10"
-                                                >
-                                                    {periodOptions.map((opt) => (
-                                                        <option key={opt.offset} value={opt.offset}>
-                                                            {opt.label} {opt.offset === offset ? "(Current View)" : ""}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                                <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                                                    <ChevronDown size={16} />
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        <div className="flex justify-center -my-2 relative z-10">
-                                            <div className="bg-white p-2 rounded-full border border-slate-100 shadow-sm text-[hsl(var(--brand))]">
-                                                <ArrowUpDown size={14} strokeWidth={3} />
-                                            </div>
-                                        </div>
-
-                                        <div className="space-y-2">
-                                            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Copy Shifts To</label>
-                                            <div className="relative group">
-                                                <select
-                                                    value={targetOffset}
-                                                    onChange={(e) => setTargetOffset(parseInt(e.target.value))}
-                                                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] appearance-none cursor-pointer pr-10"
-                                                >
-                                                    {periodOptions.map((opt) => (
-                                                        <option key={opt.offset} value={opt.offset}>
-                                                            {opt.label} {opt.offset === offset ? "(Current View)" : ""}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                                <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                                                    <ChevronDown size={16} />
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-
-                            <div className="flex justify-end mt-8">
-                                <Button
-                                    className="px-8 py-6 rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))] font-bold text-lg shadow-lg shadow-[hsl(var(--brand))]/20"
-                                    onClick={() => {
-                                        let payload: any = null;
-
-                                        if (isAdvancedCopy) {
-                                            // Calculate source and target dates directly from offsets instead of searching periodOptions
-                                            // This ensures we handle any offset value, not just those in the predefined periodOptions array
-                                            const sourceDates = getRosterDates(sourceOffset, rosterPeriod);
-                                            const targetDates = getRosterDates(targetOffset, rosterPeriod);
-
-                                            if (sourceDates.length > 0 && targetDates.length > 0) {
-                                                payload = {
-                                                    source_from: formatDate(sourceDates[0]),
-                                                    source_to: formatDate(sourceDates[sourceDates.length - 1]),
-                                                    target_start: formatDate(targetDates[0])
-                                                };
-                                            }
-                                        } else if (copyOption === 'next_week') {
-                                            let daysToAdd = 7;
-                                            if (rosterPeriod === 'fortnightly') daysToAdd = 14;
-
-                                            if (rosterPeriod === 'monthly') {
-                                                const dSource = new Date(rangeStart + 'T00:00:00Z');
-                                                const dTarget = new Date(dSource);
-                                                dTarget.setMonth(dTarget.getUTCMonth() + 1);
-
-                                                payload = {
-                                                    source_from: rangeStart,
-                                                    source_to: rangeEnd,
-                                                    target_start: formatDate(dTarget)
-                                                };
-                                            } else {
-                                                payload = {
-                                                    source_from: rangeStart,
-                                                    source_to: rangeEnd,
-                                                    target_start: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), daysToAdd))
-                                                };
-                                            }
-                                        } else if (copyOption === 'prev_week') {
-                                            let daysToSub = 7;
-                                            if (rosterPeriod === 'fortnightly') daysToSub = 14;
-
-                                            if (rosterPeriod === 'monthly') {
-                                                const dSource = new Date(rangeStart + 'T00:00:00Z');
-                                                const dTarget = new Date(dSource);
-                                                dTarget.setMonth(dTarget.getUTCMonth() - 1);
-
-                                                // Source is prev month, target is current
-                                                const dPrevEnd = new Date(dSource);
-                                                dPrevEnd.setUTCDate(dPrevEnd.getUTCDate() - 1);
-
-                                                payload = {
-                                                    source_from: formatDate(dTarget),
-                                                    source_to: formatDate(dPrevEnd),
-                                                    target_start: rangeStart
-                                                };
-                                            } else {
-                                                payload = {
-                                                    source_from: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), -daysToSub)),
-                                                    source_to: formatDate(addDays(new Date(rangeEnd + 'T00:00:00Z'), -daysToSub)),
-                                                    target_start: rangeStart
-                                                };
-                                            }
-                                        }
-
-                                        if (payload && !duplicateRosterMutation.isPending) {
-                                            duplicateRosterMutation.mutate(payload);
-                                        }
-                                    }}
-                                    loading={duplicateRosterMutation.isPending}
-                                >
-                                    Copy
-                                </Button>
-                            </div>
-                        </div>
-                    </DialogContent>
-                </Dialog>
-                {/* Copy Result / Conflict Review Modal */}
-                <Dialog open={resultModalOpen} onOpenChange={setResultModalOpen}>
-                    <DialogContent className="max-w-md rounded-2xl border-none shadow-2xl p-0 overflow-hidden bg-white">
-                        <DialogHeader className="p-6 pb-2 bg-[hsl(var(--brand))]/5">
-                            <DialogTitle className="flex items-center gap-2 text-xl font-bold text-[hsl(var(--brand))]">
-                                <CheckCircle2 className="w-6 h-6" />
-                                Copy Shifts Result
-                            </DialogTitle>
-                            <DialogDescription className="text-sm font-medium">
-                                Review the outcome of your duplication
-                            </DialogDescription>
-                        </DialogHeader>
-
-                        <div className="p-6 space-y-4">
-                            <div className="grid grid-cols-2 gap-3">
-                                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-100 text-center">
-                                    <p className="text-2xl font-bold text-emerald-600">{copyResult?.copiedCount}</p>
-                                    <p className="text-[10px] uppercase tracking-wider font-bold text-emerald-500">Copied Successfully</p>
-                                </div>
-                                <div className={cn(
-                                    "p-4 rounded-xl text-center border",
-                                    (copyResult?.overlapCount ?? 0) > 0
-                                        ? "bg-amber-50 border-amber-100 text-amber-600"
-                                        : "bg-gray-50 border-gray-100 text-gray-400"
-                                )}>
-                                    <p className="text-2xl font-bold">{copyResult?.overlapCount}</p>
-                                    <p className="text-[10px] uppercase tracking-wider font-bold">Issues / Overlaps</p>
-                                </div>
-                            </div>
-
-                            {(copyResult?.overlapCount ?? 0) > 0 && (
-                                <div className="space-y-2">
-                                    <label className="text-[10px] font-bold uppercase text-muted-foreground tracking-widest pl-1">Conflict Details</label>
-                                    <div className="max-h-48 overflow-y-auto rounded-xl border border-gray-100 bg-gray-50/50 p-2 space-y-2">
-                                        {copyResult?.overlapDetails.map((detail, i) => (
-                                            <div key={i} className="flex gap-3 text-xs leading-relaxed text-gray-600 p-2 rounded-lg bg-white shadow-sm border border-gray-100/50">
-                                                <div className="mt-0.5 rounded-full bg-amber-100 p-1 shrink-0">
-                                                    <RefreshCcw className="w-3 h-3 text-amber-600" />
-                                                </div>
-                                                {detail}
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
-                        <DialogFooter className="p-6 pt-0 bg-gray-50/50 flex flex-row gap-3">
-                            <Button
-                                variant="outline"
-                                className="flex-1 rounded-xl h-12 font-bold border-gray-200 hover:bg-amber-50 hover:text-amber-600 hover:border-amber-100 transition-all group"
-                                onClick={() => setUndoConfirmOpen(true)}
-                            >
-                                <RefreshCcw className="w-4 h-4 mr-2 group-hover:rotate-180 transition-transform duration-500" />
-                                Undo Last Copy
-                            </Button>
-                            <Button
-                                className="flex-1 rounded-xl h-12 font-bold bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 shadow-lg shadow-[hsl(var(--brand))]/20"
-                                onClick={() => setResultModalOpen(false)}
-                            >
-                                Done
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-
-                {/* Undo Confirmation Modal */}
-                <Dialog open={undoConfirmOpen} onOpenChange={setUndoConfirmOpen}>
-                    <DialogContent className="max-w-sm rounded-2xl border-none shadow-2xl p-6 bg-white animate-in zoom-in-95 duration-200">
-                        <div className="space-y-4">
-                            <div className="w-12 h-12 rounded-2xl bg-amber-100 flex items-center justify-center mx-auto">
-                                <Clock className="w-6 h-6 text-amber-600" />
-                            </div>
-
-                            <DialogHeader className="text-center space-y-2">
-                                <DialogTitle className="text-lg font-bold text-gray-900">Undo Copy?</DialogTitle>
-                                <DialogDescription className="text-sm text-gray-500 leading-relaxed px-2">
-                                    Are you sure you want to undo the last copy? This will remove
-                                    <span className="font-bold text-gray-900 mx-1">{lastNewShiftIds.length}</span>
-                                    newly created shifts.
-                                </DialogDescription>
-                            </DialogHeader>
-
-                            <div className="grid grid-cols-2 gap-3 pt-2">
-                                <Button
-                                    variant="outline"
-                                    className="rounded-xl h-11 font-bold border-gray-200"
-                                    onClick={() => setUndoConfirmOpen(false)}
-                                >
-                                    Cancel
-                                </Button>
-                                <Button
-                                    variant="danger"
-                                    className="rounded-xl h-11 font-bold shadow-lg shadow-red-100"
-                                    onClick={() => undoLastCopyMutation.mutate()}
-                                    disabled={undoLastCopyMutation.isPending}
-                                >
-                                    {undoLastCopyMutation.isPending ? "Undoing..." : "Yes, Undo IT"}
-                                </Button>
-                            </div>
-                        </div>
-                    </DialogContent>
-                </Dialog>
-
-                {/* Overlapping Shift Conflict Warning Modal */}
-                <Dialog open={conflictOpen} onOpenChange={setConflictOpen}>
-                    <DialogContent className="max-w-md rounded-2xl border-none shadow-2xl p-6 bg-white animate-in zoom-in-95 duration-200">
-                        <div className="space-y-4">
-                            <div className="w-12 h-12 rounded-2xl bg-amber-100 flex items-center justify-center mx-auto animate-bounce">
-                                <AlertTriangle className="w-6 h-6 text-amber-600" />
-                            </div>
-
-                            <DialogHeader className="text-center space-y-2">
-                                <DialogTitle className="text-lg font-bold text-gray-900">Overlapping Shift Conflict</DialogTitle>
-                                <DialogDescription className="text-sm text-gray-500 leading-relaxed px-2">
-                                    <span className="font-semibold text-gray-800">{conflictEmployeeName}</span> already has an overlapping shift on this day.
-                                </DialogDescription>
-                            </DialogHeader>
-
-                            {conflictData && (
-                                <div className="bg-slate-50 border border-slate-100 rounded-xl p-4 space-y-2 text-sm text-left">
-                                    <div className="flex justify-between text-slate-500">
-                                        <span>Date:</span>
-                                        <span className="font-medium text-slate-800">
-                                            {(() => {
-                                                const d = parseConflictDate(conflictData.shift_date);
-                                                return d ? format(d, "EEEE, d MMMM yyyy") : conflictData.shift_date;
-                                            })()}
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between text-slate-500">
-                                        <span>Shift Time:</span>
-                                        <span className="font-medium text-slate-800">
-                                            {formatShiftTime(conflictData.start_time)} - {formatShiftTime(conflictData.end_time)}
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between text-slate-500">
-                                        <span>Type:</span>
-                                        <span className="capitalize font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-100 text-xs">
-                                            {conflictData.shift_type || "Standard"}
-                                        </span>
-                                    </div>
-                                </div>
-                            )}
-
-                            <div className="text-xs text-amber-600 bg-amber-50 border border-amber-100 rounded-lg p-3 text-center font-medium">
-                                Scheduling this shift will create overlapping roster hours for this employee.
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3 pt-2">
-                                <Button
-                                    variant="outline"
-                                    className="rounded-xl h-11 font-bold border-gray-200"
-                                    onClick={() => setConflictOpen(false)}
-                                >
-                                    Cancel
-                                </Button>
-                                <Button
-                                    variant="default"
-                                    className="rounded-xl h-11 font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-lg shadow-amber-100"
-                                    onClick={handleForceSchedule}
-                                >
-                                    Continue Anyway
-                                </Button>
-                            </div>
-                        </div>
-                    </DialogContent>
-                </Dialog>
-            </>
-        );
-
         if (isMobile) {
             const index = rosterDates.findIndex(d => formatDate(d) === formatDate(new Date()));
             if (index !== -1) {
@@ -1548,6 +317,17 @@ export default function OwnerRosterPage() {
     } | null>(null);
     const [resultModalOpen, setResultModalOpen] = useState(false);
     const [lastNewShiftIds, setLastNewShiftIds] = useState<string[]>([]);
+    // Which copy the result modal's Undo refers to: the period copy jumps the
+    // view a period forward, a selection copy stays put.
+    const [lastCopyKind, setLastCopyKind] = useState<'period' | 'selection'>('period');
+
+    // ── Bulk selection + drag-and-drop ──
+    const [selectedShiftIds, setSelectedShiftIds] = useState<string[]>([]);
+    const [copySelectedOpen, setCopySelectedOpen] = useState(false);
+    const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+    const [bulkPublishOpen, setBulkPublishOpen] = useState(false);
+    const [dragShiftId, setDragShiftId] = useState<string | null>(null);
+    const [dropTarget, setDropTarget] = useState<{ empId: string; date: string } | null>(null);
     const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
 
     const periodOptions = useMemo(() => getPeriodOptions(rosterPeriod), [rosterPeriod]);
@@ -2103,6 +883,7 @@ export default function OwnerRosterPage() {
                 overlapDetails: res.overlapDetails
             });
             setLastNewShiftIds(res.newShiftIds || []);
+            setLastCopyKind('period');
             setResultModalOpen(true);
             setDuplicateOpen(false);
 
@@ -2122,9 +903,131 @@ export default function OwnerRosterPage() {
             setUndoConfirmOpen(false);
             setResultModalOpen(false);
             // Optionally jump back?
-            setOffset(offset - 1);
+            if (lastCopyKind === 'period') setOffset(offset - 1);
         },
         onError: (err: Error) => toast.error(err.message),
+    });
+
+    // ── Bulk copy / delete of selected shifts, and drag-and-drop moves ──
+    const copyShiftsMutation = useMutation({
+        mutationFn: (data: { ids: string[]; target_start: string; employee_id?: string | null }) =>
+            apiPost<any>("/shift/copy-many", data),
+        onSuccess: (res: any) => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+            setCopySelectedOpen(false);
+            setSelectedShiftIds([]);
+            setLastNewShiftIds(res?.newShiftIds || []);
+            setLastCopyKind('selection');
+            // A clean single copy (a drag with Alt held) only needs a toast; anything
+            // bigger, or anything skipped, gets the summary with its Undo button.
+            if ((res?.copiedCount ?? 0) === 1 && (res?.overlapCount ?? 0) === 0) {
+                toast.success("Shift copied as a draft");
+                return;
+            }
+            setCopyResult({
+                copiedCount: res?.copiedCount ?? 0,
+                overlapCount: res?.overlapCount ?? 0,
+                overlapDetails: res?.overlapDetails ?? [],
+            });
+            setResultModalOpen(true);
+        },
+        onError: (err: Error) => toast.error(err.message),
+    });
+
+    const bulkDeleteMutation = useMutation({
+        mutationFn: (ids: string[]) => apiPost<any>("/shift/delete-many", { ids }),
+        onMutate: async (ids) => {
+            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
+            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
+                old.filter((s: any) => !ids.includes(s.shift_id))
+            );
+            return { previousShifts };
+        },
+        onSuccess: (res: any) => {
+            const deleted = res?.deletedCount ?? 0;
+            const skipped = res?.skippedCount ?? 0;
+            if (deleted === 0 && skipped > 0) {
+                toast.error("Nothing deleted: every selected shift has already started.");
+            } else if (skipped > 0) {
+                toast.success(`${deleted} shift${deleted === 1 ? "" : "s"} deleted, ${skipped} skipped (already started)`);
+            } else {
+                toast.success(`${deleted} shift${deleted === 1 ? "" : "s"} deleted`);
+            }
+            setBulkDeleteOpen(false);
+            setSelectedShiftIds([]);
+        },
+        onError: (err: Error, _ids, context: any) => {
+            toast.error(err.message);
+            if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+        },
+        onSettled: () => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+        },
+    });
+
+    const bulkPublishMutation = useMutation({
+        mutationFn: (ids: string[]) => apiPost<any>("/shift/publish-many", { ids }),
+        onMutate: async (ids) => {
+            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
+            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
+                old.map((s: any) => ids.includes(s.shift_id) ? { ...s, shift_status: 'published' } : s)
+            );
+            return { previousShifts };
+        },
+        onSuccess: (res: any) => {
+            const published = res?.publishedCount ?? 0;
+            const notified = res?.notifiedCount ?? 0;
+            toast.success(published === 0
+                ? "Those shifts were already published"
+                : `${published} shift${published === 1 ? "" : "s"} published${notified > 0 ? `, ${notified} employee${notified === 1 ? "" : "s"} notified` : ""}`);
+            setBulkPublishOpen(false);
+            setSelectedShiftIds([]);
+        },
+        onError: (err: Error, _ids, context: any) => {
+            toast.error(err.message);
+            if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+        },
+        onSettled: () => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+        },
+    });
+
+    const moveShiftMutation = useMutation({
+        mutationFn: ({ shiftId, ...data }: any) => apiPut<any>(`/shift/${shiftId}`, data),
+        onMutate: async ({ shiftId, ...data }: any) => {
+            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
+            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
+                old.map((s: any) => s.shift_id === shiftId
+                    ? { ...s, employee_id: data.employee_id, shift_date: data.shift_date, start_time: data.start_time, end_time: data.end_time }
+                    : s)
+            );
+            return { previousShifts };
+        },
+        onSuccess: (data: any, variables: any, context: any) => {
+            if (data && data.status === 'conflict') {
+                if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+                setConflictData(data.conflict);
+                setPendingForcePayload({ ...variables, __move: true });
+                setIsConflictEditing(false);
+                setConflictOpen(true);
+                return;
+            }
+            toast.success("Shift moved");
+        },
+        onError: (err: Error, _vars, context: any) => {
+            toast.error(err.message);
+            if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
+        },
+        onSettled: () => {
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["rosters"] });
+        },
     });
 
     const publishRosterMutation = useMutation({
@@ -2361,7 +1264,11 @@ export default function OwnerRosterPage() {
             ...pendingForcePayload,
             force: true
         };
-        if (isConflictEditing && editingShiftId) {
+        if (pendingForcePayload.__move) {
+            const moveVars = { ...payload };
+            delete moveVars.__move;
+            moveShiftMutation.mutate(moveVars);
+        } else if (isConflictEditing && editingShiftId) {
             updateShiftMutation.mutate(payload);
         } else {
             createShiftMutation.mutate(payload);
@@ -2457,6 +1364,41 @@ export default function OwnerRosterPage() {
         return shift.shift_status === 'published';
     }, []);
 
+    // ── Bulk selection + drag-and-drop handlers ──
+    const toggleShiftSelected = useCallback((shiftId: string) => {
+        setSelectedShiftIds(prev => prev.includes(shiftId) ? prev.filter(id => id !== shiftId) : [...prev, shiftId]);
+    }, []);
+    const clearShiftSelection = useCallback(() => setSelectedShiftIds([]), []);
+    const selectedShifts = useMemo(
+        () => shifts.filter((s: any) => selectedShiftIds.includes(s.shift_id)),
+        [shifts, selectedShiftIds]
+    );
+    const selectedDraftCount = useMemo(
+        () => selectedShifts.filter((s: any) => s.shift_status !== 'published').length,
+        [selectedShifts]
+    );
+
+    /** Drop of a dragged shift card onto a grid cell: plain drop moves, Alt/Ctrl drop copies. */
+    const handleShiftDrop = (e: React.DragEvent, targetEmpId: string, targetDate: string) => {
+        e.preventDefault();
+        const shiftId = getShiftDragId(e) || dragShiftId;
+        setDragShiftId(null);
+        setDropTarget(null);
+        const shift = shifts.find((s: any) => s.shift_id === shiftId);
+        if (!shift) return;
+        const sourceDate = shift.shift_date?.split("T")[0] || shift.shift_date;
+        if (shift.employee_id === targetEmpId && sourceDate === targetDate) return;
+        if (isCopyDrop(e)) {
+            copyShiftsMutation.mutate({ ids: [shift.shift_id], target_start: targetDate, employee_id: targetEmpId });
+            return;
+        }
+        if (!isShiftMovable(shift)) {
+            toast.error("This shift has already ended and can no longer be moved.");
+            return;
+        }
+        moveShiftMutation.mutate({ shiftId: shift.shift_id, ...buildMoveShiftPayload(shift, targetDate, targetEmpId, rangeStart, rangeEnd) });
+    };
+
     const statusSummary = useMemo(() => {
         let published = 0;
         let drafts = 0;
@@ -2541,16 +1483,50 @@ export default function OwnerRosterPage() {
 
     const dialogsJSX = (
         <>
+            <ShiftSelectionBar
+                count={selectedShiftIds.length}
+                busy={copyShiftsMutation.isPending || bulkDeleteMutation.isPending || bulkPublishMutation.isPending}
+                onCopy={() => setCopySelectedOpen(true)}
+                draftCount={selectedDraftCount}
+                onPublish={() => setBulkPublishOpen(true)}
+                onDelete={() => setBulkDeleteOpen(true)}
+                onClear={clearShiftSelection}
+            />
+            <CopySelectedDialog
+                open={copySelectedOpen}
+                onOpenChange={setCopySelectedOpen}
+                shifts={selectedShifts}
+                employees={activeEmployees}
+                periods={periodOptions}
+                currentOffset={offset}
+                rosterPeriod={rosterPeriod}
+                busy={copyShiftsMutation.isPending}
+                onConfirm={({ target_start, employee_id }) => copyShiftsMutation.mutate({ ids: selectedShiftIds, target_start, employee_id })}
+            />
+            <BulkPublishDialog
+                open={bulkPublishOpen}
+                onOpenChange={setBulkPublishOpen}
+                shifts={selectedShifts}
+                busy={bulkPublishMutation.isPending}
+                onConfirm={() => bulkPublishMutation.mutate(selectedShifts.filter((s: any) => s.shift_status !== 'published').map((s: any) => s.shift_id))}
+            />
+            <BulkDeleteDialog
+                open={bulkDeleteOpen}
+                onOpenChange={setBulkDeleteOpen}
+                shifts={selectedShifts}
+                busy={bulkDeleteMutation.isPending}
+                onConfirm={() => bulkDeleteMutation.mutate(selectedShiftIds)}
+            />
             <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
-                <DialogContent className="max-w-md sm:max-w-xl p-0 overflow-hidden rounded-2xl border-none shadow-2xl bg-white">
-                    <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="w-full flex flex-col">
-                        <div className="bg-slate-50 border-b border-slate-100 px-6 pt-6 pb-2 shrink-0 sticky top-0 z-10">
-                            <DialogHeader className="mb-4">
-                                <DialogTitle className="text-2xl font-bold flex items-center justify-between">
+                <DialogContent variant="sheet" className="sm:max-w-xl">
+                    <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="flex flex-col flex-1 min-h-0 w-full">
+                        <DialogHeader className={cn(sheetHeaderClass, "shrink-0 space-y-3 px-4 sm:px-6 pt-5 sm:pt-6 pb-3 border-b border-[hsl(var(--border))]/40")}>
+                            <div className="space-y-1 pr-8 sm:pr-6">
+                                <DialogTitle className="text-lg sm:text-xl font-bold flex flex-wrap items-center gap-2 text-slate-800">
                                     <span>{editingShiftId ? "Edit Shift" : "Add New Shift"}</span>
                                     {editingShiftId && (
                                         <Badge variant="secondary" className={cn(
-                                            "ml-2 text-[10px] font-black uppercase tracking-widest px-2 py-0.5",
+                                            "text-[10px] font-black uppercase tracking-widest px-2 py-0.5",
                                             shifts.find((s: any) => s.shift_id === editingShiftId)?.shift_status === 'published'
                                                 ? "bg-emerald-100 text-emerald-700"
                                                 : "bg-amber-100 text-amber-700"
@@ -2559,10 +1535,10 @@ export default function OwnerRosterPage() {
                                         </Badge>
                                     )}
                                 </DialogTitle>
-                                <DialogDescription>
+                                <DialogDescription className="text-xs text-slate-500">
                                     {editingShiftId ? "Update shift details or manage its checklist." : "Assign a shift to an employee."}
                                 </DialogDescription>
-                            </DialogHeader>
+                            </div>
 
                             <TabsList className="grid w-full grid-cols-2 h-10 p-1 bg-slate-200/50 rounded-xl">
                                 <TabsTrigger value="details" className="rounded-lg font-bold text-xs data-[state=active]:bg-white data-[state=active]:shadow-sm">
@@ -2579,10 +1555,10 @@ export default function OwnerRosterPage() {
                                     )}
                                 </TabsTrigger>
                             </TabsList>
-                        </div>
+                        </DialogHeader>
 
-                        <TabsContent value="details" className="m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
-                            <div className="space-y-4 px-6 py-4 flex-1 overflow-y-auto no-scrollbar">
+                        <TabsContent value="details" className="m-0 flex flex-col flex-1 min-h-0">
+                            <DialogBody className="space-y-4 px-4 sm:px-6 py-4">
                                 <Input
                                     label="Shift Date"
                                     type="date"
@@ -2735,15 +1711,15 @@ export default function OwnerRosterPage() {
                                         </div>
                                     </div>
                                 </div>
-                            </div>
+                            </DialogBody>
 
-                            <DialogFooter className="flex items-center justify-between sm:justify-between w-full px-6 py-4 shrink-0 border-t border-slate-100 mt-auto sticky bottom-0 bg-white z-10">
-                                <div className="flex items-center gap-2">
+                            <DialogFooter className="shrink-0 px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-2 w-full sm:w-auto empty:hidden">
                                     {editingShiftId && (
                                         <Button
                                             variant="outline"
                                             disabled={isEditingShiftLocked}
-                                            className="text-[hsl(var(--danger))] border-[hsl(var(--danger))]/20 hover:bg-[hsl(var(--danger))]/10 disabled:opacity-30"
+                                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl text-[hsl(var(--danger))] border-[hsl(var(--danger))]/20 hover:bg-[hsl(var(--danger))]/10 disabled:opacity-30"
                                             onClick={() => setDeleteConfirmOpen(true)}
                                             loading={deleteShiftMutation.isPending}
                                         >
@@ -2751,13 +1727,13 @@ export default function OwnerRosterPage() {
                                         </Button>
                                     )}
                                 </div>
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2.5 sm:gap-2 w-full sm:w-auto">
                                     {!editingShiftId ? (
                                         <>
-                                            <Button variant="outline" onClick={() => setAddShiftOpen(false)} disabled={isSavingDraft || isSavingPublish || isSavingUpdate}>Cancel</Button>
+                                            <Button className="h-11 sm:h-10 w-full sm:w-auto rounded-xl" variant="outline" onClick={() => setAddShiftOpen(false)} disabled={isSavingDraft || isSavingPublish || isSavingUpdate}>Cancel</Button>
                                             <Button
                                                 variant="outline"
-                                                className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
+                                                className="h-11 sm:h-10 w-full sm:w-auto rounded-xl border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
                                                 onClick={() => handleAddShift(false, 'draft')}
                                                 loading={isSavingDraft}
                                                 disabled={isSavingDraft || isSavingPublish || isSavingUpdate}
@@ -2768,7 +1744,7 @@ export default function OwnerRosterPage() {
                                                 onClick={() => handleAddShift(true, 'published')}
                                                 loading={isSavingPublish}
                                                 disabled={isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
+                                                className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                                             >
                                                 <Bell size={14} className="mr-2" /> Save & Publish
                                             </Button>
@@ -2779,7 +1755,7 @@ export default function OwnerRosterPage() {
                                                 <>
                                                     <Button
                                                         variant="outline"
-                                                        className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
+                                                        className="h-11 sm:h-10 w-full sm:w-auto rounded-xl border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
                                                         onClick={() => handleAddShift(false, 'draft')}
                                                         loading={isSavingDraft}
                                                         disabled={!isDirty || isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
@@ -2790,7 +1766,7 @@ export default function OwnerRosterPage() {
                                                         onClick={() => handleAddShift(true, 'published')}
                                                         loading={isSavingPublish}
                                                         disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                        className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
+                                                        className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                                                     >
                                                         <Bell size={14} className="mr-2" /> Publish
                                                     </Button>
@@ -2799,7 +1775,7 @@ export default function OwnerRosterPage() {
                                                 <>
                                                     <Button
                                                         variant="outline"
-                                                        className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
+                                                        className="h-11 sm:h-10 w-full sm:w-auto rounded-xl border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
                                                         onClick={() => handleAddShift(false, 'draft')}
                                                         loading={isSavingDraft}
                                                         disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
@@ -2808,7 +1784,7 @@ export default function OwnerRosterPage() {
                                                     </Button>
                                                     <Button
                                                         variant="outline"
-                                                        className="border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
+                                                        className="h-11 sm:h-10 w-full sm:w-auto rounded-xl border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
                                                         onClick={() => handleAddShift(false, 'published')}
                                                         loading={isSavingUpdate}
                                                         disabled={!isDirty || isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
@@ -2820,7 +1796,7 @@ export default function OwnerRosterPage() {
                                                             onClick={() => handleAddShift(true, 'published')}
                                                             loading={isSavingPublish}
                                                             disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
-                                                            className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
+                                                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                                                         >
                                                             <Bell size={14} className="mr-2" /> Publish Update
                                                         </Button>
@@ -2833,8 +1809,8 @@ export default function OwnerRosterPage() {
                             </DialogFooter>
                         </TabsContent>
 
-                        <TabsContent value="checklist" className="m-0 flex flex-col h-[min(30rem,calc(88dvh-12rem))] min-h-0">
-                            <div className="p-6 flex-1 min-h-0 flex flex-col overflow-hidden">
+                        <TabsContent value="checklist" className="m-0 flex flex-col min-h-0 h-[min(30rem,calc(92dvh-12rem))]">
+                            <div className="px-4 sm:px-6 py-4 flex-1 min-h-0 flex flex-col overflow-hidden">
                                 <div className="flex items-center justify-between mb-4 shrink-0">
                                 <h3 className="font-bold text-sm">Tasks Snapshot</h3>
                                 <div className="flex items-center gap-2">
@@ -3157,8 +2133,8 @@ export default function OwnerRosterPage() {
             </Dialog>
 
             <Dialog open={isAddTaskOpen} onOpenChange={setIsAddTaskOpen}>
-                <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
-                    <DialogHeader>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
                         <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
                             <ClipboardList className="text-[hsl(var(--brand))]" size={20} />
                             Add Custom Task
@@ -3168,7 +2144,7 @@ export default function OwnerRosterPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 my-4">
+                    <DialogBody className="space-y-4 px-4 sm:px-6 py-4">
                         <div className="space-y-1.5">
                             <label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Task Name</label>
                             <Input
@@ -3200,14 +2176,14 @@ export default function OwnerRosterPage() {
                                 className="data-[state=checked]:bg-[hsl(var(--brand))]"
                             />
                         </div>
-                    </div>
+                    </DialogBody>
 
-                    <DialogFooter className="gap-2 sm:gap-2 mt-6">
+                    <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 gap-2.5">
                         <Button
                             type="button"
                             variant="ghost"
                             onClick={() => setIsAddTaskOpen(false)}
-                            className="h-10 rounded-xl text-xs font-bold uppercase text-slate-400 hover:bg-slate-50 transition-colors"
+                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl text-xs font-bold uppercase text-slate-400 hover:bg-slate-50 transition-colors"
                         >
                             Cancel
                         </Button>
@@ -3225,7 +2201,7 @@ export default function OwnerRosterPage() {
                                 });
                             }}
                             disabled={addTaskMutation.isPending}
-                            className="h-10 rounded-xl text-xs font-black uppercase tracking-wider bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white shadow-lg transition-colors px-6"
+                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl text-xs font-black uppercase tracking-wider bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] text-white shadow-lg transition-colors px-6"
                         >
                             {addTaskMutation.isPending ? "Adding..." : "Add Task"}
                         </Button>
@@ -3234,8 +2210,8 @@ export default function OwnerRosterPage() {
             </Dialog>
 
             <Dialog open={isShiftTypeModalOpen} onOpenChange={setIsShiftTypeModalOpen}>
-                <DialogContent className="sm:max-w-106.25 bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 z-100">
-                    <DialogHeader>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
                         <DialogTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
                             <Clock className="text-[hsl(var(--brand))]" size={20} />
                             Select Shift Type
@@ -3245,7 +2221,7 @@ export default function OwnerRosterPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 my-4">
+                    <DialogBody className="space-y-4 px-4 sm:px-6 py-4">
                         <div className="space-y-1.5">
                             <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Search or Type Custom Type</label>
                             <input
@@ -3348,10 +2324,10 @@ export default function OwnerRosterPage() {
                                 </button>
                             )}
                         </div>
-                    </div>
+                    </DialogBody>
 
-                    <DialogFooter className="mt-4">
-                        <Button type="button" variant="outline" className="rounded-xl" onClick={() => setIsShiftTypeModalOpen(false)}>
+                    <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 gap-2.5">
+                        <Button type="button" variant="outline" className="h-11 sm:h-10 w-full sm:w-auto rounded-xl" onClick={() => setIsShiftTypeModalOpen(false)}>
                             Cancel
                         </Button>
                     </DialogFooter>
@@ -3359,18 +2335,18 @@ export default function OwnerRosterPage() {
             </Dialog>
 
             <Dialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
-                <DialogContent>
-                    <DialogHeader>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
                         <DialogTitle>Confirm Deletion</DialogTitle>
                         <DialogDescription>
                             Are you sure you want to delete this shift? This action cannot be undone.
                         </DialogDescription>
                     </DialogHeader>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setDeleteConfirmOpen(false)}>Cancel</Button>
+                    <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 gap-2.5">
+                        <Button className="h-11 sm:h-10 w-full sm:w-auto rounded-xl" variant="outline" onClick={() => setDeleteConfirmOpen(false)}>Cancel</Button>
                         <Button
                             variant="default"
-                            className="bg-[hsl(var(--danger))] text-white hover:bg-[hsl(var(--danger))]/90"
+                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-[hsl(var(--danger))] text-white hover:bg-[hsl(var(--danger))]/90"
                             onClick={() => editingShiftId && deleteShiftMutation.mutate(editingShiftId)}
                             loading={deleteShiftMutation.isPending}
                         >
@@ -3381,8 +2357,8 @@ export default function OwnerRosterPage() {
             </Dialog>
 
             <Dialog open={expansionOpen} onOpenChange={setExpansionOpen}>
-                <DialogContent>
-                    <DialogHeader>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
                         <DialogTitle>Expand Roster Duration?</DialogTitle>
                         <DialogDescription>
                             The date you selected falls outside the current roster range ({currentRoster ? `${formatDate(currentRoster.start_date)} to ${formatDate(currentRoster.end_date)}` : ""}).
@@ -3391,11 +2367,11 @@ export default function OwnerRosterPage() {
                             Do you want to switch the current roster?
                         </DialogDescription>
                     </DialogHeader>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setExpansionOpen(false)}>Decline (Cancel Add)</Button>
+                    <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 gap-2.5">
+                        <Button className="h-11 sm:h-10 w-full sm:w-auto rounded-xl" variant="outline" onClick={() => setExpansionOpen(false)}>Decline (Cancel Add)</Button>
                         <Button
                             variant="default"
-                            className="bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
+                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                             onClick={confirmExpansion}
                         >
                             Accept & Expand
@@ -3405,18 +2381,18 @@ export default function OwnerRosterPage() {
             </Dialog>
 
             <Dialog open={deleteRosterConfirmOpen} onOpenChange={setDeleteRosterConfirmOpen}>
-                <DialogContent>
-                    <DialogHeader>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
                         <DialogTitle>Delete Entire Roster?</DialogTitle>
                         <DialogDescription>
                             Are you sure you want to delete this roster and **all its shifts**? This action cannot be undone.
                         </DialogDescription>
                     </DialogHeader>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setDeleteRosterConfirmOpen(false)}>Cancel</Button>
+                    <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 gap-2.5">
+                        <Button className="h-11 sm:h-10 w-full sm:w-auto rounded-xl" variant="outline" onClick={() => setDeleteRosterConfirmOpen(false)}>Cancel</Button>
                         <Button
                             variant="default"
-                            className="bg-red-600 text-white hover:bg-red-700"
+                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-red-600 text-white hover:bg-red-700"
                             onClick={() => currentRoster && deleteRosterMutation.mutate(currentRoster.roster_id)}
                             loading={deleteRosterMutation.isPending}
                         >
@@ -3427,186 +2403,183 @@ export default function OwnerRosterPage() {
             </Dialog>
 
             <Dialog open={duplicateOpen} onOpenChange={setDuplicateOpen}>
-                <DialogContent className="max-w-md p-0 overflow-hidden rounded-2xl border-none shadow-2xl">
-                    <div className="bg-white p-6">
-                        <DialogHeader className="mb-6">
-                            <div className="flex items-center justify-between">
-                                <DialogTitle className="text-2xl font-bold text-[hsl(var(--foreground))]">Copy shifts</DialogTitle>
-                            </div>
-                        </DialogHeader>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
+                        <DialogTitle className="text-lg sm:text-xl font-bold text-slate-800">Copy shifts</DialogTitle>
+                        <DialogDescription className="text-xs text-slate-500">Copy this period&apos;s shifts to another roster period.</DialogDescription>
+                    </DialogHeader>
 
-                        <div className="space-y-6">
-                            <div className="flex items-center justify-between pl-1">
-                                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Quick Copy</h3>
-                                <button
-                                    onClick={() => setIsAdvancedCopy(!isAdvancedCopy)}
-                                    className="text-[10px] font-black text-[hsl(var(--brand))] uppercase tracking-widest flex items-center gap-1 hover:underline"
-                                >
-                                    {isAdvancedCopy ? <ChevronUp size={12} /> : <Settings2 size={12} />}
-                                    {isAdvancedCopy ? "Simplified" : "Advanced"}
-                                </button>
-                            </div>
-
-                            {!isAdvancedCopy ? (
-                                <div className="grid grid-cols-2 gap-3">
-                                    {[
-                                        { id: 'next_week', label: `Next ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronRight },
-                                        { id: 'prev_week', label: `Prev ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronLeft }
-                                    ].map((opt) => (
-                                        <button
-                                            key={opt.id}
-                                            onClick={() => setCopyOption(opt.id as any)}
-                                            className={cn(
-                                                "flex flex-col items-center justify-center gap-3 p-4 rounded-xl border-2 transition-all group",
-                                                copyOption === opt.id
-                                                    ? "bg-[hsl(var(--brand))]/5 border-[hsl(var(--brand))] text-[hsl(var(--brand))]"
-                                                    : "bg-white border-slate-100 text-slate-500 hover:border-slate-200"
-                                            )}
-                                        >
-                                            <div className={cn(
-                                                "w-10 h-10 rounded-full flex items-center justify-center transition-all",
-                                                copyOption === opt.id ? "bg-[hsl(var(--brand))] text-white shadow-lg shadow-[hsl(var(--brand))]/20" : "bg-slate-50 text-slate-400"
-                                            )}>
-                                                <opt.icon size={18} />
-                                            </div>
-                                            <span className="text-xs font-black uppercase tracking-wider">{opt.label}</span>
-                                        </button>
-                                    ))}
-                                </div>
-                            ) : (
-                                <div className="space-y-4 p-4 bg-slate-50 rounded-2xl border border-slate-100 animate-in slide-in-from-top-2 duration-300">
-                                    <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Copy Shifts From</label>
-                                        <div className="relative group">
-                                            <select
-                                                value={sourceOffset}
-                                                onChange={(e) => setSourceOffset(parseInt(e.target.value))}
-                                                className="w-full h-11 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] appearance-none cursor-pointer pr-10"
-                                            >
-                                                {periodOptions.map((opt) => (
-                                                    <option key={opt.offset} value={opt.offset}>
-                                                        {opt.label} {opt.offset === offset ? "(Current View)" : ""}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                            <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                                                <ChevronDown size={16} />
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex justify-center -my-2 relative z-10">
-                                        <div className="bg-white p-2 rounded-full border border-slate-100 shadow-sm text-[hsl(var(--brand))]">
-                                            <ArrowUpDown size={14} strokeWidth={3} />
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Copy Shifts To</label>
-                                        <div className="relative group">
-                                            <select
-                                                value={targetOffset}
-                                                onChange={(e) => setTargetOffset(parseInt(e.target.value))}
-                                                className="w-full h-11 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] appearance-none cursor-pointer pr-10"
-                                            >
-                                                {periodOptions.map((opt) => (
-                                                    <option key={opt.offset} value={opt.offset}>
-                                                        {opt.label} {opt.offset === offset ? "(Current View)" : ""}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                            <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                                                <ChevronDown size={16} />
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="flex justify-end mt-8">
-                            <Button
-                                className="px-8 py-6 rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))] font-bold text-lg shadow-lg shadow-[hsl(var(--brand))]/20"
-                                onClick={() => {
-                                    let payload: any = null;
-
-                                    if (isAdvancedCopy) {
-                                        // Calculate source and target dates directly from offsets instead of searching periodOptions
-                                        // This ensures we handle any offset value, not just those in the predefined periodOptions array
-                                        const sourceDates = getRosterDates(sourceOffset, rosterPeriod);
-                                        const targetDates = getRosterDates(targetOffset, rosterPeriod);
-
-                                        if (sourceDates.length > 0 && targetDates.length > 0) {
-                                            payload = {
-                                                source_from: formatDate(sourceDates[0]),
-                                                source_to: formatDate(sourceDates[sourceDates.length - 1]),
-                                                target_start: formatDate(targetDates[0])
-                                            };
-                                        }
-                                    } else if (copyOption === 'next_week') {
-                                        let daysToAdd = 7;
-                                        if (rosterPeriod === 'fortnightly') daysToAdd = 14;
-
-                                        if (rosterPeriod === 'monthly') {
-                                            const dSource = new Date(rangeStart + 'T00:00:00Z');
-                                            const dTarget = new Date(dSource);
-                                            dTarget.setMonth(dTarget.getUTCMonth() + 1);
-
-                                            payload = {
-                                                source_from: rangeStart,
-                                                source_to: rangeEnd,
-                                                target_start: formatDate(dTarget)
-                                            };
-                                        } else {
-                                            payload = {
-                                                source_from: rangeStart,
-                                                source_to: rangeEnd,
-                                                target_start: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), daysToAdd))
-                                            };
-                                        }
-                                    } else if (copyOption === 'prev_week') {
-                                        let daysToSub = 7;
-                                        if (rosterPeriod === 'fortnightly') daysToSub = 14;
-
-                                        if (rosterPeriod === 'monthly') {
-                                            const dSource = new Date(rangeStart + 'T00:00:00Z');
-                                            const dTarget = new Date(dSource);
-                                            dTarget.setMonth(dTarget.getUTCMonth() - 1);
-
-                                            // Source is prev month, target is current
-                                            const dPrevEnd = new Date(dSource);
-                                            dPrevEnd.setUTCDate(dPrevEnd.getUTCDate() - 1);
-
-                                            payload = {
-                                                source_from: formatDate(dTarget),
-                                                source_to: formatDate(dPrevEnd),
-                                                target_start: rangeStart
-                                            };
-                                        } else {
-                                            payload = {
-                                                source_from: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), -daysToSub)),
-                                                source_to: formatDate(addDays(new Date(rangeEnd + 'T00:00:00Z'), -daysToSub)),
-                                                target_start: rangeStart
-                                            };
-                                        }
-                                    }
-
-                                    if (payload && !duplicateRosterMutation.isPending) {
-                                        duplicateRosterMutation.mutate(payload);
-                                    }
-                                }}
-                                loading={duplicateRosterMutation.isPending}
+                    <DialogBody className="space-y-6 px-4 sm:px-6 py-4">
+                        <div className="flex items-center justify-between pl-1">
+                            <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Quick Copy</h3>
+                            <button
+                                onClick={() => setIsAdvancedCopy(!isAdvancedCopy)}
+                                className="text-[10px] font-black text-[hsl(var(--brand))] uppercase tracking-widest flex items-center gap-1 hover:underline"
                             >
-                                Copy
-                            </Button>
+                                {isAdvancedCopy ? <ChevronUp size={12} /> : <Settings2 size={12} />}
+                                {isAdvancedCopy ? "Simplified" : "Advanced"}
+                            </button>
                         </div>
-                    </div>
+
+                        {!isAdvancedCopy ? (
+                            <div className="grid grid-cols-2 gap-3">
+                                {[
+                                    { id: 'next_week', label: `Next ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronRight },
+                                    { id: 'prev_week', label: `Prev ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronLeft }
+                                ].map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        onClick={() => setCopyOption(opt.id as any)}
+                                        className={cn(
+                                            "flex flex-col items-center justify-center gap-3 p-4 rounded-xl border-2 transition-all group",
+                                            copyOption === opt.id
+                                                ? "bg-[hsl(var(--brand))]/5 border-[hsl(var(--brand))] text-[hsl(var(--brand))]"
+                                                : "bg-white border-slate-100 text-slate-500 hover:border-slate-200"
+                                        )}
+                                    >
+                                        <div className={cn(
+                                            "w-10 h-10 rounded-full flex items-center justify-center transition-all",
+                                            copyOption === opt.id ? "bg-[hsl(var(--brand))] text-white shadow-lg shadow-[hsl(var(--brand))]/20" : "bg-slate-50 text-slate-400"
+                                        )}>
+                                            <opt.icon size={18} />
+                                        </div>
+                                        <span className="text-xs font-black uppercase tracking-wider">{opt.label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : (
+                            <div className="space-y-4 p-4 bg-slate-50 rounded-2xl border border-slate-100 animate-in slide-in-from-top-2 duration-300">
+                                <div className="space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Copy Shifts From</label>
+                                    <div className="relative group">
+                                        <select
+                                            value={sourceOffset}
+                                            onChange={(e) => setSourceOffset(parseInt(e.target.value))}
+                                            className="w-full h-11 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] appearance-none cursor-pointer pr-10"
+                                        >
+                                            {periodOptions.map((opt) => (
+                                                <option key={opt.offset} value={opt.offset}>
+                                                    {opt.label} {opt.offset === offset ? "(Current View)" : ""}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
+                                            <ChevronDown size={16} />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="flex justify-center -my-2 relative z-10">
+                                    <div className="bg-white p-2 rounded-full border border-slate-100 shadow-sm text-[hsl(var(--brand))]">
+                                        <ArrowUpDown size={14} strokeWidth={3} />
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest pl-1">Copy Shifts To</label>
+                                    <div className="relative group">
+                                        <select
+                                            value={targetOffset}
+                                            onChange={(e) => setTargetOffset(parseInt(e.target.value))}
+                                            className="w-full h-11 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] appearance-none cursor-pointer pr-10"
+                                        >
+                                            {periodOptions.map((opt) => (
+                                                <option key={opt.offset} value={opt.offset}>
+                                                    {opt.label} {opt.offset === offset ? "(Current View)" : ""}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
+                                            <ChevronDown size={16} />
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </DialogBody>
+
+                    <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40">
+                        <Button
+                            className="h-11 sm:h-10 w-full sm:w-auto rounded-xl px-8 bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))] font-bold shadow-lg shadow-[hsl(var(--brand))]/20"
+                            onClick={() => {
+                                let payload: any = null;
+
+                                if (isAdvancedCopy) {
+                                    // Calculate source and target dates directly from offsets instead of searching periodOptions
+                                    // This ensures we handle any offset value, not just those in the predefined periodOptions array
+                                    const sourceDates = getRosterDates(sourceOffset, rosterPeriod);
+                                    const targetDates = getRosterDates(targetOffset, rosterPeriod);
+
+                                    if (sourceDates.length > 0 && targetDates.length > 0) {
+                                        payload = {
+                                            source_from: formatDate(sourceDates[0]),
+                                            source_to: formatDate(sourceDates[sourceDates.length - 1]),
+                                            target_start: formatDate(targetDates[0])
+                                        };
+                                    }
+                                } else if (copyOption === 'next_week') {
+                                    let daysToAdd = 7;
+                                    if (rosterPeriod === 'fortnightly') daysToAdd = 14;
+
+                                    if (rosterPeriod === 'monthly') {
+                                        const dSource = new Date(rangeStart + 'T00:00:00Z');
+                                        const dTarget = new Date(dSource);
+                                        dTarget.setMonth(dTarget.getUTCMonth() + 1);
+
+                                        payload = {
+                                            source_from: rangeStart,
+                                            source_to: rangeEnd,
+                                            target_start: formatDate(dTarget)
+                                        };
+                                    } else {
+                                        payload = {
+                                            source_from: rangeStart,
+                                            source_to: rangeEnd,
+                                            target_start: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), daysToAdd))
+                                        };
+                                    }
+                                } else if (copyOption === 'prev_week') {
+                                    let daysToSub = 7;
+                                    if (rosterPeriod === 'fortnightly') daysToSub = 14;
+
+                                    if (rosterPeriod === 'monthly') {
+                                        const dSource = new Date(rangeStart + 'T00:00:00Z');
+                                        const dTarget = new Date(dSource);
+                                        dTarget.setMonth(dTarget.getUTCMonth() - 1);
+
+                                        // Source is prev month, target is current
+                                        const dPrevEnd = new Date(dSource);
+                                        dPrevEnd.setUTCDate(dPrevEnd.getUTCDate() - 1);
+
+                                        payload = {
+                                            source_from: formatDate(dTarget),
+                                            source_to: formatDate(dPrevEnd),
+                                            target_start: rangeStart
+                                        };
+                                    } else {
+                                        payload = {
+                                            source_from: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), -daysToSub)),
+                                            source_to: formatDate(addDays(new Date(rangeEnd + 'T00:00:00Z'), -daysToSub)),
+                                            target_start: rangeStart
+                                        };
+                                    }
+                                }
+
+                                if (payload && !duplicateRosterMutation.isPending) {
+                                    duplicateRosterMutation.mutate(payload);
+                                }
+                            }}
+                            loading={duplicateRosterMutation.isPending}
+                        >
+                            Copy
+                        </Button>
+                    </DialogFooter>
                 </DialogContent>
             </Dialog>
             {/* Copy Result / Conflict Review Modal */}
             <Dialog open={resultModalOpen} onOpenChange={setResultModalOpen}>
-                <DialogContent className="max-w-md rounded-2xl border-none shadow-2xl p-0 overflow-hidden bg-white">
-                    <DialogHeader className="p-6 pb-2 bg-[hsl(var(--brand))]/5">
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
                         <DialogTitle className="flex items-center gap-2 text-xl font-bold text-[hsl(var(--brand))]">
                             <CheckCircle2 className="w-6 h-6" />
                             Copy Shifts Result
@@ -3616,7 +2589,7 @@ export default function OwnerRosterPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="p-6 space-y-4">
+                    <DialogBody className="space-y-4 px-4 sm:px-6 py-4">
                         <div className="grid grid-cols-2 gap-3">
                             <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-100 text-center">
                                 <p className="text-2xl font-bold text-emerald-600">{copyResult?.copiedCount}</p>
@@ -3648,19 +2621,19 @@ export default function OwnerRosterPage() {
                                 </div>
                             </div>
                         )}
-                    </div>
+                    </DialogBody>
 
-                    <DialogFooter className="p-6 pt-0 bg-gray-50/50 flex flex-row gap-3">
+                    <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 flex flex-row gap-2.5">
                         <Button
                             variant="outline"
-                            className="flex-1 rounded-xl h-12 font-bold border-gray-200 hover:bg-amber-50 hover:text-amber-600 hover:border-amber-100 transition-all group"
+                            className="flex-1 rounded-xl h-11 sm:h-10 font-bold border-gray-200 hover:bg-amber-50 hover:text-amber-600 hover:border-amber-100 transition-all group"
                             onClick={() => setUndoConfirmOpen(true)}
                         >
                             <RefreshCcw className="w-4 h-4 mr-2 group-hover:rotate-180 transition-transform duration-500" />
                             Undo Last Copy
                         </Button>
                         <Button
-                            className="flex-1 rounded-xl h-12 font-bold bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 shadow-lg shadow-[hsl(var(--brand))]/20"
+                            className="flex-1 rounded-xl h-11 sm:h-10 font-bold bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 shadow-lg shadow-[hsl(var(--brand))]/20"
                             onClick={() => setResultModalOpen(false)}
                         >
                             Done
@@ -3671,13 +2644,13 @@ export default function OwnerRosterPage() {
 
             {/* Undo Confirmation Modal */}
             <Dialog open={undoConfirmOpen} onOpenChange={setUndoConfirmOpen}>
-                <DialogContent className="max-w-sm rounded-2xl border-none shadow-2xl p-6 bg-white animate-in zoom-in-95 duration-200">
-                    <div className="space-y-4">
+                <DialogContent variant="sheet" className="sm:max-w-sm">
+                    <DialogBody className="space-y-4 px-4 sm:px-6 py-5 sm:py-6">
                         <div className="w-12 h-12 rounded-2xl bg-amber-100 flex items-center justify-center mx-auto">
                             <Clock className="w-6 h-6 text-amber-600" />
                         </div>
 
-                        <DialogHeader className="text-center space-y-2">
+                        <DialogHeader className="text-center space-y-2 pr-0">
                             <DialogTitle className="text-lg font-bold text-gray-900">Undo Copy?</DialogTitle>
                             <DialogDescription className="text-sm text-gray-500 leading-relaxed px-2">
                                 Are you sure you want to undo the last copy? This will remove
@@ -3703,19 +2676,19 @@ export default function OwnerRosterPage() {
                                 {undoLastCopyMutation.isPending ? "Undoing..." : "Yes, Undo IT"}
                             </Button>
                         </div>
-                    </div>
+                    </DialogBody>
                 </DialogContent>
             </Dialog>
 
             {/* Overlapping Shift Conflict Warning Modal */}
             <Dialog open={conflictOpen} onOpenChange={setConflictOpen}>
-                <DialogContent className="max-w-md rounded-2xl border-none shadow-2xl p-6 bg-white animate-in zoom-in-95 duration-200">
-                    <div className="space-y-4">
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <DialogBody className="space-y-4 px-4 sm:px-6 py-5 sm:py-6">
                         <div className="w-12 h-12 rounded-2xl bg-amber-100 flex items-center justify-center mx-auto animate-bounce">
                             <AlertTriangle className="w-6 h-6 text-amber-600" />
                         </div>
 
-                        <DialogHeader className="text-center space-y-2">
+                        <DialogHeader className="text-center space-y-2 pr-0">
                             <DialogTitle className="text-lg font-bold text-gray-900">Overlapping Shift Conflict</DialogTitle>
                             <DialogDescription className="text-sm text-gray-500 leading-relaxed px-2">
                                 <span className="font-semibold text-gray-800">{conflictEmployeeName}</span> already has an overlapping shift on this day.
@@ -3768,7 +2741,7 @@ export default function OwnerRosterPage() {
                                 Continue Anyway
                             </Button>
                         </div>
-                    </div>
+                    </DialogBody>
                 </DialogContent>
             </Dialog>
         </>
@@ -4268,6 +3241,7 @@ export default function OwnerRosterPage() {
                                                                     onClick={() => openAddShift(selectedDateStr, emp.employee_id, s)}
                                                                     className={cn(
                                                                         "p-3 rounded-xl border transition-all active:scale-[0.98] relative overflow-hidden flex items-center justify-between shadow-sm",
+                                                                        selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))]",
                                                                         isPublished
                                                                             ? "bg-[#F1F8E9] border-[#C5E1A5] text-green-900"
                                                                             : "bg-white border-[hsl(var(--border))] text-[hsl(var(--foreground))]",
@@ -4309,7 +3283,17 @@ export default function OwnerRosterPage() {
                                                                             ? "bg-green-50 text-green-600 border border-green-200"
                                                                             : "bg-amber-50 text-amber-600 border border-amber-200"
                                                                     )}>
-                                                                        <Clock size={14} className={isPublished ? "text-green-600" : "text-amber-600"} />
+                                                                        <button
+                                                                            type="button"
+                                                                            aria-label={selectedShiftIds.includes(s.shift_id) ? "Deselect shift" : "Select shift"}
+                                                                            aria-pressed={selectedShiftIds.includes(s.shift_id)}
+                                                                            onClick={(e) => { e.stopPropagation(); toggleShiftSelected(s.shift_id); }}
+                                                                            className="flex h-full w-full items-center justify-center rounded-lg"
+                                                                        >
+                                                                            {selectedShiftIds.includes(s.shift_id)
+                                                                                ? <Check size={14} strokeWidth={4} className="text-[hsl(var(--brand))]" />
+                                                                                : <span className="h-3.5 w-3.5 rounded border border-slate-300 bg-white" />}
+                                                                        </button>
                                                                     </div>
                                                                 </div>
                                                             );
@@ -4906,6 +3890,7 @@ export default function OwnerRosterPage() {
                                                                             onClick={() => openAddShift(selectedDateStr, emp.employee_id, s)}
                                                                             className={cn(
                                                                                 "p-3 rounded-xl border transition-all active:scale-[0.98] relative overflow-hidden flex items-center justify-between shadow-sm",
+                                                                                selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))]",
                                                                                 isPublished
                                                                                     ? isPastDay ? "bg-[#C8E6C9]/60 border-[#A5D6A7] text-green-900 opacity-90" : "bg-[#F1F8E9] border-[#C5E1A5] text-green-900"
                                                                                     : isPastDay ? "bg-[#EEEEEE] border-[#BDBDBD] text-gray-800 opacity-90" : "bg-white border-[hsl(var(--border))] text-[hsl(var(--foreground))]"
@@ -4940,7 +3925,17 @@ export default function OwnerRosterPage() {
                                                                                         ? "bg-green-50 text-green-600 border border-green-200"
                                                                                         : "bg-amber-50 text-amber-600 border border-amber-200"
                                                                             )}>
-                                                                                <Clock size={14} className={isPastDay ? "text-slate-400" : isPublished ? "text-green-600" : "text-amber-600"} />
+                                                                                <button
+                                                                                    type="button"
+                                                                                    aria-label={selectedShiftIds.includes(s.shift_id) ? "Deselect shift" : "Select shift"}
+                                                                                    aria-pressed={selectedShiftIds.includes(s.shift_id)}
+                                                                                    onClick={(e) => { e.stopPropagation(); toggleShiftSelected(s.shift_id); }}
+                                                                                    className="flex h-full w-full items-center justify-center rounded-lg"
+                                                                                >
+                                                                                    {selectedShiftIds.includes(s.shift_id)
+                                                                                        ? <Check size={14} strokeWidth={4} className="text-[hsl(var(--brand))]" />
+                                                                                        : <span className="h-3.5 w-3.5 rounded border border-slate-300 bg-white" />}
+                                                                                </button>
                                                                             </div>
                                                                         </div>
                                                                     );
@@ -5167,12 +4162,26 @@ export default function OwnerRosterPage() {
                                                         key={dateStr}
                                                         className={cn(
                                                             "border-b border-l border-[hsl(var(--border))] align-top transition-colors relative group/cell",
+                                                            dropTarget?.empId === emp.employee_id && dropTarget?.date === dateStr && "ring-2 ring-inset ring-[hsl(var(--brand))] bg-[hsl(var(--brand))]/10",
                                                             rosterPeriod === "monthly" ? "p-1 min-w-0" : "p-2 min-w-35",
                                                             formatDate(d) === formatDate(new Date()) ? "bg-[hsl(var(--brand-light))]/5" : "",
                                                             isPast ? "bg-[hsl(var(--muted))]/15 opacity-85 pointer-events-auto" : (!isAvailable ? "bg-[hsl(var(--danger))]/5" : "hover:bg-[hsl(var(--brand))]/5"),
                                                             "transition-opacity"
                                                         )}
                                                         title={!isAvailable ? "Not Available" : undefined}
+                                                        onDragOver={(e) => {
+                                                            if (!dragShiftId || isPast || !isAvailable) return;
+                                                            e.preventDefault();
+                                                            e.dataTransfer.dropEffect = isCopyDrop(e) ? "copy" : "move";
+                                                            if (dropTarget?.empId !== emp.employee_id || dropTarget?.date !== dateStr) {
+                                                                setDropTarget({ empId: emp.employee_id, date: dateStr });
+                                                            }
+                                                        }}
+                                                        onDragLeave={(e) => {
+                                                            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                                                            setDropTarget(null);
+                                                        }}
+                                                        onDrop={(e) => handleShiftDrop(e, emp.employee_id, dateStr)}
                                                         onClick={() => {
                                                             if (isPast || rosterPeriod === "monthly") return;
                                                             if (!isAvailable) {
@@ -5232,8 +4241,14 @@ export default function OwnerRosterPage() {
                                                                     return (
                                                                         <div
                                                                             key={s.shift_id}
+                                                                            draggable={!isPast && isShiftMovable(s)}
+                                                                            onDragStart={(e) => { setShiftDragData(e, s.shift_id); setDragShiftId(s.shift_id); }}
+                                                                            onDragEnd={() => { setDragShiftId(null); setDropTarget(null); }}
+                                                                            title={isPast ? undefined : "Drag to move · hold Alt to copy"}
                                                                             className={cn(
                                                                                 "rounded-lg px-2 py-1.5 font-bold mb-1 transition-all cursor-pointer border relative group/shift overflow-hidden flex flex-col h-full min-h-16 shadow-sm",
+                                                                                dragShiftId === s.shift_id && "opacity-40",
+                                                                                selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))] ring-offset-1",
                                                                                 isPublished
                                                                                     ? isPast ? "bg-[#C8E6C9]/70 border-[#A5D6A7] text-green-900 opacity-90" : "bg-[#E8F5E9] border-[#C8E6C9] text-green-900"
                                                                                     : isPast ? "bg-[#EEEEEE] border-[#BDBDBD] text-gray-800 opacity-90" : "bg-[#F5F5F5] border-[#E0E0E0] text-gray-700",
@@ -5244,6 +4259,23 @@ export default function OwnerRosterPage() {
                                                                                 openAddShift(dateStr, emp.employee_id, s);
                                                                             }}
                                                                         >
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-label={selectedShiftIds.includes(s.shift_id) ? "Deselect shift" : "Select shift"}
+                                                                                aria-pressed={selectedShiftIds.includes(s.shift_id)}
+                                                                                onClick={(e) => { e.stopPropagation(); toggleShiftSelected(s.shift_id); }}
+                                                                                onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                                                                                className={cn(
+                                                                                    "absolute top-1 right-1 z-10 flex h-4 w-4 items-center justify-center rounded border shadow-sm transition-opacity",
+                                                                                    selectedShiftIds.includes(s.shift_id)
+                                                                                        ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand))] text-white"
+                                                                                        : "border-slate-300 bg-white hover:border-[hsl(var(--brand))]",
+                                                                                    // Hidden until hovered, unless a selection is under way — then every box shows.
+                                                                                    !selectedShiftIds.includes(s.shift_id) && selectedShiftIds.length === 0 && "opacity-0 group-hover/shift:opacity-100 focus-visible:opacity-100"
+                                                                                )}
+                                                                            >
+                                                                                {selectedShiftIds.includes(s.shift_id) && <Check size={10} strokeWidth={4} />}
+                                                                            </button>
                                                                             <div className="flex flex-col gap-0.5">
                                                                                 <span className="text-[10px] leading-none uppercase tabular-nums">
                                                                                     {startTimeStr}

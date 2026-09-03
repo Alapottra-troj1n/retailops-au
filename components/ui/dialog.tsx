@@ -10,6 +10,15 @@ const DialogTrigger = DialogPrimitive.Trigger;
 const DialogPortal = DialogPrimitive.Portal;
 const DialogClose = DialogPrimitive.Close;
 
+/**
+ * Lets DialogHeader / DialogBody / DialogFooter know which DialogContent
+ * variant they sit in. The sheet panel is `p-0` (its sections scroll
+ * independently), so the sections carry the padding themselves; the
+ * centred panel is `p-6`, so they must not.
+ */
+const DialogVariantContext = React.createContext<"center" | "sheet">("center");
+const useIsSheet = () => React.useContext(DialogVariantContext) === "sheet";
+
 const DialogOverlay = React.forwardRef<
     React.ComponentRef<typeof DialogPrimitive.Overlay>,
     React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
@@ -75,6 +84,7 @@ const DialogContent = React.forwardRef<
                 )}
                 {...props}
             >
+                <DialogVariantContext.Provider value={variant}>
                 {/* Grab handle on phone sheet */}
                 {isSheet && (
                     <div
@@ -95,6 +105,7 @@ const DialogContent = React.forwardRef<
                     <X className="h-5 w-5" />
                     <span className="sr-only">Close</span>
                 </DialogPrimitive.Close>
+                </DialogVariantContext.Provider>
             </DialogPrimitive.Content>
         </DialogPortal>
     );
@@ -105,40 +116,54 @@ DialogContent.displayName = DialogPrimitive.Content.displayName;
  * Scrollable middle section of a dialog, pairing with DialogHeader above
  * and DialogFooter below. The middle area scrolls smoothly while hiding the scrollbar.
  */
-const DialogBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div
-        data-slot="body"
-        className={cn(
-            "flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-4 no-scrollbar",
-            className
-        )}
-        {...props}
-    />
-);
+const DialogBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => {
+    const isSheet = useIsSheet();
+    return (
+        <div
+            data-slot="body"
+            className={cn(
+                "flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-4 no-scrollbar",
+                isSheet && "px-4 sm:px-6",
+                className
+            )}
+            {...props}
+        />
+    );
+};
 DialogBody.displayName = "DialogBody";
 
-const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div
-        data-slot="header"
-        className={cn(
-            "flex flex-col space-y-1.5 text-left pr-8",
-            className
-        )}
-        {...props}
-    />
-);
+const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => {
+    const isSheet = useIsSheet();
+    return (
+        <div
+            data-slot="header"
+            className={cn(
+                "flex flex-col space-y-1.5 text-left pr-8",
+                // Sheet panel is p-0: pad here, and keep the title clear of the
+                // close button that overlaps the top-right corner (pr-12 = its footprint).
+                isSheet && "shrink-0 px-4 sm:px-6 pr-12 pt-5 sm:pt-6 pb-3",
+                className
+            )}
+            {...props}
+        />
+    );
+};
 DialogHeader.displayName = "DialogHeader";
 
-const DialogFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div
-        data-slot="footer"
-        className={cn(
-            "flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-2",
-            className
-        )}
-        {...props}
-    />
-);
+const DialogFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => {
+    const isSheet = useIsSheet();
+    return (
+        <div
+            data-slot="footer"
+            className={cn(
+                "flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-2",
+                isSheet && "shrink-0 gap-2.5 px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40",
+                className
+            )}
+            {...props}
+        />
+    );
+};
 DialogFooter.displayName = "DialogFooter";
 
 const DialogTitle = React.forwardRef<
@@ -162,11 +187,12 @@ const DialogDescription = React.forwardRef<
 DialogDescription.displayName = DialogPrimitive.Description.displayName;
 
 /**
- * Header classes a sheet dialog wants: left-aligned (a centred title reads as a
- * banner once the panel is full-bleed) with room kept clear for the close
- * button that sits over the top-right corner.
+ * Header classes a sheet dialog wants. DialogHeader now pads itself and keeps
+ * clear of the close button whenever it sits inside a sheet, so this only
+ * pins the left alignment (a centred title reads as a banner once the panel
+ * is full-bleed). Kept for the existing call sites.
  */
-const sheetHeaderClass = "text-left pr-10 sm:pr-0";
+const sheetHeaderClass = "text-left";
 
 export {
     Dialog,
