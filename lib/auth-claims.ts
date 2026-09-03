@@ -52,6 +52,16 @@ export const AUTH_CLAIM_KEYS = [
 ] as const;
 
 /**
+ * The subset of AUTH_CLAIM_KEYS that grants or scopes access — the ones that
+ * must never be assembled from two blobs (see readAuthClaims). Names are left
+ * out because they only ever mislead the person reading their own header, and
+ * `status` because a user marking themselves inactive harms nobody else.
+ */
+const ACCESS_CLAIM_KEYS = AUTH_CLAIM_KEYS.filter(
+    (key) => key !== 'first_name' && key !== 'last_name' && key !== 'status'
+);
+
+/**
  * The shape both metadata blobs are written with.
  *
  * The known keys are typed so call sites keep their types without casting; the
@@ -92,7 +102,26 @@ interface MetadataCarrier {
  */
 export function readAuthClaims(user: MetadataCarrier | null | undefined): AuthClaims {
     if (!user) return {};
-    return { ...(user.user_metadata || {}), ...(user.app_metadata || {}) };
+    const app = user.app_metadata || {};
+    const merged: AuthClaims = { ...(user.user_metadata || {}), ...app };
+
+    // A blob with no role in app_metadata is a session that predates the
+    // backfill in migration 029; it falls back to user_metadata wholesale.
+    if (app.role === undefined || app.role === null) return merged;
+
+    // Once app_metadata carries a role, it is the ONLY source for the claims
+    // that decide access. Filling a gap from user_metadata mixed two blobs
+    // written at different times by different writers: a stale `role: 'owner'`
+    // in app_metadata (left by a business registration that failed half-way)
+    // was combined with the business_id and employee_id the middleware had
+    // just cached in user_metadata for a newly invited Employee row — and the
+    // result was an owner claim over a business the person had only been
+    // invited to. Missing keys now stay missing, which sends the reader down
+    // its cache-miss path to the database rows instead.
+    for (const key of ACCESS_CLAIM_KEYS) {
+        if (!(key in app)) delete merged[key];
+    }
+    return merged;
 }
 
 /**

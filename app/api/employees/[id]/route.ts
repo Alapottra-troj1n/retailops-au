@@ -9,6 +9,7 @@ import { logAudit } from '@/lib/audit';
 import { EMPLOYEE_SELECT, EMPLOYEE_SELECT_REDACTED, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
 import { validateTaxIds } from '@/lib/utils/tax-id';
 import { validatePassword } from '@/lib/utils/password';
+import { reclaimOrphanAuthUser, describeReclaimFailure, ACCOUNT_IN_USE } from '@/lib/supabase/reclaim-auth-user';
 
 interface RouteParams {
     params: Promise<{ id: string }>;
@@ -584,6 +585,16 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             const passwordCheck = validatePassword(newPassword);
             if (!passwordCheck.valid) {
                 return errorResponse(passwordCheck.reason, 400);
+            }
+
+            // Clear an auth account left behind by a registration or invitation
+            // that failed half-way; refuse only one that is genuinely in use.
+            const reclaim = await reclaimOrphanAuthUser(adminClient, effectiveEmail);
+            if (reclaim.status === 'linked') {
+                return errorResponse(ACCOUNT_IN_USE, 409);
+            }
+            if (reclaim.status === 'failed') {
+                return errorResponse(describeReclaimFailure(reclaim), 500);
             }
 
             // Create the user in Auth

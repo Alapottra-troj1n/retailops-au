@@ -7,7 +7,7 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { logAudit } from '@/lib/audit';
 import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
 import { getSiteUrl } from '@/lib/utils/url';
-import { findAuthUserByEmail } from '@/lib/supabase/find-auth-user';
+import { reclaimOrphanAuthUser, describeReclaimFailure, type ReclaimResult } from '@/lib/supabase/reclaim-auth-user';
 import {
     generateJoinCode,
     joinCodeExpiry,
@@ -205,10 +205,46 @@ export async function POST(request: NextRequest) {
                 }
             }
 
-            // Invite via Supabase Auth
-            let authUserId = '';
-            let isExistingUser = false;
-            let actionLink: string | null = null;
+            // Invite via Supabase Auth.
+            //
+            // An email address holds ONE account here. This used to react to the
+            // provider's "already registered" error by looking the account up
+            // and sending it a magic link — a "direct login" rather than an
+            // invitation — and then attaching the new Employee row to it. Where
+            // that account was the debris of a business registration that
+            // failed half-way, it still carried `role: 'owner'` in
+            // app_metadata: the invitee signed in with an owner claim and the
+            // inviting business's id, and was served the owner dashboard. And
+            // when the insert below then failed, the cleanup deleted that
+            // pre-existing account.
+            //
+            // Now an orphaned account (no User row, no Employee row) is removed
+            // first so the invite is a real invite with the set-password flow,
+            // and an account that is genuinely in use is refused up front.
+            let reclaim: ReclaimResult;
+            try {
+                reclaim = await reclaimOrphanAuthUser(adminClient, email);
+            } catch (lookupErr: any) {
+                results.push({ email, success: false, error: `Could not check for an existing account: ${lookupErr.message}` });
+                continue;
+            }
+
+            if (reclaim.status === 'linked') {
+                results.push({
+                    email,
+                    success: false,
+                    error: reclaim.businessId === authUser.business_id
+                        ? 'This email already has an account in your business.'
+                        : 'This email is already registered to an account at another business.',
+                });
+                continue;
+            }
+
+            if (reclaim.status === 'failed') {
+                results.push({ email, success: false, error: describeReclaimFailure(reclaim) });
+                continue;
+            }
+
             const redirectUrl = `${getSiteUrl(request)}/onboarding`;
 
             const { data: inviteData, error: inviteError } = await adminClient.auth.admin.inviteUserByEmail(email, {
@@ -218,79 +254,31 @@ export async function POST(request: NextRequest) {
 
             if (inviteError) {
                 console.error(`[invite] inviteUserByEmail failed for ${email}:`, inviteError.status, inviteError.message);
-                // Supabase 422 = user already has an auth account (wording can vary)
+                // Supabase 422 = an account appeared between the check above and
+                // this call (wording can vary). Refuse, as the check would have.
                 const isAlreadyRegistered = inviteError.status === 422 ||
                     inviteError.message.toLowerCase().includes('already') ||
                     inviteError.message.toLowerCase().includes('registered');
 
-                if (isAlreadyRegistered) {
-                    isExistingUser = true;
-
-                    let found;
-                    try {
-                        found = await findAuthUserByEmail(adminClient, email);
-                    } catch (lookupErr: any) {
-                        results.push({ email, success: false, error: `Could not look up existing user: ${lookupErr.message}` });
-                        continue;
-                    }
-
-                    if (!found) {
-                        results.push({ email, success: false, error: 'User not found in auth system after 422 error' });
-                        continue;
-                    }
-
-                    authUserId = found.id;
-
-                    // Existing accounts cannot be re-invited, so send a sign-in
-                    // link instead. This deliberately uses the admin client:
-                    // the cookie-bound server client ran the OTP against the
-                    // acting owner's own session.
-                    //
-                    // Note this delivers Supabase's "Magic Link" template, not
-                    // the "Invite" one, so the wording will not mention the
-                    // invitation.
-                    const { error: otpError } = await adminClient.auth.signInWithOtp({
-                        email,
-                        options: { emailRedirectTo: redirectUrl, shouldCreateUser: false }
-                    });
-
-                    if (otpError) {
-                        console.error(`[invite] signInWithOtp failed for ${email}:`, otpError.message);
-                        // Fall back to a shareable link so the owner still has a way in.
-                        const { data: linkData, error: linkError } = await adminClient.auth.admin.generateLink({
-                            type: 'magiclink',
-                            email,
-                            options: { redirectTo: redirectUrl }
-                        });
-
-                        actionLink = linkData?.properties?.action_link ?? null;
-                        if (!actionLink) {
-                            results.push({
-                                email,
-                                success: false,
-                                error: `Could not notify existing user: ${otpError.message}${linkError ? ` (${linkError.message})` : ''}`
-                            });
-                            continue;
-                        }
-                    }
-                } else {
-                    results.push({ email, success: false, error: `Auth invite failed: ${inviteError.message}` });
-                    continue;
-                }
-            } else {
-                authUserId = inviteData.user.id;
+                results.push({
+                    email,
+                    success: false,
+                    error: isAlreadyRegistered
+                        ? 'An account with this email address already exists.'
+                        : `Auth invite failed: ${inviteError.message}`,
+                });
+                continue;
             }
 
-            // Guard: ensure we have a valid auth user ID before inserting DB record
+            // Created by THIS request, so the cleanup paths below may delete it.
+            const authUserId = inviteData.user?.id;
             if (!authUserId) {
                 results.push({ email, success: false, error: 'Could not resolve auth user ID' });
                 continue;
             }
 
-            // Note: We never call generateLink after inviteUserByEmail or signInWithOtp
-            // succeeded, because generating a second link invalidates the first. The only
-            // generateLink call above runs when the OTP email failed to send, so there is
-            // no live link to invalidate — and it gives the owner a link to share manually.
+            // Note: generateLink is never called after inviteUserByEmail succeeded,
+            // because generating a second link invalidates the first.
 
             if (existingEmployee) {
                 // Update existing record
@@ -366,11 +354,13 @@ export async function POST(request: NextRequest) {
                 await supabase.from('User').insert(userInsert);
             }
 
-            results.push({ 
-                email, 
-                success: true, 
-                employee_id: existingEmployee?.employee_id || "new", 
-                invite_link: actionLink 
+            results.push({
+                email,
+                success: true,
+                employee_id: existingEmployee?.employee_id || "new",
+                // Kept for the callers that read it: the invitation is always
+                // emailed now, so there is never a link to hand back.
+                invite_link: null,
             });
         }
 

@@ -6,6 +6,7 @@ import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { EMPLOYEE_SELECT } from '@/lib/employee-columns';
 import { validatePassword } from '@/lib/utils/password';
+import { reclaimOrphanAuthUser, describeReclaimFailure, ACCOUNT_IN_USE } from '@/lib/supabase/reclaim-auth-user';
 
 /**
  * GET /api/managers
@@ -132,6 +133,16 @@ export async function POST(request: NextRequest) {
         }
 
         const adminClient = createAdminClient();
+
+        // Clear an auth account left behind by a registration or invitation
+        // that failed half-way; refuse only one that is genuinely in use.
+        const reclaim = await reclaimOrphanAuthUser(adminClient, email);
+        if (reclaim.status === 'linked') {
+            return errorResponse(ACCOUNT_IN_USE, 409);
+        }
+        if (reclaim.status === 'failed') {
+            return errorResponse(describeReclaimFailure(reclaim), 500);
+        }
 
         // Step 1: Create auth user
         const { data: authData, error: authError } =
