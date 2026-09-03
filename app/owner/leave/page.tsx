@@ -15,7 +15,8 @@ import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import {
     CheckCircle, XCircle, Umbrella, Calendar, Clock, Plus,
-    Settings2, FileText, ToggleLeft, ToggleRight, Pencil, Trash2
+    Settings2, FileText, ToggleLeft, ToggleRight, Pencil, Trash2,
+    AlertTriangle
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveRequest, LeaveType as LeaveTypeRecord } from "@/types/database";
@@ -43,6 +44,9 @@ export default function OwnerLeavePage() {
     // Rejection dialog
     const [rejectTarget, setRejectTarget] = useState<string | null>(null);
     const [rejectionReason, setRejectionReason] = useState("");
+
+    // Delete leave type dialog
+    const [deleteTarget, setDeleteTarget] = useState<LeaveTypeRecord | null>(null);
 
     // New leave type dialog
     const [typeDialogOpen, setTypeDialogOpen] = useState(false);
@@ -116,6 +120,7 @@ export default function OwnerLeavePage() {
         onSuccess: () => {
             toast.success("Leave type deleted");
             queryClient.invalidateQueries({ queryKey: ["leave-types"] });
+            setDeleteTarget(null);
         },
         onError: (err: Error) => toast.error(err.message),
     });
@@ -165,14 +170,15 @@ export default function OwnerLeavePage() {
         approveMutation.mutate({
             id: rejectTarget,
             status: "rejected",
-            rejection_reason: rejectionReason || undefined,
+            rejection_reason: rejectionReason.trim() || undefined,
         });
     }
 
-    // Filtering
-    const filtered = statusTab === "all"
-        ? leaveRequests
-        : leaveRequests.filter((l) => l.status === statusTab);
+    // Filter by status
+    const filtered = leaveRequests.filter((lr) => {
+        if (statusTab === "all") return true;
+        return lr.status === statusTab;
+    });
 
     const counts: Record<StatusTab, number> = {
         all: leaveRequests.length,
@@ -187,7 +193,7 @@ export default function OwnerLeavePage() {
 
     const getEmployeeName = (lr: LeaveRecord) => {
         const emp = lr.Employee;
-        if (emp) return `${emp.first_name} ${emp.last_name}`;
+        if (emp) return `${emp.first_name ?? ""} ${emp.last_name ?? ""}`.trim();
         return lr.employee_id?.slice(0, 8) + "…";
     };
 
@@ -202,120 +208,117 @@ export default function OwnerLeavePage() {
             role="owner"
             pageTitle="Leave Management"
             pageDescription="Review requests and configure leave types"
-            actions={
-                mainTab === "types" && canEditLeaveTypes ? (
-                    <Button onClick={() => setTypeDialogOpen(true)}>
-                        <Plus size={16} /> New Leave Type
-                    </Button>
-                ) : undefined
-            }
         >
-            {/* Main Tabs: Requests vs Types */}
-            <div className="flex items-center gap-1 mb-6">
-                <button
-                    onClick={() => setMainTab("requests")}
-                    className={cn(
-                        "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all",
-                        mainTab === "requests"
-                            ? "bg-[hsl(var(--brand))] text-white shadow-sm"
-                            : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                    )}
-                >
-                    <Calendar size={16} /> Leave Requests
-                </button>
-                <button
-                    onClick={() => setMainTab("types")}
-                    className={cn(
-                        "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all",
-                        mainTab === "types"
-                            ? "bg-[hsl(var(--brand))] text-white shadow-sm"
-                            : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                    )}
-                >
-                    <Settings2 size={16} /> Leave Types
-                </button>
+            {/* Summary Metrics (at top of page) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4 mb-4 sm:mb-6">
+                <MetricCard compact title="Total Requests" value={leaveRequests.length} icon={<Calendar size={24} />} />
+                <MetricCard compact title="Pending" value={counts.pending} icon={<Clock size={24} />} />
+                <MetricCard compact title="Pending Hours" value={`${totalPendingHours}h`} icon={<Umbrella size={24} />} />
+                <MetricCard compact title="Approved" value={counts.approved} icon={<CheckCircle size={24} />} />
+            </div>
+
+            {/* Main Tabs: Requests vs Types — directly at the bottom of the cards */}
+            <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6">
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                    <button
+                        onClick={() => setMainTab("requests")}
+                        className={cn(
+                            "flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg text-xs sm:text-sm font-medium transition-all",
+                            mainTab === "requests"
+                                ? "bg-[hsl(var(--brand))] text-white shadow-sm"
+                                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                        )}
+                    >
+                        <Calendar size={15} /> Leave Requests
+                    </button>
+                    <button
+                        onClick={() => setMainTab("types")}
+                        className={cn(
+                            "flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg text-xs sm:text-sm font-medium transition-all",
+                            mainTab === "types"
+                                ? "bg-[hsl(var(--brand))] text-white shadow-sm"
+                                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                        )}
+                    >
+                        <Settings2 size={15} /> Leave Types
+                    </button>
+                </div>
+                {mainTab === "types" && canEditLeaveTypes && (
+                    <Button size="sm" onClick={() => setTypeDialogOpen(true)} className="h-8 text-xs">
+                        <Plus size={14} className="mr-1" /> New Type
+                    </Button>
+                )}
             </div>
 
             {mainTab === "requests" && (
                 <>
-                    {/* Summary Metrics */}
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
-                        <MetricCard title="Total Requests" value={leaveRequests.length} icon={<Calendar size={24} />} />
-                        <MetricCard title="Pending" value={counts.pending} icon={<Clock size={24} />} />
-                        <MetricCard title="Pending Hours" value={`${totalPendingHours}h`} icon={<Umbrella size={24} />} />
-                        <MetricCard title="Approved" value={counts.approved} icon={<CheckCircle size={24} />} />
-                    </div>
-
-                    {/* Status Filter Tabs */}
-                    <div className="flex items-center gap-1 border-b border-[hsl(var(--border))] mb-6">
+                    {/* Status Filter Tabs (Sticky Header) */}
+                    <div className="sticky top-0 z-20 bg-[hsl(var(--background))]/95 backdrop-blur-md pt-2 pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 border-b border-[hsl(var(--border))] mb-4 overflow-x-auto flex items-center gap-1">
                         {STATUS_TABS.map((tab) => (
                             <button
                                 key={tab.key}
                                 onClick={() => setStatusTab(tab.key)}
                                 className={cn(
-                                    "relative px-4 py-2.5 text-sm font-medium transition-colors",
+                                    "relative px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-medium transition-colors shrink-0 rounded-lg",
                                     statusTab === tab.key
-                                        ? "text-[hsl(var(--brand))]"
+                                        ? "bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] font-bold"
                                         : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                                 )}
                             >
                                 {tab.label}
                                 <span className={cn(
-                                    "ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-bold",
+                                    "ml-1.5 inline-flex h-4.5 min-w-4.5 sm:h-5 sm:min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-bold",
                                     statusTab === tab.key
                                         ? "bg-[hsl(var(--brand))] text-white"
                                         : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
                                 )}>
                                     {counts[tab.key]}
                                 </span>
-                                {statusTab === tab.key && (
-                                    <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-[hsl(var(--brand))] rounded-t" />
-                                )}
                             </button>
                         ))}
                     </div>
 
                     {/* Request List */}
                     {isLoading ? (
-                        <div className="space-y-3">
-                            {[1, 2, 3].map((i) => <div key={i} className="skeleton h-24 rounded-xl" />)}
+                        <div className="space-y-2.5 sm:space-y-3">
+                            {[1, 2, 3].map((i) => <div key={i} className="skeleton h-20 sm:h-24 rounded-xl" />)}
                         </div>
                     ) : filtered.length === 0 ? (
                         <Card>
-                            <CardContent className="p-12 text-center">
-                                <Umbrella size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
-                                <p className="text-[hsl(var(--muted-foreground))]">
+                            <CardContent className="p-8 sm:p-12 text-center">
+                                <Umbrella size={36} className="mx-auto mb-2 sm:mb-3 text-[hsl(var(--muted-foreground))]" />
+                                <p className="text-sm sm:text-base text-[hsl(var(--muted-foreground))]">
                                     {statusTab === "all" ? "No leave requests" : `No ${statusTab} leave requests`}
                                 </p>
                             </CardContent>
                         </Card>
                     ) : (
-                        <div className="space-y-3">
+                        <div className="space-y-2.5 sm:space-y-3">
                             {filtered.map((lr) => (
                                 <Card key={lr.request_id} className="animate-slide-up">
-                                    <CardContent className="p-4">
-                                        <div className="flex items-center justify-between flex-wrap gap-4">
-                                            <div className="flex items-center gap-4">
+                                    <CardContent className="p-3 sm:p-4">
+                                        <div className="flex items-center justify-between flex-wrap gap-3 sm:gap-4">
+                                            <div className="flex items-center gap-3 sm:gap-4 min-w-0">
                                                 {/* Avatar */}
-                                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-sm font-bold">
+                                                <div className="flex h-8 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs sm:text-sm font-bold">
                                                     {getEmployeeInitials(lr)}
                                                 </div>
-                                                <div>
-                                                    <p className="font-medium">{getEmployeeName(lr)}</p>
-                                                    <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="font-medium text-sm sm:text-base truncate">{getEmployeeName(lr)}</p>
+                                                    <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
                                                         {lr.LeaveType?.name ?? "Leave"}
                                                         {lr.LeaveType?.is_paid === false && (
-                                                            <span className="ml-1.5 text-xs text-[hsl(var(--warning))]">(Unpaid)</span>
+                                                            <span className="ml-1 text-[10px] sm:text-xs text-[hsl(var(--warning))] font-semibold">(Unpaid)</span>
                                                         )}
-                                                        <span className="mx-1.5">·</span>
+                                                        <span className="mx-1 sm:mx-1.5">·</span>
                                                         {new Date(lr.start_date).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}
                                                         {" – "}
                                                         {new Date(lr.end_date).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" })}
-                                                        <span className="mx-1.5">·</span>
+                                                        <span className="mx-1 sm:mx-1.5">·</span>
                                                         {lr.total_hours}h
                                                     </p>
                                                     {lr.reason && (
-                                                        <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5 italic">"{lr.reason}"</p>
+                                                        <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5 italic truncate max-w-xs sm:max-w-md">"{lr.reason}"</p>
                                                     )}
                                                     {lr.rejection_reason && (
                                                         <p className="text-xs text-[hsl(var(--danger))] mt-0.5">
@@ -324,24 +327,25 @@ export default function OwnerLeavePage() {
                                                     )}
                                                 </div>
                                             </div>
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex items-center gap-2 shrink-0">
                                                 <StatusBadge status={lr.status} />
                                                 {lr.status === "pending" && (
                                                     <>
                                                         <Button
                                                             variant="ghost"
                                                             size="sm"
-                                                            className="text-[hsl(var(--danger))]"
+                                                            className="h-8 text-xs text-[hsl(var(--danger))]"
                                                             onClick={() => handleReject(lr.request_id)}
                                                         >
-                                                            <XCircle size={16} /> Reject
+                                                            <XCircle size={14} className="mr-1" /> Reject
                                                         </Button>
                                                         <Button
                                                             size="sm"
                                                             variant="success"
+                                                            className="h-8 text-xs"
                                                             onClick={() => approveMutation.mutate({ id: lr.request_id, status: "approved" })}
                                                         >
-                                                            <CheckCircle size={16} /> Approve
+                                                            <CheckCircle size={14} className="mr-1" /> Approve
                                                         </Button>
                                                     </>
                                                 )}
@@ -364,23 +368,23 @@ export default function OwnerLeavePage() {
                         </div>
                     ) : leaveTypes.length === 0 ? (
                         <Card>
-                            <CardContent className="p-12 text-center">
-                                <Settings2 size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
-                                <p className="text-[hsl(var(--muted-foreground))] mb-3">No leave types configured</p>
-                                <Button onClick={() => setTypeDialogOpen(true)}>
+                            <CardContent className="p-8 sm:p-12 text-center">
+                                <Settings2 size={36} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
+                                <p className="text-sm sm:text-base text-[hsl(var(--muted-foreground))] mb-3">No leave types configured</p>
+                                <Button onClick={() => setTypeDialogOpen(true)} size="sm">
                                     <Plus size={16} /> Create First Leave Type
                                 </Button>
                             </CardContent>
                         </Card>
                     ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                             {leaveTypes.map((lt) => (
                                 <Card key={lt.leave_type_id} className="animate-slide-up">
-                                    <CardContent className="p-5">
-                                        <div className="flex items-start justify-between mb-3">
+                                    <CardContent className="p-3.5 sm:p-5">
+                                        <div className="flex items-start justify-between mb-2 sm:mb-3">
                                             <div>
-                                                <h3 className="font-semibold text-base">{lt.name}</h3>
-                                                <div className="flex items-center gap-2 mt-1">
+                                                <h3 className="font-semibold text-sm sm:text-base">{lt.name}</h3>
+                                                <div className="flex items-center gap-1.5 sm:gap-2 mt-1">
                                                     <Badge variant={lt.is_paid ? "success" : "warning"}>
                                                         {lt.is_paid ? "Paid" : "Unpaid"}
                                                     </Badge>
@@ -391,37 +395,33 @@ export default function OwnerLeavePage() {
                                                     )}
                                                 </div>
                                             </div>
-                                            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
-                                                <Umbrella size={18} />
+                                            <div className="flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
+                                                <Umbrella size={16} />
                                             </div>
                                         </div>
-                                        <div className="flex items-center gap-2 mb-4">
+                                        <div className="flex items-center gap-1 sm:gap-2 mb-3 sm:mb-4">
                                             {canEditLeaveTypes && (
                                                 <Button
                                                     variant="ghost"
                                                     size="sm"
-                                                    className="h-8 px-2 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]"
+                                                    className="h-7 px-2 text-xs text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]"
                                                     onClick={() => openEditType(lt)}
                                                 >
-                                                    <Pencil size={14} />
+                                                    <Pencil size={13} className="mr-1" /> Edit
                                                 </Button>
                                             )}
                                             {canDeleteLeaveTypes && (
                                                 <Button
                                                     variant="ghost"
                                                     size="sm"
-                                                    className="h-8 px-2 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--danger))]"
-                                                    onClick={() => {
-                                                        if (confirm(`Are you sure you want to delete "${lt.name}"? This might affect existing balances.`)) {
-                                                            deleteTypeMutation.mutate(lt.leave_type_id);
-                                                        }
-                                                    }}
+                                                    className="h-7 px-2 text-xs text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--danger))]"
+                                                    onClick={() => setDeleteTarget(lt)}
                                                 >
-                                                    <Trash2 size={14} />
+                                                    <Trash2 size={13} className="mr-1" /> Delete
                                                 </Button>
                                             )}
                                         </div>
-                                        <div className="space-y-1.5 text-sm">
+                                        <div className="space-y-1 sm:space-y-1.5 text-xs sm:text-sm">
                                             {lt.accrual_rate !== null && lt.accrual_rate !== undefined && (
                                                 <div className="flex justify-between text-[hsl(var(--muted-foreground))]">
                                                     <span>Accrual Rate</span>
@@ -449,12 +449,16 @@ export default function OwnerLeavePage() {
 
             {/* Rejection Reason Dialog */}
             <Dialog open={!!rejectTarget} onOpenChange={() => { setRejectTarget(null); setRejectionReason(""); }}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Reject Leave Request</DialogTitle>
-                        <DialogDescription>Provide a reason for rejecting this leave request (optional but recommended).</DialogDescription>
-                    </DialogHeader>
-                    <div className="py-2">
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">Reject Leave Request</DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                Provide a reason for rejecting this leave request (optional but recommended).
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-5 sm:p-6 py-4">
                         <Input
                             label="Rejection Reason"
                             placeholder="e.g. Insufficient staffing during this period"
@@ -462,90 +466,176 @@ export default function OwnerLeavePage() {
                             onChange={(e) => setRejectionReason(e.target.value)}
                         />
                     </div>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => { setRejectTarget(null); setRejectionReason(""); }}>Cancel</Button>
-                        <Button
-                            variant="danger"
-                            loading={approveMutation.isPending}
-                            onClick={confirmReject}
-                        >
-                            <XCircle size={16} /> Reject Request
-                        </Button>
-                    </DialogFooter>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => { setRejectTarget(null); setRejectionReason(""); }}>Cancel</Button>
+                            <Button
+                                variant="danger"
+                                loading={approveMutation.isPending}
+                                onClick={confirmReject}
+                            >
+                                <XCircle size={16} /> Reject Request
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
 
-            {/* Create Leave Type Dialog */}
+            {/* Create / Edit Leave Type Dialog */}
             <Dialog open={typeDialogOpen} onOpenChange={setTypeDialogOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>{editTypeTarget ? "Edit Leave Type" : "Create Leave Type"}</DialogTitle>
-                        <DialogDescription>
-                            {editTypeTarget
-                                ? "Update the configuration for this leave category."
-                                : "Define a new leave category. Balances will be auto-created for all active employees."
-                            }
-                        </DialogDescription>
-                    </DialogHeader>
-                    <div className="space-y-4 py-2">
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">
+                                {editTypeTarget ? "Edit Leave Type" : "Create Leave Type"}
+                            </DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                {editTypeTarget
+                                    ? "Update the configuration for this leave category."
+                                    : "Define a new leave category. Balances will be auto-created for all active employees."
+                                }
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-5 sm:p-6 space-y-4 max-h-[60vh] overflow-y-auto">
                         <Input
                             label="Leave Type Name"
                             placeholder="e.g. Annual Leave, Sick Leave"
                             value={typeName}
                             onChange={(e) => setTypeName(e.target.value)}
                         />
-                        <div className="grid grid-cols-2 gap-3">
-                            <Input
-                                label="Accrual Rate (hrs/hr worked)"
-                                type="number"
-                                step="0.0001"
-                                placeholder="e.g. 0.0769"
-                                value={typeAccrualRate}
-                                onChange={(e) => setTypeAccrualRate(e.target.value)}
-                                hint="AU Annual Leave: ~0.0769"
-                            />
-                            <Input
-                                label="Max Carry-Over (hours)"
-                                type="number"
-                                placeholder="e.g. 40"
-                                value={typeMaxCarryOver}
-                                onChange={(e) => setTypeMaxCarryOver(e.target.value)}
-                            />
+                        <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-3 items-start">
+                                <Input
+                                    label="Accrual Rate"
+                                    type="number"
+                                    step="0.0001"
+                                    placeholder="e.g. 0.0769"
+                                    value={typeAccrualRate}
+                                    onChange={(e) => setTypeAccrualRate(e.target.value)}
+                                />
+                                <Input
+                                    label="Max Carry-Over"
+                                    type="number"
+                                    placeholder="e.g. 40 hrs"
+                                    value={typeMaxCarryOver}
+                                    onChange={(e) => setTypeMaxCarryOver(e.target.value)}
+                                />
+                            </div>
+                            <div className="flex items-start gap-1.5 text-xs text-[hsl(var(--muted-foreground))] font-medium">
+                                <AlertTriangle size={13} className="shrink-0 text-amber-500 mt-0.5" />
+                                <span>AU standard annual leave accrual is ~0.0769 hrs/hr worked (~4 weeks/yr).</span>
+                            </div>
                         </div>
-                        <div className="flex items-center gap-6">
-                            <button
-                                type="button"
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 pt-1">
+                            <div
                                 onClick={() => setTypeIsPaid(!typeIsPaid)}
-                                className="flex items-center gap-2 text-sm font-medium transition-colors"
+                                className={cn(
+                                    "flex items-center justify-between p-3 rounded-xl border transition-all cursor-pointer select-none",
+                                    typeIsPaid
+                                        ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/20"
+                                        : "border-[hsl(var(--border))] bg-[hsl(var(--card))]"
+                                )}
                             >
+                                <div>
+                                    <p className="text-xs sm:text-sm font-semibold text-[hsl(var(--foreground))]">
+                                        {typeIsPaid ? "Paid Leave" : "Unpaid Leave"}
+                                    </p>
+                                    <p className="text-[10px] sm:text-xs text-[hsl(var(--muted-foreground))]">
+                                        {typeIsPaid ? "Eligible for paid wages" : "No salary accrued"}
+                                    </p>
+                                </div>
                                 {typeIsPaid
-                                    ? <ToggleRight size={24} className="text-[hsl(var(--success))]" />
-                                    : <ToggleLeft size={24} className="text-[hsl(var(--muted-foreground))]" />
+                                    ? <ToggleRight size={26} className="text-[hsl(var(--brand))]" />
+                                    : <ToggleLeft size={26} className="text-[hsl(var(--muted-foreground))]" />
                                 }
-                                {typeIsPaid ? "Paid Leave" : "Unpaid Leave"}
-                            </button>
-                            <button
-                                type="button"
+                            </div>
+                            <div
                                 onClick={() => setTypeRequiresDoc(!typeRequiresDoc)}
-                                className="flex items-center gap-2 text-sm font-medium transition-colors"
+                                className={cn(
+                                    "flex items-center justify-between p-3 rounded-xl border transition-all cursor-pointer select-none",
+                                    typeRequiresDoc
+                                        ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/20"
+                                        : "border-[hsl(var(--border))] bg-[hsl(var(--card))]"
+                                )}
                             >
+                                <div>
+                                    <p className="text-xs sm:text-sm font-semibold text-[hsl(var(--foreground))]">
+                                        Supporting Docs
+                                    </p>
+                                    <p className="text-[10px] sm:text-xs text-[hsl(var(--muted-foreground))]">
+                                        {typeRequiresDoc ? "Certificate required" : "Optional documents"}
+                                    </p>
+                                </div>
                                 {typeRequiresDoc
-                                    ? <ToggleRight size={24} className="text-[hsl(var(--success))]" />
-                                    : <ToggleLeft size={24} className="text-[hsl(var(--muted-foreground))]" />
+                                    ? <ToggleRight size={26} className="text-[hsl(var(--brand))]" />
+                                    : <ToggleLeft size={26} className="text-[hsl(var(--muted-foreground))]" />
                                 }
-                                Requires Document
-                            </button>
+                            </div>
                         </div>
                     </div>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => { setTypeDialogOpen(false); resetTypeForm(); }}>Cancel</Button>
-                        <Button
-                            loading={createTypeMutation.isPending || updateTypeMutation.isPending}
-                            onClick={handleSaveType}
-                        >
-                            {editTypeTarget ? "Save Changes" : <><Plus size={16} /> Create Leave Type</>}
-                        </Button>
-                    </DialogFooter>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => { setTypeDialogOpen(false); resetTypeForm(); }}>Cancel</Button>
+                            <Button
+                                loading={createTypeMutation.isPending || updateTypeMutation.isPending}
+                                onClick={handleSaveType}
+                            >
+                                {editTypeTarget ? "Save Changes" : <><Plus size={16} /> Create Leave Type</>}
+                            </Button>
+                        </DialogFooter>
+                    </div>
+                </DialogContent>
+            </Dialog>
+
+            {/* Delete Leave Type Confirmation Dialog */}
+            <Dialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <div className="flex items-center gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--danger-light))] text-[hsl(var(--danger))]">
+                                <Trash2 size={20} />
+                            </div>
+                            <DialogHeader className="text-left space-y-0.5 pr-6">
+                                <DialogTitle className="text-lg sm:text-xl font-bold">Delete Leave Type</DialogTitle>
+                                <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                    This action cannot be undone.
+                                </DialogDescription>
+                            </DialogHeader>
+                        </div>
+                    </div>
+                    <div className="p-5 sm:p-6 space-y-3">
+                        <p className="text-sm text-[hsl(var(--foreground))]">
+                            Are you sure you want to delete <span className="font-bold text-[hsl(var(--danger))]">"{deleteTarget?.name}"</span>?
+                        </p>
+                        <div className="p-4 rounded-xl border border-amber-300/80 bg-amber-500/10 dark:border-amber-500/40">
+                            <div className="flex items-center gap-2 font-bold text-xs text-amber-700 dark:text-amber-300 mb-1.5">
+                                <AlertTriangle size={16} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                <span>Balance Warning</span>
+                            </div>
+                            <p className="text-xs text-[hsl(var(--foreground))] leading-relaxed font-medium">
+                                Deleting this category will remove it from future requests and may affect existing employee leave balances configured for this type.
+                            </p>
+                        </div>
+                    </div>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                variant="danger"
+                                loading={deleteTypeMutation.isPending}
+                                onClick={() => {
+                                    if (deleteTarget) {
+                                        deleteTypeMutation.mutate(deleteTarget.leave_type_id);
+                                    }
+                                }}
+                            >
+                                <Trash2 size={16} /> Delete Leave Type
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
         </DashboardLayout>

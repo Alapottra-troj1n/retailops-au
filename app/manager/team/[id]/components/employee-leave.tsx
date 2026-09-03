@@ -80,28 +80,28 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
                 </CardHeader>
                 <CardContent>
                     {balances.length > 0 ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4">
                             {balances.map((b) => {
                                 const remaining = Math.max(0, (b.accrued_hours || 0) - (b.taken_hours || 0));
                                 return (
-                                    <div key={b.balance_id} className="p-4 border rounded-lg bg-[hsl(var(--muted))]/10 group relative">
-                                        <div className="flex items-start justify-between mb-2">
-                                            <h4 className="font-semibold">{b.LeaveType?.name || "Leave"}</h4>
+                                    <div key={b.balance_id} className="p-3 sm:p-4 border border-[hsl(var(--border))] rounded-lg bg-[hsl(var(--muted))]/10 group relative">
+                                        <div className="flex items-start justify-between mb-1.5 sm:mb-2">
+                                            <h4 className="font-semibold text-xs sm:text-sm truncate">{b.LeaveType?.name || "Leave"}</h4>
                                         </div>
-                                        <div className="flex justify-between text-sm">
+                                        <div className="flex justify-between text-xs sm:text-sm">
                                             <span className="text-[hsl(var(--muted-foreground))]">Remaining</span>
                                             <span className="font-bold text-[hsl(var(--success))]">{remaining}h</span>
                                         </div>
-                                        <div className="flex justify-between text-xs mt-1">
+                                        <div className="flex justify-between text-[11px] sm:text-xs mt-1">
                                             <span className="text-[hsl(var(--muted-foreground))]">Accrued</span>
                                             <span>{b.accrued_hours}h</span>
                                         </div>
-                                        <div className="flex justify-between text-xs mt-1">
+                                        <div className="flex justify-between text-[11px] sm:text-xs mt-1">
                                             <span className="text-[hsl(var(--muted-foreground))]">Taken</span>
                                             <span>{b.taken_hours}h</span>
                                         </div>
                                         {b.pending_hours > 0 && (
-                                            <div className="flex justify-between text-xs mt-1">
+                                            <div className="flex justify-between text-[11px] sm:text-xs mt-1">
                                                 <span className="text-[hsl(var(--warning))]">Pending</span>
                                                 <span className="text-[hsl(var(--warning))]">{b.pending_hours}h</span>
                                             </div>
@@ -189,12 +189,16 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
 
             {/* Rejection Dialog */}
             <Dialog open={!!rejectTarget} onOpenChange={() => { setRejectTarget(null); setRejectionReason(""); }}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Reject Leave Request</DialogTitle>
-                        <DialogDescription>Provide a reason for rejecting this request.</DialogDescription>
-                    </DialogHeader>
-                    <div className="py-2">
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">Reject Leave Request</DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                Provide a reason for rejecting this request.
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-5 sm:p-6 py-4">
                         <Input
                             label="Rejection Reason"
                             placeholder="e.g. Insufficient staffing"
@@ -202,12 +206,14 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
                             onChange={(e) => setRejectionReason(e.target.value)}
                         />
                     </div>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => { setRejectTarget(null); setRejectionReason(""); }}>Cancel</Button>
-                        <Button variant="danger" loading={actionMutation.isPending} onClick={confirmReject}>
-                            <XCircle size={16} /> Reject
-                        </Button>
-                    </DialogFooter>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => { setRejectTarget(null); setRejectionReason(""); }}>Cancel</Button>
+                            <Button variant="danger" loading={actionMutation.isPending} onClick={confirmReject}>
+                                <XCircle size={16} /> Reject
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
         </div>

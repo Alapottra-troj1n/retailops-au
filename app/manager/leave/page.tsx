@@ -218,88 +218,85 @@ export default function ManagerLeavePage() {
             }
         >
             {/* Summary Metrics */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
-                <MetricCard title="Total Requests" value={leaveRequests.length} icon={<Calendar size={24} />} />
-                <MetricCard title="Pending" value={counts.pending} icon={<Clock size={24} />} />
-                <MetricCard title="Pending Hours" value={`${totalPendingHours}h`} icon={<Umbrella size={24} />} />
-                <MetricCard title="Approved" value={counts.approved} icon={<CheckCircle size={24} />} />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4 mb-4 sm:mb-6">
+                <MetricCard compact title="Total Requests" value={leaveRequests.length} icon={<Calendar size={24} />} />
+                <MetricCard compact title="Pending" value={counts.pending} icon={<Clock size={24} />} />
+                <MetricCard compact title="Pending Hours" value={`${totalPendingHours}h`} icon={<Umbrella size={24} />} />
+                <MetricCard compact title="Approved" value={counts.approved} icon={<CheckCircle size={24} />} />
             </div>
 
-            {/* Status Filter Tabs */}
-            <div className="flex items-center gap-1 border-b border-[hsl(var(--border))] mb-6">
+            {/* Status Filter Tabs (Sticky Header) */}
+            <div className="sticky top-0 z-20 bg-[hsl(var(--background))]/95 backdrop-blur-md pt-2 pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 border-b border-[hsl(var(--border))] mb-4 overflow-x-auto flex items-center gap-1">
                 {STATUS_TABS.map((tab) => (
                     <button
                         key={tab.key}
                         onClick={() => setStatusTab(tab.key)}
                         className={cn(
-                            "relative px-4 py-2.5 text-sm font-medium transition-colors",
+                            "relative px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-medium transition-colors shrink-0 rounded-lg",
                             statusTab === tab.key
-                                ? "text-[hsl(var(--brand))]"
+                                ? "bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] font-bold"
                                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                         )}
                     >
                         {tab.label}
                         <span className={cn(
-                            "ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-bold",
+                            "ml-1.5 inline-flex h-4.5 min-w-4.5 sm:h-5 sm:min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-bold",
                             statusTab === tab.key
                                 ? "bg-[hsl(var(--brand))] text-white"
                                 : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
                         )}>
                             {counts[tab.key]}
                         </span>
-                        {statusTab === tab.key && (
-                            <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-[hsl(var(--brand))] rounded-t" />
-                        )}
                     </button>
                 ))}
             </div>
 
             {/* Request List */}
             {isLoading ? (
-                <div className="space-y-3">
-                    {[1, 2, 3].map((i) => <div key={i} className="skeleton h-24 rounded-xl" />)}
+                <div className="space-y-2.5 sm:space-y-3">
+                    {[1, 2, 3].map((i) => <div key={i} className="skeleton h-20 sm:h-24 rounded-xl" />)}
                 </div>
             ) : filtered.length === 0 ? (
                 <Card>
-                    <CardContent className="p-12 text-center">
-                        <Umbrella size={40} className="mx-auto mb-3 text-[hsl(var(--muted-foreground))]" />
-                        <p className="text-[hsl(var(--muted-foreground))]">
+                    <CardContent className="p-8 sm:p-12 text-center">
+                        <Umbrella size={36} className="mx-auto mb-2 sm:mb-3 text-[hsl(var(--muted-foreground))]" />
+                        <p className="text-sm sm:text-base text-[hsl(var(--muted-foreground))]">
                             {statusTab === "all" ? "No leave requests" : `No ${statusTab} leave requests`}
                         </p>
                     </CardContent>
                 </Card>
             ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5 sm:space-y-3">
                     {filtered.map((lr) => (
                         <Card key={lr.request_id} className="animate-slide-up">
-                            <CardContent className="p-4">
-                                <div className="flex items-center justify-between flex-wrap gap-4">
-                                    <div className="flex items-center gap-4">
-                                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-sm font-bold">
+                            <CardContent className="p-3 sm:p-4">
+                                <div className="flex items-center justify-between flex-wrap gap-3 sm:gap-4">
+                                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                                        <div className="flex h-8 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs sm:text-sm font-bold">
                                             {getEmployeeInitials(lr)}
                                         </div>
-                                        <div>
-                                            <p className="font-medium">
+                                        <div className="min-w-0 flex-1">
+                                            <p className="font-medium text-sm sm:text-base truncate">
                                                 {getEmployeeName(lr)}
                                                 {lr.employee_id === user?.employee_id && (
-                                                    <Badge variant="secondary" className="ml-2">My Request</Badge>
+                                                    <Badge variant="secondary" className="ml-2 text-[10px]">My Request</Badge>
                                                 )}
                                             </p>
-                                            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                                            <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
                                                 {lr.LeaveType?.name ?? "Leave"}
                                                 {lr.LeaveType?.is_paid === false && (
-                                                    <span className="ml-1.5 text-xs text-[hsl(var(--warning))]">(Unpaid)</span>
+                                                    <span className="ml-1 text-[10px] sm:text-xs text-[hsl(var(--warning))]">(Unpaid)</span>
                                                 )}
-                                                <span className="mx-1.5">·</span>
+                                                <span className="mx-1 sm:mx-1.5">·</span>
                                                 {new Date(lr.start_date).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}
                                                 {" – "}
                                                 {new Date(lr.end_date).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" })}
-                                                <span className="mx-1.5">·</span>
+                                                <span className="mx-1 sm:mx-1.5">·</span>
                                                 {lr.total_hours}h
                                             </p>
                                             <div className="flex flex-wrap gap-2 mt-1">
                                                 {lr.reason && (
-                                                    <p className="text-xs text-[hsl(var(--muted-foreground))] italic">"{lr.reason}"</p>
+                                                    <p className="text-xs text-[hsl(var(--muted-foreground))] italic truncate max-w-xs sm:max-w-md">"{lr.reason}"</p>
                                                 )}
                                                 {lr.document_url && (
                                                     <a
@@ -319,19 +316,19 @@ export default function ManagerLeavePage() {
                                             )}
                                         </div>
                                     </div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2 shrink-0">
                                         <StatusBadge status={lr.status} />
                                         {lr.status === "pending" && (
                                             lr.employee_id === user?.employee_id ? (
                                                 <div className="flex items-center gap-2">
-                                                    <span className="text-xs font-medium text-[hsl(var(--muted-foreground))] ml-2">
+                                                    <span className="text-xs font-medium text-[hsl(var(--muted-foreground))] ml-1">
                                                         <Clock size={12} className="inline mr-1 -mt-0.5" />
                                                         Awaiting Owner
                                                     </span>
                                                     <Button
                                                         variant="ghost"
                                                         size="sm"
-                                                        className="text-[hsl(var(--danger))]"
+                                                        className="h-8 text-[hsl(var(--danger))]"
                                                         onClick={() => setCancelId(lr.request_id)}
                                                     >
                                                         <Trash2 size={14} />
@@ -342,17 +339,18 @@ export default function ManagerLeavePage() {
                                                     <Button
                                                         variant="ghost"
                                                         size="sm"
-                                                        className="text-[hsl(var(--danger))]"
+                                                        className="h-8 text-xs text-[hsl(var(--danger))]"
                                                         onClick={() => handleReject(lr.request_id)}
                                                     >
-                                                        <XCircle size={16} /> Reject
+                                                        <XCircle size={14} className="mr-1" /> Reject
                                                     </Button>
                                                     <Button
                                                         size="sm"
                                                         variant="success"
+                                                        className="h-8 text-xs"
                                                         onClick={() => approveMutation.mutate({ id: lr.request_id, status: "approved" })}
                                                     >
-                                                        <CheckCircle size={16} /> Approve
+                                                        <CheckCircle size={14} className="mr-1" /> Approve
                                                     </Button>
                                                 </>
                                             ) : null
@@ -369,18 +367,22 @@ export default function ManagerLeavePage() {
 
             {/* Request Leave Dialog */}
             <Dialog open={requestOpen} onOpenChange={setRequestOpen}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Request My Time Off</DialogTitle>
-                        <DialogDescription>Submit your own leave request for owner review</DialogDescription>
-                    </DialogHeader>
-                    <div className="space-y-4 py-2">
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">Request My Time Off</DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                Submit your own leave request for owner review
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-5 sm:p-6 space-y-4 max-h-[60vh] overflow-y-auto">
                         <div className="space-y-1.5">
-                            <label className="text-sm font-medium">Leave Type</label>
+                            <label className="text-xs sm:text-sm font-medium">Leave Type</label>
                             <select
                                 value={leaveTypeId}
                                 onChange={(e) => setLeaveTypeId(e.target.value)}
-                                className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]"
+                                className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 focus:border-[hsl(var(--brand))]"
                             >
                                 <option value="" disabled>Select leave type</option>
                                 {leaveTypes.map((lt) => (
@@ -410,7 +412,7 @@ export default function ManagerLeavePage() {
 
                         {leaveTypes.find(lt => lt.leave_type_id === leaveTypeId)?.requires_doc && (
                             <div className="space-y-1.5">
-                                <label className="text-sm font-medium">
+                                <label className="text-xs sm:text-sm font-medium">
                                     Supporting Document
                                     <span className="text-[hsl(var(--danger))] ml-1">*</span>
                                 </label>
@@ -426,7 +428,7 @@ export default function ManagerLeavePage() {
                                         <label
                                             htmlFor="manager-leave-doc"
                                             className={cn(
-                                                "flex h-10 w-full cursor-pointer items-center justify-between rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-sm transition-colors hover:bg-[hsl(var(--muted))]",
+                                                "flex h-10 w-full cursor-pointer items-center justify-between rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 py-2 text-xs sm:text-sm transition-colors hover:bg-[hsl(var(--muted))]",
                                                 file ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]"
                                             )}
                                         >
@@ -438,26 +440,32 @@ export default function ManagerLeavePage() {
                             </div>
                         )}
                     </div>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => { setRequestOpen(false); resetRequestForm(); }}>Cancel</Button>
-                        <Button
-                            onClick={handleRequestSubmit}
-                            loading={requestMutation.isPending || uploading}
-                        >
-                            {uploading ? "Uploading..." : "Submit My Request"}
-                        </Button>
-                    </DialogFooter>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => { setRequestOpen(false); resetRequestForm(); }}>Cancel</Button>
+                            <Button
+                                onClick={handleRequestSubmit}
+                                loading={requestMutation.isPending || uploading}
+                            >
+                                {uploading ? "Uploading..." : "Submit My Request"}
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
 
             {/* Rejection Reason Dialog */}
             <Dialog open={!!rejectTarget} onOpenChange={() => { setRejectTarget(null); setRejectionReason(""); }}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Reject Leave Request</DialogTitle>
-                        <DialogDescription>Provide a reason for rejecting this leave request (optional but recommended).</DialogDescription>
-                    </DialogHeader>
-                    <div className="py-2">
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">Reject Leave Request</DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                Provide a reason for rejecting this leave request (optional but recommended).
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-5 sm:p-6 py-4">
                         <Input
                             label="Rejection Reason"
                             placeholder="e.g. Insufficient staffing during this period"
@@ -465,36 +473,44 @@ export default function ManagerLeavePage() {
                             onChange={(e) => setRejectionReason(e.target.value)}
                         />
                     </div>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => { setRejectTarget(null); setRejectionReason(""); }}>Cancel</Button>
-                        <Button
-                            variant="danger"
-                            loading={approveMutation.isPending}
-                            onClick={confirmReject}
-                        >
-                            <XCircle size={16} /> Reject Request
-                        </Button>
-                    </DialogFooter>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => { setRejectTarget(null); setRejectionReason(""); }}>Cancel</Button>
+                            <Button
+                                variant="danger"
+                                loading={approveMutation.isPending}
+                                onClick={confirmReject}
+                            >
+                                <XCircle size={16} /> Reject Request
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
 
             {/* Confirm Cancel Dialog */}
             <Dialog open={!!cancelId} onOpenChange={() => setCancelId(null)}>
-                <DialogContent>
-                    <DialogHeader>
-                        <DialogTitle>Cancel Leave Request?</DialogTitle>
-                        <DialogDescription>This will delete your leave request. This action cannot be undone.</DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter>
-                        <Button variant="outline" onClick={() => setCancelId(null)}>Keep It</Button>
-                        <Button
-                            variant="danger"
-                            loading={cancelMutation.isPending}
-                            onClick={() => cancelId && cancelMutation.mutate(cancelId)}
-                        >
-                            Yes, Cancel Request
-                        </Button>
-                    </DialogFooter>
+                <DialogContent variant="sheet" className="sm:max-w-md">
+                    <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
+                        <DialogHeader className="text-left space-y-1 pr-6">
+                            <DialogTitle className="text-lg sm:text-xl font-bold">Cancel Leave Request?</DialogTitle>
+                            <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
+                                This will delete your leave request. This action cannot be undone.
+                            </DialogDescription>
+                        </DialogHeader>
+                    </div>
+                    <div className="p-4 sm:p-6 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button variant="outline" onClick={() => setCancelId(null)}>Keep It</Button>
+                            <Button
+                                variant="danger"
+                                loading={cancelMutation.isPending}
+                                onClick={() => cancelId && cancelMutation.mutate(cancelId)}
+                            >
+                                Yes, Cancel Request
+                            </Button>
+                        </DialogFooter>
+                    </div>
                 </DialogContent>
             </Dialog>
         </DashboardLayout>
