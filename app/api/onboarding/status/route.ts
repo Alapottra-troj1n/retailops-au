@@ -38,7 +38,24 @@ export async function GET(request: NextRequest) {
         }
 
         if (!employee) {
-            // No employee record — might be a pure owner (created via /register)
+            // No employee record. An owner (created via /register) has a User
+            // row and belongs on their dashboard. An account with NEITHER row is
+            // the debris of a registration that failed half-way: this used to
+            // report it as an owner too, and the page then bounced it to
+            // /owner/dashboard, where every request failed. Say what it is.
+            const { data: userRow } = await supabase
+                .from('User')
+                .select('user_id')
+                .eq('user_id', user.id)
+                .maybeSingle();
+
+            if (!userRow?.user_id) {
+                return errorResponse(
+                    'No invitation was found for this account. Please ask your manager to invite you.',
+                    404
+                );
+            }
+
             return successResponse({
                 needs_onboarding: false,
                 is_owner: true,

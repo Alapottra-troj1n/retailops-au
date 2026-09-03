@@ -8,6 +8,7 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { logAudit } from '@/lib/audit';
 import { normaliseTaxIds } from '@/lib/utils/tax-id';
 import { validatePassword } from '@/lib/utils/password';
+import { reclaimOrphanAuthUser, describeReclaimFailure, ACCOUNT_IN_USE } from '@/lib/supabase/reclaim-auth-user';
 import {
     insertEmployeeWithGeneratedId,
     insertEmployeeExactly,
@@ -456,6 +457,19 @@ export async function POST(request: NextRequest) {
             }
 
             const adminClient = createAdminClient();
+
+            // An auth account left behind by a registration or invitation that
+            // failed half-way holds the email hostage — createUser() below
+            // refuses it, and nobody can sign in with it either. Clear it, and
+            // refuse only an account that is genuinely in use.
+            const reclaim = await reclaimOrphanAuthUser(adminClient, email);
+            if (reclaim.status === 'linked') {
+                return errorResponse(ACCOUNT_IN_USE, 409);
+            }
+            if (reclaim.status === 'failed') {
+                return errorResponse(describeReclaimFailure(reclaim), 500);
+            }
+
             const { data: authData, error: authError } =
                 await adminClient.auth.admin.createUser({
                     email,

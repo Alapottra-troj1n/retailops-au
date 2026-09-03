@@ -277,16 +277,21 @@ export default function RegisterPage() {
                                 </div>
                             </div>
 
+                            {/* Registration creates the account already confirmed
+                                (email_confirm: true in /api/auth/register), so no
+                                verification email is sent. This screen used to tell
+                                people to wait for one. */}
                             <div className="space-y-2">
-                                <h2 className="text-2xl font-bold">Verify your email</h2>
+                                <h2 className="text-2xl font-bold">Your business is ready</h2>
                                 <p className="text-[hsl(var(--muted-foreground))]">
-                                    We&apos;ve sent a verification link to <span className="font-semibold text-[hsl(var(--foreground))]">{email}</span>.
-                                    Please check your inbox and click the link to activate your business account.
+                                    <strong className="text-[hsl(var(--foreground))]">{businessName}</strong> has been registered.
+                                    Sign in with <span className="font-semibold text-[hsl(var(--foreground))]">{email}</span> and
+                                    the password you just chose.
                                 </p>
                             </div>
 
                             <div className="bg-[hsl(var(--muted))]/30 rounded-xl p-4 text-sm text-[hsl(var(--muted-foreground))] border border-[hsl(var(--border))]">
-                                <p>Once verified, you&apos;ll be able to sign in and start managing your workforce at <strong>{businessName}</strong>.</p>
+                                <p>Next, invite your staff from the Employees page — each person gets an email to set up their own login.</p>
                             </div>
 
                             <div className="flex flex-col gap-3 pt-2">
@@ -294,9 +299,6 @@ export default function RegisterPage() {
                                     Go to Sign In
                                     <ArrowRight size={18} />
                                 </Button>
-                                <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                                    Didn&apos;t receive it? Check your spam folder or contact support.
-                                </p>
                             </div>
                         </motion.div>
                     )}

@@ -8,6 +8,7 @@ import { enforceRateLimitAsync, JOIN_RULE } from '@/lib/rate-limit';
 import { normaliseTaxIds } from '@/lib/utils/tax-id';
 import { validatePassword } from '@/lib/utils/password';
 import { normaliseJoinCode, isJoinCodeExpired, isMissingJoinCodeColumn } from '@/lib/utils/join-code';
+import { reclaimOrphanAuthUser, describeReclaimFailure } from '@/lib/supabase/reclaim-auth-user';
 
 /** Constant-time comparison so the join code cannot be recovered by timing. */
 function secretsMatch(a: string, b: string): boolean {
@@ -154,6 +155,18 @@ export async function POST(request: NextRequest) {
         }
 
         // 2. Create Auth User
+        //
+        // First clear an auth account left behind by a registration or
+        // invitation that failed half-way — createUser() refuses the email
+        // while it exists, and nobody can sign in with it either.
+        const reclaim = await reclaimOrphanAuthUser(adminClient, email);
+        if (reclaim.status === 'linked') {
+            return errorResponse('An account with this email address already exists. Please sign in instead.', 409);
+        }
+        if (reclaim.status === 'failed') {
+            return errorResponse(describeReclaimFailure(reclaim), 500);
+        }
+
         const { data: signUpData, error: signUpError } = await adminClient.auth.admin.createUser({
             email,
             password,

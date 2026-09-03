@@ -35,6 +35,12 @@ let authUser: AuthUser | null;
 /** Supabase Auth admin calls, captured rather than performed. */
 let adminAuthCalls: Array<{ method: string; args: any[] }> = [];
 let createUserResult: any = { data: { user: { id: 'auth-new' } }, error: null };
+/** When set, createUser() throws instead of returning — a dropped connection. */
+let createUserThrows: Error | null = null;
+/** The auth accounts listUsers() reports — what reclaimOrphanAuthUser() sees. */
+let listedAuthUsers: any[] = [];
+/** inviteUserByEmail result for the invite route. */
+let inviteResult: any = { data: { user: { id: 'auth-invited' } }, error: null };
 /** signInWithPassword result for the login route. */
 let signInResult: any = null;
 /** Arguments the holiday sync was called with. */
@@ -89,7 +95,13 @@ vi.mock('@/lib/supabase/admin', () => ({
             admin: {
                 createUser: async (...args: any[]) => {
                     adminAuthCalls.push({ method: 'createUser', args });
+                    if (createUserThrows) throw createUserThrows;
                     return createUserResult;
+                },
+                listUsers: async () => ({ data: { users: listedAuthUsers }, error: null }),
+                inviteUserByEmail: async (...args: any[]) => {
+                    adminAuthCalls.push({ method: 'inviteUserByEmail', args });
+                    return inviteResult;
                 },
                 deleteUser: async (...args: any[]) => {
                     adminAuthCalls.push({ method: 'deleteUser', args });
@@ -123,6 +135,7 @@ import { POST as CREATE_EMPLOYEE } from '@/app/api/employees/route';
 import { POST as REGISTER } from '@/app/api/auth/register/route';
 import { POST as LOGIN } from '@/app/api/auth/login/route';
 import { POST as JOIN } from '@/app/api/employees/join/route';
+import { POST as INVITE } from '@/app/api/employees/invite/route';
 import { PASSWORD_MIN_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/utils/password';
 
 const OWNER: AuthUser = { user_id: 'u-owner', role: 'owner', business_id: 'biz-1' };
@@ -156,6 +169,9 @@ beforeEach(() => {
     holidaySyncCalls = [];
     authUser = OWNER;
     createUserResult = { data: { user: { id: 'auth-new' } }, error: null };
+    createUserThrows = null;
+    listedAuthUsers = [];
+    inviteResult = { data: { user: { id: 'auth-invited' } }, error: null };
     signInResult = null;
 });
 
@@ -506,5 +522,189 @@ describe('POST /api/employees/join — the code identifies the business', () => 
         expect(opFor('Employee', 'insert')!.payload).toMatchObject({
             bank_bsb: null, bank_account_number: null, tfn: null, abn: null,
         });
+    });
+});
+
+// ──────────── the debris of a failed registration or invitation ────────────
+//
+// Every account-creating route makes the auth user FIRST and the profile rows
+// after. When a later step failed — or the request died — the auth account was
+// left behind with no User row and no Employee row. Nobody could sign in with
+// it, but it held the email hostage: registering again failed, and inviting
+// the address as an employee attached the new Employee row to the stale
+// account, `role: 'owner'` claim and all, via a magic link instead of an
+// invitation.
+
+describe('POST /api/auth/register — debris of a failed attempt does not block the retry', () => {
+    const registration = (over: Record<string, unknown> = {}) => ({
+        email: 'owner@example.com',
+        password: GOOD_PASSWORD,
+        first_name: 'Sam',
+        last_name: 'Doe',
+        business_name: 'The Corner Pub',
+        abn: GOOD_ABN,
+        state: 'NSW',
+        ...over,
+    });
+
+    const ORPHAN = { id: 'auth-orphan', email: 'owner@example.com', created_at: '2026-08-01T00:00:00Z' };
+
+    beforeEach(() => {
+        tablesByOp.Business = { insert: { data: { business_id: 'biz-new' }, error: null } };
+        tablesByOp.User = { insert: { data: { user_id: 'auth-new' }, error: null } };
+    });
+
+    it('removes an auth account that has no User or Employee row, then registers normally', async () => {
+        listedAuthUsers = [ORPHAN];
+
+        const res = await call(REGISTER, registration());
+
+        expect(res.status).toBe(201);
+        expect(adminAuthCalls.map(c => c.method)).toEqual(['deleteUser', 'createUser']);
+        expect(adminAuthCalls[0].args[0]).toBe('auth-orphan');
+    });
+
+    it('refuses an email whose account is in use, and leaves that account alone', async () => {
+        listedAuthUsers = [ORPHAN];
+        tables.User = { data: { user_id: 'auth-orphan', business_id: 'biz-other' }, error: null };
+
+        const res = await call(REGISTER, registration());
+
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatch(/already exists/);
+        expect(adminAuthCalls).toHaveLength(0);
+        expect(opFor('Business', 'insert')).toBeUndefined();
+    });
+
+    it('removes a Business left under the ABN with no owner and no staff', async () => {
+        // The ABN is UNIQUE, so until this row is gone every retry died at step 1
+        // with "Failed to create business: duplicate key".
+        tables.Business = { data: { business_id: 'biz-old' }, error: null };
+
+        const res = await call(REGISTER, registration());
+
+        expect(res.status).toBe(201);
+        expect(opFor('Business', 'delete')?.filters).toEqual([['business_id', 'biz-old']]);
+        expect(opFor('Business', 'insert')).toBeDefined();
+    });
+
+    it('refuses an ABN that belongs to a live business', async () => {
+        tables.Business = { data: { business_id: 'biz-old' }, error: null };
+        tables.User = { data: [{ user_id: 'u-1' }], error: null };
+
+        const res = await call(REGISTER, registration());
+
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatch(/ABN/);
+        expect(opFor('Business', 'delete')).toBeUndefined();
+        expect(opFor('Business', 'insert')).toBeUndefined();
+    });
+
+    it('rolls back the Business when creating the auth account THROWS', async () => {
+        // A thrown error skipped every rollback and left both rows behind.
+        createUserThrows = new Error('socket hang up');
+
+        const res = await call(REGISTER, registration());
+
+        expect(res.status).toBe(500);
+        expect(opFor('Business', 'delete')?.filters).toEqual([['business_id', 'biz-new']]);
+    });
+
+    it('rolls back the auth account AND the Business when the User row fails', async () => {
+        tablesByOp.User = { insert: { data: null, error: { message: 'boom' } } };
+
+        const res = await call(REGISTER, registration());
+
+        expect(res.status).toBe(400);
+        expect(adminAuthCalls.map(c => c.method)).toEqual(['createUser', 'deleteUser']);
+        expect(adminAuthCalls[1].args[0]).toBe('auth-new');
+        expect(opFor('Business', 'delete')?.filters).toEqual([['business_id', 'biz-new']]);
+    });
+
+    it('writes the business_id into the owner claims at creation', async () => {
+        await call(REGISTER, registration());
+
+        const create = adminAuthCalls.find(c => c.method === 'createUser')!;
+        expect(create.args[0].app_metadata).toMatchObject({ role: 'owner', business_id: 'biz-new' });
+    });
+});
+
+describe('POST /api/employees/invite — one email address, one account', () => {
+    const invitation = (over: Record<string, unknown> = {}) => ({
+        email: 'new@example.com',
+        first_name: 'Mia',
+        last_name: 'Nguyen',
+        ...over,
+    });
+
+    beforeEach(() => {
+        tables.Business = { data: { business_name: 'The Corner Pub' }, error: null };
+        // null, not []: the route's "already an employee here?" lookup is a
+        // truthiness check on maybeSingle().
+        tables.Employee = { data: null, error: null };
+        tablesByOp.Employee = { insert: { data: { employee_id: 'TCP0001' }, error: null } };
+        tables.LeaveType = { data: [], error: null };
+    });
+
+    it('invites an orphaned address as a NEW account — an invitation, not a sign-in link', async () => {
+        listedAuthUsers = [{ id: 'auth-orphan', email: 'new@example.com' }];
+
+        const res = await call(INVITE, invitation());
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.results[0]).toMatchObject({ success: true });
+        expect(adminAuthCalls.map(c => c.method)).toEqual(['deleteUser', 'inviteUserByEmail']);
+        expect(adminAuthCalls[0].args[0]).toBe('auth-orphan');
+        expect(opFor('Employee', 'insert')!.payload).toMatchObject({ user_id: 'auth-invited', status: 'invited' });
+    });
+
+    it('refuses an address in use at another business, and does not touch that account', async () => {
+        listedAuthUsers = [{ id: 'auth-old', email: 'new@example.com' }];
+        tables.User = { data: { user_id: 'auth-old', business_id: 'biz-other' }, error: null };
+
+        const res = await call(INVITE, invitation());
+
+        expect(res.body.data.results[0].success).toBe(false);
+        expect(res.body.data.results[0].error).toMatch(/another business/);
+        expect(adminAuthCalls).toHaveLength(0);
+        expect(opFor('Employee', 'insert')).toBeUndefined();
+    });
+
+    it('says so when the address already has an account in THIS business', async () => {
+        listedAuthUsers = [{ id: 'auth-old', email: 'new@example.com' }];
+        tables.User = { data: { user_id: 'auth-old', business_id: OWNER.business_id }, error: null };
+
+        const res = await call(INVITE, invitation());
+
+        expect(res.body.data.results[0].error).toMatch(/in your business/);
+        expect(adminAuthCalls).toHaveLength(0);
+    });
+
+    it('refuses, rather than sending a sign-in link, when the provider reports the address taken', async () => {
+        inviteResult = {
+            data: { user: null },
+            error: { status: 422, message: 'A user with this email address has already been registered' },
+        };
+
+        const res = await call(INVITE, invitation());
+
+        expect(res.body.data.results[0].success).toBe(false);
+        expect(res.body.data.results[0].error).toMatch(/already exists/);
+        expect(opFor('Employee', 'insert')).toBeUndefined();
+    });
+
+    it('cleans up only the account it created when the Employee insert fails', async () => {
+        tablesByOp.Employee = {
+            insert: {
+                data: null,
+                error: { code: '23505', message: 'duplicate key value violates unique constraint "Employee_email_key"' } as any,
+            },
+        };
+
+        const res = await call(INVITE, invitation());
+
+        expect(res.body.data.results[0].success).toBe(false);
+        expect(adminAuthCalls.map(c => c.method)).toEqual(['inviteUserByEmail', 'deleteUser']);
+        expect(adminAuthCalls[1].args[0]).toBe('auth-invited');
     });
 });

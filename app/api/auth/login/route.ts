@@ -218,8 +218,15 @@ export async function POST(request: NextRequest) {
             }, 'Login successful');
         }
 
-        // User authenticated but no role found
-        return errorResponse('Account exists but no role assigned. Contact your administrator.', 403);
+        // Authenticated, but no User row and no Employee row: an account left
+        // behind by a registration or invitation that failed half-way. It is
+        // cleared automatically the next time this email is registered or
+        // invited (see lib/supabase/reclaim-auth-user.ts), so tell them that
+        // rather than "contact your administrator".
+        return errorResponse(
+            'This account was never fully set up. Please register your business again, or ask your manager to invite you.',
+            403
+        );
 
     } catch (error) {
         console.error('Login error:', error);
