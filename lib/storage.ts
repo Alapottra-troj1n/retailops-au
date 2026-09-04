@@ -142,6 +142,51 @@ export async function uploadPrivateBuffer(
 }
 
 /**
+ * The object path inside `bucket` that a stored reference points at.
+ *
+ * Leave documents were stored as the bucket's PUBLIC URL
+ * (`…/storage/v1/object/public/documents/<path>`), which ties every row to
+ * the bucket staying public. Accepting the URL, a signed URL, or a bare path
+ * lets the viewer mint a signed URL for any of them — so the bucket can be
+ * made private without touching existing rows.
+ *
+ * Returns null for anything that does not point into this bucket, which is
+ * how an arbitrary URL pasted into `document_url` is refused rather than
+ * shown to a reviewer as if it were an uploaded file.
+ */
+export function storagePathFromReference(bucket: StorageBucket, reference: string): string | null {
+    const value = reference.trim();
+    if (!value) return null;
+
+    if (/^https?:\/\//i.test(value)) {
+        let url: URL;
+        try {
+            url = new URL(value);
+        } catch {
+            return null;
+        }
+
+        const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        if (base) {
+            try {
+                if (new URL(base).host !== url.host) return null;
+            } catch {
+                // An unparseable base URL should not make every document unviewable.
+            }
+        }
+
+        const match = url.pathname.match(
+            new RegExp(`/storage/v1/object/(?:public|sign|authenticated)/${bucket}/(.+)$`)
+        );
+        return match ? decodeURIComponent(match[1]) : null;
+    }
+
+    // A bare path. Refuse traversal and anything that names another bucket.
+    if (value.includes('..') || value.startsWith('/')) return null;
+    return value;
+}
+
+/**
  * Mint a short-lived URL for a private object.
  *
  * Short by default: the docket viewer re-requests one when it expires, and a

@@ -33,7 +33,9 @@ export type NotificationType =
     | 'ORDER_CUTOFF_REMINDER'  // Sent by cron before supplier cut-off time
     | 'ORDER_CONFIRMED'        // Sent to manager/owner when employee confirms order
     | 'CHECKLIST_TASK_NOT_DONE'
-    | 'CHECKLIST_TASK_NA';
+    | 'CHECKLIST_TASK_NA'
+    // ---- Compliance ----
+    | 'COMPLIANCE_SUBMITTED';   // Sent to owners when a compliance log is submitted
 
 export interface CreateNotificationParams {
     business_id: string;

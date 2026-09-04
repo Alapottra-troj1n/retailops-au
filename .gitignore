@@ -45,3 +45,6 @@ next-env.d.ts
 
 # MCP server config — holds SUPABASE_ACCESS_TOKEN, a full-account credential
 .mcp.json
+
+#skills
+.impeccable

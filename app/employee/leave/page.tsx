@@ -12,9 +12,10 @@ import {
 } from "@/components/ui/dialog";
 import { apiGet, apiPost, apiDelete, apiUpload } from "@/lib/api-client";
 import { toast } from "sonner";
-import { Umbrella, Plus, Calendar, Trash2, FileText, Upload } from "lucide-react";
+import { Umbrella, Plus, Calendar, Trash2, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveType, LeaveBalance } from "@/types/database";
+import { LeaveDocumentButton } from "@/components/leave/leave-document-dialog";
 
 interface LeaveBalanceWithType extends LeaveBalance {
     LeaveType?: { name: string; is_paid: boolean } | null;
@@ -232,16 +233,11 @@ export default function EmployeeLeavePage() {
                                                 {lr.reason && (
                                                     <p className="text-xs text-[hsl(var(--muted-foreground))] italic truncate max-w-xs sm:max-w-md">"{lr.reason}"</p>
                                                 )}
-                                                {lr.document_url && (
-                                                    <a
-                                                        href={lr.document_url}
-                                                        target="_blank"
-                                                        rel="noopener noreferrer"
-                                                        className="text-[10px] flex items-center gap-1 text-[hsl(var(--brand))] hover:underline"
-                                                    >
-                                                        <FileText size={10} /> View Document
-                                                    </a>
-                                                )}
+                                                <LeaveDocumentButton
+                                                    requestId={lr.request_id}
+                                                    hasDocument={!!lr.document_url}
+                                                    title={lr.LeaveType?.name || lr.leave_type || "Leave"}
+                                                />
                                             </div>
                                             {lr.rejection_reason && (
                                                 <p className="text-xs text-[hsl(var(--danger))] mt-0.5">

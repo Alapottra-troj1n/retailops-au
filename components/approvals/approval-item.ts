@@ -34,12 +34,14 @@ export interface LeaveRow {
     request_id: string;
     employee_id?: string | null;
     Employee?: Person | null;
-    LeaveType?: { name?: string | null } | null;
+    LeaveType?: { name?: string | null; requires_doc?: boolean | null } | null;
     start_date?: string | null;
     end_date?: string | null;
     total_hours?: number | null;
     reason?: string | null;
     status?: string | null;
+    /** The uploaded certificate, if any. Opened through /api/leave/[id]/document. */
+    document_url?: string | null;
     [key: string]: unknown;
 }
 

@@ -10,6 +10,7 @@ import { apiGet, apiDelete } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
 import { Download, Search, CheckCircle2, AlertTriangle, HelpCircle, Trash2, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
+import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
 import { toast } from "sonner";
 import {
     Dialog,
@@ -454,6 +455,15 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                                             } catch { /* leave the raw text as-is */ }
                                                         }
 
+                                                        if (isPhotoValue(val.field?.field_type, val.value_text)) {
+                                                            return (
+                                                                <div key={val.value_id} className="text-[10px] flex items-center gap-1.5">
+                                                                    <span className="text-slate-400">{label}:</span>
+                                                                    <CompliancePhotoThumb src={val.value_text} label={label} size="sm" />
+                                                                </div>
+                                                            );
+                                                        }
+
                                                         return (
                                                             <div key={val.value_id} className="text-[10px] flex items-center space-x-1">
                                                                 <span className="text-slate-400">{label}:</span>
@@ -479,7 +489,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                                 <td className="px-4 py-3 align-top whitespace-nowrap">
                                                     <div className="flex flex-col gap-1.5">
                                                         {rep.signatures?.map((sig: any) => (
-                                                            <div key={sig.signature_id} className="flex items-center gap-1 text-[9px] text-slate-500">
+                                                            <div key={sig.signature_id} className="flex items-center gap-1 text-[10px] text-slate-500">
                                                                 <span className="capitalize font-medium text-slate-400 w-12">{sig.signer_role}:</span>
                                                                 <div className="border border-slate-100 bg-slate-50 rounded p-0.5 max-w-20 h-6 flex items-center justify-center">
                                                                     {/* eslint-disable-next-line @next/next/no-img-element */}

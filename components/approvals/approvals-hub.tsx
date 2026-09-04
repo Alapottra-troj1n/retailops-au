@@ -18,7 +18,7 @@ import { apiGet, apiPut } from "@/lib/api-client";
 import { toast } from "sonner";
 import {
     CheckCircle, XCircle,
-    List as ListIcon, CalendarRange, Inbox,
+    List as ListIcon, CalendarRange, Inbox, Paperclip,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
@@ -678,6 +678,16 @@ function RequestList({
                                     </p>
                                     <p className="mt-0.5 text-xs text-[hsl(215_20%_40%)]">
                                         {item.detail}
+                                        {item.type === "leave" && !!item.raw.document_url && (
+                                            <span className="ml-2 inline-flex items-center gap-1 font-semibold text-[hsl(var(--brand))]">
+                                                <Paperclip size={11} aria-hidden="true" /> Document
+                                            </span>
+                                        )}
+                                        {item.type === "leave" && !item.raw.document_url && !!(item.raw.LeaveType as { requires_doc?: boolean } | null)?.requires_doc && (
+                                            <span className="ml-2 inline-flex items-center gap-1 font-semibold text-[hsl(var(--warning))]">
+                                                <Paperclip size={11} aria-hidden="true" /> Certificate missing
+                                            </span>
+                                        )}
                                     </p>
                                     {item.reason && (
                                         <p className="mt-1.5 rounded-md bg-[hsl(var(--muted))]/40 border-l-2 border-[hsl(var(--border))] px-2.5 py-1 text-xs italic text-[hsl(215_20%_40%)]">

@@ -14,11 +14,12 @@ import { apiGet, apiPut, apiPost, apiDelete, apiUpload } from "@/lib/api-client"
 import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import {
-    CheckCircle, XCircle, Umbrella, Calendar, Clock, Plus, Upload, Trash2, FileText
+    CheckCircle, XCircle, Umbrella, Calendar, Clock, Plus, Upload, Trash2
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveRequest, LeaveType, LeaveBalance } from "@/types/database";
 import { useAuth } from "@/hooks/use-auth";
+import { LeaveDocumentButton } from "@/components/leave/leave-document-dialog";
 
 interface LeaveRecord extends LeaveRequest {
     Employee?: { first_name: string; last_name: string } | null;
@@ -298,16 +299,12 @@ export default function ManagerLeavePage() {
                                                 {lr.reason && (
                                                     <p className="text-xs text-[hsl(var(--muted-foreground))] italic truncate max-w-xs sm:max-w-md">"{lr.reason}"</p>
                                                 )}
-                                                {lr.document_url && (
-                                                    <a
-                                                        href={lr.document_url}
-                                                        target="_blank"
-                                                        rel="noopener noreferrer"
-                                                        className="text-[10px] flex items-center gap-1 text-[hsl(var(--brand))] hover:underline"
-                                                    >
-                                                        <FileText size={10} /> View Document
-                                                    </a>
-                                                )}
+                                                <LeaveDocumentButton
+                                                    requestId={lr.request_id}
+                                                    hasDocument={!!lr.document_url}
+                                                    requiresDocument={!!lr.LeaveType?.requires_doc}
+                                                    title={`${getEmployeeName(lr)} · ${lr.LeaveType?.name ?? "Leave"}`}
+                                                />
                                             </div>
                                             {lr.rejection_reason && (
                                                 <p className="text-xs text-[hsl(var(--danger))] mt-0.5">

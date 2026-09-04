@@ -7,6 +7,7 @@ import {
     sheetHeaderClass,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
 
 /**
  * Read-only detail view for a single compliance submission.
@@ -99,12 +100,18 @@ export function ComplianceReportDetailDialog({
                                     } catch { /* leave the raw text as-is */ }
                                 }
 
+                                // A photo field's value is the uploaded image's URL. It
+                                // rendered here as that URL, in the reading box, so the
+                                // one thing a reviewer needed to see was a link they
+                                // could not even click.
+                                const isPhoto = isPhotoValue(val.field?.field_type, val.value_text);
+
                                 return (
                                     <div
                                         key={val.value_id}
                                         className={`px-4 py-3 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 text-xs ${val.is_valid
                                             ? "bg-white text-slate-700"
-                                            : "bg-amber-50/40 border-l-4 border-l-amber-500"
+                                            : "bg-[hsl(var(--warning-light))]/70"
                                             }`}
                                     >
                                         <div className="space-y-1">
@@ -116,12 +123,20 @@ export function ComplianceReportDetailDialog({
                                                 </div>
                                             )}
                                         </div>
-                                        <div className={`text-base font-black px-3.5 py-1.5 rounded-xl text-center self-start sm:self-center ${val.is_valid
-                                            ? "bg-slate-50 text-slate-800 border border-slate-100"
-                                            : "bg-red-50 text-red-600 border border-red-100"
-                                            }`}>
-                                            {displayVal}
-                                        </div>
+                                        {isPhoto ? (
+                                            <CompliancePhotoThumb
+                                                src={val.value_text}
+                                                label={val.field?.label || "Photo"}
+                                                className="self-start sm:self-center"
+                                            />
+                                        ) : (
+                                            <div className={`text-base font-black px-3.5 py-1.5 rounded-xl text-center self-start sm:self-center ${val.is_valid
+                                                ? "bg-slate-50 text-slate-800 border border-slate-100"
+                                                : "bg-red-50 text-red-600 border border-red-100"
+                                                }`}>
+                                                {displayVal}
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             }) : (

@@ -3,8 +3,9 @@
 import React from "react";
 import {
     User, StickyNote, CheckCircle, XCircle, ArrowLeftRight, ArrowRight,
-    CalendarDays, Clock, Info
+    CalendarDays, Clock, Info, Paperclip
 } from "lucide-react";
+import { LeaveDocumentButton } from "@/components/leave/leave-document-dialog";
 import {
     Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription,
     DialogFooter, sheetHeaderClass,
@@ -12,7 +13,7 @@ import {
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-    TYPE_META, personName, formatShiftSpan, type ApprovalItem, type SwapRow
+    TYPE_META, personName, formatShiftSpan, type ApprovalItem, type SwapRow, type LeaveRow
 } from "./approval-item";
 
 /**
@@ -190,6 +191,31 @@ export function ApprovalDetailDialog({
                             </p>
                         </div>
                     )}
+
+                    {/* The certificate, or the fact that one is missing. This is
+                        the screen a leave request is decided on, and it never
+                        showed the document the employee was required to upload. */}
+                    {item.type === "leave" && (() => {
+                        const lr = item.raw as LeaveRow;
+                        const hasDocument = !!lr.document_url;
+                        const requiresDocument = !!lr.LeaveType?.requires_doc;
+                        if (!hasDocument && !requiresDocument) return null;
+                        return (
+                            <div className="rounded-xl border border-[hsl(var(--border))] p-3">
+                                <p className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
+                                    <Paperclip size={12} aria-hidden="true" /> Supporting document
+                                </p>
+                                <div className="mt-2">
+                                    <LeaveDocumentButton
+                                        requestId={item.id}
+                                        hasDocument={hasDocument}
+                                        requiresDocument={requiresDocument}
+                                        title={`${item.employeeName} · ${item.title}`}
+                                    />
+                                </div>
+                            </div>
+                        );
+                    })()}
                 </DialogBody>
 
                 {/* Decided requests keep the dialog for reading, without action buttons */}

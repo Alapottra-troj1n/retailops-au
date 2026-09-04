@@ -7,6 +7,64 @@ import {
     errorResponse
 } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { deleteFile, storagePathFromReference } from '@/lib/storage';
+
+/**
+ * Move a request's hours into (`direction` 1) or out of (-1) PENDING on the
+ * employee's balance for the year the leave falls in.
+ *
+ * Calendar year of the leave itself, sliced off the string. Via
+ * `new Date(...).getFullYear()` a 1 January date resolves to the PREVIOUS
+ * year on a host behind UTC, so approval and payroll read different balance
+ * rows. Matches lib/payroll-engine.ts.
+ *
+ * Best-effort and loud: the status change it accompanies has already been
+ * written, so a failure here is logged rather than thrown.
+ */
+async function movePendingHours(
+    supabase: any,
+    businessId: string,
+    leave: { request_id: string; employee_id: string; leave_type_id: string; start_date: string; total_hours: number | string | null },
+    direction: 1 | -1,
+    context: string
+): Promise<void> {
+    const year = Number(String(leave.start_date).slice(0, 4));
+    const hours = Number(leave.total_hours) || 0;
+    const tag = `[leave/${leave.request_id}]`;
+
+    const { data: balance, error: balanceError } = await supabase
+        .from('LeaveBalance')
+        .select('*')
+        .eq('business_id', businessId)
+        .eq('employee_id', leave.employee_id)
+        .eq('leave_type_id', leave.leave_type_id)
+        .eq('year', year)
+        .maybeSingle();
+
+    if (balanceError) {
+        console.error(`${tag} ${context} but the balance could not be read: ${balanceError.message}`);
+        return;
+    }
+    if (!balance) {
+        // Silence here used to mean an approval that reserved nothing.
+        console.error(
+            `${tag} ${context} but employee ${leave.employee_id} has no ${year} balance for leave type ${leave.leave_type_id} — pending hours not tracked.`
+        );
+        return;
+    }
+
+    const { error: pendingError } = await supabase
+        .from('LeaveBalance')
+        .update({
+            pending_hours: Number(Math.max(0, Number(balance.pending_hours || 0) + direction * hours).toFixed(2)),
+            updated_at: new Date().toISOString()
+        })
+        .eq('balance_id', balance.balance_id);
+
+    if (pendingError) {
+        console.error(`${tag} Failed to update pending_hours: ${pendingError.message}`);
+    }
+}
 
 /**
  * PUT /api/leave/[id]
@@ -151,45 +209,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
         );
 
         if (isBalanceMove) {
-            // Calendar year of the leave itself, sliced off the string. Via
-            // `new Date(...).getFullYear()` a 1 January date resolves to the
-            // PREVIOUS year on a host behind UTC, so approval and payroll read
-            // different balance rows. Matches lib/payroll-engine.ts.
-            const year = Number(String(current.start_date).slice(0, 4));
-            const hours = Number(current.total_hours) || 0;
-
-            const { data: balance, error: balanceError } = await supabase
-                .from('LeaveBalance')
-                .select('*')
-                .eq('business_id', authUser.business_id)
-                .eq('employee_id', targetEmployeeId)
-                .eq('leave_type_id', current.leave_type_id)
-                .eq('year', year)
-                .maybeSingle();
-
-            if (balanceError) {
-                console.error(
-                    `[leave/${id}] Status set to ${status} but the balance could not be read: ${balanceError.message}`
-                );
-            } else if (!balance) {
-                // Silence here used to mean an approval that reserved nothing.
-                console.error(
-                    `[leave/${id}] Status set to ${status} but employee ${targetEmployeeId} has no ${year} balance for leave type ${current.leave_type_id} — pending hours not tracked.`
-                );
-            } else {
-                const delta = status === 'approved' ? hours : -hours;
-                const { error: pendingError } = await supabase
-                    .from('LeaveBalance')
-                    .update({
-                        pending_hours: Number(Math.max(0, Number(balance.pending_hours || 0) + delta).toFixed(2)),
-                        updated_at: new Date().toISOString()
-                    })
-                    .eq('balance_id', balance.balance_id);
-
-                if (pendingError) {
-                    console.error(`[leave/${id}] Failed to update pending_hours: ${pendingError.message}`);
-                }
-            }
+            await movePendingHours(supabase, authUser.business_id, current, status === 'approved' ? 1 : -1, `Status set to ${status}`);
         }
 
         return successResponse(data, `Leave request ${status}`);
@@ -221,10 +241,19 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
 
         if (fetchError || !current) return errorResponse('Leave request not found', 404);
 
+        // Every caller is scoped to their own business, whatever their role.
+        if (current.business_id !== authUser.business_id) return errorResponse('Leave request not found', 404);
+
         // Security: Employees can only delete their own PENDING requests
         if (authUser.role !== 'owner' && authUser.role !== 'manager') {
             if (current.employee_id !== authUser.employee_id) return errorResponse('Forbidden', 403);
             if (current.status !== 'pending') return errorResponse('Cannot delete a processed leave request', 400);
+        }
+
+        // Leave a payroll run has already paid is part of that run's record.
+        // Deleting the row would leave the payslip pointing at nothing.
+        if (current.paid_in_payroll_id) {
+            return errorResponse('This leave has been paid in a payroll run and cannot be deleted.', 400);
         }
 
         const { error } = await supabase
@@ -233,6 +262,37 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
             .eq('request_id', id);
 
         if (error) return errorResponse(error.message);
+
+        // An APPROVED request holds its hours in pending on the balance (see
+        // PUT). Deleting it used to leave them there for good — the employee's
+        // available balance stayed short by a leave that no longer existed.
+        if (current.status === 'approved') {
+            await movePendingHours(supabase, authUser.business_id, current, -1, 'Approved request deleted');
+        }
+
+        // The certificate has nothing to belong to any more. Best-effort: a
+        // stray file is a smaller problem than a failed delete.
+        if (current.document_url) {
+            const path = storagePathFromReference('documents', String(current.document_url));
+            if (path) {
+                try {
+                    await deleteFile('documents', path);
+                } catch (cleanupErr: any) {
+                    console.error(`[leave/${id}] Request deleted but its document was not removed: ${cleanupErr?.message ?? cleanupErr}`);
+                }
+            }
+        }
+
+        await logAudit({
+            businessId: authUser.business_id,
+            tableName: 'LeaveRequest',
+            recordId: id,
+            action: 'DELETE',
+            changedBy: authUser.user_id,
+            beforeValue: current,
+            reason: 'Leave request deleted'
+        });
+
         return successResponse(null, 'Leave request cancelled successfully');
     } catch (err: any) {
         return errorResponse(err.message, 500);
