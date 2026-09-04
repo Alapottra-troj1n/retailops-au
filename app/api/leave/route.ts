@@ -8,6 +8,7 @@ import {
 } from '@/lib/api-helpers';
 import { LeaveRequestInsert } from '@/types/database';
 import { checkLeaveConflicts } from '@/lib/leave-logic';
+import { storagePathFromReference } from '@/lib/storage';
 
 /**
  * GET /api/leave
@@ -83,6 +84,63 @@ export async function POST(request: NextRequest) {
             ? (employee_id || authUser.employee_id)
             : authUser.employee_id;
 
+        // An owner has no Employee row of their own, so without employee_id
+        // this used to reach the insert with a null employee and fail on the
+        // constraint — an opaque database error for "who is this leave for?".
+        if (!targetEmployeeId) {
+            return errorResponse('employee_id is required', 400);
+        }
+
+        // The form checks these; the API did not, and it is the API that is
+        // called from more than one form.
+        const isDateKey = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+        if (!isDateKey(start_date) || !isDateKey(end_date)) {
+            return errorResponse('Dates must be in YYYY-MM-DD format', 400);
+        }
+        if (end_date < start_date) {
+            return errorResponse('End date cannot be before start date', 400);
+        }
+        const hours = Number(total_hours);
+        if (!Number.isFinite(hours) || hours <= 0) {
+            return errorResponse('Total hours must be greater than zero', 400);
+        }
+
+        const supabase = await createClient();
+
+        // The leave type must be one of THIS business's, and if it requires a
+        // document the request must carry one. That rule lived only in the
+        // two request forms, so a request created any other way — or with a
+        // type switched after the file was cleared — landed in the queue with
+        // nothing to review and the reviewer had no way to tell.
+        const { data: leaveType, error: typeError } = await supabase
+            .from('LeaveType')
+            .select('leave_type_id, requires_doc')
+            .eq('leave_type_id', leave_type_id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+
+        if (typeError) {
+            console.error('[leave] LeaveType lookup failed:', typeError.message);
+            return errorResponse('Could not verify the leave type. Please try again.', 500);
+        }
+        if (!leaveType) {
+            return errorResponse('Leave type not found', 400);
+        }
+
+        // Only a file uploaded through /api/upload/document is accepted. The
+        // stored value is shown to a reviewer as "the document"; an arbitrary
+        // URL there would be a link the reviewer is invited to click.
+        let documentRef: string | null = null;
+        if (document_url) {
+            if (!storagePathFromReference('documents', String(document_url))) {
+                return errorResponse('The supporting document must be uploaded through this app', 400);
+            }
+            documentRef = String(document_url);
+        }
+        if (leaveType.requires_doc && !documentRef) {
+            return errorResponse('A supporting document is required for this leave type', 400);
+        }
+
         // Check for conflicts
         const conflicts = await checkLeaveConflicts(authUser.business_id, targetEmployeeId, start_date, end_date);
 
@@ -90,20 +148,19 @@ export async function POST(request: NextRequest) {
             return errorResponse(`Conflict detected: Employee already has ${conflicts.length} shift(s) rostered during this period.`, 409);
         }
 
-        const supabase = await createClient();
         const leaveData: LeaveRequestInsert = {
             business_id: authUser.business_id,
             employee_id: targetEmployeeId,
             leave_type_id,
             start_date,
             end_date,
-            total_hours,
+            total_hours: hours,
             status: 'pending',
             reason: reason || null,
             reviewed_by: null,
             reviewed_at: null,
             rejection_reason: null,
-            document_url: document_url || null
+            document_url: documentRef
         };
 
         const { data, error } = await supabase

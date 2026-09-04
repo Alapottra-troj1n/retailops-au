@@ -237,12 +237,32 @@ export default function EmployeeShiftsPage() {
 
     const isLoading = viewMode === "grid" ? isGridLoading : false;
 
+    // Whether the checklist is unlocked hangs on this one answer, and the
+    // clock-in that changes it happens on the kiosk, not on this phone. With
+    // the app-wide 2-minute cache and focus refetches off, a phone that had
+    // "not clocked in" cached kept showing the padlock until a hard refresh.
+    // So this query is never served stale: it refetches on mount, on focus
+    // (coming back from the lock screen), every 30s, and whenever a shift's
+    // checklist is opened (below).
     const { data: attendanceData } = useQuery({
         queryKey: ["my-attendance"],
         queryFn: () => apiGet<any>("/attendance/me"),
+        staleTime: 0,
+        refetchOnMount: "always",
+        refetchOnWindowFocus: true,
+        refetchInterval: 30_000,
     });
 
     const isClockedIn = ["CLOCK_IN", "BREAK_START", "BREAK_END"].includes(attendanceData?.current_status);
+
+    // Opening a shift's checklist is the moment the lock is read, so re-ask
+    // whether they are clocked in right then rather than trusting whatever
+    // was last fetched.
+    const openShiftId: string | undefined = selectedShiftDetails?.shift_id;
+    useEffect(() => {
+        if (!openShiftId) return;
+        queryClient.invalidateQueries({ queryKey: ["my-attendance"] });
+    }, [openShiftId, queryClient]);
 
 
 
@@ -844,7 +864,7 @@ export default function EmployeeShiftsPage() {
                                                     </span>
                                                 </div>
                                                 {isToday && (
-                                                    <span className="md:mt-1 text-[8px] uppercase font-black tracking-widest text-white bg-[hsl(var(--brand))] px-1 py-0.5 rounded shadow-sm">
+                                                    <span className="md:mt-1 text-[10px] uppercase font-black tracking-widest text-white bg-[hsl(var(--brand))] px-1 py-0.5 rounded shadow-sm">
                                                         Today
                                                     </span>
                                                 )}
@@ -866,10 +886,13 @@ export default function EmployeeShiftsPage() {
                                                             const hasTasks = s.ShiftChecklistItem && s.ShiftChecklistItem.length > 0;
 
                                                             // Left accent border color
-                                                            let accentColor = "border-l-4 border-l-[hsl(var(--muted-foreground))]/30";
-                                                            if (status === "ongoing") accentColor = "border-l-4 border-l-[hsl(var(--brand))]";
-                                                            else if (status === "upcoming") accentColor = "border-l-4 border-l-emerald-500";
-                                                            else if (status === "completed") accentColor = "border-l-4 border-l-slate-400";
+                                                            // Status tints the card's hairline border and wash; the
+                                                            // StatusBadge below names it. (This was a 4px coloured
+                                                            // side tab — the Flat-By-Default rule in DESIGN.md.)
+                                                            let accentColor = "border border-[hsl(var(--border))]";
+                                                            if (status === "ongoing") accentColor = "border border-[hsl(var(--brand))]/40 bg-[hsl(var(--brand-light))]/40";
+                                                            else if (status === "upcoming") accentColor = "border border-[hsl(var(--success))]/35";
+                                                            else if (status === "completed") accentColor = "border border-[hsl(var(--border))] opacity-80";
 
                                                             return (
                                                                 <div
@@ -885,7 +908,7 @@ export default function EmployeeShiftsPage() {
                                                                 >
                                                                     <div>
                                                                         <div className="flex items-center justify-between gap-2 mb-1.5">
-                                                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[8px] uppercase tracking-wider">
+                                                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase tracking-wider">
                                                                                 {s.shift_type}
                                                                             </span>
                                                                             <StatusBadge status={status} />
@@ -898,7 +921,7 @@ export default function EmployeeShiftsPage() {
                                                                                 {s.end_time?.split('T')[1]?.substring(0, 5)}
                                                                             </span>
                                                                             {s.start_time && s.end_time && (
-                                                                                <span className="text-[9px] text-[hsl(var(--muted-foreground))] font-normal ml-0.5">
+                                                                                <span className="text-[10px] text-[hsl(var(--muted-foreground))] font-normal ml-0.5">
                                                                                     ({formatDurationHours(calculateShiftDuration(s.start_time.split('T')[1]?.substring(0, 5) || "00:00", s.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
                                                                                 </span>
                                                                             )}
@@ -921,7 +944,7 @@ export default function EmployeeShiftsPage() {
                                                                     </div>
 
                                                                     {hasTasks && (
-                                                                        <div className="mt-2 flex items-center gap-1 text-[8px] text-emerald-600 font-bold uppercase">
+                                                                        <div className="mt-2 flex items-center gap-1 text-[10px] text-emerald-600 font-bold uppercase">
                                                                             <ClipboardList size={10} className="shrink-0" />
                                                                             <span>
                                                                                 {s.ShiftChecklistItem.filter((item: any) => item.status === 'done').length}/{s.ShiftChecklistItem.length} Tasks Done
@@ -1016,11 +1039,11 @@ export default function EmployeeShiftsPage() {
                                                                                         {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
                                                                                     </p>
                                                                                     <div className="flex items-center gap-1.5 mt-1">
-                                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
+                                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase">
                                                                                             {shift.shift_type}
                                                                                         </span>
                                                                                         {hasTasks && (
-                                                                                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
+                                                                                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[10px] uppercase">
                                                                                                 <ClipboardList size={10} className="shrink-0" />
                                                                                                 {completedTasks}/{shift.ShiftChecklistItem.length} Tasks
                                                                                             </span>
@@ -1130,11 +1153,11 @@ export default function EmployeeShiftsPage() {
                                                                                         {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
                                                                                     </p>
                                                                                     <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[9px] uppercase">
+                                                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase">
                                                                                             {shift.shift_type}
                                                                                         </span>
                                                                                         {shift.ShiftChecklistItem && shift.ShiftChecklistItem.length > 0 && (
-                                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[9px] uppercase">
+                                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-100 font-bold text-[10px] uppercase">
                                                                                                 <ClipboardList size={10} className="shrink-0" />
                                                                                                 {shift.ShiftChecklistItem.filter((item: any) => item.status === 'done').length}/{shift.ShiftChecklistItem.length} Tasks
                                                                                             </span>
@@ -1326,7 +1349,7 @@ export default function EmployeeShiftsPage() {
                                                         style={{ width: `${Math.round((detailsChecklist.filter((t: any) => t.status === 'done').length / detailsChecklist.length) * 100)}%` }}
                                                     />
                                                 </div>
-                                                <span className="text-[9px] font-black text-slate-500 tabular-nums">
+                                                <span className="text-[10px] font-black text-slate-500 tabular-nums">
                                                     {detailsChecklist.filter((t: any) => t.status === 'done').length}/{detailsChecklist.length}
                                                 </span>
                                             </div>
@@ -1381,18 +1404,18 @@ export default function EmployeeShiftsPage() {
                                                                             {task.task_text}
                                                                         </p>
                                                                         {task.is_required && (
-                                                                            <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-amber-500 bg-amber-50 px-1 py-0.5 rounded border border-amber-200">
+                                                                            <span className="inline-flex items-center gap-0.5 text-[10px] font-black uppercase text-[hsl(var(--warning-fg))] bg-[hsl(var(--warning-light))] px-1 py-0.5 rounded border border-[hsl(var(--warning))]/30">
                                                                                 Required
                                                                             </span>
                                                                         )}
                                                                         {task.proof_image_required && (
-                                                                            <span className="inline-flex items-center gap-0.5 text-[7px] font-black uppercase text-rose-500 bg-rose-50 px-1 py-0.5 rounded border border-rose-200">
+                                                                            <span className="inline-flex items-center gap-0.5 text-[10px] font-black uppercase text-[hsl(var(--danger-fg))] bg-[hsl(var(--danger-light))] px-1 py-0.5 rounded border border-[hsl(var(--danger))]/30">
                                                                                 Photo Required
                                                                             </span>
                                                                         )}
                                                                     </div>
                                                                     {task.instructions && (
-                                                                        <p className="text-[9px] text-slate-400 mt-0.5">
+                                                                        <p className="text-[10px] text-slate-400 mt-0.5">
                                                                             {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
                                                                         </p>
                                                                     )}
@@ -1525,7 +1548,7 @@ export default function EmployeeShiftsPage() {
                                                                         );
                                                                     })()}
                                                                     {task.status === 'not_done' && task.reason && (
-                                                                        <p className="text-[9px] text-rose-500 font-medium mt-1">
+                                                                        <p className="text-[10px] text-rose-500 font-medium mt-1">
                                                                             Reason: <span className="italic">"{task.reason}"</span>
                                                                         </p>
                                                                     )}
@@ -1535,7 +1558,7 @@ export default function EmployeeShiftsPage() {
                                                             <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
                                                                 <button
                                                                     className={cn(
-                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                        "px-2 py-0.5 text-[10px] font-black uppercase tracking-wider rounded transition-all border",
                                                                         task.status === 'done'
                                                                             ? (isEditable
                                                                                 ? "bg-emerald-500 border-emerald-500 text-white shadow-sm font-black"
@@ -1564,7 +1587,7 @@ export default function EmployeeShiftsPage() {
 
                                                                 <button
                                                                     className={cn(
-                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                        "px-2 py-0.5 text-[10px] font-black uppercase tracking-wider rounded transition-all border",
                                                                         task.status === 'not_done'
                                                                             ? (isEditable
                                                                                 ? "bg-rose-500 border-rose-500 text-white shadow-sm font-black"
@@ -1589,7 +1612,7 @@ export default function EmployeeShiftsPage() {
 
                                                                 <button
                                                                     className={cn(
-                                                                        "px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded transition-all border",
+                                                                        "px-2 py-0.5 text-[10px] font-black uppercase tracking-wider rounded transition-all border",
                                                                         task.status === 'not_applicable'
                                                                             ? (isEditable
                                                                                 ? "bg-slate-500 border-slate-500 text-white shadow-sm font-black"

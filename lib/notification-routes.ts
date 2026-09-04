@@ -133,5 +133,13 @@ export function getNotificationRoute(
     return '/employee/shifts?tab=upcoming';
   }
 
+  // A submitted compliance log lands on the reports tab, where the readings,
+  // photos and signatures are reviewed. Only owners and managers hold that page.
+  if (type === 'COMPLIANCE_SUBMITTED') {
+    if (userRole === 'owner') return '/owner/compliance?tab=reports';
+    if (userRole === 'manager') return '/manager/compliance?tab=reports';
+    return null;
+  }
+
   return null;
 }

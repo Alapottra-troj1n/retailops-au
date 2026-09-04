@@ -20,10 +20,11 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveRequest, LeaveType as LeaveTypeRecord } from "@/types/database";
+import { LeaveDocumentButton } from "@/components/leave/leave-document-dialog";
 
 interface LeaveRecord extends LeaveRequest {
     Employee?: { first_name: string; last_name: string } | null;
-    LeaveType?: { name: string; is_paid: boolean } | null;
+    LeaveType?: { name: string; is_paid: boolean; requires_doc?: boolean } | null;
 }
 
 type MainTab = "requests" | "types";
@@ -320,6 +321,17 @@ export default function OwnerLeavePage() {
                                                     {lr.reason && (
                                                         <p className="text-xs text-[hsl(var(--muted-foreground))] mt-0.5 italic truncate max-w-xs sm:max-w-md">"{lr.reason}"</p>
                                                     )}
+                                                    {/* The certificate the employee had to upload was
+                                                        never shown here — the one place an owner
+                                                        decides the request. */}
+                                                    <div className="mt-1.5 empty:hidden">
+                                                        <LeaveDocumentButton
+                                                            requestId={lr.request_id}
+                                                            hasDocument={!!lr.document_url}
+                                                            requiresDocument={!!lr.LeaveType?.requires_doc}
+                                                            title={`${getEmployeeName(lr)} · ${lr.LeaveType?.name ?? "Leave"}`}
+                                                        />
+                                                    </div>
                                                     {lr.rejection_reason && (
                                                         <p className="text-xs text-[hsl(var(--danger))] mt-0.5">
                                                             Rejection: {lr.rejection_reason}
