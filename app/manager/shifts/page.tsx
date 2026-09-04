@@ -17,6 +17,7 @@ import { createBusinessTimestamp } from "@/lib/timezone-utils";
 import { toast } from "sonner";
 import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2, Image } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientNow } from "@/hooks/use-client-now";
 import { cn } from "@/lib/utils";
 import { isOrderTask, orderLinkForTask } from "@/lib/orders/shift-link";
 import { createClient } from "@/lib/supabase/client";
@@ -102,14 +103,10 @@ export default function ManagerShiftsPage() {
 
     const isClockedIn = ["CLOCK_IN", "BREAK_START", "BREAK_END"].includes(attendanceData?.current_status);
 
-    const [now, setNow] = useState(new Date());
-
-    useEffect(() => {
-        const interval = setInterval(() => {
-            setNow(new Date());
-        }, 10000);
-        return () => clearInterval(interval);
-    }, []);
+    // null until the browser is running the page. The week strip and the
+    // "today" highlight derive from this so the server render and the first
+    // client render agree. See hooks/use-client-now.ts.
+    const now = useClientNow(10_000);
 
     // Memoized configs for real-time invalidator
     const realtimeConfigs = useMemo(() => [
@@ -187,6 +184,10 @@ export default function ManagerShiftsPage() {
     // Re-evaluate now every time shifts data, timezone, or local time ticker changes
     // so a shift is immediately moved between "upcoming", "ongoing", and "past" sections.
     const { ongoing, upcoming, past } = useMemo(() => {
+        // No clock yet (server render / first client render): nothing can be
+        // sorted, and the queries that fill `shifts` have not run either.
+        if (!now) return { ongoing: [] as any[], upcoming: [] as any[], past: [] as any[] };
+
         const ongoing = shifts.filter((s: any) => {
             const start = parseShiftTime(s.start_time);
             const end = parseShiftTime(s.end_time);
@@ -350,8 +351,12 @@ export default function ManagerShiftsPage() {
         }
     }, [searchParams, shifts]);
 
+    /** Today's key for the strip; null until the browser clock is known. */
+    const todayKey = now ? formatToDateString(now) : null;
+
     const currentRosterDates = useMemo(() => {
-        const d = new Date();
+        if (!now) return [];
+        const d = new Date(now);
         const day = d.getDay();
         const diff = d.getDate() - day + (day === 0 ? -6 : 1);
         const monday = new Date(d.setDate(diff));
@@ -366,7 +371,7 @@ export default function ManagerShiftsPage() {
         if (rosterPeriod === "weekly") startDiff = weekOffset * 7;
         if (rosterPeriod === "fortnightly") startDiff = weekOffset * 14;
         if (rosterPeriod === "monthly") {
-            const currentMonth = new Date();
+            const currentMonth = new Date(now);
             currentMonth.setMonth(currentMonth.getMonth() + weekOffset);
             currentMonth.setDate(1);
             currentMonth.setHours(0, 0, 0, 0);
@@ -389,7 +394,7 @@ export default function ManagerShiftsPage() {
             days.push(next);
         }
         return days;
-    }, [weekOffset, rosterPeriod]);
+    }, [now, weekOffset, rosterPeriod]);
 
     return (
         <DashboardLayout
@@ -695,7 +700,7 @@ export default function ManagerShiftsPage() {
                                 {currentRosterDates.map((day: Date) => {
                                     const dateStr = formatToDateString(day);
                                     const dayShifts = shifts.filter((s: any) => (s.shift_date?.split('T')[0] || s.shift_date) === dateStr);
-                                    const isToday = formatToDateString(new Date()) === dateStr;
+                                    const isToday = todayKey === dateStr;
 
                                     return (
                                         <div

@@ -20,6 +20,7 @@ import { createBusinessTimestamp, getDateInTimezone, getTimeInTimezone } from "@
 import { toast } from "sonner";
 import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2, Image } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientNow } from "@/hooks/use-client-now";
 import { cn } from "@/lib/utils";
 import { isOrderTask, orderLinkForTask } from "@/lib/orders/shift-link";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
@@ -91,16 +92,14 @@ export default function EmployeeShiftsPage() {
     const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
 
-    const [now, setNow] = useState(new Date());
-
-    useEffect(() => {
-        const interval = setInterval(() => {
-            setNow(new Date());
-        }, 10000);
-        return () => clearInterval(interval);
-    }, []);
+    // null until the browser is running the page. Everything below that puts
+    // "today" into the markup — the week strip, the today highlight, the
+    // query dates — derives from this, so the server render and the first
+    // client render agree. See hooks/use-client-now.ts.
+    const now = useClientNow(10_000);
 
     const nowLocalStr = useMemo(() => {
+        if (!now) return "";
         const iso = now.toISOString();
         const datePart = getDateInTimezone(iso, businessTimezone);
         const timePart = getTimeInTimezone(iso, businessTimezone);
@@ -115,9 +114,13 @@ export default function EmployeeShiftsPage() {
         return `${y}-${m}-${d}`;
     };
 
+    /** Today's key for the strip; null until the browser clock is known. */
+    const todayKey = now ? formatToDateString(now) : null;
+
     // Flexible Roster Range calculation
     const currentRosterDates = useMemo(() => {
-        const d = new Date();
+        if (!now) return [];
+        const d = new Date(now);
         const day = d.getDay();
         const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Monday start
         const monday = new Date(d.setDate(diff));
@@ -134,7 +137,7 @@ export default function EmployeeShiftsPage() {
         if (rosterPeriod === "fortnightly") startDiff = weekOffset * 14;
         if (rosterPeriod === "monthly") {
             // For monthly, align to the first of the month for better UX
-            const currentMonth = new Date();
+            const currentMonth = new Date(now);
             currentMonth.setMonth(currentMonth.getMonth() + weekOffset);
             currentMonth.setDate(1);
             currentMonth.setHours(0, 0, 0, 0);
@@ -157,11 +160,12 @@ export default function EmployeeShiftsPage() {
             days.push(next);
         }
         return days;
-    }, [weekOffset, rosterPeriod]);
+    }, [now, weekOffset, rosterPeriod]);
 
     const todayStr = useMemo(() => {
-        return getDateInTimezone(new Date().toISOString(), businessTimezone);
-    }, [businessTimezone]);
+        if (!now) return "";
+        return getDateInTimezone(now.toISOString(), businessTimezone);
+    }, [now, businessTimezone]);
 
     const fromDate = useMemo(() => {
         if (currentRosterDates.length === 0) return "";
@@ -178,6 +182,7 @@ export default function EmployeeShiftsPage() {
         queryFn: () => apiGet<any[]>("/shifts/me", { tab: "ongoing", today: todayStr, nowLocal: nowLocalStr }),
         refetchInterval: 60_000,
         staleTime: 0,
+        enabled: now !== null,
     });
 
     const [upcomingLimit, setUpcomingLimit] = useState(10);
@@ -190,6 +195,7 @@ export default function EmployeeShiftsPage() {
             offset: 0,
             nowLocal: nowLocalStr
         }),
+        enabled: now !== null,
     });
     const upcomingShiftsRaw = upcomingShiftsData?.shifts || [];
     const upcomingHasMore = upcomingShiftsData?.hasMore || false;
@@ -204,6 +210,7 @@ export default function EmployeeShiftsPage() {
             offset: 0,
             nowLocal: nowLocalStr
         }),
+        enabled: now !== null,
     });
     const historyShiftsRaw = historyShiftsData?.shifts || [];
     const historyHasMore = historyShiftsData?.hasMore || false;
@@ -352,6 +359,10 @@ export default function EmployeeShiftsPage() {
     // Re-evaluate now every time shifts data, timezone, or local time ticker changes
     // so a shift is immediately moved between "upcoming", "ongoing", and "past" sections.
     const { ongoing, upcoming, past } = useMemo(() => {
+        // No clock yet (server render / first client render): nothing can be
+        // sorted, and the queries that fill `shifts` have not run either.
+        if (!now) return { ongoing: [] as any[], upcoming: [] as any[], past: [] as any[] };
+
         const ongoing = shifts.filter((s: any) => {
             const start = parseShiftTime(s.start_time);
             const end = parseShiftTime(s.end_time);
@@ -806,7 +817,7 @@ export default function EmployeeShiftsPage() {
                                 {currentRosterDates.map((day: Date) => {
                                     const dateStr = formatToDateString(day);
                                     const dayShifts = shifts.filter((s: any) => (s.shift_date?.split('T')[0] || s.shift_date) === dateStr);
-                                    const isToday = formatToDateString(new Date()) === dateStr;
+                                    const isToday = todayKey === dateStr;
 
                                     return (
                                         <div
