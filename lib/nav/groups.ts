@@ -758,3 +758,38 @@ export function writeNavChildOrder(state: Record<string, string[]>): void {
         // A sub-menu that forgets its arrangement beats one that throws mid-drag.
     }
 }
+
+/**
+ * Which modules a role's bottom bar shows, in order, when the first four of
+ * the flat list are not the right four.
+ *
+ * The bar has four slots and by default takes the flat list from the top, which
+ * follows the sidebar. For a manager that put Task Management in the last slot
+ * and left My Shifts — the page a manager opens on the phone to see when they
+ * are working — eight rows deep in the drawer. Roles not listed here keep the
+ * default, as does a custom role, whose matrix decides what exists at all.
+ */
+export const MOBILE_BAR_KEYS: Partial<Record<NavRole, ModuleKey[]>> = {
+    manager: ['dashboard', 'employees', 'roster', 'shifts'],
+};
+
+/**
+ * The modules for the bottom bar: the role's pick list where one exists, then
+ * the flat list in order to fill whatever slots remain. A picked module the
+ * role cannot actually reach is skipped rather than shown as a dead tab.
+ */
+export function mobileBarItems(entries: NavEntry[], role: string, limit: number): FlatNavItem[] {
+    const flat = flattenNavEntries(entries);
+    const picks = MOBILE_BAR_KEYS[role as NavRole] ?? [];
+
+    const chosen: FlatNavItem[] = [];
+    for (const key of picks) {
+        const item = flat.find((candidate) => candidate.key === key);
+        if (item && !chosen.includes(item)) chosen.push(item);
+    }
+    for (const item of flat) {
+        if (chosen.length >= limit) break;
+        if (!chosen.includes(item)) chosen.push(item);
+    }
+    return chosen.slice(0, limit);
+}

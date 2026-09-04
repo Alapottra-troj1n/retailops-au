@@ -14,10 +14,10 @@ import { useNavEntries, useNavRole } from "./sidebar";
 import { moduleIcon } from "./module-icons";
 import {
     buildSearchIndex,
-    flattenNavEntries,
     isEntryActive,
     isGroup,
     isMemberActive,
+    mobileBarItems,
     searchNav,
     visibleChildren,
 } from "@/lib/nav/groups";
@@ -55,9 +55,13 @@ export function MobileNav({ role }: MobileNavProps) {
      * still groups, because there the nesting is what keeps a long list
      * readable.
      */
+    //
+    // Which four is decided per role in lib/nav/groups (MOBILE_BAR_KEYS), with
+    // the flat list filling in behind — a manager gets My Shifts here instead of
+    // Task Management.
     const primary = useMemo(
-        () => flattenNavEntries(entries).slice(0, PRIMARY_TAB_LIMIT),
-        [entries]
+        () => mobileBarItems(entries, navRole, PRIMARY_TAB_LIMIT),
+        [entries, navRole]
     );
 
     /** The drawer is the full map, grouped — not the leftovers from the bar. */
@@ -106,10 +110,14 @@ export function MobileNav({ role }: MobileNavProps) {
               removes the strip of page that showed underneath it, and puts the
               targets against the screen edge where a thumb already rests.
               The safe-area inset keeps the row clear of the iOS home indicator.
+              The top padding is deliberately generous: with pt-1 the icons sat
+              hard against the border and the bar read as cramped. The page
+              keeps pb-28 under it (dashboard-layout.tsx), which still clears
+              this height with room to spare.
             */}
             <nav className="fixed inset-x-0 bottom-0 z-50 lg:hidden">
                 <div
-                    className="flex items-center justify-around border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 px-1 pt-1 backdrop-blur-lg"
+                    className="flex items-center justify-around border-t border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 px-1 pt-3 backdrop-blur-lg"
                     style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
                 >
                     {/* Primary nav items */}
@@ -122,7 +130,7 @@ export function MobileNav({ role }: MobileNavProps) {
                                 className={cn(
                                     // flex-1 so the tabs divide the full width evenly
                                     // now that the bar spans the screen.
-                                    "flex flex-1 flex-col items-center justify-center gap-1 min-h-11 py-1.5 px-1 rounded-xl transition-all duration-200",
+                                    "flex flex-1 flex-col items-center justify-center gap-1 min-h-12 py-2 px-1 rounded-xl transition-all duration-200",
                                     isActive
                                         ? "text-[hsl(var(--brand))]"
                                         : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
@@ -150,7 +158,7 @@ export function MobileNav({ role }: MobileNavProps) {
                     <button
                         onClick={() => setMoreOpen(true)}
                         className={cn(
-                            "flex flex-1 flex-col items-center justify-center gap-1 min-h-11 py-1.5 px-1 rounded-xl transition-all duration-200",
+                            "flex flex-1 flex-col items-center justify-center gap-1 min-h-12 py-2 px-1 rounded-xl transition-all duration-200",
                             isMoreActive || moreOpen
                                 ? "text-[hsl(var(--brand))]"
                                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
