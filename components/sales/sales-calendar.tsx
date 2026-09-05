@@ -329,6 +329,7 @@ export function SalesCalendar({
                                             <Button
                                                 variant="ghost"
                                                 size="icon"
+                                                className="hover:bg-[hsl(var(--danger-light))] hover:text-[hsl(var(--danger-fg))] focus-visible:text-[hsl(var(--danger-fg))]"
                                                 aria-label={`Delete ${record.operator_label}`}
                                                 onClick={() => onDelete([record])}
                                             >

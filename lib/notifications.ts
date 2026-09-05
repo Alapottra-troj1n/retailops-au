@@ -35,7 +35,9 @@ export type NotificationType =
     | 'CHECKLIST_TASK_NOT_DONE'
     | 'CHECKLIST_TASK_NA'
     // ---- Compliance ----
-    | 'COMPLIANCE_SUBMITTED';   // Sent to owners when a compliance log is submitted
+    | 'COMPLIANCE_SUBMITTED'    // Sent to owners when a compliance log is submitted
+    // ---- Availability ----
+    | 'AVAILABILITY_UNAVAILABLE'; // Sent to owners/managers when staff mark a day unavailable
 
 export interface CreateNotificationParams {
     business_id: string;
@@ -80,6 +82,7 @@ export async function createNotification(params: CreateNotificationParams) {
             'TIMESHEET_APPROVED':       'notify_managers_timesheets',
             'TIMESHEET_REJECTED':       'notify_managers_timesheets',
             'EMPLOYEE_JOINED':          'notify_managers_new_members',
+            'AVAILABILITY_UNAVAILABLE': 'notify_managers_shifts',
         };
 
         let filteredUserIds = [...user_ids];

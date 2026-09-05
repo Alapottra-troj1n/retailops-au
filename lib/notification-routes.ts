@@ -141,5 +141,12 @@ export function getNotificationRoute(
     return null;
   }
 
+  // Someone is now unavailable on a day: the roster is where that matters.
+  if (type === 'AVAILABILITY_UNAVAILABLE') {
+    if (userRole === 'owner') return '/owner/roster';
+    if (userRole === 'manager') return '/manager/roster';
+    return null;
+  }
+
   return null;
 }

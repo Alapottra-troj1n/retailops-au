@@ -96,6 +96,9 @@ export function SalesPage({ role }: { role: "owner" }) {
     // an existing record from adding a new one on that date.
     const [formDate, setFormDate] = React.useState<string | null>(null);
     const [editing, setEditing] = React.useState<ShiftRecord | null>(null);
+    // True only when the page-level "Add daily sales" button opened the form:
+    // that is the one entry with no day in mind, so it alone shows a date field.
+    const [pickDate, setPickDate] = React.useState(false);
 
     /*
       Who may change the takings on this page.
@@ -112,19 +115,22 @@ export function SalesPage({ role }: { role: "owner" }) {
     */
     const { canWrite: canEditSales, canDelete: canDeleteSales } = useModulePermissions("sales");
 
-    const openAdd = (tradingDate: string) => {
+    const openAdd = (tradingDate: string, options?: { pickDate?: boolean }) => {
         setEditing(null);
+        setPickDate(!!options?.pickDate);
         setFormDate(tradingDate);
     };
 
     const openEdit = (shift: ShiftRecord) => {
         setEditing(shift);
+        setPickDate(false);
         setFormDate(shift.trading_date);
     };
 
     const closeForm = () => {
         setFormDate(null);
         setEditing(null);
+        setPickDate(false);
     };
 
     const { data: summary, isLoading } = useQuery({
@@ -186,7 +192,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                         which is exactly why the Daily PERIOD went and this did
                         not. */}
                     {canEditSales && (
-                        <Button onClick={() => openAdd(todayKey())}>
+                        <Button onClick={() => openAdd(todayKey(), { pickDate: true })}>
                             <Plus size={16} /> Add daily sales
                         </Button>
                     )}
@@ -328,7 +334,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                             : "Nothing has been entered for this period yet."}
                     </p>
                     {canEditSales && (
-                        <Button className="mt-4" onClick={() => openAdd(todayKey())}>
+                        <Button className="mt-4" onClick={() => openAdd(todayKey(), { pickDate: true })}>
                             <Plus size={16} /> Add daily sales
                         </Button>
                     )}
@@ -355,7 +361,22 @@ export function SalesPage({ role }: { role: "owner" }) {
                 )
             )}
 
-            <ShiftFormDialog tradingDate={formDate} shift={editing} onClose={closeForm} />
+            {/* The dialog always gets the whole day. Add on a day that already
+                has clerks opens those rows plus a fresh one; Edit opens them
+                with the clicked clerk focused and "Add another clerk" under it. */}
+            <ShiftFormDialog
+                tradingDate={formDate}
+                // The page-level button is "record a new sale", so it opens
+                // blank even when today already has clerks — those stay, and
+                // the form says so. A row's Add or Edit opens that day's rows.
+                records={formDate && !pickDate ? records.byDate.get(formDate) ?? [] : []}
+                existingForDate={(d) => records.byDate.get(d) ?? []}
+                focusShiftId={editing?.shift_sale_id ?? null}
+                startWithNewRow={!editing}
+                canDelete={canDeleteSales}
+                allowDateChange={pickDate}
+                onClose={closeForm}
+            />
 
             {/*
               One confirmation for every delete on the page, whichever view

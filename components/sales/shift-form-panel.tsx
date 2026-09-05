@@ -3,17 +3,16 @@
 import React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Save, Plus, X } from "lucide-react";
+import { Save, Plus, X, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RequiredMark } from "@/components/ui/required-mark";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { apiPost, apiPut } from "@/lib/api-client";
 import { readFigures, roundMoney } from "@/lib/sales-engine";
 import { formatCurrency, cn } from "@/lib/utils";
 import {
-    ShiftReviewForm,
     DocketDetail,
     emptyShiftValues,
     type ShiftFormValues,
@@ -22,20 +21,20 @@ import {
 import { DocketUpload, type DocketDraft } from "./docket-upload";
 
 /**
- * The shift form, for recording a day's clerks or correcting one of them.
+ * The day form: one trading date, a row per clerk, one save.
  *
- * ADDING records several clerks at once. A trading day is one row in the
- * owner's spreadsheet with a column per clerk, so entering it a clerk at a
- * time — reopening the dialog, retyping the date — was making the app slower
- * than the paper it replaces. One date, a row per clerk, one save.
+ * A trading day is one row in the owner's spreadsheet with a column per clerk,
+ * so the form is built the same way — and it is the SAME form whether the day
+ * is new or already recorded. Editing used to open a single saved record in a
+ * one-record form, which meant a day saved with only "Clerk 1" could never gain
+ * a "Clerk 2" from Edit. Now Edit opens every saved clerk as a row: change a
+ * figure, remove a row, add another clerk, save once.
  *
- * EDITING stays one record. The rows above become separate `ShiftSale` rows on
- * save, and a correction applies to exactly one of them; offering the list
- * again here would raise "which of these am I editing?" for no gain.
- *
- * Lives in a dialog rather than its own page: recording a day is a small,
- * frequent act done while looking at the week, and bouncing out to a route and
- * back loses that context.
+ * On save, each kind of row takes its own road: a changed saved row is a PUT
+ * (partial — only the fields on the row, so a docket's drawer and GST figures
+ * survive), a removed saved row goes through the bulk delete, and a filled new
+ * row is a POST. They run in sequence, never in parallel: every write rebuilds
+ * the day's rollup from all of that day's shifts, and two at once would race.
  *
  * PHOTO ENTRY IS OFF BY DEFAULT — see DOCKET_PHOTO_ENABLED below.
  */
@@ -63,14 +62,24 @@ export interface ShiftRecord {
     [figure: string]: unknown;
 }
 
-/** One clerk's line while adding. Each becomes its own `ShiftSale` on save. */
-interface ClerkRow {
-    /** Stable across re-renders so removing a row does not re-key the others. */
-    key: string;
+/** The fields a row carries; a saved row also remembers what it was loaded with. */
+interface RowFields {
     operator_label: string;
     cash_sales: string;
     eftpos_sales: string;
     notes: string;
+}
+
+/** One clerk's line. A saved row carries its id; a new row becomes a `ShiftSale` on save. */
+interface ClerkRow extends RowFields {
+    /** Stable across re-renders so removing a row does not re-key the others. */
+    key: string;
+    /** Present on a row loaded from the database. */
+    shift_sale_id?: string;
+    /** What the saved row looked like when the form opened, for change detection. */
+    original?: RowFields;
+    /** A saved row marked for deletion; carried out on save, undoable until then. */
+    removed?: boolean;
 }
 
 function money(value: string): number {
@@ -78,130 +87,191 @@ function money(value: string): number {
     return value.trim() !== "" && Number.isFinite(n) ? n : 0;
 }
 
+/** A saved number as the input shows it: nulls blank, "0" kept — a zero drawer is a figure. */
+function numberField(raw: unknown): string {
+    return raw === null || raw === undefined || raw === "" ? "" : String(Number(raw));
+}
+
 /**
- * A row nobody has entered figures into — skipped on save rather than rejected.
- *
- * Deliberately ignores the clerk name. Names now arrive pre-filled as "Clerk 1",
- * "Clerk 2", … so the label no longer signals whether anyone touched the row —
- * counting it would make every freshly added row look filled-in and then fail
- * validation for having no takings, blocking the save.
+ * A new row nobody has entered figures into — skipped on save rather than
+ * rejected. Deliberately ignores the clerk name, which arrives pre-filled.
  */
 function isBlankRow(row: ClerkRow): boolean {
     return (
+        !row.shift_sale_id &&
         row.cash_sales.trim() === "" &&
         row.eftpos_sales.trim() === "" &&
         row.notes.trim() === ""
     );
 }
 
-/** Fills the form from a saved row — numbers become strings, nulls become blank. */
+function sameFields(a: RowFields, b: RowFields): boolean {
+    return (
+        a.operator_label.trim() === b.operator_label.trim() &&
+        money(a.cash_sales) === money(b.cash_sales) &&
+        money(a.eftpos_sales) === money(b.eftpos_sales) &&
+        a.notes.trim() === b.notes.trim()
+    );
+}
+
+/** Fills the docket detail from a saved row — numbers become strings, nulls become blank. */
 function valuesFromShift(shift: ShiftRecord): ShiftFormValues {
     const values = emptyShiftValues();
-
-    for (const name of Object.keys(values)) {
-        const raw = shift[name];
-        values[name] = raw === null || raw === undefined ? "" : String(Number(raw));
-    }
-
+    for (const name of Object.keys(values)) values[name] = numberField(shift[name]);
     return values;
 }
 
 interface ShiftFormPanelProps {
-    /** Pre-selected date for a new shift, or the shift's own date when editing. */
+    /** The trading day the form is about. */
     tradingDate: string;
-    /** Present when correcting an existing shift. */
-    shift?: ShiftRecord | null;
+    /** The day's saved clerks, if any. */
+    records?: ShiftRecord[];
+    /** The saved clerk the owner clicked Edit on: focused and highlighted. */
+    focusShiftId?: string | null;
+    /** Open with a fresh clerk row already added. */
+    startWithNewRow?: boolean;
+    /** Whether saved clerks may be removed from here. */
+    canDelete?: boolean;
+    /**
+     * Show the date field. Only the page-level "Add daily sales" button opens
+     * the form without a day in mind; a row's Edit or Add already named its
+     * date, and re-asking there was a field to get wrong for no reason.
+     */
+    allowDateChange?: boolean;
+    /** What a day already holds, for the blank form opened from the page button. */
+    existingForDate?: (date: string) => ShiftRecord[];
     onSaved: () => void;
     onCancel: () => void;
 }
 
-export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftFormPanelProps) {
+/**
+ * Renders the dialog's BODY and FOOTER as siblings — the body scrolls, the
+ * footer with Cancel and Save stays pinned — so it must sit directly inside a
+ * DialogContent.
+ */
+export function ShiftFormPanel({
+    tradingDate,
+    records = [],
+    focusShiftId = null,
+    startWithNewRow = false,
+    canDelete = false,
+    allowDateChange = true,
+    existingForDate,
+    onSaved,
+    onCancel,
+}: ShiftFormPanelProps) {
     const queryClient = useQueryClient();
-    const editing = !!shift;
+    const [date, setDate] = React.useState(tradingDate);
 
-    const [date, setDate] = React.useState(shift?.trading_date ?? tradingDate);
+    // Clerks already recorded on the chosen day that are NOT in this form —
+    // the blank "Add daily sales" case. New rows number on from them.
+    const alreadyOnDay = records.length === 0 && existingForDate ? existingForDate(date) : [];
 
     /**
      * Row keys — NOT the array index, and not a module-level counter.
      *
      * An index key makes React reuse the wrong input when a middle row is
-     * removed, so the row below inherits the deleted row's text.
-     *
-     * A module counter looked fine and was not: module state and component
-     * state have different lifetimes. Fast Refresh reloads the module — resetting
-     * the counter to zero — while preserving `rows`, so the next row added came
-     * back as `row-1` alongside the `row-1` already on screen. The server and
-     * the browser also evaluate the module separately, each with its own count.
-     *
-     * `useId` is stable across SSR and hydration (these keys end up in `id`
-     * attributes, so a random prefix would mismatch), and the ref lives and dies
-     * with the rows it is numbering.
+     * removed. A module counter is reset by Fast Refresh and evaluated
+     * separately on the server and the client. `useId` is stable across SSR
+     * and hydration (these keys end up in `id` attributes), and the ref lives
+     * and dies with the rows it numbers.
      */
     const uid = React.useId();
     const nextRowKey = React.useRef(0);
 
-    /**
-     * `position` is the row's place in the list, and only decides its default
-     * name: the first row arrives as "Clerk 1", the second as "Clerk 2", and so
-     * on. Most venues number their drawers rather than naming them, so typing
-     * the same two words on every entry was pure friction — and it is a real
-     * value, not a placeholder, so an untouched row still saves correctly.
-     *
-     * Kept separate from `key`, which counts every row ever minted and must
-     * never be reused; two rows can legitimately hold the same default name
-     * after one in the middle is removed.
-     */
+    /** A fresh row's fields. Most venues number their drawers, so the default
+     *  name is a real value rather than a placeholder — an untouched row still
+     *  saves correctly. */
+    const blankFields = (position: number): RowFields => ({
+        operator_label: `Clerk ${position + 1}`,
+        cash_sales: "",
+        eftpos_sales: "",
+        notes: "",
+    });
+
+    // Minted in event handlers only — a ref read during render is what the
+    // initial rows below avoid by carrying deterministic keys instead.
     const makeRow = React.useCallback((position: number): ClerkRow => {
         const key = `${uid}-${nextRowKey.current}`;
         nextRowKey.current += 1;
-        return {
-            key,
-            operator_label: `Clerk ${position + 1}`,
-            cash_sales: "",
-            eftpos_sales: "",
-            notes: "",
-        };
+        return { key, ...blankFields(position) };
     }, [uid]);
 
-    // Editing drives one record through `values`; adding drives N through
-    // `rows`, with `values` holding only the optional docket detail — which
-    // applies to a single docket and so is sent only when there is one row.
-    const [values, setValues] = React.useState<ShiftFormValues>(() =>
-        shift ? valuesFromShift(shift) : emptyShiftValues(),
-    );
-    const [operatorLabel, setOperatorLabel] = React.useState(shift?.operator_label ?? "");
-    const [notes, setNotes] = React.useState(shift?.notes ?? "");
-    const [rows, setRows] = React.useState<ClerkRow[]>(() => [makeRow(0)]);
+    const [rows, setRows] = React.useState<ClerkRow[]>(() => {
+        const saved: ClerkRow[] = records.map((record) => {
+            const fields: RowFields = {
+                operator_label: record.operator_label,
+                cash_sales: numberField(record.cash_sales),
+                eftpos_sales: numberField(record.eftpos_sales),
+                notes: record.notes ?? "",
+            };
+            return { key: `${uid}-saved-${record.shift_sale_id}`, shift_sale_id: record.shift_sale_id, original: fields, ...fields };
+        });
+        // A new day always opens with a row to type into; an existing day only
+        // when the owner arrived through Add.
+        return saved.length === 0 || startWithNewRow
+            ? [...saved, { key: `${uid}-init`, ...blankFields(saved.length + alreadyOnDay.length) }]
+            : saved;
+    });
 
+    // The docket detail (float, drawer, GST) describes ONE drawer, so it is
+    // offered only while the day holds a single clerk. For a single saved
+    // clerk it opens with that record's figures.
+    const singleSaved = records.length === 1 ? records[0] : null;
+    const [values, setValues] = React.useState<ShiftFormValues>(() =>
+        singleSaved ? valuesFromShift(singleSaved) : emptyShiftValues(),
+    );
+    const originalValues = React.useMemo(
+        () => (singleSaved ? valuesFromShift(singleSaved) : null),
+        [singleSaved],
+    );
     const [confidence, setConfidence] = React.useState<FieldConfidence | undefined>();
     const [docket, setDocket] = React.useState<DocketDraft | undefined>();
+
+    // The clicked clerk gets the caret, on the figure most likely being fixed.
+    const focusRef = React.useRef<HTMLInputElement>(null);
+    React.useEffect(() => {
+        const el = focusRef.current;
+        if (!el) return;
+        const id = window.setTimeout(() => { el.focus(); el.select(); }, 50);
+        return () => window.clearTimeout(id);
+    }, []);
 
     const setValue = React.useCallback((name: string, value: string) => {
         setValues((prev) => ({ ...prev, [name]: value }));
     }, []);
 
-    const setRow = (key: string, field: keyof Omit<ClerkRow, "key">, value: string) => {
+    const setRow = (key: string, field: keyof RowFields, value: string) => {
         setRows((prev) => prev.map((row) => (row.key === key ? { ...row, [field]: value } : row)));
     };
 
-    // The new row is built HERE, in the handler, never inside the updater.
-    // Minting a key is a side effect, and React replays and double-invokes
-    // updaters precisely to catch impure ones — a replay would have burned a
-    // second key for a row that only gets added once.
+    // Built HERE, in the handler, never inside the updater: minting a key is a
+    // side effect and React replays updaters to catch impure ones.
     const addRow = () => {
-        const row = makeRow(rows.length);
+        // Numbered on from every clerk the day will hold: the rows here plus
+        // any already recorded that this form is adding to.
+        const position = rows.filter((r) => !r.removed).length + alreadyOnDay.length;
+        const row = makeRow(position);
         setRows((prev) => [...prev, row]);
     };
 
-    // Never below one row: an empty list leaves nothing to type into and no
-    // obvious way back, and "add a clerk" is the only thing this dialog does.
+    /**
+     * A new row disappears; a saved row is marked for deletion and struck
+     * through, undoable until Save. Never below one row on a day with nothing
+     * saved: an empty list leaves nothing to type into.
+     */
     const removeRow = (key: string) => {
-        // The replacement only ever stands in for a cleared first row, so it is
-        // always position 0 — "Clerk 1".
+        const target = rows.find((r) => r.key === key);
+        if (!target) return;
+        if (target.shift_sale_id) {
+            setRows((prev) => prev.map((r) => (r.key === key ? { ...r, removed: !r.removed } : r)));
+            return;
+        }
         const replacement = makeRow(0);
-        setRows((prev) =>
-            prev.length === 1 ? [replacement] : prev.filter((row) => row.key !== key),
-        );
+        setRows((prev) => {
+            const next = prev.filter((r) => r.key !== key);
+            return next.length === 0 ? [replacement] : next;
+        });
     };
 
     const invalidate = () => {
@@ -211,12 +281,8 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
     };
 
     /**
-     * Pre-fills the form from an extracted docket.
-     *
-     * One docket is one clerk's shift, so this fills the FIRST row and leaves
-     * any others alone. An unreadable image still attaches its photo and leaves
-     * the form blank — the owner keys the shift in with the docket on screen
-     * beside them, which is strictly better than no upload at all.
+     * Pre-fills the form from an extracted docket. One docket is one clerk's
+     * shift, so this fills the FIRST new row and leaves any others alone.
      */
     const applyDraft = (draft: DocketDraft) => {
         setDocket(draft);
@@ -228,30 +294,28 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
 
         const next = emptyShiftValues();
         const trust: FieldConfidence = {};
-
         for (const [name, field] of Object.entries(draft.fields)) {
             if (name in next && field.value !== null) {
                 next[name] = String(field.value);
                 trust[name] = field.confidence;
             }
         }
-
         setValues(next);
         setConfidence(trust);
 
         setRows((prev) => {
-            const [first, ...rest] = prev;
-            return [
-                {
-                    ...first,
-                    operator_label: draft.fields.operator_label?.value
-                        ? String(draft.fields.operator_label.value)
-                        : first.operator_label,
-                    cash_sales: next.cash_sales || first.cash_sales,
-                    eftpos_sales: next.eftpos_sales || first.eftpos_sales,
-                },
-                ...rest,
-            ];
+            const index = prev.findIndex((r) => !r.shift_sale_id);
+            if (index < 0) return prev;
+            const first = prev[index];
+            const filled: ClerkRow = {
+                ...first,
+                operator_label: draft.fields.operator_label?.value
+                    ? String(draft.fields.operator_label.value)
+                    : first.operator_label,
+                cash_sales: next.cash_sales || first.cash_sales,
+                eftpos_sales: next.eftpos_sales || first.eftpos_sales,
+            };
+            return prev.map((r, i) => (i === index ? filled : r));
         });
 
         if (draft.fields.trading_date?.value) setDate(String(draft.fields.trading_date.value));
@@ -263,68 +327,31 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
         );
     };
 
-    const update = useMutation({
-        mutationFn: (payload: Record<string, unknown>) =>
-            apiPut(`/sales/shifts/${shift!.shift_sale_id}`, payload),
-        onSuccess: () => {
-            toast.success("Sales updated");
-            invalidate();
-            onSaved();
-        },
-        onError: (err: Error) => toast.error(err.message || "Could not update the sales"),
-    });
+    // ── What is on the table ───────────────────────────────────────────────
 
-    const create = useMutation({
-        mutationFn: async (payloads: Record<string, unknown>[]) => {
-            // Sequential, deliberately — NOT Promise.all. Each POST rebuilds the
-            // day's SalesData row by re-reading every shift for that date, so two
-            // running at once on the same date would each compute a total from
-            // before the other's insert landed and the later write would win.
-            let saved = 0;
+    const activeRows = rows.filter((r) => !r.removed);
+    const savedRows = activeRows.filter((r) => r.shift_sale_id);
+    const newRows = activeRows.filter((r) => !r.shift_sale_id);
+    const filledNew = newRows.filter((r) => !isBlankRow(r));
+    const removedRows = rows.filter((r) => r.removed && r.shift_sale_id);
+    const dateMoved = date.trim() !== tradingDate;
 
-            for (const payload of payloads) {
-                try {
-                    await apiPost("/sales/shifts", payload);
-                    saved += 1;
-                } catch (err) {
-                    const message = err instanceof Error ? err.message : "Could not record the sales";
-                    // Say what DID save. Silently reporting only the failure
-                    // invites the owner to retype rows that are already in.
-                    throw new Error(
-                        saved > 0
-                            ? `Saved ${saved} of ${payloads.length}. “${payload.operator_label}” failed: ${message}`
-                            : message,
-                    );
-                }
-            }
+    // Only one clerk on the day → the drawer detail applies to it.
+    const detailApplies = activeRows.length === 1 && removedRows.length === 0;
+    const detailChanged =
+        !!singleSaved && !!originalValues && JSON.stringify(values) !== JSON.stringify(originalValues);
 
-            return saved;
-        },
-        onSuccess: (saved) => {
-            toast.success(saved === 1 ? "Daily sales recorded" : `${saved} clerk sales recorded`);
-            invalidate();
-            onSaved();
-        },
-        onError: (err: Error) => {
-            // Some rows may have landed before the failure, so the tables behind
-            // the dialog are stale either way.
-            invalidate();
-            toast.error(err.message || "Could not record the sales");
-        },
-    });
+    const changedSaved = savedRows.filter(
+        (r) => dateMoved || !sameFields(r, r.original!) || (detailApplies && detailChanged && r.shift_sale_id === singleSaved?.shift_sale_id),
+    );
 
-    const saving = editing ? update.isPending : create.isPending;
-
-    // ── What is savable ────────────────────────────────────────────────────
-    // A shift needs a clerk and at least one tender. Everything else is optional
-    // — including the register and shift number, which the spreadsheet has never
-    // had and which a summary entry legitimately leaves blank.
-
-    const filledRows = rows.filter((row) => !isBlankRow(row));
+    // The rows that must be complete: every saved row still on the day, and
+    // every new row someone has started.
+    const rowsInPlay = [...savedRows, ...filledNew];
 
     const rowError = (() => {
-        for (const row of filledRows) {
-            if (row.operator_label.trim() === "") return "Every row needs a clerk name.";
+        for (const row of rowsInPlay) {
+            if (row.operator_label.trim() === "") return "Every clerk needs a name.";
             if (row.cash_sales.trim() === "" && row.eftpos_sales.trim() === "") {
                 return `Enter cash, card, or both for ${row.operator_label.trim()}.`;
             }
@@ -332,309 +359,254 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
         return null;
     })();
 
-    /*
-      What the red asterisks answer to.
+    const clerkOk = rowsInPlay.length > 0 && rowsInPlay.every((r) => r.operator_label.trim() !== "");
+    const tenderOk =
+        rowsInPlay.length > 0 &&
+        rowsInPlay.every((r) => r.cash_sales.trim() !== "" || r.eftpos_sales.trim() !== "");
 
-      Each one is derived from the SAME predicate that decides whether Save is
-      enabled, rather than restated beside the label — an asterisk that stays red
-      on a field the form is happy with, or goes black on one it is not, is worse
-      than no asterisk at all.
+    const hasChanges = filledNew.length > 0 || changedSaved.length > 0 || removedRows.length > 0;
+    const canSave = date.trim() !== "" && hasChanges && !rowError;
 
-      Cash and card are a pair: a shift needs one tender or the other, so both
-      marks clear together and one line under them says so.
-    */
-    const clerkOk = editing
-        ? operatorLabel.trim() !== ""
-        : filledRows.length > 0 && filledRows.every((row) => row.operator_label.trim() !== "");
-
-    const tenderOk = editing
-        ? values.cash_sales !== "" || values.eftpos_sales !== ""
-        : filledRows.length > 0 &&
-          filledRows.every(
-              (row) => row.cash_sales.trim() !== "" || row.eftpos_sales.trim() !== "",
-          );
-
-    // The date carries an asterisk, so it has to be able to block the save —
-    // it was not checked at all before, and a cleared date field went to the API
-    // as an empty trading_date.
-    const canSave =
-        date.trim() !== "" &&
-        (editing ? clerkOk && tenderOk : filledRows.length > 0 && !rowError);
-
-    const rowsTotal = roundMoney(
-        filledRows.reduce((sum, row) => sum + money(row.cash_sales) + money(row.eftpos_sales), 0),
+    const dayTotal = roundMoney(
+        rowsInPlay.reduce((sum, r) => sum + money(r.cash_sales) + money(r.eftpos_sales), 0),
     );
 
-    // The docket detail describes one drawer. It is offered — and sent — only
-    // while there is a single clerk; the note below covers the case where it was
-    // filled in first and a second clerk added afterwards.
-    const detailApplies = rows.length === 1;
-
-    // The detail section reconciles the drawer against the tenders, and while
-    // adding, the tenders live on the row rather than in `values`. Without this
-    // merge every check would compare the docket's nett against a cash and card
-    // of zero and report a shift that balances perfectly as broken.
-    const detailValues = React.useMemo(
-        () => ({
-            ...values,
-            cash_sales: rows[0]?.cash_sales ?? "",
-            eftpos_sales: rows[0]?.eftpos_sales ?? "",
-        }),
-        [values, rows],
-    );
-
-    const handleSave = () => {
-        // `readFigures` is the same function the route uses, so the client and
-        // the server agree on which blank fields mean zero (cash, card, float —
-        // NOT NULL columns) and which mean "not captured" (gross, nett, drawer,
-        // GST — nullable). Deriving that here by hand would eventually send a
-        // null at a NOT NULL column, and only on the edit path.
-        if (editing) {
-            // Every field is sent explicitly, including nulls: omitting a
-            // cleared field would silently keep its old value.
-            const figures = readFigures(values) as unknown as Record<string, unknown>;
-
-            update.mutate({
-                trading_date: date,
-                operator_label: operatorLabel.trim(),
-                notes: notes.trim() || null,
-                ...figures,
-            });
-            return;
-        }
-
-        const payloads = filledRows.map((row, index) => {
-            // Only the first row can carry docket detail, and only when it is
-            // the only row — the float, drawer and GST split came off one
-            // docket and cannot be shared out between clerks.
-            const detail = detailApplies && index === 0 ? values : {};
-            const figures = readFigures({
-                ...detail,
-                cash_sales: row.cash_sales,
-                eftpos_sales: row.eftpos_sales,
-            }) as unknown as Record<string, unknown>;
-
-            const fromDocket = detailApplies && index === 0 ? docket : undefined;
-
-            return {
-                trading_date: date,
-                operator_label: row.operator_label.trim(),
-                notes: row.notes.trim() || null,
-                // Provenance is set at creation and never rewritten by an edit.
-                source: fromDocket ? "image" : "manual",
-                register_number: fromDocket?.fields?.register_number?.value ?? null,
-                shift_number: fromDocket?.fields?.shift_number?.value ?? null,
-                shift_identifier: fromDocket?.fields?.shift_identifier?.value ?? null,
-                receipt_number: fromDocket?.fields?.receipt_number?.value ?? null,
-                image_bucket: fromDocket?.image_bucket ?? null,
-                image_path: fromDocket?.image_path ?? null,
-                extraction_payload: fromDocket ? fromDocket.fields : null,
-                extraction_confidence: fromDocket ? confidence ?? null : null,
-                ...figures,
-            };
-        });
-
-        create.mutate(payloads);
+    // The detail section reconciles the drawer against the tenders, which live
+    // on the row; merged here so a balanced shift does not read as broken.
+    // Plain, not memoised: `activeRows` is derived fresh each render, so a memo
+    // keyed on it would never hold.
+    const onlyRow = activeRows[0];
+    const detailValues: ShiftFormValues = {
+        ...values,
+        cash_sales: onlyRow?.cash_sales ?? "",
+        eftpos_sales: onlyRow?.eftpos_sales ?? "",
     };
 
-    const footer = (
-        <div className="space-y-3">
-            {rowError && filledRows.length > 0 && (
-                <p className="text-sm text-amber-700 dark:text-amber-400">{rowError}</p>
-            )}
-            <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={onCancel} disabled={saving}>
-                    Cancel
-                </Button>
-                <Button onClick={handleSave} disabled={!canSave || saving}>
-                    <Save size={16} />
-                    {saving
-                        ? "Saving…"
-                        : editing
-                            ? "Save changes"
-                            : filledRows.length > 1
-                                ? `Save ${filledRows.length} clerks`
-                                : "Save sales"}
-                </Button>
-            </div>
-        </div>
-    );
+    // ── Saving ─────────────────────────────────────────────────────────────
 
-    // ── Editing: one record, the full review form ──────────────────────────
-    if (editing) {
-        return (
-            <div className="space-y-6">
-                <ShiftReviewForm
-                    values={values}
-                    onChange={setValue}
-                    confidence={confidence}
-                    disabled={saving}
-                    header={
-                        <Card>
-                            <CardHeader>
-                                <CardTitle className="text-base">Sales</CardTitle>
-                            </CardHeader>
-                            <CardContent className="space-y-4">
-                                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                                    <div>
-                                        <Label htmlFor="trading_date">
-                                            Date <RequiredMark filled={date.trim() !== ""} />
-                                        </Label>
-                                        <Input
-                                            id="trading_date"
-                                            type="date"
-                                            className="mt-1.5"
-                                            value={date}
-                                            onChange={(e) => setDate(e.target.value)}
-                                            disabled={saving}
-                                        />
-                                    </div>
-                                    <div>
-                                        <Label htmlFor="operator_label">
-                                            Clerk <RequiredMark filled={clerkOk} />
-                                        </Label>
-                                        <Input
-                                            id="operator_label"
-                                            className="mt-1.5"
-                                            placeholder="Clerk 2"
-                                            value={operatorLabel}
-                                            onChange={(e) => setOperatorLabel(e.target.value)}
-                                            disabled={saving}
-                                        />
-                                    </div>
-                                </div>
+    const save = useMutation({
+        mutationFn: async () => {
+            const done = { updated: 0, removed: 0, added: 0 };
+            const step = async (label: string, run: () => Promise<unknown>) => {
+                try {
+                    await run();
+                } catch (err) {
+                    const message = err instanceof Error ? err.message : "Could not save";
+                    const progress = [
+                        done.updated && `${done.updated} updated`,
+                        done.removed && `${done.removed} removed`,
+                        done.added && `${done.added} added`,
+                    ].filter(Boolean).join(", ");
+                    // Say what DID land: silently reporting only the failure
+                    // invites the owner to retype rows that are already in.
+                    throw new Error(progress ? `${progress} before “${label}” failed: ${message}` : `“${label}”: ${message}`);
+                }
+            };
 
-                                <div>
-                                    <Label htmlFor="notes">Notes</Label>
-                                    <Input
-                                        id="notes"
-                                        className="mt-1.5"
-                                        placeholder="Optional"
-                                        value={notes}
-                                        onChange={(e) => setNotes(e.target.value)}
-                                        disabled={saving}
-                                    />
-                                </div>
-                            </CardContent>
-                        </Card>
-                    }
-                />
-                {footer}
-            </div>
-        );
-    }
+            for (const row of changedSaved) {
+                await step(row.operator_label.trim(), async () => {
+                    const tender = readFigures({ cash_sales: row.cash_sales, eftpos_sales: row.eftpos_sales });
+                    // Partial by default so a docket's drawer and GST figures
+                    // survive a cash correction. The single-clerk day sends the
+                    // whole detail because that detail is on screen and editable.
+                    const figures = detailApplies && row.shift_sale_id === singleSaved?.shift_sale_id
+                        ? (readFigures({ ...values, cash_sales: row.cash_sales, eftpos_sales: row.eftpos_sales }) as unknown as Record<string, unknown>)
+                        : { cash_sales: tender.cash_sales, eftpos_sales: tender.eftpos_sales };
+                    await apiPut(`/sales/shifts/${row.shift_sale_id}`, {
+                        trading_date: date,
+                        operator_label: row.operator_label.trim(),
+                        notes: row.notes.trim() || null,
+                        ...figures,
+                    });
+                    done.updated += 1;
+                });
+            }
 
-    // ── Adding: one date, a row per clerk ──────────────────────────────────
+            if (removedRows.length > 0) {
+                await step("remove clerks", async () => {
+                    await apiPost("/sales/shifts/bulk", { shift_sale_ids: removedRows.map((r) => r.shift_sale_id) });
+                    done.removed += removedRows.length;
+                });
+            }
+
+            for (const [index, row] of filledNew.entries()) {
+                await step(row.operator_label.trim(), async () => {
+                    // Only a lone new clerk carries docket detail: the float,
+                    // drawer and GST split came off one docket and cannot be
+                    // shared between clerks.
+                    const withDetail = detailApplies && !singleSaved && index === 0;
+                    const figures = readFigures({
+                        ...(withDetail ? values : {}),
+                        cash_sales: row.cash_sales,
+                        eftpos_sales: row.eftpos_sales,
+                    }) as unknown as Record<string, unknown>;
+                    const fromDocket = withDetail ? docket : undefined;
+
+                    await apiPost("/sales/shifts", {
+                        trading_date: date,
+                        operator_label: row.operator_label.trim(),
+                        notes: row.notes.trim() || null,
+                        // Provenance is set at creation and never rewritten by an edit.
+                        source: fromDocket ? "image" : "manual",
+                        register_number: fromDocket?.fields?.register_number?.value ?? null,
+                        shift_number: fromDocket?.fields?.shift_number?.value ?? null,
+                        shift_identifier: fromDocket?.fields?.shift_identifier?.value ?? null,
+                        receipt_number: fromDocket?.fields?.receipt_number?.value ?? null,
+                        image_bucket: fromDocket?.image_bucket ?? null,
+                        image_path: fromDocket?.image_path ?? null,
+                        extraction_payload: fromDocket ? fromDocket.fields : null,
+                        extraction_confidence: fromDocket ? confidence ?? null : null,
+                        ...figures,
+                    });
+                    done.added += 1;
+                });
+            }
+
+            return done;
+        },
+        onSuccess: (done) => {
+            const parts = [
+                done.added && `${done.added} ${done.added === 1 ? "clerk" : "clerks"} added`,
+                done.updated && `${done.updated} updated`,
+                done.removed && `${done.removed} removed`,
+            ].filter(Boolean);
+            toast.success(parts.length ? `Sales saved · ${parts.join(" · ")}` : "Sales saved");
+            invalidate();
+            onSaved();
+        },
+        onError: (err: Error) => {
+            // Some steps may have landed before the failure; the tables behind
+            // the dialog are stale either way.
+            invalidate();
+            toast.error(err.message || "Could not save the sales");
+        },
+    });
+
+    const saving = save.isPending;
+
+    const changeSummary = [
+        filledNew.length && `${filledNew.length} new`,
+        changedSaved.length && `${changedSaved.length} changed`,
+        removedRows.length && `${removedRows.length} to remove`,
+    ].filter(Boolean).join(" · ");
+
+    const saveLabel = saving
+        ? "Saving…"
+        : records.length === 0
+            ? filledNew.length > 1 ? `Save ${filledNew.length} clerks` : "Save sales"
+            : "Save changes";
+
+    const gridCols = "sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.2fr)_5rem_2.25rem]";
+
     return (
-        <div className="space-y-6">
-            {DOCKET_PHOTO_ENABLED && detailApplies && (
-                <Card>
-                    <CardHeader>
-                        <CardTitle className="text-base">Start from a photo</CardTitle>
-                        <p className="text-sm text-muted-foreground">
-                            Photograph the docket and the figures below fill in for you.
-                            Nothing is saved until you have checked them.
-                        </p>
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                        <DocketUpload onExtracted={applyDraft} disabled={saving} />
-
-                        {docket && (
-                            <div className="overflow-hidden rounded-lg border border-border">
-                                {/* Signed on demand — the bucket is private, so
-                                    there is no durable URL to hold. */}
-                                <img
-                                    src={`/api/sales/dockets/preview?bucket=${encodeURIComponent(docket.image_bucket)}&path=${encodeURIComponent(docket.image_path)}`}
-                                    alt="The uploaded docket"
-                                    className="max-h-96 w-full bg-muted object-contain"
-                                />
-                            </div>
-                        )}
-                    </CardContent>
-                </Card>
+        <>
+        <DialogBody className="space-y-6 py-5">
+            {DOCKET_PHOTO_ENABLED && detailApplies && !singleSaved && (
+                <section className="space-y-3">
+                    <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">Start from a photo</h3>
+                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                        Photograph the docket and the figures below fill in for you. Nothing is saved until you have checked them.
+                    </p>
+                    <DocketUpload onExtracted={applyDraft} disabled={saving} />
+                    {docket && (
+                        <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))]">
+                            {/* Signed on demand — the bucket is private, so there is no durable URL to hold. */}
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                                src={`/api/sales/dockets/preview?bucket=${encodeURIComponent(docket.image_bucket)}&path=${encodeURIComponent(docket.image_path)}`}
+                                alt="The uploaded docket"
+                                className="max-h-96 w-full bg-[hsl(var(--muted))] object-contain"
+                            />
+                        </div>
+                    )}
+                </section>
             )}
 
-            {/* No card heading above this: "Day" over a field labelled "Date"
-                was two words for one thing, and the field says what it is. */}
-            <Card>
-                <CardContent className="pt-6">
-                    <div className="sm:max-w-xs">
-                        <Label htmlFor="trading_date">
-                            Date <RequiredMark filled={date.trim() !== ""} />
-                        </Label>
-                        <Input
-                            id="trading_date"
-                            type="date"
-                            className="mt-1.5"
-                            value={date}
-                            onChange={(e) => setDate(e.target.value)}
-                            disabled={saving}
-                        />
-                        <p className="mt-1 text-xs text-muted-foreground">
-                            Every clerk below is recorded against this date.
-                        </p>
-                    </div>
-                </CardContent>
-            </Card>
-
-            <Card>
-                <CardHeader>
-                    <CardTitle className="text-base">Sales per Clerk</CardTitle>
-                    <p className="text-sm text-muted-foreground">
-                        One row per clerk, named Clerk 1, Clerk 2 and so on — rename any
-                        of them if your venue uses names. For a shared drawer type it as
-                        one clerk; &ldquo;Clerk 1 and 2&rdquo; then gets its own column in
-                        the sales view.
+            {/* Date — only when the form was opened without a day in mind. */}
+            {allowDateChange && (
+                <section className="sm:max-w-xs">
+                    <Label htmlFor="trading_date">
+                        Date <RequiredMark filled={date.trim() !== ""} />
+                    </Label>
+                    <Input
+                        id="trading_date"
+                        type="date"
+                        className="mt-1.5"
+                        value={date}
+                        onChange={(e) => setDate(e.target.value)}
+                        disabled={saving}
+                    />
+                    <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                        {records.length > 0 && dateMoved
+                            ? `Every clerk on this day moves to ${date}.`
+                            : alreadyOnDay.length > 0
+                                ? `${alreadyOnDay.length} ${alreadyOnDay.length === 1 ? "clerk is" : "clerks are"} already recorded on this day (${alreadyOnDay.map((r) => r.operator_label).join(", ")}). The rows below are added to them — use Edit on the day to change those.`
+                                : "Every clerk below is recorded against this date."}
                     </p>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                    {/* Column headings on wide screens only; each input keeps its
-                        own label below that, so the narrow layout is still
-                        readable rather than four unlabelled boxes. */}
-                    <div className="hidden gap-3 px-1 text-xs font-medium text-muted-foreground sm:grid sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.2fr)_5rem_2rem]">
-                        {/* One heading covers every row, so these marks answer
-                            for all of them: red while ANY filled row still owes
-                            the field. The per-row labels below carry the same
-                            marks per row, for the narrow layout where the
-                            headings are hidden. */}
-                        <span>Clerk <RequiredMark filled={clerkOk} /></span>
-                        <span>Cash sales <RequiredMark filled={tenderOk} /></span>
-                        <span>Card sales <RequiredMark filled={tenderOk} /></span>
-                        <span>Notes</span>
-                        <span className="text-right">Total</span>
-                        <span className="sr-only">Remove</span>
-                    </div>
+                </section>
+            )}
 
+            {/* Clerks */}
+            <section className={cn("space-y-4", allowDateChange && "border-t border-[hsl(var(--border))] pt-5")}>
+                <div>
+                    <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">Sales per clerk</h3>
+                    <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+                        One row per clerk — rename any of them if your venue uses names. For a shared drawer type it as one clerk; &ldquo;Clerk 1 and 2&rdquo; then gets its own column in the sales view.
+                    </p>
+                </div>
+
+                {/* Column headings on wide screens; each input keeps its own label
+                    below that, so the narrow layout is never four unlabelled boxes. */}
+                <div className={cn("hidden gap-3 px-1 text-xs font-medium text-[hsl(var(--muted-foreground))] sm:grid", gridCols)}>
+                    <span>Clerk <RequiredMark filled={clerkOk} /></span>
+                    <span>Cash sales <RequiredMark filled={tenderOk} /></span>
+                    <span>Card sales <RequiredMark filled={tenderOk} /></span>
+                    <span>Notes</span>
+                    <span className="text-right">Total</span>
+                    <span className="sr-only">Remove</span>
+                </div>
+
+                <div className="space-y-4">
                     {rows.map((row, index) => {
                         const rowTotal = roundMoney(money(row.cash_sales) + money(row.eftpos_sales));
                         const blank = isBlankRow(row);
-                        // A row nobody has touched owes nothing yet — it is
-                        // skipped on save rather than rejected — so its marks sit
-                        // quiet until the row is in play.
+                        const saved = !!row.shift_sale_id;
+                        const focused = saved && row.shift_sale_id === focusShiftId;
+                        const changed = saved && !!row.original && !sameFields(row, row.original);
                         const rowClerkOk = blank || row.operator_label.trim() !== "";
-                        const rowTenderOk =
-                            blank || row.cash_sales.trim() !== "" || row.eftpos_sales.trim() !== "";
+                        const rowTenderOk = blank || row.cash_sales.trim() !== "" || row.eftpos_sales.trim() !== "";
+                        const disabled = saving || !!row.removed;
 
                         return (
                             <div
                                 key={row.key}
                                 className={cn(
-                                    "grid grid-cols-1 items-start gap-3 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.2fr)_5rem_2rem]",
-                                    index > 0 && "border-t border-border pt-4 sm:border-0 sm:pt-0",
+                                    "relative grid grid-cols-1 items-start gap-3 rounded-lg",
+                                    gridCols,
+                                    index > 0 && "border-t border-[hsl(var(--border))] pt-4 sm:border-0 sm:pt-0",
+                                    focused && "sm:-mx-2 sm:px-2 sm:py-2 sm:bg-[hsl(var(--brand-light))]/40 sm:ring-1 sm:ring-inset sm:ring-[hsl(var(--brand))]/30",
+                                    row.removed && "opacity-60",
                                 )}
                             >
                                 <div>
-                                    <Label htmlFor={`${row.key}-clerk`} className="sm:sr-only">
+                                    <Label htmlFor={`${row.key}-clerk`} className="flex items-center gap-2 sm:sr-only">
                                         Clerk <RequiredMark filled={rowClerkOk} />
                                     </Label>
-                                    <Input
-                                        id={`${row.key}-clerk`}
-                                        className="mt-1.5 sm:mt-0"
-                                        placeholder={`Clerk ${index + 1}`}
-                                        value={row.operator_label}
-                                        onChange={(e) => setRow(row.key, "operator_label", e.target.value)}
-                                        disabled={saving}
-                                    />
+                                    <div className="relative">
+                                        <Input
+                                            id={`${row.key}-clerk`}
+                                            className={cn("mt-1.5 sm:mt-0", row.removed && "line-through")}
+                                            placeholder={`Clerk ${index + 1}`}
+                                            value={row.operator_label}
+                                            onChange={(e) => setRow(row.key, "operator_label", e.target.value)}
+                                            disabled={disabled}
+                                        />
+                                    </div>
+                                    {(saved || row.removed) && (
+                                        <p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+                                            {row.removed ? "Will be removed" : changed ? "Changed" : "Saved"}
+                                        </p>
+                                    )}
                                 </div>
 
                                 <div>
@@ -642,6 +614,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                                         Cash sales <RequiredMark filled={rowTenderOk} />
                                     </Label>
                                     <Input
+                                        ref={focused ? focusRef : undefined}
                                         id={`${row.key}-cash`}
                                         type="number"
                                         inputMode="decimal"
@@ -649,7 +622,7 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                                         className="mt-1.5 sm:mt-0"
                                         value={row.cash_sales}
                                         onChange={(e) => setRow(row.key, "cash_sales", e.target.value)}
-                                        disabled={saving}
+                                        disabled={disabled}
                                     />
                                 </div>
 
@@ -665,91 +638,108 @@ export function ShiftFormPanel({ tradingDate, shift, onSaved, onCancel }: ShiftF
                                         className="mt-1.5 sm:mt-0"
                                         value={row.eftpos_sales}
                                         onChange={(e) => setRow(row.key, "eftpos_sales", e.target.value)}
-                                        disabled={saving}
+                                        disabled={disabled}
                                     />
                                 </div>
 
                                 <div>
-                                    <Label htmlFor={`${row.key}-notes`} className="sm:sr-only">
-                                        Notes
-                                    </Label>
+                                    <Label htmlFor={`${row.key}-notes`} className="sm:sr-only">Notes</Label>
                                     <Input
                                         id={`${row.key}-notes`}
                                         className="mt-1.5 sm:mt-0"
                                         placeholder="Optional"
                                         value={row.notes}
                                         onChange={(e) => setRow(row.key, "notes", e.target.value)}
-                                        disabled={saving}
+                                        disabled={disabled}
                                     />
                                 </div>
 
-                                <div className="flex items-center justify-between sm:h-9 sm:justify-end">
-                                    <span className="text-xs text-muted-foreground sm:hidden">Total</span>
-                                    <span
-                                        className={cn(
-                                            "text-sm font-medium tabular-nums",
-                                            blank && "text-muted-foreground",
-                                        )}
-                                    >
+                                <div className="flex items-center justify-between sm:h-10 sm:justify-end">
+                                    <span className="text-xs text-[hsl(var(--muted-foreground))] sm:hidden">Total</span>
+                                    <span className={cn("text-sm font-medium tabular-nums", (blank || row.removed) && "text-[hsl(var(--muted-foreground))]", row.removed && "line-through")}>
                                         {blank ? "—" : formatCurrency(rowTotal)}
                                     </span>
                                 </div>
 
-                                <div className="flex sm:h-9 sm:items-center">
-                                    <Button
-                                        variant="ghost"
-                                        size="icon"
-                                        aria-label={`Remove ${row.operator_label.trim() || `row ${index + 1}`}`}
-                                        onClick={() => removeRow(row.key)}
-                                        disabled={saving || (rows.length === 1 && blank)}
-                                    >
-                                        <X size={16} />
-                                    </Button>
+                                <div className="flex sm:h-10 sm:items-center">
+                                    {row.removed ? (
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            className="h-9 gap-1 px-2 text-xs sm:h-9"
+                                            aria-label={`Keep ${row.operator_label.trim()}`}
+                                            onClick={() => removeRow(row.key)}
+                                            disabled={saving}
+                                        >
+                                            <Undo2 size={14} /> Undo
+                                        </Button>
+                                    ) : (
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            className="h-9 w-9"
+                                            aria-label={`Remove ${row.operator_label.trim() || `row ${index + 1}`}`}
+                                            title={saved && !canDelete ? "You cannot delete recorded sales" : undefined}
+                                            onClick={() => removeRow(row.key)}
+                                            disabled={saving || (saved && !canDelete) || (!saved && activeRows.length === 1 && blank)}
+                                        >
+                                            <X size={16} />
+                                        </Button>
+                                    )}
                                 </div>
                             </div>
                         );
                     })}
+                </div>
 
-                    <p className="text-xs text-muted-foreground">
-                        Each clerk needs a name and cash, card, or both. Rows you leave
-                        empty are ignored.
-                    </p>
+                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                    Each clerk needs a name and cash, card, or both. New rows you leave empty are ignored.
+                </p>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-                        <Button variant="outline" size="sm" onClick={addRow} disabled={saving}>
-                            <Plus size={14} /> Add another clerk
-                        </Button>
-
-                        <div className="flex items-center gap-3">
-                            <span className="text-sm text-muted-foreground">
-                                Total sales
-                                {filledRows.length > 1 && (
-                                    <span> · {filledRows.length} clerks</span>
-                                )}
-                            </span>
-                            <span className="text-lg font-semibold tabular-nums">
-                                {formatCurrency(rowsTotal)}
-                            </span>
-                        </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[hsl(var(--border))] pt-4">
+                    <Button variant="outline" size="sm" className="h-9" onClick={addRow} disabled={saving}>
+                        <Plus size={14} /> Add another clerk
+                    </Button>
+                    <div className="flex items-center gap-3">
+                        <span className="text-sm text-[hsl(var(--muted-foreground))]">
+                            Day total
+                            {rowsInPlay.length > 1 && <span> · {rowsInPlay.length} clerks</span>}
+                        </span>
+                        <span className="text-lg font-semibold tabular-nums">{formatCurrency(dayTotal)}</span>
                     </div>
-                </CardContent>
-            </Card>
+                </div>
+            </section>
 
             {detailApplies ? (
-                <DocketDetail
-                    values={detailValues}
-                    onChange={setValue}
-                    confidence={confidence}
-                    disabled={saving}
-                />
+                <DocketDetail values={detailValues} onChange={setValue} confidence={confidence} disabled={saving} />
             ) : (
-                <p className="text-sm text-muted-foreground">
-                    Drawer and GST figures are recorded per docket, so they are only
-                    available when you are entering a single clerk.
+                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                    Drawer and GST figures are recorded per docket, so they are only available when the day has a single clerk.
                 </p>
             )}
 
-            {footer}
-        </div>
+        </DialogBody>
+
+        {/* Pinned under the scrolling body: on a long day the Save button must
+            never be somewhere below the fold. */}
+        <DialogFooter className="gap-2 border-t border-[hsl(var(--border))] sm:items-center sm:justify-between">
+            <div className="min-w-0 text-xs text-[hsl(var(--muted-foreground))]">
+                {rowError && rowsInPlay.length > 0 ? (
+                    <span className="text-sm text-[hsl(var(--warning-fg))]">{rowError}</span>
+                ) : (
+                    changeSummary || (records.length > 0 ? "No changes yet" : "")
+                )}
+            </div>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                <Button variant="outline" className="h-11 sm:h-10" onClick={onCancel} disabled={saving}>
+                    Cancel
+                </Button>
+                <Button className="h-11 sm:h-10" onClick={() => save.mutate()} disabled={!canSave || saving}>
+                    <Save size={16} />
+                    {saveLabel}
+                </Button>
+            </div>
+        </DialogFooter>
+        </>
     );
 }
