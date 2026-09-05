@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
-import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar, ChevronDown, ChevronUp, ClipboardCheck } from "lucide-react";
+import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar, ChevronDown, ChevronUp, ClipboardCheck, CalendarOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const NOTIFICATION_CONFIG = [
@@ -46,6 +46,12 @@ const NOTIFICATION_CONFIG = [
         label: "Compliance Logs",
         description: "Notify owners when a compliance log is submitted, and flag out-of-range readings.",
         icon: ClipboardCheck,
+    },
+    {
+        type: "AVAILABILITY_UNAVAILABLE",
+        label: "Unavailability",
+        description: "Notify when a team member marks a day as unavailable.",
+        icon: CalendarOff,
     },
 ];
 

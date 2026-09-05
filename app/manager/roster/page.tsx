@@ -513,6 +513,10 @@ export default function ManagerRosterPage() {
     const { data: availability = [] } = useQuery({
         queryKey: ["availability", rangeStart, rangeEnd],
         queryFn: () => apiGet<any[]>("/availability", { from: rangeStart, to: rangeEnd }),
+        // Availability is changed on other people's phones; never serve it
+        // from the app-wide 2-minute cache.
+        staleTime: 0,
+        refetchOnWindowFocus: true,
     });
 
     const { data: shiftChecklist = [], isLoading: isLoadingChecklist } = useQuery({
@@ -748,6 +752,18 @@ export default function ManagerRosterPage() {
                     table: 'ShiftChecklistItem'
                 },
                 () => debouncedInvalidateChecklist()
+            )
+            // An employee marking a day unavailable on their phone must show
+            // here without a refresh. This table was never subscribed to, so
+            // the calendar showed the 2-minute-old cache until reloaded.
+            .on(
+                'postgres_changes',
+                {
+                    event: '*',
+                    schema: 'public',
+                    table: 'employee_availability'
+                },
+                () => queryClient.invalidateQueries({ queryKey: ["availability"] })
             )
             .subscribe();
 
@@ -4361,12 +4377,10 @@ export default function ManagerRosterPage() {
                                                                 </span>
                                                             </div>
                                                         )}
-                                                        {isAvailable && !availRecord?.available_from && availRecord && rosterPeriod !== "monthly" && (
-                                                            <div className="flex flex-col gap-0 px-1.5 py-1 rounded-md bg-[hsl(var(--success-light))]/40 border border-[hsl(var(--success))]/20 w-fit mt-1 mb-0.5">
-                                                                <span className="text-[8px] font-black uppercase tracking-widest text-[hsl(var(--success))]/80 leading-none mb-0.5">Avail. Time</span>
-                                                                <span className="text-[10px] font-bold text-[hsl(var(--success))] leading-none">All Day</span>
-                                                            </div>
-                                                        )}
+                                                        {/* No badge for a plain "available" record. Available is the
+                                                            default state of every cell; an employee who marked a day
+                                                            unavailable and then changed their mind used to get an
+                                                            "All Day" badge here that no other available day had. */}
 
                                                         {/* Hover Plus Icon for Quick Add - Only for empty cells */}
                                                         {!isPast && isAvailable && dayShifts.length === 0 && (

@@ -4,21 +4,23 @@ import React from "react";
 import {
     Dialog,
     DialogContent,
-    DialogBody,
     DialogHeader,
     DialogTitle,
     DialogDescription,
+    sheetHeaderClass,
 } from "@/components/ui/dialog";
 import { ShiftFormPanel, type ShiftRecord } from "./shift-form-panel";
 
 /**
- * Add a day's clerks, or correct one of them, in a dialog.
+ * A trading day's clerks, in a dialog: add them, correct one, or add another.
  *
- * Form only. Listing, editing and deleting live on the saved-shifts table on
- * the page behind it — putting them here meant saving a shift dropped you into
- * a management screen you had not asked for.
+ * ONE form for both jobs. Editing used to open a single saved record in a
+ * different, one-record form, so a day recorded with only "Clerk 1" had no way
+ * to gain a "Clerk 2" from Edit — the owner had to close, find the day again
+ * and use Add. Now Edit opens the whole day: every saved clerk is a row you can
+ * change or remove, and "Add another clerk" sits under them.
  *
- * Saving closes the dialog and returns you to the page, where the new rows are
+ * Saving closes the dialog and returns you to the page, where the rows are
  * already in the table.
  */
 
@@ -33,52 +35,75 @@ function humanDate(dateKey: string): string {
 }
 
 interface ShiftFormDialogProps {
-    /** Non-null while open. For a new shift, the date to start on. */
+    /** Non-null while open: the trading day the form is about. */
     tradingDate: string | null;
-    /** Present when correcting an existing shift. */
-    shift?: ShiftRecord | null;
+    /** The day's saved clerks, if any. */
+    records?: ShiftRecord[];
+    /** The saved clerk the owner clicked Edit on, to focus and highlight. */
+    focusShiftId?: string | null;
+    /** True opens with a fresh clerk row ready to type into. */
+    startWithNewRow?: boolean;
+    /** Whether saved clerks may be removed from this dialog. */
+    canDelete?: boolean;
+    /** True only from the page-level "Add daily sales" button, which has no day in mind. */
+    allowDateChange?: boolean;
+    /** What is already recorded on a day, so a blank form can say what it is adding to. */
+    existingForDate?: (date: string) => ShiftRecord[];
     onClose: () => void;
 }
 
-export function ShiftFormDialog({ tradingDate, shift, onClose }: ShiftFormDialogProps) {
+export function ShiftFormDialog({
+    tradingDate,
+    records = [],
+    focusShiftId = null,
+    startWithNewRow = false,
+    canDelete = false,
+    allowDateChange = false,
+    existingForDate,
+    onClose,
+}: ShiftFormDialogProps) {
     const open = !!tradingDate;
-    const editing = !!shift;
+    const editing = records.length > 0;
+    // With no date field in the form, the heading is where the day is named.
+    const showDate = !allowDateChange;
 
     return (
         <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-            {/* Wider while adding: that form is a row per clerk across six
-                columns, and squeezing it into the edit form's width turns the
-                money inputs into boxes too narrow to read a total in. */}
-            <DialogContent variant="sheet" className={editing ? "sm:max-w-2xl" : "sm:max-w-4xl"}>
-                <DialogHeader>
-                    <DialogTitle>{editing ? "Edit sales" : "Add Daily Sales"}</DialogTitle>
-
-                    {/* When adding, the date is an editable field a few lines
-                        down — printing it here as well said the same thing
-                        twice, and the copy could not be changed while the field
-                        could. Kept for screen readers, which need a described-by
-                        target on the dialog. Editing still shows it: there the
-                        heading has to say WHICH saved shift is open. */}
-                    <DialogDescription className={editing ? undefined : "sr-only"}>
-                        {shift
-                            ? `${shift.operator_label} · ${humanDate(shift.trading_date)}`
+            {/* Wide: the form is a row per clerk across six columns, and money
+                inputs squeezed narrower than this become boxes too small to
+                read a total in. */}
+            <DialogContent variant="sheet" className="sm:max-w-4xl">
+                <DialogHeader className={sheetHeaderClass}>
+                    <DialogTitle>{editing ? "Edit daily sales" : "Add daily sales"}</DialogTitle>
+                    {/* The heading has to say WHICH day is open. When adding a new
+                        day the date is an editable field below, so this stays for
+                        screen readers only. */}
+                    <DialogDescription className={showDate ? undefined : "sr-only"}>
+                        {tradingDate && showDate
+                            ? editing
+                                ? `${humanDate(tradingDate)} · ${records.length} ${records.length === 1 ? "clerk" : "clerks"} recorded`
+                                : humanDate(tradingDate)
                             : "Record each clerk's takings for one trading day."}
                     </DialogDescription>
                 </DialogHeader>
 
-                <DialogBody>
-                    {tradingDate && (
-                        <ShiftFormPanel
-                            // Remounts between shifts so the form never opens
-                            // showing the previous record's figures.
-                            key={shift?.shift_sale_id ?? `new-${tradingDate}`}
-                            tradingDate={tradingDate}
-                            shift={shift ?? null}
-                            onSaved={onClose}
-                            onCancel={onClose}
-                        />
-                    )}
-                </DialogBody>
+                {/* The panel renders the scrolling body and the pinned footer itself. */}
+                {tradingDate && (
+                    <ShiftFormPanel
+                        // Remounts between days so the form never opens
+                        // showing the previous day's figures.
+                        key={`${tradingDate}-${records.map((r) => r.shift_sale_id).join(",")}`}
+                        tradingDate={tradingDate}
+                        records={records}
+                        focusShiftId={focusShiftId}
+                        startWithNewRow={startWithNewRow}
+                        canDelete={canDelete}
+                        allowDateChange={allowDateChange}
+                        existingForDate={existingForDate}
+                        onSaved={onClose}
+                        onCancel={onClose}
+                    />
+                )}
             </DialogContent>
         </Dialog>
     );

@@ -104,6 +104,28 @@
   * {
     border-color: hsl(var(--border));
   }
+
+  /*
+    The insertion caret in Roster Blue, everywhere text is typed.
+
+    The default caret is the text colour, a thin near-black line that reads as
+    "gone" on a white field the moment the eye is elsewhere — and on Windows
+    the I-beam mouse cursor over a white field is an inverted outline that is
+    nearly invisible too. A brand-coloured caret keeps the insertion point
+    findable, and the focused field takes the faintest tint of Paper so the
+    I-beam has an edge to sit against instead of pure white.
+  */
+  input,
+  textarea,
+  select,
+  [contenteditable="true"] {
+    caret-color: hsl(var(--brand));
+  }
+
+  input:focus,
+  textarea:focus {
+    background-color: hsl(var(--brand) / 0.03);
+  }
 }
 
 body {

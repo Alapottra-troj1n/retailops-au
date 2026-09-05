@@ -1,11 +1,10 @@
 "use client";
 
 import React from "react";
-import { ChevronRight, Pencil, Plus, Trash2, AlertTriangle } from "lucide-react";
+import { Pencil, Plus, Trash2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, cn } from "@/lib/utils";
 import type { PeriodSales } from "@/lib/sales-engine";
-import { money, recordTotal } from "./use-sales-records";
 import type { ShiftRecord } from "./shift-form-panel";
 
 /**
@@ -41,10 +40,10 @@ import type { ShiftRecord } from "./shift-form-panel";
  *     spotted the typo in one place and fixed it in another. A day now carries
  *     its own Edit and Delete.
  *
- *     A day with one clerk acts on that record directly. A day with several
- *     expands, because a day's total is a sum of separate records and is the
- *     wrong thing to hang an edit off — but Delete still works at the day level,
- *     where "remove what I entered for Tuesday" is a thing people actually mean.
+ *     Edit and Delete both act on the DAY. Edit opens every clerk recorded on
+ *     it in one form (change a figure, remove a clerk, add another), so the
+ *     old expand-the-row-to-reach-each-clerk step is gone: it made a two-clerk
+ *     day cost two clicks more than a one-clerk day for the same correction.
  *
  * A day with no shifts offers "Add sales" rather than showing zeros: a real
  * zero-trade day and a day nobody has entered are different facts.
@@ -94,27 +93,6 @@ const STUCK = "bg-[hsl(var(--muted))]";
 export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: SalesGridProps) {
     const columns = summary.clerk_columns;
     const hasVariance = Math.abs(summary.cash_variance) > 0.005;
-
-    const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
-
-    // A date from last month is not a date in this one, so the open rows reset
-    // when the window moves. Adjusted during render — React's documented way to
-    // react to a prop change, and one render cheaper than an effect.
-    const windowKey = `${summary.period}|${summary.start_date}`;
-    const [lastWindow, setLastWindow] = React.useState(windowKey);
-    if (windowKey !== lastWindow) {
-        setLastWindow(windowKey);
-        if (expanded.size > 0) setExpanded(new Set());
-    }
-
-    const toggleExpanded = (date: string) => {
-        setExpanded((prev) => {
-            const next = new Set(prev);
-            if (next.has(date)) next.delete(date);
-            else next.add(date);
-            return next;
-        });
-    };
 
     // Date + (cash, card) per clerk + total + actions.
     const spanAcross = 1 + columns.length * 2 + 2;
@@ -188,8 +166,6 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                         {summary.days.map((day) => {
                             const records = recordsByDate.get(day.trading_date) ?? [];
                             const empty = day.shift_count === 0 || records.length === 0;
-                            const single = records.length === 1;
-                            const isOpen = expanded.has(day.trading_date);
 
                             return (
                                 <React.Fragment key={day.trading_date}>
@@ -225,26 +201,11 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                             scope="row"
                                             className="border-b border-border px-4 py-3 text-left font-normal whitespace-nowrap"
                                         >
-                                            {!empty && !single ? (
-                                                <button
-                                                    onClick={() => toggleExpanded(day.trading_date)}
-                                                    aria-expanded={isOpen}
-                                                    className="flex items-center gap-1.5 hover:text-[hsl(var(--brand))]"
-                                                >
-                                                    <ChevronRight
-                                                        size={14}
-                                                        className={cn(
-                                                            "shrink-0 transition-transform",
-                                                            isOpen && "rotate-90",
-                                                        )}
-                                                    />
-                                                    {dayLabel(day.trading_date)}
-                                                    <span className="text-xs text-muted-foreground">
-                                                        ({records.length})
-                                                    </span>
-                                                </button>
-                                            ) : (
-                                                dayLabel(day.trading_date)
+                                            {dayLabel(day.trading_date)}
+                                            {records.length > 1 && (
+                                                <span className="ml-1.5 text-xs text-muted-foreground">
+                                                    {records.length} clerks
+                                                </span>
                                             )}
                                         </th>
 
@@ -277,15 +238,14 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                 </td>
                                                 <td className="border-b border-l border-border px-2 py-2">
                                                     <div className="flex items-center justify-end gap-0.5">
-                                                        {/* Edit is offered at day level only when
-                                                            there is one record to mean. With
-                                                            several, the chevron on the date opens
-                                                            them and each carries its own. */}
-                                                        {single && onEdit && (
+                                                        {/* Edit opens the whole day — every clerk
+                                                            as a row, plus "Add another clerk" —
+                                                            so one button serves a day of any size. */}
+                                                        {onEdit && (
                                                             <Button
                                                                 variant="ghost"
                                                                 size="icon"
-                                                                aria-label={`Edit ${records[0].operator_label} on ${dayLabel(day.trading_date)}`}
+                                                                aria-label={`Edit sales for ${dayLabel(day.trading_date)}`}
                                                                 onClick={() => onEdit(records[0])}
                                                             >
                                                                 <Pencil size={16} />
@@ -295,6 +255,9 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                             <Button
                                                                 variant="ghost"
                                                                 size="icon"
+                                                                // Reads as destructive only on approach: quiet in the
+                                                                // row, red once the pointer commits to it.
+                                                                className="hover:bg-[hsl(var(--danger-light))] hover:text-[hsl(var(--danger-fg))] focus-visible:text-[hsl(var(--danger-fg))]"
                                                                 aria-label={`Delete sales for ${dayLabel(day.trading_date)}`}
                                                                 onClick={() => onDelete(records)}
                                                             >
@@ -306,62 +269,6 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                             </>
                                         )}
                                     </tr>
-
-                                    {/* The day's own records, one per clerk. Laid
-                                        out inside a single spanning cell rather
-                                        than against the clerk columns: a record
-                                        belongs to one clerk, so spreading it
-                                        across all of their columns would leave
-                                        every other column blank and the row
-                                        unreadable. */}
-                                    {!empty && !single && isOpen &&
-                                        records.map((record) => (
-                                            <tr key={record.shift_sale_id} className="bg-muted/20">
-                                                <td colSpan={spanAcross} className="border-b border-border px-4 py-2">
-                                                    <div className="flex items-center gap-3 pl-6 text-sm">
-                                                        <span className="min-w-32 flex-1 truncate">
-                                                            {record.operator_label}
-                                                            {typeof record.notes === "string" && record.notes && (
-                                                                <span className="block truncate text-xs text-muted-foreground">
-                                                                    {record.notes}
-                                                                </span>
-                                                            )}
-                                                        </span>
-                                                        <span className="w-24 text-right tabular-nums text-muted-foreground">
-                                                            {formatCurrency(money(record.cash_sales))}
-                                                        </span>
-                                                        <span className="w-24 text-right tabular-nums text-muted-foreground">
-                                                            {formatCurrency(money(record.eftpos_sales))}
-                                                        </span>
-                                                        <span className="w-24 text-right font-medium tabular-nums">
-                                                            {formatCurrency(recordTotal(record))}
-                                                        </span>
-                                                        <span className="flex items-center gap-0.5">
-                                                            {onEdit && (
-                                                                <Button
-                                                                    variant="ghost"
-                                                                    size="icon"
-                                                                    aria-label={`Edit ${record.operator_label} on ${dayLabel(record.trading_date)}`}
-                                                                    onClick={() => onEdit(record)}
-                                                                >
-                                                                    <Pencil size={16} />
-                                                                </Button>
-                                                            )}
-                                                            {onDelete && (
-                                                                <Button
-                                                                    variant="ghost"
-                                                                    size="icon"
-                                                                    aria-label={`Delete ${record.operator_label} on ${dayLabel(record.trading_date)}`}
-                                                                    onClick={() => onDelete([record])}
-                                                                >
-                                                                    <Trash2 size={16} />
-                                                                </Button>
-                                                            )}
-                                                        </span>
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        ))}
                                 </React.Fragment>
                             );
                         })}
