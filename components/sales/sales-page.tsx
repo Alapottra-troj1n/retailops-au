@@ -20,7 +20,12 @@ import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { apiGet } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
 import { formatCurrency, cn } from "@/lib/utils";
-import { toDateKey, getRangeLabel, shiftAnchor } from "@/lib/calendar-period";
+import {
+    toDateKey,
+    getRangeLabel,
+    shiftAnchor,
+    tradingDateSentence,
+} from "@/lib/calendar-period";
 import {
     periodDateKeys,
     SALES_PERIOD_LABELS,
@@ -76,14 +81,6 @@ function todayKey(): string {
     return toDateKey(new Date());
 }
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function dayLabel(dateKey: string): string {
-    const [y, m, d] = dateKey.split("-").map(Number);
-    const weekday = WEEKDAYS[new Date(y, m - 1, d).getDay()];
-    return `${weekday} ${d}/${m}`;
-}
-
 /** Which of the two views of the same period is on screen. */
 type ViewMode = "table" | "calendar";
 
@@ -92,10 +89,23 @@ export function SalesPage({ role }: { role: "owner" }) {
     const [anchor, setAnchor] = React.useState(todayKey);
     const [viewMode, setViewMode] = React.useState<ViewMode>("table");
 
-    // Non-null while the form dialog is open. `editing` distinguishes correcting
-    // an existing record from adding a new one on that date.
+    // Non-null while the form dialog is open.
     const [formDate, setFormDate] = React.useState<string | null>(null);
-    const [editing, setEditing] = React.useState<ShiftRecord | null>(null);
+    /*
+      How the dialog was opened, kept as two independent facts rather than one
+      "editing record", because there are three doors and they do not agree:
+
+        add       — a blank clerk row is waiting to be typed into.
+        edit      — the day's saved clerks, nothing pre-selected. The grid's
+                    pencil comes through here: it acts on a DAY.
+        focusId   — edit, plus "and it was THIS clerk I clicked". Only the
+                    calendar can say that, because only it draws the clerks.
+
+      Folding these into one nullable record made the grid's pencil pick a clerk
+      arbitrarily and hand it over as though the owner had chosen it.
+    */
+    const [formMode, setFormMode] = React.useState<"add" | "edit">("add");
+    const [focusShiftId, setFocusShiftId] = React.useState<string | null>(null);
     // True only when the page-level "Add daily sales" button opened the form:
     // that is the one entry with no day in mind, so it alone shows a date field.
     const [pickDate, setPickDate] = React.useState(false);
@@ -116,20 +126,32 @@ export function SalesPage({ role }: { role: "owner" }) {
     const { canWrite: canEditSales, canDelete: canDeleteSales } = useModulePermissions("sales");
 
     const openAdd = (tradingDate: string, options?: { pickDate?: boolean }) => {
-        setEditing(null);
+        setFormMode("add");
+        setFocusShiftId(null);
         setPickDate(!!options?.pickDate);
         setFormDate(tradingDate);
     };
 
+    /** The grid's pencil: this day, every clerk on it, none singled out. */
+    const openEditDay = (tradingDate: string) => {
+        setFormMode("edit");
+        setFocusShiftId(null);
+        setPickDate(false);
+        setFormDate(tradingDate);
+    };
+
+    /** The calendar's pencil: the same day, with the clicked clerk in hand. */
     const openEdit = (shift: ShiftRecord) => {
-        setEditing(shift);
+        setFormMode("edit");
+        setFocusShiftId(shift.shift_sale_id);
         setPickDate(false);
         setFormDate(shift.trading_date);
     };
 
     const closeForm = () => {
         setFormDate(null);
-        setEditing(null);
+        setFormMode("add");
+        setFocusShiftId(null);
         setPickDate(false);
     };
 
@@ -355,7 +377,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                         summary={summary}
                         recordsByDate={records.byDate}
                         onAdd={canEditSales ? openAdd : undefined}
-                        onEdit={canEditSales ? openEdit : undefined}
+                        onEditDay={canEditSales ? openEditDay : undefined}
                         onDelete={canDeleteSales ? records.requestDelete : undefined}
                     />
                 )
@@ -371,8 +393,8 @@ export function SalesPage({ role }: { role: "owner" }) {
                 // the form says so. A row's Add or Edit opens that day's rows.
                 records={formDate && !pickDate ? records.byDate.get(formDate) ?? [] : []}
                 existingForDate={(d) => records.byDate.get(d) ?? []}
-                focusShiftId={editing?.shift_sale_id ?? null}
-                startWithNewRow={!editing}
+                focusShiftId={focusShiftId}
+                startWithNewRow={formMode === "add"}
                 canDelete={canDeleteSales}
                 allowDateChange={pickDate}
                 onClose={closeForm}
@@ -397,8 +419,8 @@ export function SalesPage({ role }: { role: "owner" }) {
                     records.pending ? (
                         <>
                             {records.pending.length === 1
-                                ? `${records.pending[0].operator_label} on ${dayLabel(records.pending[0].trading_date)}`
-                                : `${records.pending.length} clerk entries${pendingDate ? ` on ${dayLabel(pendingDate)}` : ""}`}
+                                ? `${records.pending[0].operator_label} on ${tradingDateSentence(records.pending[0].trading_date)}`
+                                : `${records.pending.length} clerk entries${pendingDate ? ` on ${tradingDateSentence(pendingDate)}` : ""}`}
                             , totalling {formatCurrency(pendingTotal)}. The totals will be
                             recalculated without {records.pending.length === 1 ? "it" : "them"}.
                             This cannot be undone.

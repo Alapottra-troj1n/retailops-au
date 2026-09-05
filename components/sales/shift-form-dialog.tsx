@@ -66,13 +66,34 @@ export function ShiftFormDialog({
     const editing = records.length > 0;
     // With no date field in the form, the heading is where the day is named.
     const showDate = !allowDateChange;
+    const panelRef = React.useRef<HTMLDivElement>(null);
 
     return (
         <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
             {/* Wide: the form is a row per clerk across six columns, and money
                 inputs squeezed narrower than this become boxes too small to
                 read a total in. */}
-            <DialogContent variant="sheet" className="sm:max-w-4xl">
+            <DialogContent
+                ref={panelRef}
+                variant="sheet"
+                className="sm:max-w-4xl"
+                /*
+                  Focus lands on the PANEL, not on the first field.
+
+                  The default is "focus the first tabbable child", which here is
+                  the topmost clerk's name — and it arrives selected, one
+                  keystroke from being replaced, on a form opened to correct a
+                  figure three rows down. The panel keeps focus inside the
+                  dialog (Escape and Tab behave), a screen reader reads the
+                  title and the day, and the form moves the caret itself when it
+                  has a field worth moving it to: the clerk the calendar named,
+                  or a blank row waiting for figures.
+                */
+                onOpenAutoFocus={(event) => {
+                    event.preventDefault();
+                    panelRef.current?.focus();
+                }}
+            >
                 <DialogHeader className={sheetHeaderClass}>
                     <DialogTitle>{editing ? "Edit daily sales" : "Add daily sales"}</DialogTitle>
                     {/* The heading has to say WHICH day is open. When adding a new

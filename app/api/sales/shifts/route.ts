@@ -42,13 +42,27 @@ export async function GET(request: NextRequest) {
         // fetchAllRows, not a bare select: PostgREST caps responses at 1000 rows
         // and truncates silently, which for a period query would quietly drop
         // the oldest shifts out of a weekly or monthly total.
+        //
+        // ORDER: newest trading day first, and within a day the clerks in the
+        // order they were entered — Clerk 1, then Clerk 2, then Clerk 3, which
+        // is how the venue numbers its drawers and how the owner's spreadsheet
+        // reads across.
+        //
+        // created_at, not shift_number: shift_number is docket metadata and is
+        // null for every hand-typed sale, so it left the clerks on a day in
+        // whatever order Postgres happened to return — and that order changes
+        // when a row is updated, so correcting one clerk's cash could silently
+        // reshuffle the day in the edit dialog and the calendar cell.
+        // shift_sale_id breaks the remaining tie, making the order total: two
+        // rows written in the same millisecond cannot swap between requests.
         const shifts = await fetchAllRows(() => {
             let query = supabase
                 .from('ShiftSale')
                 .select('*')
                 .eq('business_id', authUser.business_id)
                 .order('trading_date', { ascending: false })
-                .order('shift_number', { ascending: false });
+                .order('created_at', { ascending: true })
+                .order('shift_sale_id', { ascending: true });
 
             if (from) query = query.gte('trading_date', from);
             if (to) query = query.lte('trading_date', to);

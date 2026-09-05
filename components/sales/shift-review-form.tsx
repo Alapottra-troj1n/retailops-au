@@ -199,7 +199,16 @@ function MoneyField({ field, value, state, disabled, onChange, requirementMet }:
                 value={value}
                 disabled={disabled}
                 onChange={(e) => onChange(field.name, e.target.value)}
-                className={cn("mt-1.5", STATE_CLASS[state])}
+                // A number input changes on a wheel while it holds focus, so
+                // scrolling past this section rewrites whichever figure the
+                // pointer happens to be over. The stepper arrows go for the
+                // same reason: nothing here is worth nudging by one cent.
+                onWheel={(e) => e.currentTarget.blur()}
+                className={cn(
+                    "mt-1.5 tabular-nums",
+                    "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                    STATE_CLASS[state],
+                )}
                 aria-invalid={state === "check" || state === "missing"}
             />
             {state === "check" ? (
