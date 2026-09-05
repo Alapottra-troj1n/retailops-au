@@ -4,6 +4,7 @@ import React from "react";
 import { Pencil, Plus, Trash2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, cn } from "@/lib/utils";
+import { formatTradingDate, weekdayShort, tradingDateSentence } from "@/lib/calendar-period";
 import type { PeriodSales } from "@/lib/sales-engine";
 import type { ShiftRecord } from "./shift-form-panel";
 
@@ -49,15 +50,6 @@ import type { ShiftRecord } from "./shift-form-panel";
  * zero-trade day and a day nobody has entered are different facts.
  */
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/** Weekday and date from calendar parts — never via `new Date(key)`, which shifts. */
-function dayLabel(dateKey: string): string {
-    const [y, m, d] = dateKey.split("-").map(Number);
-    const weekday = WEEKDAYS[new Date(y, m - 1, d).getDay()];
-    return `${weekday} ${d}/${m}`;
-}
-
 /** What the footer row is called, per window. */
 const TOTAL_LABELS: Record<PeriodSales["period"], string> = {
     week: "Week total",
@@ -78,8 +70,14 @@ interface SalesGridProps {
      * component is given rather than by a flag it has to interpret.
      */
     onAdd?: (tradingDate: string) => void;
-    /** Opens one record for correction. Omitted for a read-only viewer. */
-    onEdit?: (shift: ShiftRecord) => void;
+    /**
+     * Opens a recorded day for correction, with every clerk on it as a row.
+     *
+     * The DAY, not a record: the pencil sits on a day, so handing the dialog one
+     * of that day's clerks made it highlight and select a figure nobody chose.
+     * Omitted for a read-only viewer.
+     */
+    onEditDay?: (tradingDate: string) => void;
     /** Asks the page to confirm removing these records. Omitted without delete. */
     onDelete?: (records: ShiftRecord[]) => void;
 }
@@ -90,7 +88,7 @@ interface SalesGridProps {
  */
 const STUCK = "bg-[hsl(var(--muted))]";
 
-export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: SalesGridProps) {
+export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete }: SalesGridProps) {
     const columns = summary.clerk_columns;
     const hasVariance = Math.abs(summary.cash_variance) > 0.005;
 
@@ -185,7 +183,7 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                         onClick={empty && onAdd ? () => onAdd(day.trading_date) : undefined}
                                         tabIndex={empty && onAdd ? 0 : undefined}
                                         role={empty && onAdd ? "button" : undefined}
-                                        aria-label={empty && onAdd ? `Add sales for ${day.trading_date}` : undefined}
+                                        aria-label={empty && onAdd ? `Add sales for ${tradingDateSentence(day.trading_date)}` : undefined}
                                         onKeyDown={
                                             empty && onAdd
                                                 ? (e) => {
@@ -197,16 +195,31 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                 : undefined
                                         }
                                     >
+                                        {/* "1 Aug 26" leads, weekday beneath it.
+                                            "Mon 31/8" left the reader to work out
+                                            the year on a screen you can page back
+                                            through months of, and 1/8 vs 8/1 is
+                                            ambiguous to anyone who has ever used a
+                                            US spreadsheet. The weekday still earns
+                                            its place — Saturday takings read
+                                            differently from Tuesday's — so it drops
+                                            to the day-of-week marker style rather
+                                            than competing with the date. */}
                                         <th
                                             scope="row"
                                             className="border-b border-border px-4 py-3 text-left font-normal whitespace-nowrap"
                                         >
-                                            {dayLabel(day.trading_date)}
-                                            {records.length > 1 && (
-                                                <span className="ml-1.5 text-xs text-muted-foreground">
-                                                    {records.length} clerks
-                                                </span>
-                                            )}
+                                            <span className="block tabular-nums">
+                                                {formatTradingDate(day.trading_date)}
+                                            </span>
+                                            <span className="mt-0.5 block text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                                                {weekdayShort(day.trading_date)}
+                                                {records.length > 1 && (
+                                                    <span className="font-normal normal-case tracking-normal">
+                                                        {" "}· {records.length} clerks
+                                                    </span>
+                                                )}
+                                            </span>
                                         </th>
 
                                         {empty ? (
@@ -240,13 +253,20 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                     <div className="flex items-center justify-end gap-0.5">
                                                         {/* Edit opens the whole day — every clerk
                                                             as a row, plus "Add another clerk" —
-                                                            so one button serves a day of any size. */}
-                                                        {onEdit && (
+                                                            so one button serves a day of any size.
+                                                            It names the DAY, not a clerk: this
+                                                            button used to hand over records[0],
+                                                            which arrived in the dialog highlighted
+                                                            and with its cash field selected, as
+                                                            though the owner had picked that clerk.
+                                                            They had not, and the next keystroke
+                                                            overwrote a figure. */}
+                                                        {onEditDay && (
                                                             <Button
                                                                 variant="ghost"
                                                                 size="icon"
-                                                                aria-label={`Edit sales for ${dayLabel(day.trading_date)}`}
-                                                                onClick={() => onEdit(records[0])}
+                                                                aria-label={`Edit sales for ${tradingDateSentence(day.trading_date)}`}
+                                                                onClick={() => onEditDay(day.trading_date)}
                                                             >
                                                                 <Pencil size={16} />
                                                             </Button>
@@ -258,7 +278,7 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEdit, onDelete }: S
                                                                 // Reads as destructive only on approach: quiet in the
                                                                 // row, red once the pointer commits to it.
                                                                 className="hover:bg-[hsl(var(--danger-light))] hover:text-[hsl(var(--danger-fg))] focus-visible:text-[hsl(var(--danger-fg))]"
-                                                                aria-label={`Delete sales for ${dayLabel(day.trading_date)}`}
+                                                                aria-label={`Delete sales for ${tradingDateSentence(day.trading_date)}`}
                                                                 onClick={() => onDelete(records)}
                                                             >
                                                                 <Trash2 size={16} />

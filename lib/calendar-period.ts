@@ -101,6 +101,37 @@ export function getRangeLabel(dates: string[]): string {
     return `${first.toLocaleDateString("en-AU", { day: "numeric", month: "short" })} – ${last.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" })}`;
 }
 
+/**
+ * "1 Aug 26" — a date key as a person reads it back, without the year taking a
+ * quarter of the column.
+ *
+ * Built from the calendar parts, never `new Date(dateKey)`: that parses a bare
+ * YYYY-MM-DD as UTC midnight, which in Australia is the previous day.
+ *
+ * Sales lists it in preference to "1/8", which cannot be told apart from a US
+ * 8 January and carries no year at all — a real problem on a screen where you
+ * can page back through months of takings.
+ */
+export function formatTradingDate(dateKey: string): string {
+    const [y, m, d] = dateKey.split("-").map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString("en-AU", {
+        day: "numeric",
+        month: "short",
+        year: "2-digit",
+    });
+}
+
+/** "Sat" — the weekday of a date key. */
+export function weekdayShort(dateKey: string): string {
+    const [y, m, d] = dateKey.split("-").map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString("en-AU", { weekday: "short" });
+}
+
+/** "Sat 1 Aug 26" — the two above on one line, for aria-labels and sentences. */
+export function tradingDateSentence(dateKey: string): string {
+    return `${weekdayShort(dateKey)} ${formatTradingDate(dateKey)}`;
+}
+
 export function isWeekend(dateKey: string): boolean {
     const [y, m, d] = dateKey.split("-").map(Number);
     const day = new Date(y, m - 1, d).getDay();

@@ -3,7 +3,7 @@
 import React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Save, Plus, X, Undo2 } from "lucide-react";
+import { Save, Plus, X, Undo2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,6 +29,17 @@ import { DocketUpload, type DocketDraft } from "./docket-upload";
  * one-record form, which meant a day saved with only "Clerk 1" could never gain
  * a "Clerk 2" from Edit. Now Edit opens every saved clerk as a row: change a
  * figure, remove a row, add another clerk, save once.
+ *
+ * ENTRY ORDER, ALWAYS. Clerk 1, then Clerk 2, then Clerk 3 — the order the
+ * venue numbers its drawers in and the order the owner's spreadsheet reads
+ * across, so "Add another clerk" appends at the bottom and a row never moves
+ * once it is on the day. The API sorts a day's shifts by created_at ascending
+ * to match, which is also what stopped the rows reshuffling: the old tie-break
+ * was shift_number, null on every hand-typed sale, so Postgres returned the
+ * clerks in whatever order it liked and an update could reorder them.
+ *
+ * The same order reaches the calendar cell and the delete confirmation, because
+ * all three read the one list.
  *
  * On save, each kind of row takes its own road: a changed saved row is a PUT
  * (partial — only the fields on the row, so a docket's drawer and GST figures
@@ -82,6 +93,12 @@ interface ClerkRow extends RowFields {
     removed?: boolean;
 }
 
+/** Which field of which row wants the caret once the dialog has settled. */
+interface PendingFocus {
+    key: string;
+    field: "clerk" | "cash";
+}
+
 function money(value: string): number {
     const n = Number(value);
     return value.trim() !== "" && Number.isFinite(n) ? n : 0;
@@ -114,11 +131,73 @@ function sameFields(a: RowFields, b: RowFields): boolean {
     );
 }
 
+/** Cash plus card for a set of row fields, rounded once. */
+function rowSum(fields: RowFields): number {
+    return roundMoney(money(fields.cash_sales) + money(fields.eftpos_sales));
+}
+
 /** Fills the docket detail from a saved row — numbers become strings, nulls become blank. */
 function valuesFromShift(shift: ShiftRecord): ShiftFormValues {
     const values = emptyShiftValues();
     for (const name of Object.keys(values)) values[name] = numberField(shift[name]);
     return values;
+}
+
+interface MoneyInputProps {
+    id: string;
+    value: string;
+    onChange: (value: string) => void;
+    disabled?: boolean;
+    invalid?: boolean;
+    className?: string;
+    /** Struck through while the row is waiting to be removed. */
+    struck?: boolean;
+}
+
+/**
+ * A takings field, set like a ledger cell: the dollar sign pinned to the left
+ * edge, the figure right-aligned in tabular numerals so a column of them lines
+ * up on the decimal point.
+ *
+ * `type="number"` is kept because it earns the numeric keypad on a phone, which
+ * is where most of these are typed. Its two desktop habits are not acceptable
+ * on a form that records money, so both are removed: the spinner arrows, which
+ * offer to nudge a day's takings by a cent per click, and the wheel, which
+ * changes a focused field silently while the owner is only trying to scroll
+ * past it to the row below.
+ */
+function MoneyInput({ id, value, onChange, disabled, invalid, className, struck }: MoneyInputProps) {
+    return (
+        <div className={cn("relative", className)}>
+            <span
+                aria-hidden
+                className={cn(
+                    "pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-sm",
+                    disabled
+                        ? "text-[hsl(var(--muted-foreground))]/50"
+                        : "text-[hsl(var(--muted-foreground))]",
+                )}
+            >
+                $
+            </span>
+            <Input
+                id={id}
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                value={value}
+                disabled={disabled}
+                aria-invalid={invalid || undefined}
+                onChange={(e) => onChange(e.target.value)}
+                onWheel={(e) => e.currentTarget.blur()}
+                className={cn(
+                    "pl-7 text-right tabular-nums",
+                    "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                    struck && "line-through",
+                )}
+            />
+        </div>
+    );
 }
 
 interface ShiftFormPanelProps {
@@ -147,7 +226,9 @@ interface ShiftFormPanelProps {
 /**
  * Renders the dialog's BODY and FOOTER as siblings — the body scrolls, the
  * footer with Cancel and Save stays pinned — so it must sit directly inside a
- * DialogContent.
+ * DialogContent. The `<form>` between them is what makes Enter save from any
+ * field, which is how a keypad-heavy entry screen is expected to behave; it
+ * carries the flex sizing through so the body still scrolls under the footer.
  */
 export function ShiftFormPanel({
     tradingDate,
@@ -208,7 +289,10 @@ export function ShiftFormPanel({
             return { key: `${uid}-saved-${record.shift_sale_id}`, shift_sale_id: record.shift_sale_id, original: fields, ...fields };
         });
         // A new day always opens with a row to type into; an existing day only
-        // when the owner arrived through Add.
+        // when the owner arrived through Add. It goes at the END, after the
+        // clerks already recorded: it is the next clerk of the day, and the
+        // number it is given (Clerk 3 on a two-clerk day) only reads correctly
+        // where the sequence puts it.
         return saved.length === 0 || startWithNewRow
             ? [...saved, { key: `${uid}-init`, ...blankFields(saved.length + alreadyOnDay.length) }]
             : saved;
@@ -228,14 +312,40 @@ export function ShiftFormPanel({
     const [confidence, setConfidence] = React.useState<FieldConfidence | undefined>();
     const [docket, setDocket] = React.useState<DocketDraft | undefined>();
 
-    // The clicked clerk gets the caret, on the figure most likely being fixed.
-    const focusRef = React.useRef<HTMLInputElement>(null);
+    /**
+     * Where the caret goes, as one queue rather than three focus effects.
+     *
+     * On open: the clicked clerk's cash figure when the calendar named one, or
+     * the blank row's cash figure when there is one to type into. Nothing at
+     * all when the grid's pencil opened the whole day — it named no clerk, so
+     * selecting one clerk's cash would put a real figure one keystroke from
+     * being overwritten.
+     *
+     * Afterwards: whatever "Add another clerk" just created.
+     */
+    const [pendingFocus, setPendingFocus] = React.useState<PendingFocus | null>(() => {
+        if (focusShiftId) return { key: `${uid}-saved-${focusShiftId}`, field: "cash" };
+        if (records.length === 0 || startWithNewRow) return { key: `${uid}-init`, field: "cash" };
+        return null;
+    });
+
     React.useEffect(() => {
-        const el = focusRef.current;
-        if (!el) return;
-        const id = window.setTimeout(() => { el.focus(); el.select(); }, 50);
+        if (!pendingFocus) return;
+        // Radix moves focus into the dialog as it opens, so a focus set in the
+        // same tick is taken back off us.
+        const id = window.setTimeout(() => {
+            const el = document.getElementById(
+                `${pendingFocus.key}-${pendingFocus.field}`,
+            ) as HTMLInputElement | null;
+            el?.focus();
+            el?.select();
+            // Cleared HERE, not beside the setTimeout above: clearing it there
+            // re-runs this effect immediately, and the cleanup of the previous
+            // run cancels the timer before it can ever fire.
+            setPendingFocus(null);
+        }, 60);
         return () => window.clearTimeout(id);
-    }, []);
+    }, [pendingFocus]);
 
     const setValue = React.useCallback((name: string, value: string) => {
         setValues((prev) => ({ ...prev, [name]: value }));
@@ -252,7 +362,12 @@ export function ShiftFormPanel({
         // any already recorded that this form is adding to.
         const position = rows.filter((r) => !r.removed).length + alreadyOnDay.length;
         const row = makeRow(position);
+        // Appended, never prepended: the row is "Clerk 3" and it belongs after
+        // Clerk 2. The caret follows it down so the sequence costs nothing to
+        // keep — that is what the prepend was buying, and this buys it without
+        // renumbering the day.
         setRows((prev) => [...prev, row]);
+        setPendingFocus({ key: row.key, field: "clerk" });
     };
 
     /**
@@ -272,6 +387,23 @@ export function ShiftFormPanel({
             const next = prev.filter((r) => r.key !== key);
             return next.length === 0 ? [replacement] : next;
         });
+    };
+
+    /**
+     * Puts one saved row back the way it was found.
+     *
+     * Cancel is all-or-nothing, which on a four-clerk day makes a single
+     * mistyped figure cost every correction typed beside it. On the lone-clerk
+     * day the drawer and GST detail belongs to that same record, so it is
+     * restored with it.
+     */
+    const revertRow = (key: string) => {
+        const target = rows.find((r) => r.key === key);
+        if (!target?.original) return;
+        setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...r.original! } : r)));
+        if (originalValues && target.shift_sale_id === singleSaved?.shift_sale_id) {
+            setValues(originalValues);
+        }
     };
 
     const invalidate = () => {
@@ -341,13 +473,30 @@ export function ShiftFormPanel({
     const detailChanged =
         !!singleSaved && !!originalValues && JSON.stringify(values) !== JSON.stringify(originalValues);
 
-    const changedSaved = savedRows.filter(
-        (r) => dateMoved || !sameFields(r, r.original!) || (detailApplies && detailChanged && r.shift_sale_id === singleSaved?.shift_sale_id),
-    );
+    /**
+     * Has this saved row itself been edited?
+     *
+     * Deliberately excludes `dateMoved`, which changes every row on the day at
+     * once: marking all of them "changed" and offering each an undo that cannot
+     * undo the date would be a lie. The date has its own line of copy for that.
+     */
+    const rowEdited = (row: ClerkRow): boolean =>
+        !!row.shift_sale_id &&
+        !!row.original &&
+        (!sameFields(row, row.original) ||
+            (detailApplies && detailChanged && row.shift_sale_id === singleSaved?.shift_sale_id));
+
+    const changedSaved = savedRows.filter((r) => dateMoved || rowEdited(r));
 
     // The rows that must be complete: every saved row still on the day, and
     // every new row someone has started.
     const rowsInPlay = [...savedRows, ...filledNew];
+
+    /** A row in play with a name but no tender at all — the one blocking state. */
+    const rowMissingTender = (row: ClerkRow): boolean =>
+        rowsInPlay.includes(row) &&
+        row.cash_sales.trim() === "" &&
+        row.eftpos_sales.trim() === "";
 
     const rowError = (() => {
         for (const row of rowsInPlay) {
@@ -367,9 +516,7 @@ export function ShiftFormPanel({
     const hasChanges = filledNew.length > 0 || changedSaved.length > 0 || removedRows.length > 0;
     const canSave = date.trim() !== "" && hasChanges && !rowError;
 
-    const dayTotal = roundMoney(
-        rowsInPlay.reduce((sum, r) => sum + money(r.cash_sales) + money(r.eftpos_sales), 0),
-    );
+    const dayTotal = roundMoney(rowsInPlay.reduce((sum, r) => sum + rowSum(r), 0));
 
     // The detail section reconciles the drawer against the tenders, which live
     // on the row; merged here so a balanced shift does not read as broken.
@@ -429,6 +576,9 @@ export function ShiftFormPanel({
                 });
             }
 
+            // In the order they appear on screen, so created_at ends up in the
+            // same sequence as the rows and the day reads back exactly as it
+            // was typed.
             for (const [index, row] of filledNew.entries()) {
                 await step(row.operator_label.trim(), async () => {
                     // Only a lone new clerk carries docket detail: the float,
@@ -496,10 +646,20 @@ export function ShiftFormPanel({
             ? filledNew.length > 1 ? `Save ${filledNew.length} clerks` : "Save sales"
             : "Save changes";
 
-    const gridCols = "sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.85fr)_minmax(0,0.85fr)_minmax(0,1.2fr)_5rem_2.25rem]";
+    // Clerk · Cash · Card · Notes · Total · Actions. Total is wide enough for
+    // "was $4,780.00" underneath the figure; Actions for two icon buttons,
+    // since a changed row offers undo as well as remove.
+    const gridCols =
+        "sm:grid-cols-[minmax(0,1.15fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.05fr)_6.5rem_5rem]";
 
     return (
-        <>
+        <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(e) => {
+                e.preventDefault();
+                if (canSave && !saving) save.mutate();
+            }}
+        >
         <DialogBody className="space-y-6 py-5">
             {DOCKET_PHOTO_ENABLED && detailApplies && !singleSaved && (
                 <section className="space-y-3">
@@ -550,14 +710,20 @@ export function ShiftFormPanel({
             <section className={cn("space-y-4", allowDateChange && "border-t border-[hsl(var(--border))] pt-5")}>
                 <div>
                     <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">Sales per clerk</h3>
-                    <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                        One row per clerk — rename any of them if your venue uses names. For a shared drawer type it as one clerk; &ldquo;Clerk 1 and 2&rdquo; then gets its own column in the sales view.
-                    </p>
+                    {/* Only on the way in. On an existing day the heading above
+                        has already said how many clerks are recorded, and a
+                        paragraph explaining what a row is would be read past
+                        every single time a figure needs correcting. */}
+                    {records.length === 0 && (
+                        <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+                            One row per clerk — rename any of them if your venue uses names. For a shared drawer type it as one clerk; &ldquo;Clerk 1 and 2&rdquo; then gets its own column in the sales view.
+                        </p>
+                    )}
                 </div>
 
                 {/* Column headings on wide screens; each input keeps its own label
                     below that, so the narrow layout is never four unlabelled boxes. */}
-                <div className={cn("hidden gap-3 px-1 text-xs font-medium text-[hsl(var(--muted-foreground))] sm:grid", gridCols)}>
+                <div className={cn("hidden gap-3 text-xs font-medium text-[hsl(var(--muted-foreground))] sm:grid", gridCols)}>
                     <span>Clerk <RequiredMark filled={clerkOk} /></span>
                     <span>Cash sales <RequiredMark filled={tenderOk} /></span>
                     <span>Card sales <RequiredMark filled={tenderOk} /></span>
@@ -566,83 +732,105 @@ export function ShiftFormPanel({
                     <span className="sr-only">Remove</span>
                 </div>
 
-                <div className="space-y-4">
-                    {rows.map((row, index) => {
-                        const rowTotal = roundMoney(money(row.cash_sales) + money(row.eftpos_sales));
+                <div className="space-y-3 sm:space-y-4">
+                    {rows.map((row) => {
+                        const rowTotal = rowSum(row);
                         const blank = isBlankRow(row);
                         const saved = !!row.shift_sale_id;
                         const focused = saved && row.shift_sale_id === focusShiftId;
-                        const changed = saved && !!row.original && !sameFields(row, row.original);
+                        const edited = rowEdited(row);
                         const rowClerkOk = blank || row.operator_label.trim() !== "";
-                        const rowTenderOk = blank || row.cash_sales.trim() !== "" || row.eftpos_sales.trim() !== "";
+                        const missingTender = rowMissingTender(row);
+                        const rowTenderOk = blank || !missingTender;
                         const disabled = saving || !!row.removed;
+                        const name = row.operator_label.trim() || "this clerk";
+
+                        /*
+                          What the Total column says beneath the figure.
+
+                          Nothing at rest. The row used to carry a permanent
+                          "SAVED" eyebrow under every clerk's name, which told
+                          the owner what they already knew and pushed the rows
+                          apart to say it. A row only has something to report
+                          once it has been touched — and the useful thing to
+                          report is what the figure WAS.
+                        */
+                        const wasTotal = row.original ? rowSum(row.original) : null;
+                        const note = row.removed
+                            ? "Removing"
+                            : edited
+                                ? wasTotal !== null && wasTotal !== rowTotal
+                                    ? `was ${formatCurrency(wasTotal)}`
+                                    : "Changed"
+                                : null;
 
                         return (
                             <div
                                 key={row.key}
                                 className={cn(
-                                    "relative grid grid-cols-1 items-start gap-3 rounded-lg",
+                                    // A bordered block per clerk on a phone, where
+                                    // four stacked fields otherwise run into the next
+                                    // clerk's four with nothing to say where one ends.
+                                    // On a wide screen the clerks are already a table,
+                                    // so the block dissolves back into a grid row.
+                                    "grid grid-cols-2 items-start gap-3 rounded-xl border border-[hsl(var(--border))] p-3",
+                                    "sm:rounded-lg sm:border-0 sm:p-0",
                                     gridCols,
-                                    index > 0 && "border-t border-[hsl(var(--border))] pt-4 sm:border-0 sm:pt-0",
-                                    focused && "sm:-mx-2 sm:px-2 sm:py-2 sm:bg-[hsl(var(--brand-light))]/40 sm:ring-1 sm:ring-inset sm:ring-[hsl(var(--brand))]/30",
-                                    row.removed && "opacity-60",
+                                    focused &&
+                                        "border-[hsl(var(--brand))]/40 bg-[hsl(var(--brand-light))]/60 sm:-mx-2 sm:bg-[hsl(var(--brand-light))]/40 sm:px-2 sm:py-2 sm:ring-1 sm:ring-inset sm:ring-[hsl(var(--brand))]/30",
+                                    // A wash, not the old 60% opacity: dimming a row
+                                    // takes its contrast down with it, and rose says
+                                    // what is about to happen where grey only says
+                                    // "inactive".
+                                    row.removed &&
+                                        "border-[hsl(var(--danger))]/40 bg-[hsl(var(--danger-light))] sm:-mx-2 sm:px-2 sm:py-2",
                                 )}
                             >
-                                <div>
-                                    <Label htmlFor={`${row.key}-clerk`} className="flex items-center gap-2 sm:sr-only">
+                                <div className="col-span-2 sm:col-span-1">
+                                    <Label htmlFor={`${row.key}-clerk`} className="flex items-center gap-1 sm:sr-only">
                                         Clerk <RequiredMark filled={rowClerkOk} />
                                     </Label>
-                                    <div className="relative">
-                                        <Input
-                                            id={`${row.key}-clerk`}
-                                            className={cn("mt-1.5 sm:mt-0", row.removed && "line-through")}
-                                            placeholder={`Clerk ${index + 1}`}
-                                            value={row.operator_label}
-                                            onChange={(e) => setRow(row.key, "operator_label", e.target.value)}
-                                            disabled={disabled}
-                                        />
-                                    </div>
-                                    {(saved || row.removed) && (
-                                        <p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-                                            {row.removed ? "Will be removed" : changed ? "Changed" : "Saved"}
-                                        </p>
-                                    )}
+                                    <Input
+                                        id={`${row.key}-clerk`}
+                                        className={cn("mt-1.5 sm:mt-0", row.removed && "line-through")}
+                                        placeholder="Clerk name"
+                                        value={row.operator_label}
+                                        onChange={(e) => setRow(row.key, "operator_label", e.target.value)}
+                                        disabled={disabled}
+                                    />
                                 </div>
 
                                 <div>
-                                    <Label htmlFor={`${row.key}-cash`} className="sm:sr-only">
+                                    <Label htmlFor={`${row.key}-cash`} className="flex items-center gap-1 sm:sr-only">
                                         Cash sales <RequiredMark filled={rowTenderOk} />
                                     </Label>
-                                    <Input
-                                        ref={focused ? focusRef : undefined}
+                                    <MoneyInput
                                         id={`${row.key}-cash`}
-                                        type="number"
-                                        inputMode="decimal"
-                                        step="0.01"
                                         className="mt-1.5 sm:mt-0"
                                         value={row.cash_sales}
-                                        onChange={(e) => setRow(row.key, "cash_sales", e.target.value)}
+                                        onChange={(v) => setRow(row.key, "cash_sales", v)}
                                         disabled={disabled}
+                                        invalid={missingTender}
+                                        struck={row.removed}
                                     />
                                 </div>
 
                                 <div>
-                                    <Label htmlFor={`${row.key}-card`} className="sm:sr-only">
+                                    <Label htmlFor={`${row.key}-card`} className="flex items-center gap-1 sm:sr-only">
                                         Card sales <RequiredMark filled={rowTenderOk} />
                                     </Label>
-                                    <Input
+                                    <MoneyInput
                                         id={`${row.key}-card`}
-                                        type="number"
-                                        inputMode="decimal"
-                                        step="0.01"
                                         className="mt-1.5 sm:mt-0"
                                         value={row.eftpos_sales}
-                                        onChange={(e) => setRow(row.key, "eftpos_sales", e.target.value)}
+                                        onChange={(v) => setRow(row.key, "eftpos_sales", v)}
                                         disabled={disabled}
+                                        invalid={missingTender}
+                                        struck={row.removed}
                                     />
                                 </div>
 
-                                <div>
+                                <div className="col-span-2 sm:col-span-1">
                                     <Label htmlFor={`${row.key}-notes`} className="sm:sr-only">Notes</Label>
                                     <Input
                                         id={`${row.key}-notes`}
@@ -654,66 +842,136 @@ export function ShiftFormPanel({
                                     />
                                 </div>
 
-                                <div className="flex items-center justify-between sm:h-10 sm:justify-end">
-                                    <span className="text-xs text-[hsl(var(--muted-foreground))] sm:hidden">Total</span>
-                                    <span className={cn("text-sm font-medium tabular-nums", (blank || row.removed) && "text-[hsl(var(--muted-foreground))]", row.removed && "line-through")}>
+                                <div className="min-w-0 sm:flex sm:h-10 sm:flex-col sm:justify-center">
+                                    <span className="text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] sm:hidden">
+                                        Total
+                                    </span>
+                                    <span
+                                        className={cn(
+                                            "block text-sm font-medium tabular-nums sm:text-right",
+                                            (blank || row.removed) && "text-[hsl(var(--muted-foreground))]",
+                                            row.removed && "line-through",
+                                        )}
+                                    >
                                         {blank ? "—" : formatCurrency(rowTotal)}
                                     </span>
+                                    {note && (
+                                        <span
+                                            className={cn(
+                                                "block text-[11px] tabular-nums sm:text-right",
+                                                row.removed
+                                                    ? "text-[hsl(var(--danger-fg))]"
+                                                    : "text-[hsl(var(--warning-fg))]",
+                                            )}
+                                        >
+                                            {note}
+                                        </span>
+                                    )}
                                 </div>
 
-                                <div className="flex sm:h-10 sm:items-center">
-                                    {row.removed ? (
+                                <div className="flex items-center justify-end gap-0.5 sm:h-10">
+                                    {/* Offered only once there is something to put
+                                        back, so the row is two controls wide only
+                                        when it needs to be. */}
+                                    {edited && !row.removed && (
                                         <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            className="h-9 gap-1 px-2 text-xs sm:h-9"
-                                            aria-label={`Keep ${row.operator_label.trim()}`}
-                                            onClick={() => removeRow(row.key)}
-                                            disabled={saving}
-                                        >
-                                            <Undo2 size={14} /> Undo
-                                        </Button>
-                                    ) : (
-                                        <Button
+                                            type="button"
                                             variant="ghost"
                                             size="icon"
-                                            className="h-9 w-9"
-                                            aria-label={`Remove ${row.operator_label.trim() || `row ${index + 1}`}`}
-                                            title={saved && !canDelete ? "You cannot delete recorded sales" : undefined}
-                                            onClick={() => removeRow(row.key)}
-                                            disabled={saving || (saved && !canDelete) || (!saved && activeRows.length === 1 && blank)}
+                                            // 44px on a phone, per the project's
+                                            // tap-target rule; back to the row's
+                                            // own 36px line on a wide screen.
+                                            className="h-11 w-11 sm:h-9 sm:w-9"
+                                            aria-label={`Undo changes to ${name}`}
+                                            title={`Undo changes to ${name}`}
+                                            onClick={() => revertRow(row.key)}
+                                            disabled={saving}
                                         >
-                                            <X size={16} />
+                                            <RotateCcw size={16} />
                                         </Button>
                                     )}
+                                    {/* ONE button that changes, never two that
+                                        swap: rendering a separate "Keep" button
+                                        for the removed state destroyed the node
+                                        the click had just focused, so removing a
+                                        clerk from the keyboard dropped you back
+                                        at the top of the dialog and you could
+                                        not undo it with the next keystroke. */}
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size={row.removed ? "sm" : "icon"}
+                                        className={cn(
+                                            "h-11 sm:h-9",
+                                            row.removed
+                                                ? "gap-1 px-2 text-xs"
+                                                : "w-11 sm:w-9 hover:bg-[hsl(var(--danger-light))] hover:text-[hsl(var(--danger-fg))] focus-visible:text-[hsl(var(--danger-fg))]",
+                                        )}
+                                        aria-label={
+                                            row.removed
+                                                ? `Keep ${name}`
+                                                : saved
+                                                    ? `Remove ${name} from this day`
+                                                    : "Clear this row"
+                                        }
+                                        title={
+                                            saved && !canDelete && !row.removed
+                                                ? "You cannot delete recorded sales"
+                                                : undefined
+                                        }
+                                        onClick={() => removeRow(row.key)}
+                                        disabled={
+                                            saving ||
+                                            (!row.removed && saved && !canDelete) ||
+                                            (!saved && activeRows.length === 1 && blank)
+                                        }
+                                    >
+                                        {row.removed ? (
+                                            <>
+                                                <Undo2 size={14} /> Keep
+                                            </>
+                                        ) : (
+                                            <X size={16} />
+                                        )}
+                                    </Button>
                                 </div>
                             </div>
                         );
                     })}
                 </div>
 
-                <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                    Each clerk needs a name and cash, card, or both. New rows you leave empty are ignored.
-                </p>
+                {/* Only while there is a new row it could be about. */}
+                {newRows.length > 0 && (
+                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                        Each clerk needs a name and cash, card, or both. New rows you leave empty are ignored.
+                    </p>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[hsl(var(--border))] pt-4">
-                    <Button variant="outline" size="sm" className="h-9" onClick={addRow} disabled={saving}>
+                    <Button type="button" variant="outline" size="sm" className="h-11 sm:h-9" onClick={addRow} disabled={saving}>
                         <Plus size={14} /> Add another clerk
                     </Button>
-                    <div className="flex items-center gap-3">
-                        <span className="text-sm text-[hsl(var(--muted-foreground))]">
-                            Day total
-                            {rowsInPlay.length > 1 && <span> · {rowsInPlay.length} clerks</span>}
-                        </span>
-                        <span className="text-lg font-semibold tabular-nums">{formatCurrency(dayTotal)}</span>
-                    </div>
+                    {/* Only once the day has clerks to add UP. With one clerk the
+                        day total is that clerk's total, printed again seventy
+                        pixels below itself, and a repeated figure invites the
+                        reader to look for the difference between them. */}
+                    {rowsInPlay.length > 1 && (
+                        <div className="flex items-baseline gap-3">
+                            <span className="text-sm text-[hsl(var(--muted-foreground))]">
+                                Day total · {rowsInPlay.length} clerks
+                            </span>
+                            <span className="text-xl font-bold tabular-nums tracking-tight">
+                                {formatCurrency(dayTotal)}
+                            </span>
+                        </div>
+                    )}
                 </div>
             </section>
 
             {detailApplies ? (
                 <DocketDetail values={detailValues} onChange={setValue} confidence={confidence} disabled={saving} />
             ) : (
-                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                <p className="border-t border-[hsl(var(--border))] pt-4 text-xs text-[hsl(var(--muted-foreground))]">
                     Drawer and GST figures are recorded per docket, so they are only available when the day has a single clerk.
                 </p>
             )}
@@ -721,8 +979,10 @@ export function ShiftFormPanel({
         </DialogBody>
 
         {/* Pinned under the scrolling body: on a long day the Save button must
-            never be somewhere below the fold. */}
-        <DialogFooter className="gap-2 border-t border-[hsl(var(--border))] sm:items-center sm:justify-between">
+            never be somewhere below the fold. The status line sits ABOVE the
+            buttons on a phone — DialogFooter reverses its children there, so a
+            plain flex-col is what puts it back in reading order. */}
+        <DialogFooter className="flex-col items-stretch gap-3 border-t border-[hsl(var(--border))] sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 text-xs text-[hsl(var(--muted-foreground))]">
                 {rowError && rowsInPlay.length > 0 ? (
                     <span className="text-sm text-[hsl(var(--warning-fg))]">{rowError}</span>
@@ -730,16 +990,16 @@ export function ShiftFormPanel({
                     changeSummary || (records.length > 0 ? "No changes yet" : "")
                 )}
             </div>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row">
-                <Button variant="outline" className="h-11 sm:h-10" onClick={onCancel} disabled={saving}>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:shrink-0">
+                <Button type="button" variant="outline" className="h-11 sm:h-10" onClick={onCancel} disabled={saving}>
                     Cancel
                 </Button>
-                <Button className="h-11 sm:h-10" onClick={() => save.mutate()} disabled={!canSave || saving}>
-                    <Save size={16} />
+                <Button type="submit" className="h-11 sm:h-10" disabled={!canSave || saving} loading={saving}>
+                    {!saving && <Save size={16} />}
                     {saveLabel}
                 </Button>
             </div>
         </DialogFooter>
-        </>
+        </form>
     );
 }
