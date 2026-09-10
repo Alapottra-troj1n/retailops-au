@@ -6,6 +6,10 @@ Payroll / Timesheets / Leave / Analytics / Xero / Billing are out of scope excep
 Each task carries: **What → Where → Why → Verify**. Do not batch tasks across phases; each phase ends in a
 deployable, verifiable state.
 
+> **See also `AUDIT_FINDINGS.md`** — open, untriaged findings from the 2026-09-09 codebase analysis.
+> That file is *not* scoped to the six live modules (it includes Payroll, Billing, Xero and cron), and
+> nothing in it has been fixed. This file remains the record of completed work.
+
 ---
 
 ## ✅ Batch 17 — Phase 9: finish the timesheet MODULE (NOT COMMITTED)

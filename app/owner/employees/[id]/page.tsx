@@ -662,7 +662,30 @@ export default function OwnerEmployeeDetailPage() {
                                                         <Input label="Employee ID" value={data.employee_id || ""} disabled={true} />
                                                         <Input label="First Name" showAsterisk value={data.first_name || ""} onChange={(e) => updateField("first_name", e.target.value)} />
                                                         <Input label="Last Name" showAsterisk value={data.last_name || ""} onChange={(e) => updateField("last_name", e.target.value)} />
-                                                        <Input label="Email Address" showAsterisk type="email" value={data.email || ""} onChange={(e) => updateField("email", e.target.value)} />
+                                                        {/*
+                                                          Wrapped so the hint below sits under the field
+                                                          rather than becoming its own grid cell.
+
+                                                          Someone added by hand with no email cannot sign
+                                                          in at all, and nothing on this page said so: the
+                                                          "Set Account Password" field appears only once an
+                                                          email exists, so an empty Email box looked the
+                                                          same whether an account was coming or was never
+                                                          possible. Say which, and say it is optional —
+                                                          casual staff who only ever get rostered and
+                                                          clocked in at the kiosk do not need a login.
+                                                        */}
+                                                        <div className="space-y-1.5">
+                                                            <Input label="Email Address" showAsterisk type="email" value={data.email || ""} onChange={(e) => updateField("email", e.target.value)} />
+                                                            {!employee.user_id && !data.email && (
+                                                                <p className="ml-0.5 flex items-start gap-1.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
+                                                                    <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
+                                                                    <span>
+                                                                        No email, so this person cannot sign in to the app. Add one to set up their login. They can still be rostered and clocked in without it.
+                                                                    </span>
+                                                                </p>
+                                                            )}
+                                                        </div>
                                                         {!employee.user_id && data.email && (
                                                             <Input
                                                                 label="Set Account Password"
@@ -979,12 +1002,33 @@ export default function OwnerEmployeeDetailPage() {
                                                       higher level, so every option but their current one is
                                                       disabled — with nothing explaining it, the dropdown
                                                       just looked broken.
+
+                                                      'invited' covers two different people, and saying
+                                                      "has not accepted their invite" to both was wrong for
+                                                      one of them:
+
+                                                        user_id set  — invited by email; an auth account
+                                                                       exists and is waiting on them.
+                                                        user_id null — added by hand with no login at all.
+                                                                       /api/employees stores them as
+                                                                       'invited' rather than 'inactive' on
+                                                                       purpose (:532-539) — 'inactive' is the
+                                                                       terminated state and would hide them
+                                                                       from every roster query.
+
+                                                      Nobody ever sent that second person an invite, so
+                                                      telling their manager to wait for one described a
+                                                      step that does not exist. Point at the fix instead:
+                                                      the email + password fields on Overview → General are
+                                                      what create the account.
                                                     */}
                                                     {(data.status === 'inactive' || data.status === 'invited') && (
                                                         <p className="ml-0.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
-                                                            {data.status === 'invited'
-                                                                ? "This person has not accepted their invite yet, so their access level cannot be changed."
-                                                                : "This person is deactivated, so their access level cannot be changed. Reactivate them first."}
+                                                            {data.status === 'inactive'
+                                                                ? "This person is deactivated, so their access level cannot be changed. Reactivate them first."
+                                                                : data.user_id
+                                                                    ? "This person has not accepted their invite yet, so their access level cannot be changed."
+                                                                    : "This person has no login account, so their access level cannot be changed. Add an email address and password under Overview → General to create one."}
                                                         </p>
                                                     )}
                                                 </div>

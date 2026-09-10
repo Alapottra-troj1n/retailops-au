@@ -458,7 +458,7 @@ export default function OwnerEmployeesPage() {
                     </div>
                     <div>
                         <p className="font-medium leading-none mb-1">{row.first_name} {row.last_name}</p>
-                        <p className="text-xs text-[hsl(var(--muted-foreground))]">{row.email || "Not Invited"}</p>
+                        <p className="text-xs text-[hsl(var(--muted-foreground))]">{row.email || "Email not set"}</p>
                     </div>
                 </div>
             ),
@@ -518,7 +518,9 @@ export default function OwnerEmployeesPage() {
         {
             key: "status",
             label: "Status",
-            render: (row) => <StatusBadge status={row.status} />,
+            render: (row) => (
+                <StatusBadge status={row.status === "invited" && !row.user_id ? "no_account" : row.status} />
+            ),
         },
         {
             key: "start_date",
@@ -552,7 +554,12 @@ export default function OwnerEmployeesPage() {
                                 <Briefcase size={14} className="mr-2" />
                                 Edit Employment
                             </DropdownMenuItem>
-                            {row.status === "invited" && (
+                            {/*
+                              user_id, not status alone. Someone added by hand is 'invited' too but
+                              has no account and often no email, so this offered to resend an invite
+                              that was never sent — a menu item that could only fail.
+                            */}
+                            {row.status === "invited" && row.user_id && (
                                 <DropdownMenuItem
                                     onClick={() => resendInviteMutation.mutate(row.employee_id)}
                                     className="cursor-pointer"
@@ -636,8 +643,11 @@ export default function OwnerEmployeesPage() {
                                 </div>
                                 <span className={cn(
                                     "absolute bottom-0 right-0 block h-2 w-2 rounded-full ring-1 ring-white",
+                                    // Amber is "waiting on them to accept". Someone added by hand
+                                    // has no invite outstanding, so they sit neutral alongside the
+                                    // badge — see the no_account entry in components/ui/badge.tsx.
                                     row.status === 'active' ? "bg-emerald-500" :
-                                        row.status === 'invited' ? "bg-amber-400" : "bg-slate-300"
+                                        (row.status === 'invited' && row.user_id) ? "bg-amber-400" : "bg-slate-300"
                                 )} />
                             </div>
                             <div className="flex flex-col min-w-0">
@@ -1386,9 +1396,15 @@ export default function OwnerEmployeesPage() {
                                     you make will be saved — writes are blocked.
                                 </span>
                             </div>
+                            {/*
+                              Keyed on user_id, which is set the moment an invite is sent — so this
+                              fires ONLY for someone added by hand with no login, i.e. exactly the
+                              person nobody ever invited. The old copy blamed an unaccepted
+                              invitation, which was the one explanation that could not be true here.
+                            */}
                             {!impersonateTarget.user_id && (
                                 <p className="mt-2 text-xs text-red-500">
-                                    This employee hasn't accepted their invitation yet and cannot be impersonated.
+                                    This employee has no login account, so they cannot be impersonated. Add an email address and password on their profile first.
                                 </p>
                             )}
                         </div>
