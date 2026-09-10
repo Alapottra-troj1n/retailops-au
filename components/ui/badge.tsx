@@ -53,6 +53,13 @@ function StatusBadge({ status, label, className, ghost }: { status: string; labe
         active: { variant: "success", label: "Active" },
         inactive: { variant: "secondary", label: "Inactive" },
         invited: { variant: "default", label: "Invited" },
+        // Added by hand with no login. Stored as 'invited' too — see
+        // app/api/employees/route.ts:532-539, where 'inactive' is rejected
+        // because it is the terminated state — but nobody sent this person
+        // anything, so "Invited" was the one word that could not be true.
+        // Grey rather than the brand tint on purpose: the tint reads as
+        // "waiting on someone", and being roster-only is a settled state.
+        no_account: { variant: "secondary", label: "No account" },
         approved: { variant: "success", label: "Approved" },
         pending: { variant: "warning", label: "Pending" },
         rejected: { variant: "danger", label: "Rejected" },
