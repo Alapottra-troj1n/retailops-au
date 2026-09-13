@@ -6,9 +6,19 @@ import {
     errorResponse,
     validateRequiredFields
 } from '@/lib/api-helpers';
-import { LeaveRequestInsert } from '@/types/database';
-import { checkLeaveConflicts } from '@/lib/leave-logic';
+import { LeaveRequest, LeaveRequestInsert } from '@/types/database';
+import {
+    checkLeaveConflicts,
+    attachShiftConflicts,
+    conflictLookupBounds,
+    formatLeaveRange,
+    describeConflictDates,
+    LeaveConflictCheckError,
+    ROSTER_CHECK_FAILED_MESSAGE,
+    type ShiftConflict,
+} from '@/lib/leave-logic';
 import { storagePathFromReference } from '@/lib/storage';
+import { createNotification } from '@/lib/notifications';
 
 /**
  * GET /api/leave
@@ -45,7 +55,42 @@ export async function GET(request: NextRequest) {
         const { data, error } = await query.order('created_at', { ascending: false });
 
         if (error) return errorResponse(error.message);
-        return successResponse(data);
+
+        // Reviewers see each PENDING request with the shifts it sits on top
+        // of, so the roster impact is visible before Approve — not after.
+        // One batched Shift read for all pending rows, not one per card.
+        // A LeaveRequest plus the embedded LeaveType/Employee the select joins in.
+        type LeaveListRow = LeaveRequest & Record<string, unknown>;
+        let rows: LeaveListRow[] = (data ?? []) as LeaveListRow[];
+        if (authUser.role === 'owner' || authUser.role === 'manager') {
+            const pending = rows.filter(r => r.status === 'pending');
+            const bounds = conflictLookupBounds(pending);
+            if (bounds) {
+                const { data: shifts, error: shiftErr } = await supabase
+                    .from('Shift')
+                    .select('shift_id, employee_id, shift_date, start_time, end_time, shift_status')
+                    .eq('business_id', authUser.business_id)
+                    .in('employee_id', bounds.employeeIds)
+                    .gte('shift_date', bounds.start)
+                    .lte('shift_date', bounds.end);
+
+                if (shiftErr) {
+                    // The list still loads; the card says the roster could not
+                    // be checked rather than pretending it was clear. The
+                    // approval route re-checks and refuses on failure anyway.
+                    console.error('[leave] Roster lookup for pending requests failed:', shiftErr.message);
+                }
+
+                const withConflicts = attachShiftConflicts(pending, (shifts ?? []) as unknown as ShiftConflict[]);
+                const byId = new Map(withConflicts.map(r => [r.request_id, r.conflicting_shifts]));
+                rows = rows.map(r => r.status === 'pending'
+                    ? { ...r, conflicting_shifts: byId.get(r.request_id) ?? [], roster_checked: !shiftErr }
+                    : r
+                );
+            }
+        }
+
+        return successResponse(rows);
     } catch (err: any) {
         return errorResponse(err.message, 500);
     }
@@ -114,7 +159,7 @@ export async function POST(request: NextRequest) {
         // nothing to review and the reviewer had no way to tell.
         const { data: leaveType, error: typeError } = await supabase
             .from('LeaveType')
-            .select('leave_type_id, requires_doc')
+            .select('leave_type_id, name, requires_doc')
             .eq('leave_type_id', leave_type_id)
             .eq('business_id', authUser.business_id)
             .maybeSingle();
@@ -141,11 +186,17 @@ export async function POST(request: NextRequest) {
             return errorResponse('A supporting document is required for this leave type', 400);
         }
 
-        // Check for conflicts
-        const conflicts = await checkLeaveConflicts(authUser.business_id, targetEmployeeId, start_date, end_date);
-
-        if (conflicts.length > 0) {
-            return errorResponse(`Conflict detected: Employee already has ${conflicts.length} shift(s) rostered during this period.`, 409);
+        // Rostered shifts in the range no longer refuse the request (that
+        // used to be a 409 here, for drafts too). They are returned with it
+        // and shown to the reviewer, who owns the roster and can act on them.
+        // The check itself must succeed, though — "could not read the roster"
+        // is not "no conflict".
+        let conflicts: ShiftConflict[];
+        try {
+            conflicts = await checkLeaveConflicts(authUser.business_id, targetEmployeeId, start_date, end_date);
+        } catch (checkErr) {
+            if (checkErr instanceof LeaveConflictCheckError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+            throw checkErr;
         }
 
         const leaveData: LeaveRequestInsert = {
@@ -170,7 +221,68 @@ export async function POST(request: NextRequest) {
             .single();
 
         if (error) return errorResponse(error.message);
-        return successResponse(data, 'Leave request submitted successfully', 201);
+
+        // Tell the people who decide it. Owners always; managers subject to
+        // the business's "Notify Managers on Leave Requests" toggle, which
+        // createNotification applies. A manager's (or owner's) own leave can
+        // only be approved by an owner, so only owners hear about it — a
+        // notification nobody can act on is noise.
+        try {
+            const { data: target } = await supabase
+                .from('Employee')
+                .select('first_name, last_name, user_id')
+                .eq('employee_id', targetEmployeeId)
+                .maybeSingle();
+
+            let targetRole = 'employee';
+            if (target?.user_id) {
+                const { data: targetUser } = await supabase
+                    .from('User')
+                    .select('role')
+                    .eq('user_id', target.user_id)
+                    .maybeSingle();
+                if (targetUser?.role) targetRole = targetUser.role;
+            }
+            const ownerOnly = targetRole === 'manager' || targetRole === 'owner';
+
+            const { data: reviewers } = await supabase
+                .from('User')
+                .select('user_id')
+                .eq('business_id', authUser.business_id)
+                .in('role', ownerOnly ? ['owner'] : ['manager', 'owner']);
+
+            const recipientIds = ((reviewers || []) as Array<{ user_id: string }>)
+                .map(u => u.user_id)
+                .filter((uid: string) => uid && uid !== authUser.user_id);
+
+            if (recipientIds.length > 0) {
+                const who = target ? `${target.first_name} ${target.last_name}`.trim() : 'An employee';
+                const range = formatLeaveRange(start_date, end_date);
+                const rostered = conflicts.length > 0
+                    ? ` They are rostered on ${describeConflictDates(conflicts)}.`
+                    : '';
+                await createNotification({
+                    business_id: authUser.business_id,
+                    user_ids: recipientIds,
+                    actor_id: authUser.user_id,
+                    type: 'LEAVE_REQUESTED',
+                    title: 'Leave request',
+                    message: `${who} has requested ${leaveType.name ?? 'leave'} for ${range} (${hours}h).${rostered}`,
+                    entity_id: data.request_id,
+                    entity_type: 'leave_request',
+                    supabaseClient: supabase,
+                });
+            }
+        } catch (notifyErr) {
+            console.error('[leave] Failed to notify reviewers of a new request:', notifyErr);
+        }
+
+        const isSelf = targetEmployeeId === authUser.employee_id;
+        const message = conflicts.length > 0
+            ? `Leave request submitted. ${isSelf ? 'You are' : 'This employee is'} rostered on ${describeConflictDates(conflicts)} — the reviewer will see this before deciding.`
+            : 'Leave request submitted successfully';
+
+        return successResponse({ ...data, conflicting_shifts: conflicts }, message, 201);
     } catch (err: any) {
         return errorResponse(err.message, 500);
     }

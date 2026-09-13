@@ -129,11 +129,6 @@ export default function OwnerEmployeeDetailPage() {
                 abn: employee.abn || "",
                 tfn: employee.tfn || "",
                 can_order_liquor: employee.can_order_liquor ?? false,
-                attendance_notifications_enabled: employee.attendance_notifications_enabled ?? false,
-                shift_requests_notifications_enabled: employee.shift_requests_notifications_enabled ?? true,
-                timesheet_notifications_enabled: employee.timesheet_notifications_enabled ?? true,
-                leave_requests_notifications_enabled: employee.leave_requests_notifications_enabled ?? true,
-                new_member_notifications_enabled: employee.new_member_notifications_enabled ?? true,
             };
 
             // Scalar check to prevent infinite loop
@@ -150,11 +145,6 @@ export default function OwnerEmployeeDetailPage() {
                 // showed the role the person used to have.
                 'custom_role_id',
                 'pay_cycle', 'status', 'can_order_liquor',
-                'attendance_notifications_enabled',
-                'shift_requests_notifications_enabled',
-                'timesheet_notifications_enabled',
-                'leave_requests_notifications_enabled',
-                'new_member_notifications_enabled'
             ];
 
             const isDifferent = !formData || fieldsToVerify.some(key => {
@@ -174,16 +164,11 @@ export default function OwnerEmployeeDetailPage() {
     }, [searchParams]);
 
     const updateMutation = useMutation({
-        mutationFn: ({ data, isOnlyNotifications }: { data: any; isOnlyNotifications: boolean }) => {
-
+        mutationFn: ({ data }: { data: any }) => {
             return apiPut(`/employees/${employeeId}`, data);
         },
         onSuccess: async (data, variables) => {
-            if (variables?.isOnlyNotifications) {
-                toast.success("Notification preferences updated");
-            } else {
-                toast.success("Employee updated");
-            }
+            toast.success("Employee updated");
 
             // Synchronously update React Query cache to prevent temporary reversion of the UI toggles.
             // `password` is stripped: it is not an employee field, and merging it
@@ -303,11 +288,6 @@ export default function OwnerEmployeeDetailPage() {
             'bank_account_name', 'bank_bsb', 'bank_account_number',
             'role_title', 'role', 'custom_role_id', 'employment_type',
             'pay_cycle', 'status', 'can_order_liquor', 'password',
-            'attendance_notifications_enabled',
-            'shift_requests_notifications_enabled',
-            'timesheet_notifications_enabled',
-            'leave_requests_notifications_enabled',
-            'new_member_notifications_enabled',
             // Tax, superannuation and address. Without these here the new inputs
             // render and accept typing but are never included in the payload.
             ...PAYROLL_DETAIL_FIELDS,
@@ -321,7 +301,12 @@ export default function OwnerEmployeeDetailPage() {
                 originalValue = employee.dob;
             }
 
-            const isBooleanField = field === 'can_order_liquor' || field.endsWith('_notifications_enabled');
+
+            // The per-employee *_notifications_enabled flags that used to sit
+            // beside this were removed on 2026-09-10: no such columns exist on
+            // Employee, the API allowlist dropped them, and the real per-user
+            // preferences live in UserNotificationPreference.
+            const isBooleanField = field === 'can_order_liquor';
 
             // Treat null, undefined, and empty string as equivalent for comparison
             let normalizedNew = (newValue === null || newValue === undefined || newValue === "") ? null : newValue;
@@ -342,10 +327,6 @@ export default function OwnerEmployeeDetailPage() {
             return;
         }
 
-        const isOnlyNotifications = Object.keys(dataToSend).every(key =>
-            key.endsWith('_notifications_enabled')
-        );
-
         // The API requires custom_role_id whenever role is 'custom'. The diff
         // above omits it when the role was already 'custom' and only the target
         // role changed, so re-attach it here.
@@ -353,7 +334,7 @@ export default function OwnerEmployeeDetailPage() {
             dataToSend.custom_role_id = formData.custom_role_id;
         }
 
-        updateMutation.mutate({ data: dataToSend, isOnlyNotifications });
+        updateMutation.mutate({ data: dataToSend });
     };
 
     const updateField = (field: string, value: any) => {
@@ -617,11 +598,6 @@ export default function OwnerEmployeeDetailPage() {
                                                     abn: employee.abn || "",
                                                     tfn: employee.tfn || "",
                                                     can_order_liquor: employee.can_order_liquor ?? false,
-                                                    attendance_notifications_enabled: employee.attendance_notifications_enabled ?? false,
-                                                    shift_requests_notifications_enabled: employee.shift_requests_notifications_enabled ?? true,
-                                                    timesheet_notifications_enabled: employee.timesheet_notifications_enabled ?? true,
-                                                    leave_requests_notifications_enabled: employee.leave_requests_notifications_enabled ?? true,
-                                                    new_member_notifications_enabled: employee.new_member_notifications_enabled ?? true,
                                                 };
                                                 setFormData(normalizedData);
                                             }}

@@ -4,7 +4,7 @@ import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
-import { checkShiftConflictWithLeave } from '@/lib/leave-logic';
+import { checkShiftConflictWithLeave, describeLeaveBlock, LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { notifyShiftUpdated, notifyShiftDeleted, notifyShiftPublished } from '@/lib/notifications';
 
 /*
@@ -149,11 +149,17 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 }, 'Conflict detected');
             }
 
-            // 2. Check for approved leave
+            // 2. Check for approved leave (throws on a failed read — see POST /api/shift)
             const newShiftDate = updateData.shift_date as string || (existing.shift_date as string);
-            const leaveConflicts = await checkShiftConflictWithLeave(authUser.business_id, newEmployee, newShiftDate);
+            let leaveConflicts;
+            try {
+                leaveConflicts = await checkShiftConflictWithLeave(authUser.business_id, newEmployee, newShiftDate);
+            } catch (checkErr) {
+                if (checkErr instanceof LeaveConflictCheckError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+                throw checkErr;
+            }
             if (leaveConflicts.length > 0) {
-                return errorResponse(`This employee has approved leave (${leaveConflicts[0].leave_type}) on this date.`, 409);
+                return errorResponse(describeLeaveBlock(leaveConflicts[0], newShiftDate), 409);
             }
         }
 

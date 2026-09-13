@@ -4,7 +4,7 @@ import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
-import { checkShiftConflictWithLeave } from '@/lib/leave-logic';
+import { checkShiftConflictWithLeave, describeLeaveBlock, LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { notifyShiftPublished } from '@/lib/notifications';
 import { copyTemplateTasksToShift } from '@/lib/checklist-engine';
 
@@ -151,10 +151,19 @@ export async function POST(request: NextRequest) {
                 }, 'Conflict detected');
             }
 
-            // 2. Check for approved leave
-            const leaveConflicts = await checkShiftConflictWithLeave(authUser.business_id, employee_id, shift_date);
+            // 2. Check for approved leave. The check now throws rather than
+            //    answering "no leave" when the read fails — rostering someone
+            //    who is on leave because the database blinked is the wrong
+            //    default.
+            let leaveConflicts;
+            try {
+                leaveConflicts = await checkShiftConflictWithLeave(authUser.business_id, employee_id, shift_date);
+            } catch (checkErr) {
+                if (checkErr instanceof LeaveConflictCheckError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+                throw checkErr;
+            }
             if (leaveConflicts.length > 0) {
-                return errorResponse(`This employee has approved leave (${leaveConflicts[0].leave_type}) on this date.`, 409);
+                return errorResponse(describeLeaveBlock(leaveConflicts[0], shift_date), 409);
             }
         }
 
