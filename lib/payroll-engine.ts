@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server';
 import { PayrollInsert, PayrollLineInsert } from '@/types/database';
 import { fetchAllRows } from '@/lib/supabase-paginate';
 import { resolveRateForDate } from '@/lib/rate-history';
+import { loadTimesheetSettings, calculateSuper } from '@/lib/timesheet-settings';
 
 /** Read every row, reporting failures rather than treating them as "no data". */
 const readAll = <T = any>(buildQuery: () => any, label: string) =>
@@ -134,6 +135,12 @@ export async function generatePayroll(
     }
 
     let totalGross = 0;
+    let totalSuper = 0;
+
+    // 2.3 The super rate that applies to this run. Read once; a line's
+    // `super_amount` is fixed at generation, so a later change to the rate does
+    // not rewrite history.
+    const { super_rate: superRate } = await loadTimesheetSettings(supabase, businessId);
 
     // 3. Prepare Payroll Parent
     const payrollData: PayrollInsert = {
@@ -312,19 +319,28 @@ export async function generatePayroll(
 
         totalGross += employeeGross;
 
+        // Employer super on the whole gross: every dollar here is ordinary-time
+        // earnings (the engine's "overtime" is over-roster at ordinary rates,
+        // not award overtime), and paid leave attracts super too. An on-cost
+        // beside the wage, never subtracted from it.
+        const superAmount = calculateSuper(Number(employeeGross.toFixed(2)), superRate);
+        totalSuper += superAmount;
+
         payrollLines.push({
             payroll_id: payroll.payroll_id,
             employee_id: employeeId,
             gross_wages: Number(employeeGross.toFixed(2)),
             additions: 0,
             deductions: 0,
-            // Equal to gross BY DESIGN. PAYG withholding and superannuation are
-            // deliberately out of scope for this module — tax is handled by
-            // whoever runs the actual pay run — so there is nothing to subtract.
+            // Equal to gross BY DESIGN. PAYG withholding is deliberately out of
+            // scope for this module — tax is handled by whoever runs the actual
+            // pay run — so there is nothing to subtract. Super is reported in
+            // its own column and is not a deduction either.
             //
             // The column name is the pre-existing schema's, not a claim that tax
             // was applied. Anything DISPLAYING this figure must label it gross.
             net_pay: Number(employeeGross.toFixed(2)),
+            super_amount: superAmount,
             hours_breakdown: breakdown,
             payment_status: 'pending',
             payment_date: null
@@ -396,7 +412,8 @@ export async function generatePayroll(
         .from('Payroll')
         .update({
             total_gross: Number(totalGross.toFixed(2)),
-            total_net: Number(totalGross.toFixed(2))
+            total_net: Number(totalGross.toFixed(2)),
+            total_super: Number(totalSuper.toFixed(2)),
         })
         .eq('payroll_id', payroll.payroll_id);
 

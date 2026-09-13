@@ -2,23 +2,26 @@
 
 import * as React from "react";
 import { cn, formatDecimalHours } from "@/lib/utils";
-import { ChevronLeft, ChevronRight, RefreshCcw, CalendarDays, X, Search, ArrowUpDown, Check } from "lucide-react";
+import { RefreshCcw, CalendarDays, X, Search, ArrowUpDown, Check } from "lucide-react";
 import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-    type CalendarPeriod, generateDateRange, getRangeLabel, isWeekend, isToday, shiftAnchor,
-} from "@/lib/calendar-period";
+import { getRangeLabel, isWeekend, isToday } from "@/lib/calendar-period";
 import { hasWarning } from "./timesheet-flags";
-import type { TimesheetRecord } from "./timesheet-table";
+import { formatStoredTime, type TimesheetRecord } from "./timesheet-table";
+import type { TimesheetPeriod } from "./timesheet-range-picker";
 
 /* ============================================
    TimesheetCalendar — employees down, days across
 
-   Same shell and period controls as components/attendance/attendance-calendar,
-   sharing lib/calendar-period so the two views can never disagree about which
+   Same shell as components/attendance/attendance-calendar, sharing
+   lib/calendar-period so the two views can never disagree about which
    fortnight it is. The cells differ: a timesheet cell shows the hours and their
    approval state, not clock-in/out sessions.
+
+   The period controls used to live here. They now belong to the page
+   (TimesheetRangePicker), because the list view and the overview cards share
+   the same span — this grid just receives the `dates` and draws them.
    ============================================ */
 
 interface CalendarEmployee {
@@ -52,13 +55,15 @@ interface TimesheetCalendarProps {
      * this view only asks.
      */
     canSelect?: (ts: TimesheetRecord) => boolean;
-    /** Controlled so the period survives switching back to the list view. */
-    period: CalendarPeriod;
-    onPeriodChange: (p: CalendarPeriod) => void;
-    anchor: Date;
-    onAnchorChange: (d: Date) => void;
-    /** Told the visible span so the page can fetch it. */
-    onRangeChange?: (from: string, to: string) => void;
+    /**
+     * The days to draw, resolved by the page from its range picker. Owning
+     * them there is what lets the list, the cards and this grid agree.
+     */
+    dates: string[];
+    /** Names the span in copy ("another week") and sets the cell density. */
+    period: TimesheetPeriod;
+    /** The page's TimesheetRangePicker, drawn where the old controls were. */
+    rangeControls?: React.ReactNode;
     /**
      * Filters currently narrowing `records`, so they can be seen and undone.
      *
@@ -137,16 +142,12 @@ export function TimesheetCalendar({
     onToggleSelect,
     onSelectMany,
     canSelect,
+    dates,
     period,
-    onPeriodChange,
-    anchor,
-    onAnchorChange,
-    onRangeChange,
+    rangeControls,
     activeFilters,
     filters,
 }: TimesheetCalendarProps) {
-    const dates = React.useMemo(() => generateDateRange(anchor, period), [anchor, period]);
-
     /**
      * Search and sort are the calendar's own, not the list's.
      *
@@ -159,10 +160,6 @@ export function TimesheetCalendar({
     const [sortKey, setSortKey] = React.useState<SortKey>("name");
     /** Collapsed to an icon until asked for, exactly as the list view's does. */
     const [showSearch, setShowSearch] = React.useState(false);
-
-    React.useEffect(() => {
-        if (dates.length > 0) onRangeChange?.(dates[0], dates[dates.length - 1]);
-    }, [dates, onRangeChange]);
 
     /** One lookup per employee+date rather than scanning the list per cell. */
     const byCell = React.useMemo(() => {
@@ -225,8 +222,14 @@ export function TimesheetCalendar({
         return inRange.size - visibleEmployees.length;
     }, [search, employees, byCell, dates, visibleEmployees.length]);
 
-    const compact = period !== "week";
+    /**
+     * More than a week across and the cells lose their second line. Decided
+     * from the dates rather than the period name so a 5-day custom range gets
+     * the roomy cells and a 20-day one does not.
+     */
+    const compact = dates.length > 7;
     const rangeLabel = getRangeLabel(dates);
+    const periodNoun = period === "custom" ? "range" : period;
 
     /** Selection is on only when the page handed us everything it needs. */
     const selectable = !!selectedIds && !!onToggleSelect && !!canSelect;
@@ -272,52 +275,9 @@ export function TimesheetCalendar({
 
     return (
         <div className="space-y-4">
-            {/* Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5">
-                    {(["week", "fortnight", "month"] as const).map(p => (
-                        <button
-                            key={p}
-                            onClick={() => onPeriodChange(p)}
-                            aria-pressed={period === p}
-                            className={cn(
-                                "rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition-all",
-                                period === p
-                                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-                            )}
-                        >
-                            {p}
-                        </button>
-                    ))}
-                </div>
-
-                <div className="flex items-center gap-2">
-                    <button
-                        onClick={() => onAnchorChange(shiftAnchor(anchor, period, -1))}
-                        aria-label={`Previous ${period}`}
-                        className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                    >
-                        <ChevronLeft size={18} aria-hidden="true" />
-                    </button>
-                    <span className="min-w-45 text-center text-sm font-semibold text-[hsl(var(--foreground))]">
-                        {rangeLabel}
-                    </span>
-                    <button
-                        onClick={() => onAnchorChange(shiftAnchor(anchor, period, 1))}
-                        aria-label={`Next ${period}`}
-                        className="rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                    >
-                        <ChevronRight size={18} aria-hidden="true" />
-                    </button>
-                    <button
-                        onClick={() => onAnchorChange(new Date())}
-                        className="rounded-lg bg-[hsl(var(--brand))] px-3 py-1.5 text-xs font-medium text-white shadow-sm transition-colors hover:bg-[hsl(var(--brand))]/90"
-                    >
-                        Today
-                    </button>
-                </div>
-            </div>
+            {/* The page's range picker, when it wants it drawn here rather than
+                above both views. */}
+            {rangeControls}
 
             {/* Toolbar — search, sort and the page's filters, all icon-first.
                 The search collapses to an icon and expands over the row on tap,
@@ -447,7 +407,9 @@ export function TimesheetCalendar({
                         <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
                             {activeFilters && activeFilters.length > 0
                                 ? "Clear a filter above, or look at another period."
-                                : `Use the arrows to look at another ${period}, or Today to come back.`}
+                                : period === "custom"
+                                    ? "Change the dates above to look at another range."
+                                    : `Use the arrows to look at another ${periodNoun}, or Today to come back.`}
                         </p>
                     </div>
                 ) : (
@@ -637,6 +599,32 @@ export function TimesheetCalendar({
                                             const allowed = selectable && canSelect!(ts);
                                             const picked = allowed && selectedIds!.has(ts.timesheet_id);
 
+                                            /**
+                                             * The cell used to say only the hours. A manager
+                                             * approving a week wants the comparison that
+                                             * decides it — worked against rostered — without
+                                             * opening every cell. The arrow carries the
+                                             * direction in every density; the times need the
+                                             * room a week view has.
+                                             */
+                                            const worked = Number(ts.actual_hours ?? 0);
+                                            const rostered = Number(ts.rostered_hours ?? 0);
+                                            const variance = rostered > 0 ? worked - rostered : 0;
+                                            const over = variance > 1 / 60;
+                                            const under = variance < -1 / 60;
+                                            const span = ts.actual_start && ts.actual_end
+                                                ? `${formatStoredTime(ts.actual_start)}–${formatStoredTime(ts.actual_end)}`
+                                                : null;
+                                            const tooltip = [
+                                                `${emp.first_name} ${emp.last_name}`,
+                                                `${formatDecimalHours(worked)} worked${rostered > 0 ? ` · ${formatDecimalHours(rostered)} rostered` : ""}`,
+                                                over ? `${formatDecimalHours(variance)} over roster`
+                                                    : under ? `${formatDecimalHours(-variance)} under roster` : null,
+                                                span,
+                                                ts.status ?? "pending",
+                                                ts.flags || null,
+                                            ].filter(Boolean).join(" · ");
+
                                             return (
                                                 <td
                                                     key={d}
@@ -658,7 +646,8 @@ export function TimesheetCalendar({
                                                         )}
                                                         <button
                                                             onClick={() => onCellClick?.(ts)}
-                                                            title={`${formatDecimalHours(ts.actual_hours)} · ${ts.status ?? "pending"}${ts.flags ? ` · ${ts.flags}` : ""}`}
+                                                            title={tooltip}
+                                                            aria-label={tooltip}
                                                             className={cn(
                                                                 "min-w-0 flex-1 rounded-md border px-0.5 py-1 text-center text-[10px] font-bold tabular-nums transition-transform active:scale-95",
                                                                 STATUS_CELL[ts.status ?? "pending"] ?? STATUS_CELL.pending,
@@ -673,8 +662,26 @@ export function TimesheetCalendar({
                                                                 warn && "ring-1 ring-inset ring-[hsl(var(--warning))]"
                                                             )}
                                                         >
-                                                            {formatDecimalHours(ts.actual_hours)}
-                                                            {warn && <span className="ml-0.5" aria-label="has a warning">!</span>}
+                                                            <span className="block leading-tight">
+                                                                {formatDecimalHours(worked)}
+                                                                {/* Direction against the roster, as a glyph the
+                                                                    colour never has to carry. */}
+                                                                {(over || under) && (
+                                                                    <span className="ml-0.5 font-black" aria-hidden="true">
+                                                                        {over ? "▲" : "▼"}
+                                                                    </span>
+                                                                )}
+                                                                {warn && <span className="ml-0.5" aria-hidden="true">!</span>}
+                                                            </span>
+                                                            {/* Week view only, and not on a phone: 07:00–15:30
+                                                                does not fit a 40px cell. */}
+                                                            {!compact && (
+                                                                <span className="hidden sm:block text-[10px] font-medium leading-tight opacity-80">
+                                                                    {span
+                                                                        ? span
+                                                                        : rostered > 0 ? `of ${formatDecimalHours(rostered)}` : " "}
+                                                                </span>
+                                                            )}
                                                         </button>
                                                     </div>
                                                 </td>
@@ -703,6 +710,14 @@ export function TimesheetCalendar({
                 <span className="flex items-center gap-1.5">
                     <span className="h-3 w-3 rounded border ring-1 ring-inset ring-[hsl(var(--warning))]" aria-hidden="true" />
                     <span>! has a warning</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                    <span aria-hidden="true" className="font-black">▲</span>
+                    <span>over roster</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                    <span aria-hidden="true" className="font-black">▼</span>
+                    <span>under roster</span>
                 </span>
             </div>
         </div>

@@ -10,14 +10,14 @@ import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-    Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
+    Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from "@/components/ui/dialog";
 import { apiGet, apiPut, apiPost, apiPatch } from "@/lib/api-client";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import {
     CheckCircle, Clock, DollarSign, FileText, ChevronDown, Hourglass, Zap, Filter, X,
-    List as ListIcon, CalendarRange, CalendarCheck,
+    List as ListIcon, CalendarRange, CalendarCheck, Scale, Search,
 } from "lucide-react";
 import { cn, formatDecimalHours } from "@/lib/utils";
 import {
@@ -26,8 +26,15 @@ import {
 import { TimesheetBulkBar } from "@/components/timesheet/timesheet-bulk-bar";
 import { TimesheetConfirm, type PendingAction } from "@/components/timesheet/timesheet-confirm";
 import { TimesheetCalendar } from "@/components/timesheet/timesheet-calendar";
-import { generateDateRange, type CalendarPeriod } from "@/lib/calendar-period";
+import {
+    generateDateRange, datesBetween, payPeriodRange, getRangeLabel, toWeekStartDay, WEEKDAY_NAMES,
+    type CalendarPeriod,
+} from "@/lib/calendar-period";
 import { TimesheetDetailDialog } from "@/components/timesheet/timesheet-detail-dialog";
+import {
+    TimesheetRangePicker, relativePeriodLabel, type TimesheetPeriod,
+} from "@/components/timesheet/timesheet-range-picker";
+import { calculateSuper, type TimesheetSettings } from "@/lib/timesheet-settings";
 import type { TimesheetStatus } from "@/types/database";
 
 /* ── Types ─────────────────────────────────────────────── */
@@ -66,11 +73,18 @@ export default function ManagerTimesheetsPage() {
     const [employeeFilter, setEmployeeFilter] = useState<string>("all");
     const [detailTs, setDetailTs] = useState<TimesheetRecord | null>(null);
 
-    // Calendar state lives here so the chosen period and week survive switching
-    // back and forth between the two views.
     const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
-    const [calendarPeriod, setCalendarPeriod] = useState<CalendarPeriod>("week");
-    const [calendarAnchor, setCalendarAnchor] = useState<Date>(() => new Date());
+    /**
+     * The date range, shared by the list, the calendar and the overview cards.
+     *
+     * Owned here rather than by the calendar so the list has the same
+     * date-to-date filter, the cards sum what is on screen, and switching
+     * views never changes what is being looked at.
+     */
+    const [period, setPeriod] = useState<TimesheetPeriod>("week");
+    const [anchor, setAnchor] = useState<Date>(() => new Date());
+    const [customFrom, setCustomFrom] = useState("");
+    const [customTo, setCustomTo] = useState("");
     const viewerEmployeeId = user?.employee_id;
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -83,9 +97,19 @@ export default function ManagerTimesheetsPage() {
     const [generateOpen, setGenerateOpen] = useState(false);
     const [genStartDate, setGenStartDate] = useState("");
     const [genEndDate, setGenEndDate] = useState("");
-    const [genEmployeeId, setGenEmployeeId] = useState("");
+    /**
+     * Who to generate for. Empty means everyone — the common case — so the
+     * picker starts unticked rather than fully ticked. A bulk selection is the
+     * other common case: "the three casuals whose kiosk was offline".
+     */
+    const [genEmployeeIds, setGenEmployeeIds] = useState<string[]>([]);
+    const [genEmployeeSearch, setGenEmployeeSearch] = useState("");
     /** Second step inside the Generate dialog — see the footer below. */
     const [genConfirming, setGenConfirming] = useState(false);
+    /** Weekly / Fortnightly / Monthly resolve the dates; Advanced takes them typed. */
+    const [genMode, setGenMode] = useState<CalendarPeriod | "advanced">("week");
+    /** 0 = the period containing today, -1 = the one before it. */
+    const [genOffset, setGenOffset] = useState<0 | -1>(-1);
 
     const [editOpen, setEditOpen] = useState(false);
     const [editingTs, setEditingTs] = useState<TimesheetRecord | null>(null);
@@ -108,8 +132,11 @@ export default function ManagerTimesheetsPage() {
         if (!generateOpen) {
             setGenStartDate("");
             setGenEndDate("");
-            setGenEmployeeId("");
+            setGenEmployeeIds([]);
+            setGenEmployeeSearch("");
             setGenConfirming(false);
+            setGenMode("week");
+            setGenOffset(-1);
         }
     }, [generateOpen]);
 
@@ -125,10 +152,47 @@ export default function ManagerTimesheetsPage() {
 
     /* ── Queries ────────────────────────────────────────── */
 
-    const { data: timesheets = [], isLoading } = useQuery({
-        queryKey: ["timesheets"],
-        queryFn: () => apiGet<TimesheetRecord[]>("/timesheets"),
+    /**
+     * The business's timesheet rules. The pay-week start decides where "this
+     * week" begins; the super rate labels gross with the on-cost that rides on
+     * it. Defaults apply until it loads, so nothing below waits on it.
+     */
+    const { data: tsSettings } = useQuery({
+        queryKey: ["timesheet-settings"],
+        queryFn: () => apiGet<TimesheetSettings>("/business/timesheet-settings"),
+        staleTime: 5 * 60_000,
     });
+    const weekStartsOn = toWeekStartDay(tsSettings?.pay_week_start_day);
+    const superRate = tsSettings?.super_rate ?? null;
+
+    /** The days in view — what every query, card and grid below is scoped to. */
+    const dates = useMemo(
+        () => period === "custom"
+            ? datesBetween(customFrom, customTo)
+            : generateDateRange(anchor, period, weekStartsOn),
+        [period, anchor, customFrom, customTo, weekStartsOn]
+    );
+    const rangeFrom = dates[0] ?? "";
+    const rangeTo = dates[dates.length - 1] ?? "";
+
+    // Fetched for the range only. This asked for `/timesheets` with no dates,
+    // which the API quietly capped at 90 days — so the list was a three-month
+    // window nobody chose, and the cards summed it whatever week the calendar
+    // was showing.
+    const { data: timesheets = [], isLoading } = useQuery({
+        queryKey: ["timesheets", rangeFrom, rangeTo],
+        queryFn: () => apiGet<TimesheetRecord[]>("/timesheets", { from: rangeFrom, to: rangeTo }),
+        enabled: !!rangeFrom && !!rangeTo,
+    });
+
+    // Weekly / Fortnightly / Monthly fill the Generate dates from the pay
+    // week; Advanced leaves them to the operator.
+    useEffect(() => {
+        if (!generateOpen || genMode === "advanced") return;
+        const { from, to } = payPeriodRange(genMode, new Date(), weekStartsOn, genOffset);
+        setGenStartDate(from);
+        setGenEndDate(to);
+    }, [generateOpen, genMode, genOffset, weekStartsOn]);
 
     const { data: employees = [] } = useQuery({
         queryKey: ["employees"],
@@ -200,10 +264,39 @@ export default function ManagerTimesheetsPage() {
         rejected: timesheets.filter(t => t.status === "rejected").length,
     };
 
-    const totalHours = timesheets.reduce((s, t) => s + (t.actual_hours || 0), 0);
-    const totalGrossPay = timesheets
-        .filter(t => t.status === "approved")
-        .reduce((s, t) => s + (t.gross_pay || 0), 0);
+    /**
+     * The overview, computed from what is on screen.
+     *
+     * These summed every fetched timesheet, so filtering to one employee or
+     * paging to last week changed the rows and left the cards describing
+     * something else. Now a name in the employee filter makes "Hours Worked"
+     * that person's hours for the period in view.
+     */
+    const overview = useMemo(() => {
+        const approved = filtered.filter(t => t.status === "approved");
+        const worked = filtered.reduce((s, t) => s + (t.actual_hours || 0), 0);
+        const rostered = filtered.reduce((s, t) => s + (t.rostered_hours || 0), 0);
+        const gross = approved.reduce((s, t) => s + (t.gross_pay || 0), 0);
+        const variance = worked - rostered;
+        // `formatDecimalHours` renders anything <= 0 as "0m", so the sign is
+        // added back by hand; within half a minute either way reads as level.
+        // Past ten hours the minutes are dropped: "−75h10m" no longer fits the
+        // card at laptop width, and at that size the minutes are not the point.
+        const magnitude = Math.abs(variance);
+        const varianceText = magnitude < 1 / 120
+            ? "On roster"
+            : `${variance > 0 ? "+" : "−"}${magnitude >= 10 ? `${Math.round(magnitude)}h` : formatDecimalHours(magnitude)}`;
+        return {
+            count: filtered.length,
+            pending: filtered.filter(t => t.status === "pending").length,
+            worked,
+            rostered,
+            variance,
+            varianceText,
+            gross,
+            superAmount: superRate != null ? calculateSuper(gross, superRate) : null,
+        };
+    }, [filtered, superRate]);
 
     const uniqueEmployees = useMemo(() => {
         const map = new Map<string, string>();
@@ -215,6 +308,16 @@ export default function ManagerTimesheetsPage() {
         return Array.from(map, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
     }, [timesheets]);
 
+    /** "Last week · 1 – 7 Sep 2026 · Jane Smith · Pending only" — what the cards cover. */
+    const scopeLabel = useMemo(() => [
+        relativePeriodLabel(period, dates, weekStartsOn),
+        getRangeLabel(dates) || "no dates chosen",
+        employeeFilter !== "all"
+            ? (uniqueEmployees.find(e => e.id === employeeFilter)?.name ?? "one employee")
+            : "all employees",
+        statusFilter !== "all" ? `${STATUS_OPTIONS.find(o => o.key === statusFilter)?.label} only` : null,
+    ].filter(Boolean).join(" · "), [period, dates, weekStartsOn, employeeFilter, uniqueEmployees, statusFilter]);
+
 
     /* ── Bulk selection ─────────────────────────────────── */
 
@@ -224,36 +327,20 @@ export default function ManagerTimesheetsPage() {
     );
 
     /**
-     * The days the calendar is currently showing.
-     *
-     * Computed here rather than read back out of the calendar, because the page
-     * already owns the anchor and the period that produce it — and `Select all`
-     * has to mean the same span the operator is looking at.
-     */
-    const calendarDates = useMemo(
-        () => generateDateRange(calendarAnchor, calendarPeriod),
-        [calendarAnchor, calendarPeriod]
-    );
-
-    /**
      * Only rows a bulk action could actually change — approved records are
      * locked, and a manager cannot decide on their own.
      *
-     * Scoped to the VISIBLE period in calendar mode. `filtered` spans everything
-     * fetched, so without this `Select all 240` was offered while a single week
-     * was on screen, and Approve would then have acted on ten weeks the operator
-     * never saw.
+     * Scoped to the dates in view in BOTH modes. The fetch is range-bound now,
+     * but a record the query cached for a wider span must still never be swept
+     * up by `Select all` while the operator is looking at one week.
      */
     const selectableIds = useMemo(() => {
-        const inView =
-            viewMode === "calendar"
-                ? (() => {
-                    const days = new Set(calendarDates);
-                    return filtered.filter(t => days.has(String(t.date).slice(0, 10)));
-                })()
-                : filtered;
-        return inView.filter(canSelect).map(t => t.timesheet_id);
-    }, [filtered, canSelect, viewMode, calendarDates]);
+        const days = new Set(dates);
+        return filtered
+            .filter(t => days.has(String(t.date).slice(0, 10)))
+            .filter(canSelect)
+            .map(t => t.timesheet_id);
+    }, [filtered, canSelect, dates]);
 
     /**
      * What a bulk action will actually touch.
@@ -377,7 +464,7 @@ export default function ManagerTimesheetsPage() {
         generateMutation.mutate({
             start_date: genStartDate,
             end_date: genEndDate,
-            ...(genEmployeeId ? { employee_id: genEmployeeId } : {}),
+            ...(genEmployeeIds.length > 0 ? { employee_ids: genEmployeeIds } : {}),
         });
     };
 
@@ -391,11 +478,28 @@ export default function ManagerTimesheetsPage() {
         return Math.floor(diff / 86_400_000) + 1;
     }, [genStartDate, genEndDate]);
 
-    const genEmployeeLabel = genEmployeeId
-        ? employees.find(e => e.employee_id === genEmployeeId)
-            ? `${employees.find(e => e.employee_id === genEmployeeId)!.first_name} ${employees.find(e => e.employee_id === genEmployeeId)!.last_name}`
-            : "the selected employee"
-        : "all employees";
+    const genEmployeeLabel = (() => {
+        if (genEmployeeIds.length === 0) return "all employees";
+        if (genEmployeeIds.length === 1) {
+            const e = employees.find(x => x.employee_id === genEmployeeIds[0]);
+            return e ? `${e.first_name} ${e.last_name}` : "the selected employee";
+        }
+        return `${genEmployeeIds.length} selected employees`;
+    })();
+
+    /** The picker's rows, narrowed by its search box. */
+    const genEmployeeRows = useMemo(() => {
+        const term = genEmployeeSearch.trim().toLowerCase();
+        const rows = employees.filter(e =>
+            !term || `${e.first_name} ${e.last_name} ${e.role_title ?? ""}`.toLowerCase().includes(term)
+        );
+        return [...rows].sort((a, b) =>
+            `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`)
+        );
+    }, [employees, genEmployeeSearch]);
+
+    const toggleGenEmployee = (id: string) =>
+        setGenEmployeeIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
 
     /**
      * The single point where a confirmed decision becomes a write. Everything
@@ -548,6 +652,37 @@ export default function ManagerTimesheetsPage() {
         </>
     );
 
+    /**
+     * The List / Calendar toggle. One node, drawn in two places: inside the
+     * range bar from lg up, where the whole "lens" is a single row, and in its
+     * own row below that, beside the phone-only Generate button.
+     */
+    const viewToggle = (
+        <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5 w-fit">
+            {([["list", "List", ListIcon], ["calendar", "Calendar", CalendarRange]] as const).map(([mode, label, Icon]) => (
+                <button
+                    key={mode}
+                    onClick={() => setViewMode(mode)}
+                    aria-pressed={viewMode === mode}
+                    // The label is the accessible name once the text is
+                    // hidden, and aria-pressed still carries which one
+                    // is active.
+                    aria-label={`${label} view`}
+                    className={cn(
+                        "flex h-11 w-11 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-all",
+                        "lg:h-9 lg:w-auto lg:px-3",
+                        viewMode === mode
+                            ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                            : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                    )}
+                >
+                    <Icon size={16} aria-hidden="true" />
+                    <span className="hidden lg:inline">{label}</span>
+                </button>
+            ))}
+        </div>
+    );
+
     return (
         <DashboardLayout
             role="manager"
@@ -561,48 +696,87 @@ export default function ManagerTimesheetsPage() {
                 </Button>
             }
         >
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4 mb-4 sm:mb-5">
+            {/* Only when a filter narrows the cards. The bar below already
+                names the dates; repeating them here was noise, but "Pending
+                only" or a single name is something a card cannot say. */}
+            {(employeeFilter !== "all" || statusFilter !== "all") && (
+                <p className="mb-2 text-xs text-[hsl(var(--muted-foreground))]" aria-live="polite">
+                    Overview for <span className="font-semibold text-[hsl(var(--foreground))]">{scopeLabel}</span>
+                </p>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-4 mb-4">
                 {/* On a phone these cards are icon-only, so the glyph is the whole
                     label — it has to name the measure, not just decorate it.
                     Pending was a clock (which reads as elapsed time) and Total
                     Hours was a calendar (which reads as dates): an hourglass for
-                    waiting and a clock for hours put each one on the right idea,
-                    and the four shapes stay distinct from each other. */}
-                <MetricCard compact title="Total Timesheets" value={timesheets.length} icon={<FileText size={24} />} />
-                <MetricCard compact title="Pending Approval" value={counts.pending} icon={<Hourglass size={24} />} />
-                <MetricCard compact title="Total Hours" value={formatDecimalHours(totalHours)} icon={<Clock size={24} />} />
-                <MetricCard compact title="Approved Gross" value={`$${totalGrossPay.toLocaleString("en-AU", { minimumFractionDigits: 2 })}`} icon={<DollarSign size={24} />} />
+                    waiting, a clock for hours, and scales for the roster
+                    comparison keep the five shapes distinct from each other. */}
+                <MetricCard compact title="Timesheets" value={overview.count} icon={<FileText size={24} />} />
+                <MetricCard compact title="Pending Approval" value={overview.pending} icon={<Hourglass size={24} />} />
+                <MetricCard
+                    compact
+                    title="Hours Worked"
+                    value={formatDecimalHours(overview.worked)}
+                    description={overview.rostered > 0 ? `${formatDecimalHours(overview.rostered)} rostered` : undefined}
+                    icon={<Clock size={24} />}
+                />
+                <MetricCard
+                    compact
+                    title="Roster Variance"
+                    value={overview.varianceText}
+                    description={
+                        overview.variance > 1 / 120 ? "Over roster"
+                            : overview.variance < -1 / 120 ? "Under roster"
+                                : undefined
+                    }
+                    icon={<Scale size={24} />}
+                />
+                <MetricCard
+                    compact
+                    title="Approved Gross"
+                    value={`$${overview.gross.toLocaleString("en-AU", { minimumFractionDigits: 2 })}`}
+                    // The on-cost beside the wage, labelled with its rate so it is
+                    // never read as a deduction.
+                    description={
+                        overview.superAmount != null
+                            ? `+ $${overview.superAmount.toLocaleString("en-AU", { minimumFractionDigits: 2 })} super (${superRate}%)`
+                            : undefined
+                    }
+                    icon={<DollarSign size={24} />}
+                    className="col-span-2 sm:col-span-1"
+                />
             </div>
 
-            {/* Toolbar: view toggle left, Generate right.
-                On a phone both are icon-only and share this row — the labelled
-                Generate button used to take a full line of its own above the
-                metrics, which is a lot of vertical space for one action on the
-                screen where you are trying to see records. */}
-            <div className="mb-4 flex items-center justify-between gap-2">
-                <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5 w-fit">
-                    {([["list", "List", ListIcon], ["calendar", "Calendar", CalendarRange]] as const).map(([mode, label, Icon]) => (
-                        <button
-                            key={mode}
-                            onClick={() => setViewMode(mode)}
-                            aria-pressed={viewMode === mode}
-                            // The label is the accessible name once the text is
-                            // hidden, and aria-pressed still carries which one
-                            // is active.
-                            aria-label={`${label} view`}
-                            className={cn(
-                                "flex h-11 w-11 items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-all",
-                                "lg:h-auto lg:w-auto lg:px-3 lg:py-1.5",
-                                viewMode === mode
-                                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-                            )}
-                        >
-                            <Icon size={16} aria-hidden="true" />
-                            <span className="hidden lg:inline">{label}</span>
-                        </button>
-                    ))}
-                </div>
+            {/* One range for the cards above and the records below. Sits under
+                the cards so the numbers lead and the controls read as the
+                bridge between summary and detail. */}
+            <TimesheetRangePicker
+                period={period}
+                onPeriodChange={p => {
+                    // Custom starts from the span on screen, not two empty fields.
+                    if (p === "custom" && (!customFrom || !customTo)) {
+                        setCustomFrom(rangeFrom);
+                        setCustomTo(rangeTo);
+                    }
+                    setPeriod(p);
+                }}
+                anchor={anchor}
+                onAnchorChange={setAnchor}
+                customFrom={customFrom}
+                customTo={customTo}
+                onCustomChange={(from, to) => { setCustomFrom(from); setCustomTo(to); }}
+                weekStartsOn={weekStartsOn}
+                dates={dates}
+                trailing={viewToggle}
+                className="mb-4"
+            />
+
+            {/* Phone and tablet only: the view toggle sits in the range bar
+                from lg up. Here it shares a row with the icon-only Generate
+                button, so neither costs a full line above the records. */}
+            <div className="mb-4 flex items-center justify-between gap-2 lg:hidden">
+                {viewToggle}
 
                 <Button
                     onClick={() => setGenerateOpen(true)}
@@ -625,10 +799,8 @@ export default function ManagerTimesheetsPage() {
                     onToggleSelect={toggleSelect}
                     onSelectMany={selectMany}
                     canSelect={canSelect}
-                    period={calendarPeriod}
-                    onPeriodChange={setCalendarPeriod}
-                    anchor={calendarAnchor}
-                    onAnchorChange={setCalendarAnchor}
+                    dates={dates}
+                    period={period}
                     // The same controls the list toolbar gets, so the filters can
                     // be changed here rather than only seen and cleared.
                     filters={filterControls}
@@ -683,6 +855,7 @@ export default function ManagerTimesheetsPage() {
                 the buttons. Adjusting their own hours is still allowed. */}
             <TimesheetDetailDialog
                 timesheet={detailTs}
+                superRate={superRate}
                 onClose={() => setDetailTs(null)}
                 onEdit={openEditDialog}
                 {...(detailTs && viewerEmployeeId && detailTs.employee_id === viewerEmployeeId ? {} : {
@@ -700,8 +873,11 @@ export default function ManagerTimesheetsPage() {
 
             {/* ── Generate Timesheets ───────────────────────── */}
             <Dialog open={generateOpen} onOpenChange={setGenerateOpen}>
-                <DialogContent>
-                    <DialogHeader>
+                {/* A sheet on a phone and a scrolling body everywhere: with the
+                    employee picker the form is taller than a laptop viewport,
+                    and the footer with Generate on it must stay reachable. */}
+                <DialogContent variant="sheet" className="sm:max-w-lg">
+                    <DialogHeader className="border-b border-[hsl(var(--border))]/40">
                         <DialogTitle>Generate Timesheets</DialogTitle>
                         <DialogDescription>
                             Builds timesheets from attendance logs and the roster. Pending timesheets are
@@ -709,34 +885,177 @@ export default function ManagerTimesheetsPage() {
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-2">
-                        <Input id="gen-start-date" label="Start Date" type="date"
-                            value={genStartDate} onChange={e => setGenStartDate(e.target.value)} />
-                        <Input id="gen-end-date" label="End Date" type="date"
-                            value={genEndDate} onChange={e => setGenEndDate(e.target.value)}
-                            hint="Up to 92 days at a time." />
+                    <DialogBody className="space-y-4">
+                        {/* Period first: most runs are "last week" or "last
+                            fortnight", and typing those two dates by hand is where
+                            the off-by-one days came from. Advanced keeps the
+                            free-form span for everything else. */}
                         <div className="space-y-1.5">
-                            <label htmlFor="gen-employee" className="text-sm font-medium text-[hsl(var(--foreground))]">
-                                Employee <span className="font-normal text-[hsl(var(--muted-foreground))]">(optional)</span>
-                            </label>
-                            <div className="relative">
-                                <select
-                                    id="gen-employee"
-                                    value={genEmployeeId}
-                                    onChange={e => setGenEmployeeId(e.target.value)}
-                                    className="h-11 w-full cursor-pointer appearance-none rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 text-sm transition-all focus:border-[hsl(var(--brand))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20"
-                                >
-                                    <option value="">All Employees</option>
-                                    {employees.map(e => (
-                                        <option key={e.employee_id} value={e.employee_id}>
-                                            {e.first_name} {e.last_name}
-                                        </option>
-                                    ))}
-                                </select>
-                                <ChevronDown size={14} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]" />
+                            <span className="text-sm font-medium text-[hsl(var(--foreground))]">Period</span>
+                            <div
+                                role="group"
+                                aria-label="Generate period"
+                                className="grid grid-cols-4 gap-1 rounded-lg bg-[hsl(var(--muted))] p-0.5"
+                            >
+                                {([
+                                    ["week", "Weekly"], ["fortnight", "Fortnightly"], ["month", "Monthly"], ["advanced", "Advanced"],
+                                ] as const).map(([mode, label]) => (
+                                    <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() => setGenMode(mode)}
+                                        aria-pressed={genMode === mode}
+                                        className={cn(
+                                            "h-10 rounded-md text-xs font-semibold transition-all",
+                                            genMode === mode
+                                                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                                                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                                        )}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
                             </div>
                         </div>
-                    </div>
+
+                        {genMode === "advanced" ? (
+                            <>
+                                <Input id="gen-start-date" label="Start Date" type="date"
+                                    value={genStartDate} onChange={e => setGenStartDate(e.target.value)} />
+                                <Input id="gen-end-date" label="End Date" type="date"
+                                    value={genEndDate} onChange={e => setGenEndDate(e.target.value)}
+                                    hint="Up to 92 days at a time." />
+                            </>
+                        ) : (
+                            <div className="space-y-2">
+                                <div className="flex gap-2">
+                                    {([[-1, "Previous"], [0, "Current"]] as const).map(([offset, label]) => (
+                                        <button
+                                            key={offset}
+                                            type="button"
+                                            onClick={() => setGenOffset(offset)}
+                                            aria-pressed={genOffset === offset}
+                                            className={cn(
+                                                "h-11 flex-1 rounded-lg border px-3 text-sm font-medium capitalize transition-all",
+                                                genOffset === offset
+                                                    ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))] font-semibold text-[hsl(var(--brand))]"
+                                                    : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                                            )}
+                                        >
+                                            {label} {genMode}
+                                        </button>
+                                    ))}
+                                </div>
+                                {/* The resolved span, read back so a wrong pay-week
+                                    start is caught here rather than in the result. */}
+                                <p className="text-xs text-[hsl(var(--muted-foreground))] tabular-nums">
+                                    {genStartDate && genEndDate
+                                        ? <>
+                                            <span className="font-semibold text-[hsl(var(--foreground))]">
+                                                {formatCalendarDate(genStartDate, { weekday: "short", day: "numeric", month: "short" })}
+                                                {" – "}
+                                                {formatCalendarDate(genEndDate, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}
+                                            </span>
+                                            {" · "}{genDayCount} days
+                                            {genMode !== "month" && ` · pay week starts ${WEEKDAY_NAMES[weekStartsOn]}`}
+                                        </>
+                                        : "Working out the dates…"}
+                                </p>
+                            </div>
+                        )}
+                        {/* Who. A ticked list rather than a select: the job is
+                            usually "these few people", and a select can only say
+                            one name or everyone. Unticked means everyone, said
+                            in words at the top so the empty state is never read
+                            as "nobody". */}
+                        <fieldset className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                                <legend className="text-sm font-medium text-[hsl(var(--foreground))]">
+                                    Employees <span className="font-normal text-[hsl(var(--muted-foreground))]">(optional)</span>
+                                </legend>
+                                <span
+                                    role="status"
+                                    className={cn(
+                                        "text-xs font-semibold tabular-nums",
+                                        genEmployeeIds.length > 0 ? "text-[hsl(var(--brand))]" : "text-[hsl(var(--muted-foreground))]"
+                                    )}
+                                >
+                                    {genEmployeeIds.length === 0
+                                        ? "All employees"
+                                        : `${genEmployeeIds.length} of ${employees.length} selected`}
+                                </span>
+                            </div>
+
+                            <div className="rounded-lg border border-[hsl(var(--input))] bg-[hsl(var(--card))]">
+                                <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-2.5">
+                                    <Search size={14} aria-hidden="true" className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+                                    <input
+                                        type="search"
+                                        value={genEmployeeSearch}
+                                        onChange={e => setGenEmployeeSearch(e.target.value)}
+                                        placeholder="Search employees…"
+                                        aria-label="Search employees to generate for"
+                                        className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+                                    />
+                                    {/* Bulk pick of what the search shows — "everyone in
+                                        the kitchen" is one search plus one tap. */}
+                                    <button
+                                        type="button"
+                                        onClick={() => setGenEmployeeIds(prev => [...new Set([...prev, ...genEmployeeRows.map(e => e.employee_id)])])}
+                                        disabled={genEmployeeRows.length === 0}
+                                        className="h-8 shrink-0 rounded-md px-2 text-xs font-semibold text-[hsl(var(--brand))] transition-colors hover:bg-[hsl(var(--brand-light))] disabled:opacity-40"
+                                    >
+                                        {genEmployeeSearch.trim() ? "Select shown" : "Select all"}
+                                    </button>
+                                    {genEmployeeIds.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setGenEmployeeIds([])}
+                                            className="h-8 shrink-0 rounded-md px-2 text-xs font-semibold text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                                        >
+                                            Clear
+                                        </button>
+                                    )}
+                                </div>
+
+                                <ul className="max-h-48 overflow-y-auto p-1" aria-label="Employees">
+                                    {genEmployeeRows.length === 0 ? (
+                                        <li className="px-2 py-3 text-center text-xs text-[hsl(var(--muted-foreground))]">
+                                            No one matches &ldquo;{genEmployeeSearch}&rdquo;.
+                                        </li>
+                                    ) : genEmployeeRows.map(e => {
+                                        const checked = genEmployeeIds.includes(e.employee_id);
+                                        return (
+                                            <li key={e.employee_id}>
+                                                <label
+                                                    className={cn(
+                                                        "flex h-11 cursor-pointer items-center gap-2.5 rounded-md px-2 text-sm transition-colors sm:h-10",
+                                                        checked
+                                                            ? "bg-[hsl(var(--brand-light))]/60 text-[hsl(var(--foreground))]"
+                                                            : "hover:bg-[hsl(var(--muted))]"
+                                                    )}
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={checked}
+                                                        onChange={() => toggleGenEmployee(e.employee_id)}
+                                                        className="h-4 w-4 shrink-0 cursor-pointer rounded border-[hsl(var(--border))] accent-[hsl(var(--brand))]"
+                                                    />
+                                                    <span className="min-w-0 flex-1 truncate font-medium">{e.first_name} {e.last_name}</span>
+                                                    {e.role_title && (
+                                                        <span className="shrink-0 text-xs text-[hsl(var(--muted-foreground))]">{e.role_title}</span>
+                                                    )}
+                                                </label>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            </div>
+                            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                Leave everyone unticked to generate for the whole team.
+                            </p>
+                        </fieldset>
+                    </DialogBody>
 
                     {/* Second step inline rather than a modal on top of a modal:
                         this dialog is already a Dialog, and stacking Radix

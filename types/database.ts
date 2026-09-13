@@ -112,6 +112,15 @@ export interface Business {
   notify_managers_leave?: boolean;
   /** Global toggle: allow managers to receive EMPLOYEE_JOINED notifications */
   notify_managers_new_members?: boolean;
+  /** Timesheet rules (migration 036) — see lib/timesheet-settings.ts. */
+  timesheet_auto_approve?: boolean;
+  timesheet_auto_approve_tolerance_minutes?: number;
+  timesheet_grace_minutes?: number;
+  timesheet_rounding_minutes?: number;
+  timesheet_rounding_mode?: "up" | "nearest";
+  pay_week_start_day?: number;
+  /** Superannuation guarantee, percent of gross (migration 036). */
+  super_rate?: number;
 }
 
 export interface User {
@@ -298,6 +307,8 @@ export interface Payroll {
   period_end: string;
   total_gross: number;
   total_net: number;
+  /** Sum of PayrollLine.super_amount (migration 036). */
+  total_super?: number;
   approved_by: string | null;
   approved_at: string | null;
   updated_at: string;
@@ -312,6 +323,8 @@ export interface PayrollLine {
   deductions: number;
   net_pay: number | null;
   hours_breakdown: any | null;
+  /** Employer super on gross_wages at the business rate (migration 036). Not deducted. */
+  super_amount?: number;
   payment_date: string | null;
   created_at: string;
   payment_status: PaymentStatus | null;

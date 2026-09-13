@@ -19,12 +19,33 @@ export const PERIOD_LABELS: Record<CalendarPeriod, string> = {
     month: "Month",
 };
 
-/** Monday-based, matching Australian rostering convention. */
-export function getStartOfWeek(date: Date): Date {
+/** 0 = Sunday … 6 = Saturday, as `Date.getDay()` numbers them. */
+export type WeekStartDay = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+/** Monday, matching Australian rostering convention. */
+export const DEFAULT_WEEK_START: WeekStartDay = 1;
+
+export const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+/** Coerce a stored number (the business's `pay_week_start_day`) to a weekday. */
+export function toWeekStartDay(value: number | null | undefined): WeekStartDay {
+    return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 6
+        ? (value as WeekStartDay)
+        : DEFAULT_WEEK_START;
+}
+
+/**
+ * The first day of the week containing `date`.
+ *
+ * Monday-based by default, matching Australian rostering convention. The
+ * timesheet views pass the business's pay-week start so "this week" there is
+ * the pay week, not the calendar one.
+ */
+export function getStartOfWeek(date: Date, weekStartsOn: WeekStartDay = DEFAULT_WEEK_START): Date {
     const d = new Date(date);
     const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-    d.setDate(diff);
+    const back = (day - weekStartsOn + 7) % 7;
+    d.setDate(d.getDate() - back);
     d.setHours(0, 0, 0, 0);
     return d;
 }
@@ -56,15 +77,19 @@ export function shiftDateKey(dateKey: string, days: number): string {
 }
 
 /** Every date in the period containing `anchor`, as `YYYY-MM-DD`. */
-export function generateDateRange(anchor: Date, period: CalendarPeriod): string[] {
+export function generateDateRange(
+    anchor: Date,
+    period: CalendarPeriod,
+    weekStartsOn: WeekStartDay = DEFAULT_WEEK_START
+): string[] {
     let start: Date;
     let count: number;
 
     if (period === "week") {
-        start = getStartOfWeek(anchor);
+        start = getStartOfWeek(anchor, weekStartsOn);
         count = 7;
     } else if (period === "fortnight") {
-        start = getStartOfWeek(anchor);
+        start = getStartOfWeek(anchor, weekStartsOn);
         count = 14;
     } else {
         start = getStartOfMonth(anchor);
@@ -85,6 +110,58 @@ export function shiftAnchor(anchor: Date, period: CalendarPeriod, dir: 1 | -1): 
     else if (period === "fortnight") d.setDate(d.getDate() + 14 * dir);
     else d.setMonth(d.getMonth() + dir);
     return d;
+}
+
+/** The most days a custom range will expand to — a year and a day. */
+export const MAX_CUSTOM_RANGE_DAYS = 366;
+
+/**
+ * Every date from `from` to `to` inclusive, as `YYYY-MM-DD`.
+ *
+ * The "date to date" range the timesheet list and calendar share. An inverted
+ * or malformed range yields nothing rather than a year of dates the other way,
+ * and a range longer than `MAX_CUSTOM_RANGE_DAYS` is cut at that many days so
+ * a typo in the year cannot build a hundred-thousand-cell grid.
+ */
+export function datesBetween(from: string, to: string): string[] {
+    const parse = (key: string) => {
+        const [y, m, d] = key.split("-").map(Number);
+        return y && m && d ? new Date(y, m - 1, d) : null;
+    };
+    const start = parse(from);
+    const end = parse(to);
+    if (!start || !end || start > end) return [];
+
+    const count = Math.min(
+        MAX_CUSTOM_RANGE_DAYS,
+        Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1
+    );
+
+    return Array.from({ length: count }, (_, i) => {
+        const d = new Date(start);
+        d.setDate(start.getDate() + i);
+        return toDateKey(d);
+    });
+}
+
+/**
+ * The `from`/`to` keys of a whole pay period.
+ *
+ * `offset` counts periods from the one containing `anchor`: 0 is the current
+ * week/fortnight/month, -1 the previous one. What the Generate dialog's Weekly
+ * / Fortnightly / Monthly options resolve to.
+ */
+export function payPeriodRange(
+    period: CalendarPeriod,
+    anchor: Date,
+    weekStartsOn: WeekStartDay = DEFAULT_WEEK_START,
+    offset = 0
+): { from: string; to: string } {
+    let base = new Date(anchor);
+    const step: 1 | -1 = offset < 0 ? -1 : 1;
+    for (let i = 0; i < Math.abs(offset); i++) base = shiftAnchor(base, period, step);
+    const dates = generateDateRange(base, period, weekStartsOn);
+    return { from: dates[0], to: dates[dates.length - 1] };
 }
 
 export function getRangeLabel(dates: string[]): string {

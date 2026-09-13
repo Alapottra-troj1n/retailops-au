@@ -8,7 +8,8 @@ import {
 } from "@/components/ui/dialog";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { formatDecimalHours } from "@/lib/utils";
+import { cn, formatDecimalHours } from "@/lib/utils";
+import { calculateSuper } from "@/lib/timesheet-settings";
 import { TimesheetFlags } from "./timesheet-flags";
 import {
     formatStoredTime, formatCalendarDate, type TimesheetRecord,
@@ -45,6 +46,7 @@ export function TimesheetDetailDialog({
     onReject,
     onEdit,
     onUnapprove,
+    superRate,
 }: {
     timesheet: TimesheetRecord | null;
     showEmployee?: boolean;
@@ -70,6 +72,12 @@ export function TimesheetDetailDialog({
      * somewhere else.
      */
     onUnapprove?: (ts: TimesheetRecord) => void;
+    /**
+     * The business's super rate (percent), so gross is shown with the on-cost
+     * that rides on it. Omit to hide the line — the employee's own view, or
+     * anywhere the rate is not loaded.
+     */
+    superRate?: number | null;
 }) {
     if (!timesheet) return null;
 
@@ -180,7 +188,10 @@ export function TimesheetDetailDialog({
                         <p className="flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
                             <CalendarDays size={13} aria-hidden="true" /> Pay
                         </p>
-                        <div className="grid grid-cols-2 gap-4 rounded-xl border border-[hsl(var(--border))] p-3">
+                        <div className={cn(
+                            "grid grid-cols-2 gap-4 rounded-xl border border-[hsl(var(--border))] p-3",
+                            superRate != null && "sm:grid-cols-3"
+                        )}>
                             <Field label="Hourly rate">
                                 {payHidden ? "—" : `$${Number(ts.hourly_rate ?? 0).toFixed(2)}`}
                             </Field>
@@ -189,6 +200,16 @@ export function TimesheetDetailDialog({
                                     ? <span title="Not visible to your role">—</span>
                                     : `$${Number(ts.gross_pay).toFixed(2)}`}
                             </Field>
+                            {/* An employer on-cost beside the wage, never taken
+                                from it — labelled with the rate so the figure is
+                                never mistaken for a deduction. */}
+                            {superRate != null && (
+                                <Field label={`Super (${superRate}%)`}>
+                                    {payHidden
+                                        ? <span title="Not visible to your role">—</span>
+                                        : `$${calculateSuper(Number(ts.gross_pay), superRate).toFixed(2)}`}
+                                </Field>
+                            )}
                         </div>
                     </section>
 

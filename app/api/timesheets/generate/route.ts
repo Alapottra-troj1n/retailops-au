@@ -4,9 +4,8 @@ import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { generateTimesheets } from '@/lib/timesheet-engine';
-
-/** The two fields the approved-lock key is built from. */
-type DatedRow = { employee_id: string; date: string | Date };
+import { normaliseEmployeeIds } from '@/lib/employee-ids';
+import { loadApprovedLock, withoutLocked } from '@/lib/timesheet-approved-lock';
 
 /**
  * POST /api/timesheets/generate
@@ -18,7 +17,8 @@ type DatedRow = { employee_id: string; date: string | Date };
  * {
  *   "start_date": "2026-03-01",
  *   "end_date": "2026-03-07",
- *   "employee_id": "uuid" (optional)
+ *   "employee_id": "uuid" (optional — one person)
+ *   "employee_ids": ["uuid", …] (optional — a bulk selection; empty means everyone)
  * }
  */
 export async function POST(request: NextRequest) {
@@ -30,7 +30,12 @@ export async function POST(request: NextRequest) {
         const validationError = validateRequiredFields(body, ['start_date', 'end_date']);
         if (validationError) return errorResponse(validationError, 400);
 
-        const { start_date, end_date, employee_id } = body;
+        const { start_date, end_date, employee_id, employee_ids } = body;
+
+        // One id, many ids, or nothing (everyone) — see lib/employee-ids.ts.
+        const scope = normaliseEmployeeIds(employee_id, employee_ids);
+        if ('error' in scope) return errorResponse(scope.error, 400);
+        const targetIds = scope.ids;
 
         const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
         if (!DATE_RE.test(start_date) || !DATE_RE.test(end_date)) {
@@ -57,46 +62,19 @@ export async function POST(request: NextRequest) {
         // The upsert below rewrites every column, including `status`, `approved_by`
         // and `approved_at` — which the engine emits as 'pending'/null. So any
         // re-run silently discarded manager approvals, and the record showed as
-        // awaiting approval again with no trace of who had signed it off. The
-        // original code raised exactly this ("if it's already approved, maybe we
-        // don't overwrite?") and then did it anyway.
+        // awaiting approval again with no trace of who had signed it off.
         //
         // Approved timesheets are a payroll input and an employment record. They
         // are excluded here and reported back, so a manager who needs one rebuilt
-        // can unapprove it deliberately.
-        // Paginated: PostgREST caps a response at 1000 rows, and 92 days across a
-        // full roster exceeds that comfortably. A truncated list here would leave
-        // the approvals it omitted unprotected — the precise failure this guard
-        // exists to prevent.
-        const locked = new Set<string>();
-        const PAGE = 1000;
-
-        for (let from = 0; ; from += PAGE) {
-            let approvedQuery = supabase
-                .from('TimeSheet')
-                .select('employee_id, date')
-                .eq('business_id', authUser.business_id)
-                .eq('status', 'approved')
-                .gte('date', start_date)
-                .lte('date', end_date);
-
-            if (employee_id) approvedQuery = approvedQuery.eq('employee_id', employee_id);
-
-            const { data: page, error: approvedError } = await approvedQuery.range(from, from + PAGE - 1);
-
-            if (approvedError) {
-                // Fail closed: proceeding without this list is what destroys approvals.
-                return errorResponse(
-                    `Could not check for approved timesheets, so nothing was generated: ${approvedError.message}`,
-                    500
-                );
-            }
-
-            const rows = page ?? [];
-            for (const t of rows as DatedRow[]) {
-                locked.add(`${t.employee_id}|${String(t.date).slice(0, 10)}`);
-            }
-            if (rows.length < PAGE) break;
+        // can unapprove it deliberately. The lock itself lives in
+        // lib/timesheet-approved-lock.ts, shared with the nightly cron, and fails
+        // closed: proceeding without it is what destroys approvals.
+        const lock = await loadApprovedLock(supabase, authUser.business_id, start_date, end_date, targetIds);
+        if ('error' in lock) {
+            return errorResponse(
+                `Could not check for approved timesheets, so nothing was generated: ${lock.error}`,
+                500
+            );
         }
 
         // 2. Generate the records using the engine
@@ -104,13 +82,10 @@ export async function POST(request: NextRequest) {
             authUser.business_id,
             start_date,
             end_date,
-            employee_id
+            targetIds
         );
 
-        const timesheets = generated.filter(
-            (t: DatedRow) => !locked.has(`${t.employee_id}|${String(t.date).slice(0, 10)}`)
-        );
-        const skippedApproved = generated.length - timesheets.length;
+        const { rows: timesheets, skippedApproved } = withoutLocked(generated, lock.locked);
 
         if (timesheets.length === 0) {
             return successResponse(

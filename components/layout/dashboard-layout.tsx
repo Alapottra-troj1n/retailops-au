@@ -9,7 +9,6 @@ import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 
 import { MobileNav } from "./mobile-nav";
-import { usePathname } from "next/navigation";
 
 /**
  * The remembered sidebar width, cached at module scope.
@@ -61,17 +60,11 @@ export function DashboardLayout({
     defaultCollapsed = true,
 }: DashboardLayoutProps) {
     const { user } = useAuth();
-    const pathname = usePathname();
 
-
-    // Check if we're on a roster route
-    const isRosterRoute = pathname?.includes('/roster');
-
-    // The roster needs the width, so it always opens shut. Otherwise: the value
-    // remembered from earlier in this session, and only failing that the prop.
-    const [isCollapsed, setIsCollapsed] = useState(
-        isRosterRoute ? true : rememberedCollapsed ?? defaultCollapsed
-    );
+    // The value remembered from earlier in this session, and only failing
+    // that the prop. The sidebar used to force itself shut on roster routes;
+    // it now respects the operator's choice everywhere.
+    const [isCollapsed, setIsCollapsed] = useState(rememberedCollapsed ?? defaultCollapsed);
 
     React.useEffect(() => {
         // Only the first mount of the session needs to read storage; after that
@@ -80,11 +73,9 @@ export function DashboardLayout({
 
         const saved = localStorage.getItem('sidebar-collapsed');
         if (saved !== null) {
-            const savedCollapsed = rememberCollapsed(saved === 'true');
-            // Do not undo the roster force-collapse.
-            if (!isRosterRoute) setIsCollapsed(savedCollapsed);
+            setIsCollapsed(rememberCollapsed(saved === 'true'));
         }
-    }, [isRosterRoute]);
+    }, []);
 
     // Save preference when manually changed
     const handleToggleCollapse = () => {
@@ -92,16 +83,6 @@ export function DashboardLayout({
         setIsCollapsed(newState);
         localStorage.setItem('sidebar-collapsed', newState.toString());
     };
-
-    // Only force-collapse when navigating TO a roster route from a non-roster route
-    const lastPathRef = React.useRef(pathname);
-    React.useEffect(() => {
-        const wasRoster = lastPathRef.current?.includes('/roster');
-        if (isRosterRoute && !wasRoster) {
-            setIsCollapsed(true);
-        }
-        lastPathRef.current = pathname;
-    }, [pathname, isRosterRoute]);
 
     return (
         <div className="flex h-screen overflow-hidden bg-[hsl(var(--background))]">

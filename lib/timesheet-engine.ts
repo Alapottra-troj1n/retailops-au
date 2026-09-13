@@ -11,6 +11,13 @@ import { getDayOfWeekInTimezone, getDateInTimezone, getTimeInTimezone, resolveTi
 import { fetchAllRows as fetchAllPages } from '@/lib/supabase-paginate';
 import { resolveRateForDate } from '@/lib/rate-history';
 import { formatDecimalHours } from '@/lib/utils';
+import {
+    loadTimesheetSettings,
+    roundWorkedMinutes,
+    isWithinTolerance,
+    AUTO_APPROVED_FLAG,
+    type TimesheetSettings,
+} from '@/lib/timesheet-settings';
 
 /**
  * Rows come back from PostgREST as loose JSON — `select('*')` plus embeds — so
@@ -46,8 +53,12 @@ export async function generateTimesheets(
     businessId: string,
     startDate: string, // YYYY-MM-DD
     endDate: string,   // YYYY-MM-DD
-    targetEmployeeId?: string
+    /** One id, or a set of them — the Generate dialog's bulk selection. */
+    targetEmployeeId?: string | string[]
 ) {
+    const targetIds = typeof targetEmployeeId === 'string'
+        ? [targetEmployeeId]
+        : (targetEmployeeId ?? []).filter(Boolean);
     const supabase = await createClient();
 
     // 1. Fetch Data — select only columns used by processDay()
@@ -67,10 +78,10 @@ export async function generateTimesheets(
             .eq('business_id', businessId)
             .eq('status', 'active');
 
-        // Only narrow to one employee when one was asked for. The previous form
-        // ran `neq 'null'` otherwise — comparing a uuid column against the literal
+        // Only narrow when someone was asked for. The previous form ran
+        // `neq 'null'` otherwise — comparing a uuid column against the literal
         // string 'null', which happens to work but is not a filter anyone intended.
-        return targetEmployeeId ? q.eq('employee_id', targetEmployeeId) : q;
+        return targetIds.length > 0 ? q.in('employee_id', targetIds) : q;
     }, 'employees');
 
     const extendedStart = new Date(startDate);
@@ -106,6 +117,12 @@ export async function generateTimesheets(
         .lte('date', endDate), 'public holidays');
 
     const publicHolidays = holidays.map((h: { date: string }) => h.date);
+
+    // The owner's rules for grace, rounding and auto-approval. Read once per
+    // run, never per day; falls back to the defaults if the row cannot be read,
+    // so a settings problem degrades to the historical behaviour rather than
+    // stopping generation.
+    const settings = await loadTimesheetSettings(supabase, businessId);
 
     // 3. Fetch Approved Leave
     //
@@ -191,6 +208,7 @@ export async function generateTimesheets(
                 dayShift,
                 publicHolidays,
                 timezone,
+                settings,
                 dayLeave ? { name: dayLeave.LeaveType?.name ?? null } : null
             );
             if (timesheet) results.push(timesheet);
@@ -207,6 +225,7 @@ function processDay(
     shift: Shift | undefined,
     publicHolidays: string[],
     timezone: string,
+    settings: TimesheetSettings,
     /** Approved leave covering this day, if any. Used only for the record row. */
     leave?: { name?: string | null } | null
 ): TimeSheetInsert | null {
@@ -278,19 +297,29 @@ function processDay(
     const rosterStart: Date | null = shift ? parseRosterTime(date, shift.start_time) : null;
     const rosterEnd: Date | null = shift ? parseRosterTime(date, shift.end_time) : null;
 
-    // --- 2. GRACE PERIOD (5m Snap to Roster) ---
+    // --- 2. GRACE PERIOD (Snap to Roster) ---
+    //
+    // The window is the business's `timesheet_grace_minutes` (default 10). It
+    // was a hard-coded 5, which is the value the flag hints in
+    // timesheet-flags.tsx still describe in spirit: "more than the grace
+    // period" early or late.
+    const grace = Math.max(0, settings.timesheet_grace_minutes);
     let finalStart: Date | null = firstIn;
     let finalEnd: Date | null = lastOut;
     const flags: string[] = [];
-    const status: TimesheetStatus = 'pending';
+    let status: TimesheetStatus = 'pending';
+    let approvedAt: string | null = null;
+    /** Both edges landed on the roster, so the worked span IS the rostered one. */
+    let startSnapped = false;
+    let endSnapped = false;
 
     if (firstIn && rosterStart) {
         const diffMins = (firstIn.getTime() - rosterStart.getTime()) / (1000 * 60);
-        // Snap to roster if within 5 mins early or late
-        if (Math.abs(diffMins) <= 5) {
+        if (Math.abs(diffMins) <= grace) {
             finalStart = rosterStart;
+            startSnapped = true;
             // No flag for successful snap (Positive case)
-        } else if (diffMins < -5) {
+        } else if (diffMins < -grace) {
             flags.push('Early Clock-in');
         } else {
             flags.push('Late Clock-in');
@@ -299,11 +328,11 @@ function processDay(
 
     if (lastOut && rosterEnd) {
         const diffMins = (lastOut.getTime() - rosterEnd.getTime()) / (1000 * 60);
-        // Snap to roster if within 5 mins early or late
-        if (Math.abs(diffMins) <= 5) {
+        if (Math.abs(diffMins) <= grace) {
             finalEnd = rosterEnd;
+            endSnapped = true;
             // No flag for successful snap (Positive case)
-        } else if (diffMins > 5) {
+        } else if (diffMins > grace) {
             flags.push('Late Clock-out');
         } else {
             flags.push('Early Clock-out');
@@ -353,7 +382,41 @@ function processDay(
 
     paidIntervals = subtractIntervals(paidIntervals, breaks);
 
-    const actualHours = paidIntervals.reduce((sum, iv) => sum + calculateHours(iv.start, iv.end), 0);
+    let actualHours = paidIntervals.reduce((sum, iv) => sum + calculateHours(iv.start, iv.end), 0);
+
+    // --- 3.1 ROUNDING ---
+    //
+    // Worked time is rounded to the business's block ("5 minutes becomes 10").
+    // Not when both edges snapped to the roster: the hours are then the rostered
+    // hours by definition, and rounding a 07:00–15:15 roster up to 8h20 would
+    // pay 5 minutes nobody rostered and flag every such shift Over Roster.
+    //
+    // The extra minutes are ADDED TO THE LAST PAID INTERVAL rather than to the
+    // hours figure alone, so `priceIntervals` below values them at the rate of
+    // the time they extend — a 22:55 finish rounded to 23:00 is priced as the
+    // evening minutes it is. The stored clock-out stays the real one; the flag
+    // says what was added.
+    const roundingBlock = settings.timesheet_rounding_minutes;
+    const bothSnapped = startSnapped && endSnapped;
+    if (roundingBlock > 0 && actualHours > 0 && !bothSnapped && paidIntervals.length > 0) {
+        const workedMinutes = actualHours * 60;
+        const roundedMinutes = roundWorkedMinutes(workedMinutes, roundingBlock, settings.timesheet_rounding_mode);
+        const deltaMinutes = roundedMinutes - workedMinutes;
+
+        if (Math.abs(deltaMinutes) >= 0.01) {
+            const last = paidIntervals[paidIntervals.length - 1];
+            paidIntervals[paidIntervals.length - 1] = {
+                start: last.start,
+                end: new Date(last.end.getTime() + deltaMinutes * 60_000),
+            };
+            actualHours = roundedMinutes / 60;
+            flags.push(
+                deltaMinutes > 0
+                    ? `Rounded up ${Math.round(deltaMinutes)}m`
+                    : `Rounded down ${Math.round(-deltaMinutes)}m`
+            );
+        }
+    }
 
     // Reported as logged, independently of how much of it overlapped work.
     let breakTimeHours = 0;
@@ -488,6 +551,31 @@ function processDay(
 
     if (!finalStart || !finalEnd) return null;
 
+    // --- 8. AUTO-APPROVAL ---
+    //
+    // Owner-configurable (off by default). A timesheet approves itself when the
+    // worked window matches the rostered one within the tolerance — measured
+    // AFTER the grace snap, so at tolerance 0 "matches" means "snapped" — and
+    // there is nothing on it a person would need to look at: a real clock-in
+    // and clock-out (no auto-fill), a rostered shift, and a rate that priced
+    // it. The flag is the audit trail: `approved_by` stays null so it is never
+    // mistaken for a manager's decision, and the approved-row lock in the
+    // generate route protects it from being rewritten on the next run.
+    if (settings.timesheet_auto_approve && shift && rosterStart && rosterEnd && firstIn && lastOut) {
+        const tolerance = Math.max(0, settings.timesheet_auto_approve_tolerance_minutes);
+        const blocking = ['No Pay Rate Set', 'Rate Outside Effective Range', 'Auto-filled Clock-out', 'Forgot Clock-out'];
+        const matches =
+            isWithinTolerance(finalStart, rosterStart, tolerance) &&
+            isWithinTolerance(finalEnd, rosterEnd, tolerance) &&
+            !flags.some(f => blocking.includes(f));
+
+        if (matches) {
+            status = 'approved';
+            approvedAt = new Date().toISOString();
+            flags.push(AUTO_APPROVED_FLAG);
+        }
+    }
+
     return {
         business_id: businessId,
         employee_id: empId,
@@ -510,7 +598,7 @@ function processDay(
         flags: [...new Set(flags)].join(', '), // Dedupe flags
         notes: shift ? 'System: Auto-generated from Roster' : 'System: Unscheduled work session detected',
         approved_by: null,
-        approved_at: null
+        approved_at: approvedAt
     };
 }
 
