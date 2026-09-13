@@ -224,6 +224,87 @@ on approval — but a roster-side "they have asked for this day off" hint would 
 **Not verified in a browser.** The pages typecheck and the routes are covered by tests; the confirmation
 dialog and the card note have not been clicked through against a running app.
 
+## 7. Verification — 2026-09-12
+
+Asked: *is the leave module working as expected?* Three sources of evidence.
+
+### 7a. Automated — 943 tests across 50 files pass
+
+Leave-specific: `leave-logic` (12), `leave-notify` (15), `leave-documents` (18), `leave-dates` (6) — 51 tests
+covering the request rules, the document rule, deletion and balance release, the roster conflict rules,
+fail-closed behaviour, the acknowledgement gate, release-before-approve ordering, notification
+recipients and wording, deep-link routing, and the date-shape defects found on 10 Sep. Payroll's
+consumption of approved leave is covered in `payroll-engine.test.ts` (8B.1–8B.10). `tsc` clean.
+
+### 7b. Real use — the 10 Sep run, read back from the live database
+
+The owner requested and approved an 11–12 Sep leave on 10 Sep, with two draft shifts on those days.
+Every step left the row it should have:
+
+| Step | Evidence |
+|---|---|
+| Request created | `LeaveRequest` row, status `pending`, 11–12 Sep, `paid_in_payroll_id` null |
+| Reviewers told | 2 × `LEAVE_REQUESTED` notifications, 2 s after the insert |
+| Shifts released before approval | 2 × `AuditLog` rows *"Released from roster: leave request … approved"* at 15:12:56–57; both `Shift` rows now `employee_id = null`, still `draft` |
+| Leave approved | `AuditLog` *"Leave request approved"* at 15:12:58 — **after** the releases, as designed |
+| Employee told | 1 × `LEAVE_APPROVED` at 15:13:00 |
+| Balance moved | `LeaveBalance` 2026: `pending_hours 16`, `taken_hours 0` — approval reserves, payroll takes |
+| Nothing left rostered | 0 shifts for that employee inside the leave range |
+
+A second request (13 Sep, pending) produced 2 × `LEAVE_REQUESTED` with no roster clause — correct, no
+shift that day.
+
+**Two blemishes in that data, both from before the same-day fixes:**
+- The three notification messages contain *"rostered on Invalid Date, Invalid Date"* — written at 15:11
+  and 15:13, before the `shift_date` timestamp-shape fix. The code is fixed; the stored text is not. A
+  one-off correction is proposed below.
+- The 11–12 Sep request is stored as **16h**. It is a Friday–Saturday, so the corrected form estimate
+  would have said 8h; the balance reserved 16. Hours are the requester's figure and editable — but this
+  row's value came from the bug, and payroll will pay what is stored.
+
+### 7c. Code trace — every surface that decides leave
+
+Approve/reject is called from **five** places, not two: the owner and manager Leave pages, the
+**Approvals hub** (list *and* calendar, through one `approveItem`), and the leave tab on each of the owner
+and manager **employee profile** pages. On 12 Sep the last three still sent a bare `approved` with no
+acknowledgement — so on a rostered request the API's gate would answer 409 and those screens would show
+a raw error with no way through. The safety rail held; the door did not exist. All three now use the same
+`ApproveOverShiftsDialog`, read the same `conflicting_shifts` the list already returns, and handle a stale
+list the same way. There is now one decision component and one API contract behind every Approve.
+
+Also traced and sound: `DELETE /api/leave/[id]` (own-pending only, refuses paid leave, releases pending
+hours, removes the file); `GET …/document` (10-minute signed link, reviewer-or-owner only);
+`/api/leave/balances` (owner-only PATCH); `/api/leave/types` (owner-only writes, back-fills zeroed balances).
+
+### 7d. What "working as expected" does and does not mean here
+
+**Works, with evidence:** request → notify reviewers → review with roster impact in view → acknowledge →
+release shifts → approve → notify employee → balance reserved → roster marks the days → rostering over
+approved leave refused with a named reason → payroll pays from the approved request once.
+
+**Not verified by me:** no browser walkthrough was driven by me (the pages typecheck and lint at HEAD
+parity; the flow above is your own run read back from the database). The roster marker, the approval
+sheet, and the three newly-wired surfaces are unseen.
+
+**Known limits (not defects):**
+- `total_hours` is free-typed with only `> 0` enforced. A 24h single-day request is accepted (one exists,
+  pending, for 13 Sep).
+- A **pending** request does not warn on the roster. Still the open decision from §6.
+- No leave carry-over (`max_carry_over` stored, never read) and no accrual on the leave itself — both
+  recorded in `AUDIT_FINDINGS.md` and out of this scope.
+- A custom role with `leave:read` but not owner/manager sees only their own requests in the list and no
+  `conflicting_shifts` — pre-existing behaviour, unchanged.
+
+### Proposed one-off data correction (needs your OK — production write)
+
+```sql
+update notifications
+set message = replace(message, 'Invalid Date, Invalid Date', '11 Sep, 12 Sep')
+where type in ('LEAVE_REQUESTED', 'LEAVE_APPROVED')
+  and entity_id = '2c3ad061-3ec4-4dd1-b09f-4a0f154cd5be'
+  and message like '%Invalid Date%';   -- expected: 3 rows
+```
+
 ## Not in scope of this report
 
 Leave balances, accrual, payroll pricing of leave, and Xero handling of leave were reviewed in the

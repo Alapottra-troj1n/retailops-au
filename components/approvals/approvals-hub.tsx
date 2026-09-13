@@ -29,6 +29,7 @@ import {
 } from "./approval-item";
 import { ApprovalsCalendar } from "./approvals-calendar";
 import { ApprovalDetailDialog } from "./approval-detail-dialog";
+import { ApproveOverShiftsDialog } from "@/components/leave/shift-conflicts";
 
 type ApprovalStatus = "all" | "pending" | "approved" | "rejected";
 
@@ -116,6 +117,10 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
     /** The request being rejected, held while its reason is typed. */
     const [rejectTarget, setRejectTarget] = useState<ApprovalItem | null>(null);
     const [rejectionReason, setRejectionReason] = useState("");
+    // Leave over rostered shifts: the API refuses without an acknowledgement,
+    // so this hub asks the same question the Leave pages ask — one dialog,
+    // not a raw 409 toast with no way through.
+    const [approveTarget, setApproveTarget] = useState<ApprovalItem | null>(null);
 
     /* ── Queries ────────────────────────────────────────── */
 
@@ -137,14 +142,31 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
     /* ── Mutations ──────────────────────────────────────── */
 
     const leaveMutation = useMutation({
-        mutationFn: ({ id, status, rejection_reason }: { id: string; status: string; rejection_reason?: string }) =>
-            apiPut(`/leave/${id}`, { status, rejection_reason }),
-        onSuccess: () => {
-            toast.success("Leave updated");
+        mutationFn: ({ id, status, rejection_reason, acknowledge_shift_conflicts }: {
+            id: string; status: string; rejection_reason?: string; acknowledge_shift_conflicts?: boolean;
+        }) => apiPut<{ released_shift_ids?: string[] }>(`/leave/${id}`, { status, rejection_reason, acknowledge_shift_conflicts }),
+        onSuccess: (res) => {
+            const released = res?.released_shift_ids?.length ?? 0;
+            toast.success(released > 0
+                ? `Leave approved — ${released} shift${released === 1 ? "" : "s"} released from the roster`
+                : "Leave updated");
             queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
             closeReject();
+            setApproveTarget(null);
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error, vars) => {
+            // Stale list: a shift appeared since it loaded and the API refused
+            // with the shifts attached. Ask, don't just fail.
+            if (err.message.startsWith("Approving will leave")) {
+                queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
+                const fresh = leaveRequests.find(r => r.request_id === vars.id);
+                if (fresh) setApproveTarget(toLeaveItem(fresh));
+                toast.warning(err.message);
+                return;
+            }
+            toast.error(err.message);
+        },
     });
 
     const swapMutation = useMutation({
@@ -224,9 +246,22 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
      * approve logic that agree today, but one that neither view can diverge from.
      */
     const approveItem = (item: ApprovalItem) => {
-        if (item.type === "leave") leaveMutation.mutate({ id: item.id, status: "approved" });
+        if (item.type === "leave") {
+            const shifts = (item.raw as LeaveRow).conflicting_shifts;
+            if (shifts && shifts.length > 0) {
+                setDetailItem(null);
+                setApproveTarget(item);
+                return;
+            }
+            leaveMutation.mutate({ id: item.id, status: "approved" });
+        }
         else if (item.type === "swap") swapMutation.mutate({ id: item.id, action: "approve" });
         else editMutation.mutate({ id: item.id, status: "approved" });
+    };
+
+    const confirmApproveOverShifts = () => {
+        if (!approveTarget) return;
+        leaveMutation.mutate({ id: approveTarget.id, status: "approved", acknowledge_shift_conflicts: true });
     };
 
     const confirmReject = () => {
@@ -537,6 +572,22 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                 onClose={() => setDetailItem(null)}
                 onApprove={approveItem}
                 onReject={setRejectTarget}
+            />
+
+            <ApproveOverShiftsDialog
+                request={approveTarget ? (() => {
+                    const raw = approveTarget.raw as LeaveRow;
+                    return {
+                        start_date: String(raw.start_date ?? ""),
+                        end_date: String(raw.end_date ?? ""),
+                        conflicting_shifts: raw.conflicting_shifts,
+                        LeaveType: raw.LeaveType?.name ? { name: raw.LeaveType.name } : null,
+                    };
+                })() : null}
+                personName={approveTarget?.employeeName ?? ""}
+                onClose={() => setApproveTarget(null)}
+                onConfirm={confirmApproveOverShifts}
+                isPending={leaveMutation.isPending}
             />
 
             <Dialog open={!!rejectTarget} onOpenChange={open => { if (!open) closeReject(); }}>
