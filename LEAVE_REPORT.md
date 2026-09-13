@@ -295,15 +295,16 @@ sheet, and the three newly-wired surfaces are unseen.
 - A custom role with `leave:read` but not owner/manager sees only their own requests in the list and no
   `conflicting_shifts` — pre-existing behaviour, unchanged.
 
-### Proposed one-off data correction (needs your OK — production write)
+### Follow-ups applied 2026-09-12 (owner approved)
 
-```sql
-update notifications
-set message = replace(message, 'Invalid Date, Invalid Date', '11 Sep, 12 Sep')
-where type in ('LEAVE_REQUESTED', 'LEAVE_APPROVED')
-  and entity_id = '2c3ad061-3ec4-4dd1-b09f-4a0f154cd5be'
-  and message like '%Invalid Date%';   -- expected: 3 rows
-```
+- **Data correction — done.** The three notification rows for request `2c3ad061…` had
+  `'Invalid Date, Invalid Date'` replaced with `'11 Sep, 12 Sep'` (2 × `LEAVE_REQUESTED`, 1 × `LEAVE_APPROVED`;
+  row count confirmed before and after). No other rows were touched.
+- **Hours cap — added.** `POST /api/leave` now refuses `total_hours` above 24 × calendar days in the
+  range: *"Total hours cannot exceed 48 for 2 days of leave"* / *"…exceed 24 for a single day of leave"*.
+  Anything below that stays the requester's figure. `calendarDays` / `maxLeaveHours` live in
+  `lib/leave-dates.ts`; covered in `leave-dates.test.ts` and `leave-documents.test.ts`.
+- The existing 24h single-day request (13 Sep, pending) predates the cap and is unchanged.
 
 ## Not in scope of this report
 

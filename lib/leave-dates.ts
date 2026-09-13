@@ -50,6 +50,24 @@ export function formatLeaveRange(startDate: string, endDate: string): string {
     return `${formatLeaveDay(startDate)} – ${formatLeaveDay(endDate, { year: true })}`;
 }
 
+/** Calendar days in the range, inclusive. 0 for an empty or reversed range. */
+export function calendarDays(startDate: string, endDate: string): number {
+    const start = toLocalDate(startDate);
+    const end = toLocalDate(endDate);
+    if (!start || !end || end < start) return 0;
+    // Round, not truncate: a DST change inside the range makes one day 23 or 25 hours.
+    return Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1;
+}
+
+/**
+ * The most hours a request can honestly claim: every hour of every day.
+ * A 24h request for one day is accepted; 25h is not. Anything finer (a
+ * 7.6-hour day, weekends off) is the requester's and reviewer's judgement.
+ */
+export function maxLeaveHours(startDate: string, endDate: string): number {
+    return calendarDays(startDate, endDate) * 24;
+}
+
 /**
  * The form's estimate: Monday–Friday days in the range × hours per day.
  * Walks local calendar days from the parts, so a Friday stays a Friday.

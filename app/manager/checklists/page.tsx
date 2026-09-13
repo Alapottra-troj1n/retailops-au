@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import {
     Dialog,
     DialogContent,
+    DialogBody,
     DialogDescription,
     DialogFooter,
     DialogHeader,
@@ -1889,14 +1890,14 @@ export default function ChecklistsPage() {
             {/* Create Template Dialog */}
             <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-lg">
-                    <DialogHeader className="text-left space-y-1">
+                    <DialogHeader className="text-left space-y-1 border-b border-[hsl(var(--border))]/40">
                         <DialogTitle className="text-lg sm:text-xl font-black">New Checklist Template</DialogTitle>
                         <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Create a reusable task list for your shifts.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
+                    <DialogBody className="space-y-4 py-4 sm:py-5">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"
@@ -1956,14 +1957,14 @@ export default function ChecklistsPage() {
                             </div>
                         )}
                         {newTemplate.category === 'ordering' && (
-                            <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-900/10">
+                            <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-[hsl(var(--muted))]/30">
                                 <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">
                                     Include Product Categories
                                 </label>
                                 <p className="text-[11px] text-muted-foreground mb-3 leading-snug">
                                     Toggle which categories are included in this template. If none are selected, all categories will be ordered by default.
                                 </p>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-40 overflow-y-auto pr-1">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                     {orderCategories.map((c: any) => {
                                         const isSelected = newSelectedCategories.includes(c.category_id);
                                         return (
@@ -1995,9 +1996,9 @@ export default function ChecklistsPage() {
                                 onChange={(e) => setNewTemplate({ ...newTemplate, description: e.target.value })}
                             />
                         </div>
-                    </div>
+                    </DialogBody>
 
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button onClick={handleCreateTemplate} loading={createTemplateMutation.isPending} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white">
                             Create Template
@@ -2021,7 +2022,7 @@ export default function ChecklistsPage() {
                             }
                         </DialogDescription>
                     </DialogHeader>
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             variant="danger"
@@ -2062,7 +2063,7 @@ export default function ChecklistsPage() {
                         </div>
                     )}
 
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button
                             variant="outline"
                             onClick={() => setIsDeleteTaskDialogOpen(false)}
@@ -2085,14 +2086,14 @@ export default function ChecklistsPage() {
             {/* Add Task Dialog */}
             <Dialog open={isAddTaskDialogOpen} onOpenChange={setIsAddTaskDialogOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-lg">
-                    <DialogHeader className="text-left space-y-1">
+                    <DialogHeader className="text-left space-y-1 border-b border-[hsl(var(--border))]/40">
                         <DialogTitle className="text-lg sm:text-xl font-black">Add Task to Template</DialogTitle>
                         <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Define the task details and options below.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
+                    <DialogBody className="space-y-4 py-4 sm:py-5">
                         <Input
                             label="Task Title"
                             placeholder="e.g. Turn off oven and grills"
@@ -2145,9 +2146,9 @@ export default function ChecklistsPage() {
                                 className="data-[state=checked]:bg-[hsl(var(--brand))]"
                             />
                         </div>
-                    </div>
+                    </DialogBody>
 
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button variant="outline" onClick={() => setIsAddTaskDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             onClick={handleAddTaskSubmit}
@@ -2164,14 +2165,14 @@ export default function ChecklistsPage() {
             {/* Manage Categories Dialog */}
             <Dialog open={isManageCategoriesDialogOpen} onOpenChange={setIsManageCategoriesDialogOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-lg">
-                    <DialogHeader className="text-left space-y-1">
+                    <DialogHeader className="text-left space-y-1 border-b border-[hsl(var(--border))]/40">
                         <DialogTitle className="text-lg sm:text-xl font-black">Manage Order Categories</DialogTitle>
                         <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Select which product categories are included in this ordering checklist template.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-3 py-3 sm:py-4 px-5 sm:px-6 max-h-75 overflow-y-auto pr-1">
+                    <DialogBody className="space-y-3 py-4 sm:py-5">
                         {orderCategories.map((c: any) => {
                             const isSelected = dialogSelectedCategories.includes(c.category_id);
                             return (
@@ -2194,9 +2195,9 @@ export default function ChecklistsPage() {
                                 </div>
                             );
                         })}
-                    </div>
+                    </DialogBody>
 
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button variant="outline" onClick={() => setIsManageCategoriesDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             onClick={() => {
@@ -2248,14 +2249,14 @@ export default function ChecklistsPage() {
             {/* Edit Template Dialog */}
             <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-lg">
-                    <DialogHeader className="text-left space-y-1">
+                    <DialogHeader className="text-left space-y-1 border-b border-[hsl(var(--border))]/40">
                         <DialogTitle className="text-lg sm:text-xl font-black">Edit Template Details</DialogTitle>
                         <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
                             Update the name, category, and description for this template.
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4 py-3 sm:py-4 px-5 sm:px-6">
+                    <DialogBody className="space-y-4 py-4 sm:py-5">
                         <Input
                             label="Template Name"
                             placeholder="e.g. Morning Opening Checklist"
@@ -2315,14 +2316,14 @@ export default function ChecklistsPage() {
                             </div>
                         )}
                         {editTemplateCategory === 'ordering' && (
-                            <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-slate-50/50 dark:bg-slate-900/10">
+                            <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-[hsl(var(--muted))]/30">
                                 <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">
                                     Include Product Categories
                                 </label>
                                 <p className="text-[11px] text-muted-foreground mb-3 leading-snug">
                                     Toggle which categories are included in this template. If none are selected, all categories will be ordered by default.
                                 </p>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-40 overflow-y-auto pr-1">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                     {orderCategories.map((c: any) => {
                                         const isSelected = editSelectedCategories.includes(c.category_id);
                                         return (
@@ -2353,9 +2354,9 @@ export default function ChecklistsPage() {
                                 onChange={(e) => setEditTemplateDescription(e.target.value)}
                             />
                         </div>
-                    </div>
+                    </DialogBody>
 
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button variant="outline" onClick={() => setIsEditDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
                             onClick={handleUpdateTemplate}
@@ -2381,7 +2382,7 @@ export default function ChecklistsPage() {
                             Are you sure you want to delete the {selectedTaskIds.length} selected tasks from this checklist template? This action cannot be undone.
                         </DialogDescription>
                     </DialogHeader>
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3 mt-4 sm:mt-6">
+                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button
                             variant="outline"
                             onClick={() => setIsBulkDeleteDialogOpen(false)}

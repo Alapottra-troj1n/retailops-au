@@ -206,6 +206,20 @@ describe('POST /api/leave — the document rule is enforced by the API, not only
         expect(zero.body.error).toMatch(/hours/);
     });
 
+    it('caps hours at every hour of every day in the range', async () => {
+        // Two days (7–8 Sep): 48h is the ceiling, 49h is not a day's leave.
+        const over = await call(CREATE_LEAVE, request({ total_hours: 49, document_url: UPLOADED }));
+        expect(over.status).toBe(400);
+        expect(over.body.error).toMatch(/cannot exceed 48 for 2 days/);
+
+        const single = await call(CREATE_LEAVE, request({ end_date: '2026-09-07', total_hours: 25, document_url: UPLOADED }));
+        expect(single.status).toBe(400);
+        expect(single.body.error).toMatch(/cannot exceed 24 for a single day/);
+
+        const atCap = await call(CREATE_LEAVE, request({ total_hours: 48, document_url: UPLOADED }));
+        expect(atCap.status).toBe(201);
+    });
+
     it('tells an owner with no employee row to name the employee', async () => {
         authUser = OWNER;
 

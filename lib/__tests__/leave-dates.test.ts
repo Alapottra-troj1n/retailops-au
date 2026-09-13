@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { dateKey, toLocalDate, formatLeaveDay, formatLeaveRange, weekdayHours } from '@/lib/leave-dates';
+import { dateKey, toLocalDate, formatLeaveDay, formatLeaveRange, weekdayHours, calendarDays, maxLeaveHours } from '@/lib/leave-dates';
 
 /**
  * Leave dates are calendar labels. `new Date("2026-09-11")` is UTC midnight,
@@ -44,5 +44,28 @@ describe('weekdayHours — the form estimate', () => {
     it('is zero for an empty or reversed range', () => {
         expect(weekdayHours('', '2026-09-12')).toBe(0);
         expect(weekdayHours('2026-09-12', '2026-09-11')).toBe(0);
+    });
+});
+
+describe('calendarDays / maxLeaveHours — the ceiling on a request', () => {
+    it('counts inclusive calendar days and caps at 24h each', () => {
+        expect(calendarDays('2026-09-11', '2026-09-11')).toBe(1);
+        expect(calendarDays('2026-09-11', '2026-09-12')).toBe(2);
+        expect(calendarDays('2026-09-28', '2026-10-05')).toBe(8);   // across a month end
+        expect(maxLeaveHours('2026-09-11', '2026-09-12')).toBe(48);
+    });
+
+    it('spans the Sydney DST change without losing a day', () => {
+        // AEDT begins 4 Oct 2026, so that Sunday is 23 hours long in a Sydney
+        // browser. This process runs in UTC (vitest.config.ts), so the case
+        // only pins the arithmetic here; the Math.round in calendarDays is
+        // what keeps a Sydney browser from truncating 2.96 days to 2.
+        expect(calendarDays('2026-10-03', '2026-10-05')).toBe(3);
+    });
+
+    it('is zero for an empty or reversed range', () => {
+        expect(calendarDays('', '2026-09-12')).toBe(0);
+        expect(calendarDays('2026-09-12', '2026-09-11')).toBe(0);
+        expect(maxLeaveHours('2026-09-12', '2026-09-11')).toBe(0);
     });
 });
