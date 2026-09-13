@@ -19,6 +19,7 @@ import {
 } from '@/lib/leave-logic';
 import { storagePathFromReference } from '@/lib/storage';
 import { createNotification } from '@/lib/notifications';
+import { calendarDays, maxLeaveHours } from '@/lib/leave-dates';
 
 /**
  * GET /api/leave
@@ -148,6 +149,17 @@ export async function POST(request: NextRequest) {
         const hours = Number(total_hours);
         if (!Number.isFinite(hours) || hours <= 0) {
             return errorResponse('Total hours must be greater than zero', 400);
+        }
+        // Only `> 0` was enforced, so a single day could carry any figure at
+        // all — and payroll pays what is stored. Cap at every hour of every
+        // day in the range; the precise figure stays the requester's.
+        const maxHours = maxLeaveHours(start_date, end_date);
+        if (hours > maxHours) {
+            const days = calendarDays(start_date, end_date);
+            return errorResponse(
+                `Total hours cannot exceed ${maxHours} for ${days === 1 ? 'a single day' : `${days} days`} of leave`,
+                400
+            );
         }
 
         const supabase = await createClient();
