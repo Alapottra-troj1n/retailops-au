@@ -996,6 +996,10 @@ describe('9.3 — durations read as hours and minutes', () => {
             ],
             error: null,
         };
+        // This test is about how a duration is WRITTEN, so the business's
+        // rounding is switched off — with the default 10-minute round-up the
+        // 37 minutes would legitimately become 40.
+        tables.Business = { data: { timesheet_rounding_minutes: 0 }, error: null };
 
         const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
 
@@ -1028,5 +1032,281 @@ describe('9.3 — durations read as hours and minutes', () => {
         const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
 
         expect(results[0].flags).toContain('1h30m Over Roster');
+    });
+});
+
+/**
+ * Migration 036 — the owner's timesheet rules.
+ *
+ * Grace, rounding and auto-approval are read from the Business row. With no
+ * row in the fixture the engine uses the defaults (10-minute grace, round up
+ * to 10 minutes, auto-approve off), which is also what a database that has not
+ * run the migration gets.
+ */
+describe('10 — grace period is the business setting, not a hard-coded 5', () => {
+    const SHIFT = {
+        shift_id: 's1',
+        employee_id: 'EMP001',
+        business_id: 'biz-1',
+        shift_date: '2026-08-06',
+        start_time: '2026-08-06T07:00:00',
+        end_time: '2026-08-06T15:00:00',
+        shift_type: 'morning',
+    };
+
+    it('snaps a clock-in 8 minutes late under the default 10-minute grace', async () => {
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:08:00Z'),   // 07:08 — inside 10, outside the old 5
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).not.toContain('Late Clock-in');
+        expect(results[0].actual_start).toBe('07:00:00');
+        expect(results[0].actual_hours).toBe(8);
+    });
+
+    it('still flags a clock-in outside the grace window', async () => {
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:12:00Z'),   // 07:12
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).toContain('Late Clock-in');
+    });
+
+    it('honours a narrower grace from the business row', async () => {
+        tables.Business = { data: { timesheet_grace_minutes: 3 }, error: null };
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:04:00Z'),   // 07:04 — 4 minutes, over a 3-minute grace
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).toContain('Late Clock-in');
+    });
+});
+
+describe('10.1 — worked time is rounded to the business block', () => {
+    it('rounds an unrostered session up to the next 10 minutes and prices the extra', async () => {
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),   // 07:00
+                log('CLOCK_OUT', '2026-08-06T00:07:00Z'),  // 10:07 — 3h07m
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].actual_hours).toBe(3.17);            // 3h10m
+        expect(results[0].flags).toContain('Rounded up 3m');
+        expect(results[0].gross_pay).toBe(95);                 // 3h10m x $30
+        // The recorded clock-out is the real one; only the paid time moved.
+        expect(results[0].actual_end).toBe('10:07:00');
+    });
+
+    it('does not round a shift that matched the roster on both ends', async () => {
+        tables.Shift = {
+            data: [{
+                shift_id: 's1',
+                employee_id: 'EMP001',
+                business_id: 'biz-1',
+                shift_date: '2026-08-06',
+                start_time: '2026-08-06T07:00:00',
+                end_time: '2026-08-06T15:15:00',    // 8h15m — not on a 10-minute block
+                shift_type: 'morning',
+            }],
+            error: null,
+        };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),
+                log('CLOCK_OUT', '2026-08-06T05:15:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].actual_hours).toBe(8.25);
+        expect(results[0].flags).not.toContain('Rounded');
+        expect(results[0].flags).not.toContain('Over Rostered Hours');
+        expect(results[0].overtime_hours).toBe(0);
+    });
+
+    it('rounds to nearest when the business asks for it', async () => {
+        tables.Business = { data: { timesheet_rounding_minutes: 10, timesheet_rounding_mode: 'nearest' }, error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),   // 07:00
+                log('CLOCK_OUT', '2026-08-06T00:04:00Z'),  // 10:04 — 3h04m
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].actual_hours).toBe(3);
+        expect(results[0].flags).toContain('Rounded down 4m');
+        expect(results[0].gross_pay).toBe(90);
+    });
+
+    it('leaves the minutes alone with rounding off', async () => {
+        tables.Business = { data: { timesheet_rounding_minutes: 0 }, error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:00:00Z'),
+                log('CLOCK_OUT', '2026-08-06T00:07:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].actual_hours).toBe(3.12);
+        expect(results[0].flags ?? '').not.toContain('Rounded');
+    });
+});
+
+describe('10.2 — auto-approval when the timesheet matches the roster', () => {
+    const SHIFT = {
+        shift_id: 's1',
+        employee_id: 'EMP001',
+        business_id: 'biz-1',
+        shift_date: '2026-08-06',
+        start_time: '2026-08-06T07:00:00',
+        end_time: '2026-08-06T15:00:00',
+        shift_type: 'morning',
+    };
+    const EXACT = [
+        log('CLOCK_IN', '2026-08-05T21:00:00Z'),
+        log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+    ];
+
+    it('is off by default — an exact match still lands as pending', async () => {
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = { data: EXACT, error: null };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].status).toBe('pending');
+        expect(results[0].approved_at).toBeNull();
+    });
+
+    it('approves an exact match when switched on, flagged and with no approver', async () => {
+        tables.Business = { data: { timesheet_auto_approve: true }, error: null };
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = { data: EXACT, error: null };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].status).toBe('approved');
+        expect(results[0].approved_at).toEqual(expect.any(String));
+        expect(results[0].approved_by).toBeNull();
+        expect(results[0].flags).toContain('Auto-approved');
+    });
+
+    it('approves a clock-in inside the grace window, since it snapped to the roster', async () => {
+        tables.Business = { data: { timesheet_auto_approve: true }, error: null };
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:06:00Z'),   // 07:06 — snapped by the 10-minute grace
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].status).toBe('approved');
+    });
+
+    it('leaves a late clock-in pending at tolerance 0', async () => {
+        tables.Business = { data: { timesheet_auto_approve: true }, error: null };
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:12:00Z'),   // 07:12 — outside grace, not snapped
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].status).toBe('pending');
+        expect(results[0].flags).not.toContain('Auto-approved');
+    });
+
+    it('approves that same late clock-in once the tolerance allows it', async () => {
+        tables.Business = {
+            data: { timesheet_auto_approve: true, timesheet_auto_approve_tolerance_minutes: 15 },
+            error: null,
+        };
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = {
+            data: [
+                log('CLOCK_IN', '2026-08-05T21:12:00Z'),
+                log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+            ],
+            error: null,
+        };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].status).toBe('approved');
+        // The lateness is still on the record; approval did not erase it.
+        expect(results[0].flags).toContain('Late Clock-in');
+    });
+
+    it('never approves a shift whose clock-out was invented', async () => {
+        tables.Business = { data: { timesheet_auto_approve: true }, error: null };
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = { data: [log('CLOCK_IN', '2026-08-05T21:00:00Z')], error: null };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).toContain('Auto-filled Clock-out');
+        expect(results[0].status).toBe('pending');
+    });
+
+    it('never approves unrostered work — there is nothing to match', async () => {
+        tables.Business = { data: { timesheet_auto_approve: true }, error: null };
+        tables.AttendanceLog = { data: EXACT, error: null };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).toContain('Unscheduled Work');
+        expect(results[0].status).toBe('pending');
+    });
+
+    it('never approves a match that could not be priced', async () => {
+        tables.Business = { data: { timesheet_auto_approve: true }, error: null };
+        tables.Employee = { data: [{ ...EMPLOYEE, EmployeeRateHistory: [] }], error: null };
+        tables.Shift = { data: [SHIFT], error: null };
+        tables.AttendanceLog = { data: EXACT, error: null };
+
+        const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+
+        expect(results[0].flags).toContain('No Pay Rate Set');
+        expect(results[0].status).toBe('pending');
     });
 });

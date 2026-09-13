@@ -12,6 +12,7 @@ import Link from "next/link";
 import { NotificationSettings } from "@/components/settings/notification-settings";
 import { PushPermissionCard } from "@/components/settings/push-permission-card";
 import { ManagerAttendanceSetting } from "@/components/settings/manager-attendance-setting";
+import { TimesheetSettingsCard } from "@/components/settings/timesheet-settings-card";
 
 export default function OwnerSettingsPage() {
     const queryClient = useQueryClient();
@@ -191,6 +192,11 @@ export default function OwnerSettingsPage() {
             <div className="mb-6 space-y-6">
                 <NotificationSettings />
                 <ManagerAttendanceSetting />
+            </div>
+
+            {/* Timesheet rules: grace, rounding, auto-approve, pay week, super */}
+            <div className="mb-6">
+                <TimesheetSettingsCard />
             </div>
 
             {/* Public Holidays */}

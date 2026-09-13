@@ -258,7 +258,7 @@ Each status has three jobs and three tokens. The **accent** (`--success`, `--war
 
 ## Layout
 
-**Desktop (≥1024px):** a left sidebar (collapsed rail by default, expands to full labels; the roster forces it shut) beside a column with a white top bar (business name, live clock pill, avatar menu) and a scrolling main area padded 24px, page title as a 24px headline with a one-line description. Content is a stack of cards; metric cards run 4-up, secondary metrics 3-up.
+**Desktop (≥1024px):** a left sidebar (collapsed rail by default, expands to full labels; the choice is remembered across pages) beside a column with a white top bar (business name, live clock pill, avatar menu) and a scrolling main area padded 24px, page title as a 24px headline with a one-line description. Content is a stack of cards; metric cards run 4-up, secondary metrics 3-up.
 
 **Phone (<1024px):** no sidebar. A fixed bottom app bar holds four module tabs plus "More" (which opens a bottom drawer with the grouped module map and a search box). Main content is padded 16px with a 112px bottom clearance so the bar never covers the last card. Page titles are dropped; the top bar carries the business name. Metric cards go 2-up and use their compact variant; tables become stacked cards; every dialog that holds a form becomes a bottom sheet.
 

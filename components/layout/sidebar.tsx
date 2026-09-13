@@ -265,7 +265,7 @@ function NavRow({
     }
 
     // px-3/gap-3 rather than px-4/gap-3.5: buys ~14px of label width, which is
-    // the difference between "Timesheet & Attendance" fitting and not.
+    // the difference between a long group name fitting and not.
     //
     // The transition names its properties instead of using `transition-all`.
     // All of them meant padding, width and the label itself were animated too,
@@ -315,7 +315,7 @@ function NavRow({
             <div className="flex items-center gap-0.5">
                 {expandable ? (
                     // title on every row, not just the truncated ones: group
-                    // names like "Order & Task Management" are wider than the
+                    // names like "Compliance" can still be wider than the
                     // 260px rail can show, so the full name has to be one hover
                     // away rather than guessable from an ellipsis.
                     <button

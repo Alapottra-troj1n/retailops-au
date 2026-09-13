@@ -4,6 +4,7 @@ import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { generateTimesheets } from '@/lib/timesheet-engine';
+import { normaliseEmployeeIds } from '@/lib/employee-ids';
 
 /** The two fields the approved-lock key is built from. */
 type DatedRow = { employee_id: string; date: string | Date };
@@ -18,7 +19,8 @@ type DatedRow = { employee_id: string; date: string | Date };
  * {
  *   "start_date": "2026-03-01",
  *   "end_date": "2026-03-07",
- *   "employee_id": "uuid" (optional)
+ *   "employee_id": "uuid" (optional — one person)
+ *   "employee_ids": ["uuid", …] (optional — a bulk selection; empty means everyone)
  * }
  */
 export async function POST(request: NextRequest) {
@@ -30,7 +32,12 @@ export async function POST(request: NextRequest) {
         const validationError = validateRequiredFields(body, ['start_date', 'end_date']);
         if (validationError) return errorResponse(validationError, 400);
 
-        const { start_date, end_date, employee_id } = body;
+        const { start_date, end_date, employee_id, employee_ids } = body;
+
+        // One id, many ids, or nothing (everyone) — see lib/employee-ids.ts.
+        const scope = normaliseEmployeeIds(employee_id, employee_ids);
+        if ('error' in scope) return errorResponse(scope.error, 400);
+        const targetIds = scope.ids;
 
         const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
         if (!DATE_RE.test(start_date) || !DATE_RE.test(end_date)) {
@@ -80,7 +87,7 @@ export async function POST(request: NextRequest) {
                 .gte('date', start_date)
                 .lte('date', end_date);
 
-            if (employee_id) approvedQuery = approvedQuery.eq('employee_id', employee_id);
+            if (targetIds) approvedQuery = approvedQuery.in('employee_id', targetIds);
 
             const { data: page, error: approvedError } = await approvedQuery.range(from, from + PAGE - 1);
 
@@ -104,7 +111,7 @@ export async function POST(request: NextRequest) {
             authUser.business_id,
             start_date,
             end_date,
-            employee_id
+            targetIds
         );
 
         const timesheets = generated.filter(
