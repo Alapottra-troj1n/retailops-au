@@ -37,7 +37,14 @@ export type NotificationType =
     // ---- Compliance ----
     | 'COMPLIANCE_SUBMITTED'    // Sent to owners when a compliance log is submitted
     // ---- Availability ----
-    | 'AVAILABILITY_UNAVAILABLE'; // Sent to owners/managers when staff mark a day unavailable
+    | 'AVAILABILITY_UNAVAILABLE'  // Sent to owners/managers when staff mark a day unavailable
+    // ---- Leave ----
+    // These did not exist until 2026-09-10. The settings screens offered a
+    // "Leave Requests" preference and a "Notify Managers on Leave Requests"
+    // toggle for a category nothing ever emitted (LEAVE_REPORT.md §1).
+    | 'LEAVE_REQUESTED'           // Sent to owners (+ managers, per business toggle) when leave is requested
+    | 'LEAVE_APPROVED'            // Sent to the employee when their leave is approved
+    | 'LEAVE_REJECTED';           // Sent to the employee when their leave is rejected or cancelled for them
 
 export interface CreateNotificationParams {
     business_id: string;
@@ -83,6 +90,9 @@ export async function createNotification(params: CreateNotificationParams) {
             'TIMESHEET_REJECTED':       'notify_managers_timesheets',
             'EMPLOYEE_JOINED':          'notify_managers_new_members',
             'AVAILABILITY_UNAVAILABLE': 'notify_managers_shifts',
+            // The column and its toggle existed for months with no entry here,
+            // so the switch wrote a value nothing read.
+            'LEAVE_REQUESTED':          'notify_managers_leave',
         };
 
         let filteredUserIds = [...user_ids];

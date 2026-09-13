@@ -30,6 +30,8 @@ interface Person {
     last_name?: string | null;
 }
 
+import type { ShiftConflict } from "@/lib/leave-logic";
+
 export interface LeaveRow {
     request_id: string;
     employee_id?: string | null;
@@ -40,6 +42,8 @@ export interface LeaveRow {
     total_hours?: number | null;
     reason?: string | null;
     status?: string | null;
+    /** Pending only: the rostered shifts this leave sits on (GET /api/leave). Approving must acknowledge them. */
+    conflicting_shifts?: ShiftConflict[];
     /** The uploaded certificate, if any. Opened through /api/leave/[id]/document. */
     document_url?: string | null;
     [key: string]: unknown;

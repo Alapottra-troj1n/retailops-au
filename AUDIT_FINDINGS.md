@@ -229,7 +229,7 @@ becomes urgent the moment the Xero path is used for real.
 | `lib/tenant.ts` has 2 adopters | — | ~50 route files use the admin client with hand-written `business_id` filters instead. |
 | 28 route files gate on bare `getAuthUser()` | — | No module check; a `custom` role reaches them by being authenticated. |
 | Debug logging in a hot path | `lib/attendance-grouper.ts:96` | `console.log('[GROUPER] …')` per employee, per call. |
-| `checkLeaveConflicts` fails open | `lib/leave-logic.ts:12-34` | Returns `[]` on a DB error, and matches draft shifts as well as published. |
+| ~~`checkLeaveConflicts` fails open~~ **Fixed 2026-09-10** | `lib/leave-logic.ts` | Both leave/shift checks now throw on a failed read and callers answer 503. Matching draft shifts is now *intentional* under leave policy B (see `LEAVE_REPORT.md` §6) — the reviewer sees them and releases them on approval. |
 | Half-applied shift swap reachable | `app/api/shifts/swaps/[id]` | The second shift's update failing is only `console.error`'d. |
 
 ---

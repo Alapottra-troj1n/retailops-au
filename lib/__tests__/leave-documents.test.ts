@@ -73,6 +73,7 @@ function makeQuery(table: string, result: Result) {
         update: (p: any) => { op = 'update'; payload = p; return q; },
         delete: () => { op = 'delete'; return q; },
         eq: (c: string, v: unknown) => { filters.push([c, v]); return q; },
+        in: () => q,
         gte: () => q,
         lte: () => q,
         order: () => q,
@@ -100,7 +101,13 @@ vi.mock('@/lib/permissions', () => ({
     hasAccess: () => false,
 }));
 vi.mock('@/lib/audit', () => ({ logAudit: async () => {} }));
-vi.mock('@/lib/leave-logic', () => ({ checkLeaveConflicts: async () => [] }));
+// Keep the pure helpers real; only the roster read is stubbed. The roster
+// rules themselves are covered in leave-logic.test.ts and leave-notify.test.ts.
+vi.mock('@/lib/leave-logic', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/leave-logic')>()),
+    checkLeaveConflicts: async () => [],
+}));
+vi.mock('@/lib/notifications', () => ({ createNotification: async () => ({ success: true }) }));
 vi.mock('@/lib/supabase/admin', () => ({
     createAdminClient: () => ({
         storage: {

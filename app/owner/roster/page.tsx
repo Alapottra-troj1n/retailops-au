@@ -21,6 +21,7 @@ import { ShiftSelectionBar } from "@/components/roster/shift-selection-bar";
 import { CopySelectedDialog } from "@/components/roster/copy-selected-dialog";
 import { BulkDeleteDialog } from "@/components/roster/bulk-delete-dialog";
 import { BulkPublishDialog } from "@/components/roster/bulk-publish-dialog";
+import { useApprovedLeave, LeaveCellMarker, leaveBlockMessage } from "@/components/roster/leave-marker";
 import { setShiftDragData, getShiftDragId, isCopyDrop, buildMoveShiftPayload, isShiftMovable } from "@/lib/shift-dnd";
 import { useEffect } from "react";
 import { toast } from "sonner";
@@ -442,6 +443,10 @@ export default function OwnerRosterPage() {
         queryKey: ["rosters"],
         queryFn: () => apiGet<any[]>("/rosters"),
     });
+
+    // Approved leave, marked on the grid so a manager sees it before trying
+    // to roster over it (the API would refuse anyway — this is the warning).
+    const { leaveOn } = useApprovedLeave();
 
     const { data: availability = [] } = useQuery({
         queryKey: ["availability", rangeStart, rangeEnd],
@@ -1202,7 +1207,12 @@ export default function OwnerRosterPage() {
             return;
         }
 
-        // Check availability
+        // Check approved leave, then availability
+        const leaveThatDay = leaveOn(shiftEmployee, selectedDate);
+        if (leaveThatDay) {
+            toast.error(leaveBlockMessage(leaveThatDay));
+            return;
+        }
         const isAvailable = availability.find((a: any) => a.employee_id === shiftEmployee && a.date === selectedDate)?.is_available !== false;
         if (!isAvailable) {
             toast.error("Employee is unavailable on this date");
@@ -4172,6 +4182,7 @@ export default function OwnerRosterPage() {
                                                 const isPast = dMidnight < today;
                                                 const isAvailable = availability.find((a: any) => a.employee_id === emp.employee_id && a.date === dateStr)?.is_available !== false;
                                                 const availRecord = availability.find((a: any) => a.employee_id === emp.employee_id && a.date === dateStr);
+                                                const onLeave = leaveOn(emp.employee_id, dateStr);
 
                                                 return (
                                                     <td
@@ -4181,12 +4192,12 @@ export default function OwnerRosterPage() {
                                                             dropTarget?.empId === emp.employee_id && dropTarget?.date === dateStr && "ring-2 ring-inset ring-[hsl(var(--brand))] bg-[hsl(var(--brand))]/10",
                                                             rosterPeriod === "monthly" ? "p-1 min-w-0" : "p-2 min-w-35",
                                                             formatDate(d) === formatDate(new Date()) ? "bg-[hsl(var(--brand-light))]/5" : "",
-                                                            isPast ? "bg-[hsl(var(--muted))]/15 opacity-85 pointer-events-auto" : (!isAvailable ? "bg-[hsl(var(--danger))]/5" : "hover:bg-[hsl(var(--brand))]/5"),
+                                                            isPast ? "bg-[hsl(var(--muted))]/15 opacity-85 pointer-events-auto" : (onLeave ? "bg-[hsl(var(--info-light))]/50" : !isAvailable ? "bg-[hsl(var(--danger))]/5" : "hover:bg-[hsl(var(--brand))]/5"),
                                                             "transition-opacity"
                                                         )}
-                                                        title={!isAvailable ? "Not Available" : undefined}
+                                                        title={onLeave ? `On approved ${onLeave.name}` : !isAvailable ? "Not Available" : undefined}
                                                         onDragOver={(e) => {
-                                                            if (!dragShiftId || isPast || !isAvailable) return;
+                                                            if (!dragShiftId || isPast || !isAvailable || onLeave) return;
                                                             e.preventDefault();
                                                             e.dataTransfer.dropEffect = isCopyDrop(e) ? "copy" : "move";
                                                             if (dropTarget?.empId !== emp.employee_id || dropTarget?.date !== dateStr) {
@@ -4200,6 +4211,10 @@ export default function OwnerRosterPage() {
                                                         onDrop={(e) => handleShiftDrop(e, emp.employee_id, dateStr)}
                                                         onClick={() => {
                                                             if (isPast || rosterPeriod === "monthly") return;
+                                                            if (onLeave) {
+                                                                toast.error(leaveBlockMessage(onLeave));
+                                                                return;
+                                                            }
                                                             if (!isAvailable) {
                                                                 toast.error("Employee is unavailable on this date");
                                                                 return;
@@ -4207,6 +4222,11 @@ export default function OwnerRosterPage() {
                                                             openAddShift(dateStr, emp.employee_id);
                                                         }}
                                                     >
+                                                        {/* Approved leave — shown above any shift that predates the approval */}
+                                                        {onLeave && (
+                                                            <LeaveCellMarker leave={onLeave} compact={rosterPeriod === "monthly"} />
+                                                        )}
+
                                                         {/* Unavailable indicator */}
                                                         {!isAvailable && dayShifts.length === 0 && (
                                                             <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-40">
@@ -4229,7 +4249,7 @@ export default function OwnerRosterPage() {
                                                             "All Day" badge here that no other available day had. */}
 
                                                         {/* Hover Plus Icon for Quick Add - Only for empty cells */}
-                                                        {!isPast && isAvailable && dayShifts.length === 0 && (
+                                                        {!isPast && isAvailable && !onLeave && dayShifts.length === 0 && (
                                                             <button
                                                                 className="absolute top-1 right-1 z-10 p-0.5 rounded-md bg-[hsl(var(--brand))] text-white opacity-0 group-hover/cell:opacity-100 transition-opacity shadow-sm hover:scale-110 active:scale-95"
                                                                 onClick={(e) => {

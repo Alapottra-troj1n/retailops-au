@@ -8,6 +8,15 @@ import {
 } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { deleteFile, storagePathFromReference } from '@/lib/storage';
+import { createNotification } from '@/lib/notifications';
+import {
+    checkLeaveConflicts,
+    formatLeaveRange,
+    describeConflictDates,
+    LeaveConflictCheckError,
+    ROSTER_CHECK_FAILED_MESSAGE,
+    type ShiftConflict,
+} from '@/lib/leave-logic';
 
 /**
  * Move a request's hours into (`direction` 1) or out of (-1) PENDING on the
@@ -145,6 +154,68 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             return successResponse(current, `Leave request already ${status}`);
         }
 
+        // 2b. Approving over rostered shifts — the roster impact is decided
+        //     HERE, with the shifts in view, never silently.
+        //
+        //     Before this, approval never looked at the roster at all: leave
+        //     asked for on Monday, a shift published on Tuesday, approval on
+        //     Wednesday, and the person was both "on leave" and "rostered"
+        //     with nothing flagging it (LEAVE_REPORT.md §2c).
+        //
+        //     Now: the shifts are fetched; if any exist the caller must have
+        //     acknowledged them (the UI shows them and asks first; a caller
+        //     that did not gets a 409 carrying the list); on approval those
+        //     shifts are released back to the roster as unassigned BEFORE the
+        //     leave is marked approved, so a failure part-way leaves a pending
+        //     request with freed shifts — visible and retryable — rather than
+        //     an approved absence with the person still on the roster.
+        let conflicts: ShiftConflict[] = [];
+        const releasedShiftIds: string[] = [];
+        if (status === 'approved') {
+            try {
+                conflicts = await checkLeaveConflicts(authUser.business_id, targetEmployeeId, current.start_date, current.end_date);
+            } catch (checkErr) {
+                if (checkErr instanceof LeaveConflictCheckError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+                throw checkErr;
+            }
+
+            if (conflicts.length > 0 && body.acknowledge_shift_conflicts !== true) {
+                return errorResponse(
+                    `Approving will leave ${conflicts.length} rostered shift${conflicts.length === 1 ? '' : 's'} uncovered on ${describeConflictDates(conflicts)}. Confirm to approve and release ${conflicts.length === 1 ? 'that shift' : 'those shifts'}.`,
+                    409,
+                    { conflicting_shifts: conflicts, requires_acknowledgement: true }
+                );
+            }
+
+            if (conflicts.length > 0) {
+                const shiftIds = conflicts.map(c => c.shift_id);
+                const { error: releaseErr } = await supabase
+                    .from('Shift')
+                    .update({ employee_id: null, updated_at: new Date().toISOString() })
+                    .in('shift_id', shiftIds)
+                    .eq('business_id', authUser.business_id);
+
+                if (releaseErr) {
+                    console.error(`[leave/${id}] Could not release rostered shifts before approving:`, releaseErr.message);
+                    return errorResponse('Could not release the rostered shifts, so the leave was not approved. Please try again.', 500);
+                }
+                releasedShiftIds.push(...shiftIds);
+
+                for (const c of conflicts) {
+                    await logAudit({
+                        businessId: authUser.business_id,
+                        tableName: 'Shift',
+                        recordId: c.shift_id,
+                        action: 'UPDATE',
+                        changedBy: authUser.user_id,
+                        beforeValue: { employee_id: c.employee_id, shift_date: c.shift_date, shift_status: c.shift_status },
+                        afterValue: { employee_id: null },
+                        reason: `Released from roster: leave request ${id} approved`,
+                    });
+                }
+            }
+        }
+
         // 3. Update status and manager info
         const updateData: any = {
             status,
@@ -178,9 +249,55 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             action: 'UPDATE',
             changedBy: authUser.user_id,
             beforeValue: current,
-            afterValue: data,
+            afterValue: releasedShiftIds.length > 0 ? { ...data, released_shift_ids: releasedShiftIds } : data,
             reason: `Leave request ${status}`
         });
+
+        // Tell the employee. Approved, rejected, or cancelled on their behalf
+        // by someone else; nothing when they withdraw it themselves, and
+        // nothing when there is no login to deliver to.
+        if (empData?.user_id && empData.user_id !== authUser.user_id &&
+            (status === 'approved' || status === 'rejected' || status === 'cancelled')) {
+            try {
+                const { data: leaveType } = await supabase
+                    .from('LeaveType')
+                    .select('name')
+                    .eq('leave_type_id', current.leave_type_id)
+                    .maybeSingle();
+                const typeName = leaveType?.name ?? 'leave';
+                const range = formatLeaveRange(current.start_date, current.end_date);
+
+                let title: string;
+                let message: string;
+                if (status === 'approved') {
+                    title = 'Leave approved';
+                    const released = releasedShiftIds.length > 0
+                        ? ` ${releasedShiftIds.length} rostered shift${releasedShiftIds.length === 1 ? '' : 's'} on ${describeConflictDates(conflicts)} ${releasedShiftIds.length === 1 ? 'was' : 'were'} taken off your roster.`
+                        : '';
+                    message = `Your ${typeName} for ${range} was approved.${released}`;
+                } else if (status === 'rejected') {
+                    title = 'Leave not approved';
+                    message = `Your ${typeName} for ${range} was not approved.${rejection_reason ? ` Reason: ${rejection_reason}` : ''}`;
+                } else {
+                    title = 'Leave request cancelled';
+                    message = `Your ${typeName} for ${range} was cancelled by ${authUser.first_name || 'a manager'}.`;
+                }
+
+                await createNotification({
+                    business_id: authUser.business_id,
+                    user_ids: [empData.user_id],
+                    actor_id: authUser.user_id,
+                    type: status === 'approved' ? 'LEAVE_APPROVED' : 'LEAVE_REJECTED',
+                    title,
+                    message,
+                    entity_id: id,
+                    entity_type: 'leave_request',
+                    supabaseClient: supabase,
+                });
+            } catch (notifyErr) {
+                console.error(`[leave/${id}] Failed to notify the employee of the outcome:`, notifyErr);
+            }
+        }
 
         // 4. Move the hours in or out of PENDING on the balance.
         //
@@ -212,7 +329,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             await movePendingHours(supabase, authUser.business_id, current, status === 'approved' ? 1 : -1, `Status set to ${status}`);
         }
 
-        return successResponse(data, `Leave request ${status}`);
+        const releasedNote = releasedShiftIds.length > 0
+            ? ` — ${releasedShiftIds.length} shift${releasedShiftIds.length === 1 ? '' : 's'} released from the roster`
+            : '';
+        return successResponse(
+            { ...data, released_shift_ids: releasedShiftIds },
+            `Leave request ${status}${releasedNote}`
+        );
     } catch (err: any) {
         return errorResponse(err.message, 500);
     }

@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { apiGet, apiPost, apiDelete, apiUpload } from "@/lib/api-client";
 import { toast } from "sonner";
+import { formatLeaveRange, weekdayHours } from "@/lib/leave-dates";
 import { Umbrella, Plus, Calendar, Trash2, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveType, LeaveBalance } from "@/types/database";
@@ -62,25 +63,26 @@ export default function EmployeeLeavePage() {
     // Find full leave type object
     const selectedType = leaveTypes.find(lt => lt.leave_type_id === selectedTypeId);
 
-    // Calculate hours from date range (8h per weekday)
-    const estimatedHours = useMemo(() => {
-        if (!startDate || !endDate) return 0;
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        let hours = 0;
-        const d = new Date(start);
-        while (d <= end) {
-            const day = d.getDay();
-            if (day !== 0 && day !== 6) hours += 8; // skip weekends
-            d.setDate(d.getDate() + 1);
-        }
-        return hours;
-    }, [startDate, endDate]);
+    // Calculate hours from date range (8h per weekday). Built from the date
+    // parts, not `new Date("YYYY-MM-DD")` — that parses as UTC midnight and
+    // put a Friday–Saturday request on Thursday–Friday (16h) for anyone
+    // whose browser sits behind UTC.
+    const estimatedHours = useMemo(() => weekdayHours(startDate, endDate), [startDate, endDate]);
 
     const requestMutation = useMutation({
-        mutationFn: (data: any) => apiPost("/leave", data),
-        onSuccess: () => {
-            toast.success("Leave request submitted!");
+        mutationFn: (data: any) => apiPost<{ conflicting_shifts?: unknown[] }>("/leave", data),
+        onSuccess: (res) => {
+            // Being rostered no longer blocks the request; say so, so the
+            // employee is not surprised when the manager raises it.
+            const rostered = res?.conflicting_shifts?.length ?? 0;
+            if (rostered > 0) {
+                toast.warning(
+                    `Leave request submitted. You're rostered on ${rostered} day${rostered === 1 ? "" : "s"} in this period — your manager will see that when reviewing.`,
+                    { duration: 8000 }
+                );
+            } else {
+                toast.success("Leave request submitted!");
+            }
             queryClient.invalidateQueries({ queryKey: ["my-leave"] });
             queryClient.invalidateQueries({ queryKey: ["my-leave-balances"] });
             setRequestOpen(false);
@@ -226,7 +228,7 @@ export default function EmployeeLeavePage() {
                                                 {lr.LeaveType?.name || lr.leave_type || "Leave"}
                                             </p>
                                             <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
-                                                {new Date(lr.start_date).toLocaleDateString("en-AU")} – {new Date(lr.end_date).toLocaleDateString("en-AU")}
+                                                {formatLeaveRange(lr.start_date, lr.end_date)}
                                                 {" · "}{lr.total_hours}h
                                             </p>
                                             <div className="flex flex-wrap gap-2 mt-1">

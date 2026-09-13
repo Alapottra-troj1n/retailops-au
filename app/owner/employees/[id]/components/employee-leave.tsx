@@ -13,6 +13,8 @@ import {
 import { toast } from "sonner";
 import { Pencil, CheckCircle, XCircle, Umbrella, FileText } from "lucide-react";
 import type { LeaveBalance, LeaveRequest } from "@/types/database";
+import type { ShiftConflict } from "@/lib/leave-logic";
+import { ApproveOverShiftsDialog } from "@/components/leave/shift-conflicts";
 
 interface LeaveBalanceWithType extends LeaveBalance {
     LeaveType?: { name: string; is_paid: boolean } | null;
@@ -20,6 +22,9 @@ interface LeaveBalanceWithType extends LeaveBalance {
 
 interface LeaveRequestWithType extends LeaveRequest {
     LeaveType?: { name: string } | null;
+    Employee?: { first_name: string; last_name: string } | null;
+    /** Pending only: the rostered shifts this leave sits on (GET /api/leave). */
+    conflicting_shifts?: ShiftConflict[];
 }
 
 export function EmployeeLeave({ employeeId }: { employeeId: string }) {
@@ -33,6 +38,8 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
     // Approval dialog
     const [rejectTarget, setRejectTarget] = useState<string | null>(null);
     const [rejectionReason, setRejectionReason] = useState("");
+    // Leave over rostered shifts — the API needs an acknowledgement; ask first.
+    const [approveTarget, setApproveTarget] = useState<LeaveRequestWithType | null>(null);
 
     // Fetch leave data for this specific employee
     const { data: balances = [], isLoading: balancesLoading } = useQuery({
@@ -61,17 +68,45 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
 
     // Leave approval/rejection mutation
     const actionMutation = useMutation({
-        mutationFn: ({ id, status, rejection_reason }: { id: string; status: string; rejection_reason?: string }) =>
-            apiPut(`/leave/${id}`, { status, rejection_reason }),
-        onSuccess: (_, vars) => {
-            toast.success(`Leave request ${vars.status}`);
+        mutationFn: ({ id, status, rejection_reason, acknowledge_shift_conflicts }: {
+            id: string; status: string; rejection_reason?: string; acknowledge_shift_conflicts?: boolean;
+        }) => apiPut<{ released_shift_ids?: string[] }>(`/leave/${id}`, { status, rejection_reason, acknowledge_shift_conflicts }),
+        onSuccess: (res, vars) => {
+            const released = res?.released_shift_ids?.length ?? 0;
+            toast.success(released > 0
+                ? `Leave approved — ${released} shift${released === 1 ? "" : "s"} released from the roster`
+                : `Leave request ${vars.status}`);
             queryClient.invalidateQueries({ queryKey: ["employee-leave-requests", employeeId] });
             queryClient.invalidateQueries({ queryKey: ["employee-leave-balances", employeeId] });
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
             setRejectTarget(null);
             setRejectionReason("");
+            setApproveTarget(null);
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error, vars) => {
+            if (err.message.startsWith("Approving will leave")) {
+                queryClient.invalidateQueries({ queryKey: ["employee-leave-requests", employeeId] });
+                const fresh = requests.find(r => r.request_id === vars.id);
+                if (fresh) setApproveTarget(fresh);
+                toast.warning(err.message);
+                return;
+            }
+            toast.error(err.message);
+        },
     });
+
+    function handleApprove(req: LeaveRequestWithType) {
+        if ((req.conflicting_shifts?.length ?? 0) > 0) {
+            setApproveTarget(req);
+            return;
+        }
+        actionMutation.mutate({ id: req.request_id, status: "approved" });
+    }
+
+    function confirmApproveOverShifts() {
+        if (!approveTarget) return;
+        actionMutation.mutate({ id: approveTarget.request_id, status: "approved", acknowledge_shift_conflicts: true });
+    }
 
     function openAdjust(b: LeaveBalanceWithType) {
         setAdjustTarget(b);
@@ -214,7 +249,7 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
                                             <Button
                                                 size="sm"
                                                 variant="success"
-                                                onClick={() => actionMutation.mutate({ id: req.request_id, status: "approved" })}
+                                                onClick={() => handleApprove(req)}
                                             >
                                                 <CheckCircle size={14} /> Approve
                                             </Button>
@@ -304,6 +339,14 @@ export function EmployeeLeave({ employeeId }: { employeeId: string }) {
                     </div>
                 </DialogContent>
             </Dialog>
+
+            <ApproveOverShiftsDialog
+                request={approveTarget}
+                personName={approveTarget?.Employee ? `${approveTarget.Employee.first_name} ${approveTarget.Employee.last_name}`.trim() : ""}
+                onClose={() => setApproveTarget(null)}
+                onConfirm={confirmApproveOverShifts}
+                isPending={actionMutation.isPending}
+            />
         </div>
     );
 }

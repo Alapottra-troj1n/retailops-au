@@ -18,12 +18,18 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LeaveRequest, LeaveType, LeaveBalance } from "@/types/database";
+import type { ShiftConflict } from "@/lib/leave-logic";
+import { formatLeaveRange } from "@/lib/leave-dates";
 import { useAuth } from "@/hooks/use-auth";
 import { LeaveDocumentButton } from "@/components/leave/leave-document-dialog";
+import { ShiftConflictNote, ApproveOverShiftsDialog } from "@/components/leave/shift-conflicts";
 
 interface LeaveRecord extends LeaveRequest {
     Employee?: { first_name: string; last_name: string } | null;
     LeaveType?: { name: string; is_paid: boolean; requires_doc: boolean } | null;
+    /** Pending requests only: the shifts this leave sits on top of (GET /api/leave). */
+    conflicting_shifts?: ShiftConflict[];
+    roster_checked?: boolean;
 }
 
 type StatusTab = "all" | "pending" | "approved" | "rejected";
@@ -70,6 +76,11 @@ export default function ManagerLeavePage() {
     const [rejectTarget, setRejectTarget] = useState<string | null>(null);
     const [rejectionReason, setRejectionReason] = useState("");
 
+    // "Approve over rostered shifts?" — the request being decided, when it
+    // has shifts in its range. Nothing is approved blind: the shifts are
+    // listed and the approval carries an explicit acknowledgement.
+    const [approveTarget, setApproveTarget] = useState<LeaveRecord | null>(null);
+
     // Data queries
     const { data: leaveRequests = [], isLoading } = useQuery({
         queryKey: ["leave-requests"],
@@ -88,15 +99,32 @@ export default function ManagerLeavePage() {
 
     // Mutations
     const approveMutation = useMutation({
-        mutationFn: ({ id, status, rejection_reason }: { id: string; status: string; rejection_reason?: string }) =>
-            apiPut(`/leave/${id}`, { status, rejection_reason }),
-        onSuccess: (_, vars) => {
-            toast.success(`Leave request ${vars.status}`);
+        mutationFn: ({ id, status, rejection_reason, acknowledge_shift_conflicts }: {
+            id: string; status: string; rejection_reason?: string; acknowledge_shift_conflicts?: boolean;
+        }) => apiPut<{ released_shift_ids?: string[] }>(`/leave/${id}`, { status, rejection_reason, acknowledge_shift_conflicts }),
+        onSuccess: (res, vars) => {
+            const released = res?.released_shift_ids?.length ?? 0;
+            toast.success(released > 0
+                ? `Leave approved — ${released} shift${released === 1 ? "" : "s"} released from the roster`
+                : `Leave request ${vars.status}`);
             queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
             setRejectTarget(null);
             setRejectionReason("");
+            setApproveTarget(null);
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error, vars) => {
+            // The list was stale and a shift appeared since it loaded: the API
+            // refused with the shifts attached. Ask, don't just fail.
+            if (err.message.startsWith("Approving will leave")) {
+                queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
+                const fresh = leaveRequests.find(r => r.request_id === vars.id);
+                if (fresh) setApproveTarget(fresh);
+                toast.warning(err.message);
+                return;
+            }
+            toast.error(err.message);
+        },
     });
 
     const requestMutation = useMutation({
@@ -177,6 +205,19 @@ export default function ManagerLeavePage() {
             status: "rejected",
             rejection_reason: rejectionReason || undefined,
         });
+    }
+
+    function handleApprove(lr: LeaveRecord) {
+        if ((lr.conflicting_shifts?.length ?? 0) > 0) {
+            setApproveTarget(lr);
+            return;
+        }
+        approveMutation.mutate({ id: lr.request_id, status: "approved" });
+    }
+
+    function confirmApproveOverShifts() {
+        if (!approveTarget) return;
+        approveMutation.mutate({ id: approveTarget.request_id, status: "approved", acknowledge_shift_conflicts: true });
     }
 
     // Filtering
@@ -289,9 +330,7 @@ export default function ManagerLeavePage() {
                                                     <span className="ml-1 text-[10px] sm:text-xs text-[hsl(var(--warning))]">(Unpaid)</span>
                                                 )}
                                                 <span className="mx-1 sm:mx-1.5">·</span>
-                                                {new Date(lr.start_date).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}
-                                                {" – "}
-                                                {new Date(lr.end_date).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" })}
+                                                {formatLeaveRange(lr.start_date, lr.end_date)}
                                                 <span className="mx-1 sm:mx-1.5">·</span>
                                                 {lr.total_hours}h
                                             </p>
@@ -306,6 +345,9 @@ export default function ManagerLeavePage() {
                                                     title={`${getEmployeeName(lr)} · ${lr.LeaveType?.name ?? "Leave"}`}
                                                 />
                                             </div>
+                                            {lr.status === "pending" && (
+                                                <ShiftConflictNote shifts={lr.conflicting_shifts} rosterChecked={lr.roster_checked} />
+                                            )}
                                             {lr.rejection_reason && (
                                                 <p className="text-xs text-[hsl(var(--danger))] mt-0.5">
                                                     Rejection: {lr.rejection_reason}
@@ -345,7 +387,7 @@ export default function ManagerLeavePage() {
                                                         size="sm"
                                                         variant="success"
                                                         className="h-8 text-xs"
-                                                        onClick={() => approveMutation.mutate({ id: lr.request_id, status: "approved" })}
+                                                        onClick={() => handleApprove(lr)}
                                                     >
                                                         <CheckCircle size={14} className="mr-1" /> Approve
                                                     </Button>
@@ -452,6 +494,15 @@ export default function ManagerLeavePage() {
             </Dialog>
 
             {/* Rejection Reason Dialog */}
+            {/* Approve over rostered shifts */}
+            <ApproveOverShiftsDialog
+                request={approveTarget}
+                personName={approveTarget ? getEmployeeName(approveTarget) : ""}
+                onClose={() => setApproveTarget(null)}
+                onConfirm={confirmApproveOverShifts}
+                isPending={approveMutation.isPending}
+            />
+
             <Dialog open={!!rejectTarget} onOpenChange={() => { setRejectTarget(null); setRejectionReason(""); }}>
                 <DialogContent variant="sheet" className="sm:max-w-md">
                     <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">

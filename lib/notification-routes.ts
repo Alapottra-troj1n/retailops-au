@@ -92,7 +92,22 @@ export function getNotificationRoute(
     return '/employee/shifts';
   }
 
-  // Leave request notifications
+  // A leave request lands on the Leave page, where it is decided; an outcome
+  // lands on the employee's own Leave page. (The comment "Leave request
+  // notifications" used to sit above the EMPLOYEE_JOINED block below — a
+  // leftover from when this was planned and not built.)
+  if (type === 'LEAVE_REQUESTED') {
+    if (userRole === 'owner') return '/owner/leave';
+    if (userRole === 'manager') return '/manager/leave';
+    return null;
+  }
+  if (type === 'LEAVE_APPROVED' || type === 'LEAVE_REJECTED') {
+    if (userRole === 'owner') return '/owner/leave';
+    if (userRole === 'manager') return '/manager/leave';
+    return '/employee/leave';
+  }
+
+  // New team member notifications
   if (type === 'EMPLOYEE_JOINED') {
     if (userRole === 'owner' || userRole === 'manager') {
       return '/manager/team';
