@@ -132,7 +132,7 @@ export function flattenNavEntries(entries: NavEntry[]): FlatNavItem[] {
 
 /**
  * `defaultKey` picks which child the group LANDS on, without moving it in the
- * list. Workforce reads best in workflow order — timesheet,
+ * list. Worklog reads best in workflow order — timesheet,
  * attendance, leaves, approval — but attendance is the page opened all day, so
  * it is where the group should go. Defaults to the first visible child.
  *
@@ -183,16 +183,16 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('roster', 'Roster', 'CalendarDays', [
             m('roster', 'Roster', '/owner/roster'),
         ]),
-        entry('ordering', 'Operations', 'Package', [
+        entry('ordering', 'Workflow', 'Package', [
             m('checklists', 'Task Management', '/owner/checklists'),
             m('order_guide', 'Order Management', '/owner/order-guide'),
             hiddenChild('orders', 'Orders', '/owner/orders'),
         ]),
-        entry('compliance', 'Compliance', 'ClipboardCheck', [
+        entry('compliance', 'Operations', 'ClipboardCheck', [
             m('compliance', 'Compliance', '/owner/compliance'),
             m('visitor_log', 'Visitor Logs', '/owner/visitor-log'),
         ]),
-        entry('time', 'Workforce', 'Clock', [
+        entry('time', 'Worklog', 'Clock', [
             m('timesheets', 'Timesheets', '/owner/timesheets'),
             m('attendance', 'Attendance', '/owner/attendance'),
             m('leave', 'Leave', '/owner/leave'),
@@ -241,21 +241,21 @@ export const NAV: Record<NavRole, NavEntry[]> = {
           manager's sidebar there is no guide to reach it from, and the page
           they actually use every day was left deep-link only.
         */
-        entry('ordering', 'Operations', 'Package', [
+        entry('ordering', 'Workflow', 'Package', [
             m('checklists', 'Task Management', '/manager/checklists'),
             m('orders', 'Orders', '/manager/orders'),
         ]),
-        entry('compliance', 'Compliance', 'ClipboardCheck', [
+        entry('compliance', 'Operations', 'ClipboardCheck', [
             m('compliance', 'Compliance', '/manager/compliance'),
             m('visitor_log', 'Visitor Logs', '/manager/visitor-log'),
         ]),
-        // Personal scope — kept out of Workforce, which for a
+        // Personal scope — kept out of Worklog, which for a
         // manager is their TEAM's hours. Mixing the two makes it unclear whose
         // data is on screen.
         entry('my_shifts', 'My Shifts', 'CalendarCheck', [
             m('shifts', 'My Shifts', '/manager/shifts'),
         ]),
-        entry('time', 'Workforce', 'Clock', [
+        entry('time', 'Worklog', 'Clock', [
             m('timesheets', 'Timesheets', '/manager/timesheets'),
             m('attendance', 'Attendance', '/manager/attendance'),
             m('leave', 'Leave', '/manager/leave'),
@@ -275,7 +275,7 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         ]),
         // No approvals for an employee — they raise requests, they do not
         // decide them — so this group is three deep rather than four.
-        entry('time', 'Workforce', 'Clock', [
+        entry('time', 'Worklog', 'Clock', [
             m('timesheets', 'Timesheets', '/employee/timesheets'),
             m('attendance', 'Attendance', '/employee/attendance'),
             m('leave', 'Leave', '/employee/leave'),
@@ -328,7 +328,7 @@ const CUSTOM_GROUPS: {
     { id: 'employees', label: 'Employees', icon: 'Users', members: [{ key: 'employees', label: 'Employees' }] },
     { id: 'roster', label: 'Roster', icon: 'CalendarDays', members: [{ key: 'roster', label: 'Roster' }] },
     {
-        id: 'ordering', label: 'Operations', icon: 'Package', members: [
+        id: 'ordering', label: 'Workflow', icon: 'Package', members: [
             { key: 'checklists', label: 'Task Management' },
             { key: 'order_guide', label: 'Order Management' },
             // No row of its own — see NavMember.hidden. A role granted `orders`
@@ -337,7 +337,7 @@ const CUSTOM_GROUPS: {
         ],
     },
     {
-        id: 'compliance', label: 'Compliance', icon: 'ClipboardCheck', members: [
+        id: 'compliance', label: 'Operations', icon: 'ClipboardCheck', members: [
             { key: 'compliance', label: 'Compliance' },
             { key: 'visitor_log', label: 'Visitor Logs' },
         ],
@@ -349,7 +349,7 @@ const CUSTOM_GROUPS: {
         ],
     },
     {
-        id: 'time', label: 'Workforce', icon: 'Clock', members: [
+        id: 'time', label: 'Worklog', icon: 'Clock', members: [
             { key: 'timesheets', label: 'Timesheets' },
             { key: 'attendance', label: 'Attendance' },
             { key: 'leave', label: 'Leave' },
@@ -692,7 +692,7 @@ export function searchNav(index: SearchItem[], query: string, limit = 8): Search
  * order for the children of each group, keyed by the group's stable id.
  *
  * Keyed by entry id, not by role, because ids ARE stable across roles: `time`
- * means Workforce whether an owner or an employee is looking at it,
+ * means Worklog whether an owner or an employee is looking at it,
  * so arranging that group once arranges it everywhere the user sees it.
  */
 export const NAV_CHILD_ORDER_STORAGE_KEY = 'sidebar-nav-child-order';
