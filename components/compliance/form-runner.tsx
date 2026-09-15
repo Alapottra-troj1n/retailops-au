@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import {
-    Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogFooter,
+    Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
     sheetHeaderClass,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { parseChecklistValue, serialiseChecklistValue, validateValue } from "@/l
 import { allowsNegative, isNumericFieldType, unitFor } from "@/lib/compliance-units";
 import { SignedNumberInput } from "@/components/compliance/signed-number-input";
 import { PhotoCapture } from "@/components/compliance/photo-capture";
+import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
 import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
@@ -884,6 +885,38 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
     );
 
     if (!template) return null;
+
+    /*
+     * A submitted log is a RECORD, not a form. Rendering it through the form
+     * with every input disabled showed greyed boxes, photos that would not
+     * open, and no sign of who logged it or when. The report detail view
+     * already lays a submission out as readings with units, tappable photos,
+     * flags, corrective action, sign-off and signatures — so a log opened
+     * from a shift reads exactly as it does in the Compliance module.
+     */
+    if (submissionId && !preview) {
+        if (!submissionData) {
+            return (
+                <Dialog open={open} onOpenChange={onClose}>
+                    <DialogContent variant="sheet" className="sm:max-w-md">
+                        <DialogHeader className={sheetHeaderClass}>
+                            <DialogTitle>{template.name}</DialogTitle>
+                            <DialogDescription>Loading the submitted log…</DialogDescription>
+                        </DialogHeader>
+                        <DialogBody className="flex items-center justify-center py-10">
+                            <Loader2 size={20} className="animate-spin text-[hsl(var(--brand))]" aria-hidden="true" />
+                        </DialogBody>
+                    </DialogContent>
+                </Dialog>
+            );
+        }
+        return (
+            <ComplianceReportDetailDialog
+                report={{ ...submissionData, template: submissionData.template ?? template }}
+                onClose={onClose}
+            />
+        );
+    }
 
     /*
      * Preview renders the very same field body inline. Everything below this

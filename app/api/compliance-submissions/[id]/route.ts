@@ -63,7 +63,20 @@ export async function GET(
             return errorResponse('Forbidden', 403);
         }
 
-        return successResponse(submission, 'Compliance submission loaded');
+        // Who logged it, as the reports list already names them. The detail view
+        // shows "Staff member" from this; without it a log opened from a shift
+        // read "Unknown" while the same log in Reports carried the name.
+        let submitted_by_name = 'Unknown';
+        if (submission.user_id) {
+            const [userRes, employeeRes] = await Promise.all([
+                supabase.from('User').select('first_name, last_name').eq('user_id', submission.user_id).maybeSingle(),
+                supabase.from('Employee').select('first_name, last_name').eq('user_id', submission.user_id).maybeSingle(),
+            ]);
+            const profile = employeeRes.data ?? userRes.data;
+            if (profile) submitted_by_name = `${profile.first_name ?? ''} ${profile.last_name ?? ''}`.trim() || 'Unknown';
+        }
+
+        return successResponse({ ...submission, submitted_by_name }, 'Compliance submission loaded');
     } catch (err: any) {
         console.error('Get compliance submission error:', err);
         return errorResponse(err?.message || 'Internal server error', 500);

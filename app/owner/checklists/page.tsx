@@ -24,6 +24,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import type { ChecklistTemplate, ChecklistTemplateItem, ShiftTypeTemplateDefault } from "@/types/database";
+import { AutoTextarea } from "@/components/ui/auto-textarea";
 import { DragDropContext, Draggable, Droppable, DropResult } from '@hello-pangea/dnd';
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -893,8 +894,8 @@ export default function ChecklistsPage() {
                                                                                 onClick={() => setSelectedTemplateId(t.template_id)}
                                                                                 className="flex-1 min-w-0 flex items-center justify-between cursor-pointer"
                                                                             >
-                                                                                <div className="truncate pr-2">
-                                                                                    <p className="text-sm font-bold truncate leading-tight mb-0.5">{t.name}</p>
+                                                                                <div className="min-w-0 pr-2">
+                                                                                    <p className="text-sm font-bold break-words line-clamp-2 leading-tight mb-0.5">{t.name}</p>
                                                                                     <p className={cn("text-[10px] font-medium opacity-60", (selectedTemplateId === t.template_id || snapshot.isDragging) ? "text-white" : "")}>
                                                                                         {(t as any).item_count} tasks
                                                                                     </p>
@@ -956,7 +957,9 @@ export default function ChecklistsPage() {
                                     )}
                                     {selectedTemplate ? (
                                         <div className="min-w-0 flex items-center gap-2 flex-wrap sm:flex-nowrap">
-                                            <h2 className="text-base sm:text-lg font-black text-[hsl(var(--foreground))] truncate leading-tight">
+                                            {/* Two lines on a phone rather than one truncated: the
+                                                template name is the page title there. */}
+                                            <h2 className="min-w-0 text-base sm:text-lg font-black text-[hsl(var(--foreground))] break-words line-clamp-2 leading-tight">
                                                 {selectedTemplate.name}
                                             </h2>
                                             {(() => {
@@ -1240,7 +1243,7 @@ export default function ChecklistsPage() {
                                                                                 </div>
                                                                                 <div className="min-w-0 flex-1">
                                                                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                                                                        <p className="font-bold text-xs sm:text-sm text-[hsl(var(--foreground))] truncate">
+                                                                                        <p className="min-w-0 font-bold text-xs sm:text-sm text-[hsl(var(--foreground))] break-words line-clamp-2" title={item.task_text}>
                                                                                             {item.task_text}
                                                                                         </p>
                                                                                         <Badge variant="outline" className="text-[9px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/20 px-1.5 py-0 rounded-md shrink-0">
@@ -1429,11 +1432,15 @@ export default function ChecklistsPage() {
 
                                                                                             {/* Task Title & Instructions inputs - Full width on mobile! */}
                                                                                             <div className="flex-1 min-w-0 space-y-0.5">
-                                                                                                <input
-                                                                                                    className="w-full bg-transparent border-0 font-bold text-xs sm:text-sm text-[hsl(var(--foreground))] placeholder:text-slate-400 focus:ring-1 focus:ring-[hsl(var(--brand))] rounded-md px-1.5 py-0.5 -ml-1 transition-colors leading-tight"
+                                                                                                {/* A textarea that grows, not an input that clips: on a
+                                                                                                    phone the box is ~200px and a long task name was cut
+                                                                                                    mid-word with no way to read the rest. 16px on phones
+                                                                                                    so iOS does not zoom the page when it is tapped. */}
+                                                                                                <AutoTextarea
+                                                                                                    className="bg-transparent border-0 font-bold text-base sm:text-sm text-[hsl(var(--foreground))] placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-[hsl(var(--brand))] rounded-md px-1.5 py-0.5 -ml-1 transition-colors leading-snug"
                                                                                                     placeholder="Task title..."
+                                                                                                    aria-label="Task title"
                                                                                                     defaultValue={item.task_text}
-                                                                                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                                                                                     onBlur={(e) => {
                                                                                                         if (e.target.value !== item.task_text) {
                                                                                                             updateItemMutation.mutate({
@@ -1444,11 +1451,11 @@ export default function ChecklistsPage() {
                                                                                                         }
                                                                                                     }}
                                                                                                 />
-                                                                                                <input
-                                                                                                    className="w-full bg-transparent border-0 text-[11px] text-[hsl(var(--muted-foreground))] placeholder:text-slate-400/60 focus:ring-1 focus:ring-[hsl(var(--brand))] rounded-md px-1.5 py-0.5 -ml-1 transition-colors leading-tight"
-                                                                                                    placeholder="Add instructions or details (optional)..."
+                                                                                                <AutoTextarea
+                                                                                                    className="bg-transparent border-0 text-base sm:text-[11px] text-[hsl(var(--muted-foreground))] placeholder:text-slate-400/60 focus:outline-none focus:ring-1 focus:ring-[hsl(var(--brand))] rounded-md px-1.5 py-0.5 -ml-1 transition-colors leading-snug"
+                                                                                                    placeholder="Add instructions (optional)"
+                                                                                                    aria-label="Task instructions"
                                                                                                     defaultValue={item.instructions || ""}
-                                                                                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                                                                                     onBlur={(e) => {
                                                                                                         if (e.target.value !== (item.instructions || "")) {
                                                                                                             updateItemMutation.mutate({
