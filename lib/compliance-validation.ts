@@ -36,6 +36,8 @@ export function serialiseChecklistValue(selected: string[]): string {
 /**
  * Validates a single value against field validation rules.
  */
+import { normaliseSignedNumber } from '@/lib/compliance-units';
+
 export function validateValue(
     value: string,
     field: ComplianceField,
@@ -100,7 +102,8 @@ export function validateValue(
     // 3. Type-Specific Validation
     const numericTypes = ['number', 'decimal', 'temperature', 'weight', 'currency'];
     if (numericTypes.includes(field.field_type)) {
-        const num = Number(trimmed);
+        // "−18" with the keyboard's typographic minus is still −18.
+        const num = Number(normaliseSignedNumber(trimmed));
         if (isNaN(num)) {
             return `${field.label} must be a number.`;
         }

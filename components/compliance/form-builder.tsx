@@ -777,6 +777,8 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                                             <option value="text">Text</option>
                                                                             <option value="number">Number</option>
                                                                             <option value="decimal">Decimal</option>
+                                                                            <option value="temperature">Temperature (°C)</option>
+                                                                            <option value="weight">Weight (kg)</option>
                                                                             <option value="checkbox">Checkbox</option>
                                                                             <option value="yesno">Yes/No</option>
                                                                         </NativeSelect>

@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
+import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
 
 /**
  * Read-only detail view for a single compliance submission.
@@ -92,11 +93,12 @@ export function ComplianceReportDetailDialog({
                         </Label>
                         <div className="border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100 bg-white">
                             {report.values?.length ? report.values.map((val: any) => {
-                                let displayVal = val.value_text;
+                                // With its unit: "3 °C", not a bare "3" the reviewer has
+                                // to guess the measure of.
+                                let displayVal = formatComplianceValue(val.field?.field_type, val.value_text);
                                 if (val.field?.field_type === "grid" && val.value_text) {
                                     try {
-                                        const rowObj = JSON.parse(val.value_text);
-                                        displayVal = Object.entries(rowObj).map(([k, v]) => `${k}: ${v}`).join(", ");
+                                        displayVal = formatGridRow(JSON.parse(val.value_text), val.field?.grid_columns_json);
                                     } catch { /* leave the raw text as-is */ }
                                 }
 

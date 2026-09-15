@@ -13,7 +13,10 @@ import { SignaturePad, SignaturePadHandle } from "@/components/ui/signature-pad"
 import { apiGet, apiPost, apiUpload } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
 import { parseChecklistValue, serialiseChecklistValue, validateValue } from "@/lib/compliance-validation";
-import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Camera, Loader2 } from "lucide-react";
+import { allowsNegative, isNumericFieldType, unitFor } from "@/lib/compliance-units";
+import { SignedNumberInput } from "@/components/compliance/signed-number-input";
+import { PhotoCapture } from "@/components/compliance/photo-capture";
+import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -542,10 +545,19 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                                                                 <option value="Yes">Yes</option>
                                                                 <option value="No">No</option>
                                                             </NativeSelect>
+                                                        ) : isNumericFieldType(col.type) ? (
+                                                            <SignedNumberInput
+                                                                value={row[col.name] ?? ""}
+                                                                onChange={(v) => handleGridCellChange(field.field_id, rIdx, col.name, v)}
+                                                                unit={unitFor(col.type)}
+                                                                allowNegative={allowsNegative(col.type)}
+                                                                integer={col.type === "number"}
+                                                                disabled={isReadOnly}
+                                                                aria-label={col.name}
+                                                            />
                                                         ) : (
                                                             <Input
-                                                                type={col.type === "number" || col.type === "decimal" ? "number" : "text"}
-                                                                inputMode={col.type === "number" ? "numeric" : col.type === "decimal" ? "decimal" : undefined}
+                                                                type="text"
                                                                 value={row[col.name]}
                                                                 disabled={isReadOnly}
                                                                 onChange={(e) => handleGridCellChange(field.field_id, rIdx, col.name, e.target.value)}
@@ -594,9 +606,21 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                                                                 <option value="Yes">Yes</option>
                                                                 <option value="No">No</option>
                                                             </select>
+                                                        ) : isNumericFieldType(col.type) ? (
+                                                            <SignedNumberInput
+                                                                size="sm"
+                                                                value={row[col.name] ?? ""}
+                                                                onChange={(v) => handleGridCellChange(field.field_id, rIdx, col.name, v)}
+                                                                unit={unitFor(col.type)}
+                                                                allowNegative={allowsNegative(col.type)}
+                                                                integer={col.type === "number"}
+                                                                disabled={isReadOnly}
+                                                                aria-label={col.name}
+                                                                className="min-w-36"
+                                                            />
                                                         ) : (
                                                             <Input
-                                                                type={col.type === "number" || col.type === "decimal" ? "number" : "text"}
+                                                                type="text"
                                                                 value={row[col.name]}
                                                                 disabled={isReadOnly}
                                                                 onChange={(e) => handleGridCellChange(field.field_id, rIdx, col.name, e.target.value)}
@@ -740,19 +764,13 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                                         Uploading...
                                     </span>
                                 ) : (
-                                    <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-slate-250 px-3 py-2 text-[11px] font-bold text-slate-550 transition-all hover:border-[hsl(var(--brand))]/40 hover:text-[hsl(var(--brand))]">
-                                        <Camera size={13} />
-                                        {values[field.field_id] ? "Replace Photo" : "Add Photo"}
-                                        <input
-                                            type="file"
-                                            accept="image/*"
-                                            className="hidden"
-                                            onChange={(e) => {
-                                                const file = e.target.files?.[0];
-                                                if (file) handleFieldPhoto(field.field_id, file);
-                                            }}
-                                        />
-                                    </label>
+                                    // Take one now, or pick one already taken — the
+                                    // field used to offer only the library picker.
+                                    <PhotoCapture
+                                        label={field.label}
+                                        hasPhoto={!!values[field.field_id]}
+                                        onFile={(file) => handleFieldPhoto(field.field_id, file)}
+                                    />
                                 )
                             )}
                             {isReadOnly && !values[field.field_id] && (
@@ -821,28 +839,33 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                                 );
                             })}
                         </div>
+                    ) : isNumericFieldType(field.field_type) ? (
+                        // The unit sits in the box and the sign is a switch: a
+                        // temperature read "3" with nothing to say it was degrees,
+                        // and a freezer's −18 could not be typed on a phone keypad,
+                        // which has no minus key.
+                        <SignedNumberInput
+                            id={`field-${field.field_id}`}
+                            value={values[field.field_id] || ""}
+                            onChange={(v) => handleFieldChange(field.field_id, v)}
+                            unit={unitFor(field.field_type)}
+                            allowNegative={allowsNegative(field.field_type)}
+                            integer={field.field_type === "number"}
+                            disabled={isReadOnly}
+                            placeholder={field.instructions || undefined}
+                            aria-invalid={!!validationErrors[field.field_id]}
+                        />
                     ) : (
                         <Input
                             type={
-                                ["number", "decimal", "temperature", "weight", "currency"].includes(field.field_type)
-                                    ? "number"
-                                    // Both were offered by the builder and then rendered as a
-                                    // free-text box, so a date could be typed in any format
-                                    // and no two logs agreed on one.
-                                    : field.field_type === "date"
-                                        ? "date"
-                                        : field.field_type === "time"
-                                            ? "time"
-                                            : "text"
-                            }
-                            // Brings up the numeric keypad instead of the
-                            // full QWERTY for a temperature or a weight.
-                            inputMode={
-                                ["decimal", "temperature", "weight", "currency"].includes(field.field_type)
-                                    ? "decimal"
-                                    : field.field_type === "number"
-                                        ? "numeric"
-                                        : undefined
+                                // Both were offered by the builder and then rendered as a
+                                // free-text box, so a date could be typed in any format
+                                // and no two logs agreed on one.
+                                field.field_type === "date"
+                                    ? "date"
+                                    : field.field_type === "time"
+                                        ? "time"
+                                        : "text"
                             }
                             value={values[field.field_id] || ""}
                             disabled={isReadOnly}
