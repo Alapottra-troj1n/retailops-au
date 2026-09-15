@@ -1,13 +1,15 @@
 "use client";
 
 import React from "react";
-import { Calendar, FileWarning, User } from "lucide-react";
+import { Calendar, FileWarning, User, CheckCircle2 } from "lucide-react";
 import {
     Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription,
     sheetHeaderClass,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
+import { formatComplianceValue, formatGridRow, isNumericFieldType } from "@/lib/compliance-units";
+import { cn } from "@/lib/utils";
 
 /**
  * Read-only detail view for a single compliance submission.
@@ -16,19 +18,88 @@ import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/comp
  * GET /compliance-reports already returns values, corrective_actions,
  * signatures and approvals embedded, so a second request would fetch data the
  * client is holding.
+ *
+ * Readings are a GRID OF TILES, not a list of rows. A fridge log has a dozen
+ * readings; as full-width rows that was thirteen swipes on a phone to see
+ * whether anything was out of range. Tiles put two readings per row (three or
+ * four on wider screens), keep the form's own order so the reviewer's eye
+ * follows the sheet they know, and mark an out-of-range one in amber so it is
+ * found without reading every number. The count at the top says whether there
+ * is anything to find at all.
  */
 
 const STATUS_STYLES: Record<string, string> = {
-    approved: "bg-emerald-50 text-emerald-600 border-emerald-200",
-    rejected: "bg-rose-50 text-rose-600 border-rose-200",
-    pending_approval: "bg-amber-50 text-amber-600 border-amber-200",
+    approved: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    rejected: "bg-rose-50 text-rose-700 border-rose-200",
+    pending_approval: "bg-amber-50 text-amber-700 border-amber-200",
+    completed: "bg-slate-50 text-slate-600 border-slate-200",
 };
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+const WHEN = { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" } as const;
+
+/** Tiles that hold prose rather than a figure take the full row. */
+const WIDE_TYPES = new Set(["text", "textarea", "checklist", "grid", "signature"]);
+
+type Reading = {
+    value_id: string;
+    value_text: string | null;
+    is_valid: boolean | null;
+    validation_error: string | null;
+    field?: { label?: string; field_type?: string; sort_order?: number; grid_columns_json?: unknown } | null;
+};
+
+function readingText(val: Reading): string {
+    if (val.field?.field_type === "grid" && val.value_text) {
+        try { return formatGridRow(JSON.parse(val.value_text), val.field?.grid_columns_json as never); }
+        catch { /* leave the raw text as-is */ }
+    }
+    return formatComplianceValue(val.field?.field_type, val.value_text);
+}
+
+function ReadingTile({ val }: { val: Reading }) {
+    const label = val.field?.label || "Reading";
+    const type = val.field?.field_type;
+    const photo = isPhotoValue(type, val.value_text);
+    const outOfRange = val.is_valid === false;
+    const text = readingText(val);
+    const wide = photo || (type ? WIDE_TYPES.has(type) : false) || text.length > 24;
+    const numeric = isNumericFieldType(type);
+
     return (
-        <div className="space-y-0.5">
-            <p className="text-[10px] uppercase tracking-widest text-slate-400 font-black">{label}</p>
-            <div className="text-sm text-slate-800">{children || "—"}</div>
+        <div
+            className={cn(
+                "flex min-h-16 flex-col justify-between gap-1 rounded-xl border px-3 py-2",
+                wide && "col-span-2 sm:col-span-3 md:col-span-4",
+                outOfRange
+                    ? "border-[hsl(var(--warning))]/60 bg-[hsl(var(--warning-light))]"
+                    : "border-slate-200 bg-white"
+            )}
+        >
+            <p className="line-clamp-2 text-[10px] font-black uppercase leading-tight tracking-widest text-slate-500">
+                {label}
+            </p>
+
+            {photo ? (
+                <CompliancePhotoThumb src={val.value_text!} label={label} className="mt-0.5" />
+            ) : (
+                <p
+                    className={cn(
+                        "break-words",
+                        numeric ? "text-lg font-black tabular-nums leading-tight" : "text-sm font-semibold leading-snug",
+                        outOfRange ? "text-[hsl(var(--warning-fg))]" : "text-slate-800",
+                        !text && "text-slate-400"
+                    )}
+                >
+                    {text || "—"}
+                </p>
+            )}
+
+            {outOfRange && (
+                <p className="flex items-start gap-1 text-[10px] font-bold leading-tight text-[hsl(var(--warning-fg))]">
+                    <FileWarning size={11} className="mt-px shrink-0" aria-hidden="true" />
+                    <span>{val.validation_error || "Outside the safe range"}</span>
+                </p>
+            )}
         </div>
     );
 }
@@ -43,139 +114,110 @@ export function ComplianceReportDetailDialog({
     if (!report) return null;
 
     const statusStyle = STATUS_STYLES[report.status] || "bg-slate-50 text-slate-500 border-slate-200";
+    const statusLabel = report.status === "pending_approval" ? "pending sign-off" : report.status;
     const approval = report.approvals?.[0];
+    const when = new Date(report.submitted_at).toLocaleString("en-AU", WHEN);
+
+    // The form's own order. The API returns values in insertion order, which
+    // is close to it but not guaranteed once a template has been edited.
+    const readings: Reading[] = [...(report.values ?? [])].sort(
+        (a, b) => (a.field?.sort_order ?? 0) - (b.field?.sort_order ?? 0)
+    );
+    const outOfRange = readings.filter(r => r.is_valid === false).length;
 
     return (
         <Dialog open={!!report} onOpenChange={(o) => !o && onClose()}>
             <DialogContent variant="sheet" className="sm:max-w-170 sm:max-h-[92vh]">
-                <DialogHeader className={sheetHeaderClass}>
-                    <DialogTitle>{report.template?.name || "Compliance log"}</DialogTitle>
-                    <DialogDescription>
-                        {new Date(report.submitted_at).toLocaleString()}
-                        {/* Which revision of the form this answered. A template
-                            stays editable after logs exist against it, so a
-                            reading without this is read through whatever the
-                            form says today. */}
+                <DialogHeader className={cn(sheetHeaderClass, "border-b border-[hsl(var(--border))]/40")}>
+                    <DialogTitle className="leading-tight">{report.template?.name || "Compliance log"}</DialogTitle>
+                    {/* One line of facts under the title instead of a three-column
+                        block: on a phone that block was a full screen before the
+                        first reading appeared. */}
+                    <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="inline-flex items-center gap-1">
+                            <Calendar size={12} aria-hidden="true" className="text-slate-400" />
+                            {when}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                            <User size={12} aria-hidden="true" className="text-slate-400" />
+                            {report.submitted_by_name || "Unknown"}
+                        </span>
+                        <span className={cn("rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider", statusStyle)}>
+                            {statusLabel}
+                        </span>
                         {report.template_version != null && (
-                            <span className="ml-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <span
+                                className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500"
+                                title="Which revision of the form this answered — the form can change after logs exist against it"
+                            >
                                 Form v{report.template_version}
                             </span>
                         )}
                     </DialogDescription>
                 </DialogHeader>
 
-                <DialogBody className="space-y-5 py-3">
-                    <div className="grid gap-4 sm:grid-cols-3">
-                        <Field label="Date logged">
-                            <span className="flex items-center gap-1.5">
-                                <Calendar size={14} className="text-slate-400" />
-                                {new Date(report.submitted_at).toLocaleString()}
-                            </span>
-                        </Field>
-                        <Field label="Staff member">
-                            <span className="flex items-center gap-1.5">
-                                <User size={14} className="text-slate-400" />
-                                {report.submitted_by_name || "Unknown"}
-                            </span>
-                        </Field>
-                        <Field label="Status">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${statusStyle}`}>
-                                {report.status === "pending_approval" ? "pending sign-off" : report.status}
-                            </span>
-                        </Field>
-                    </div>
-
+                <DialogBody className="space-y-5 py-4">
                     {/* Readings */}
-                    <div className="space-y-2">
-                        <Label className="text-[10px] text-slate-400 uppercase tracking-widest font-black">
-                            Logged readings
-                        </Label>
-                        <div className="border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100 bg-white">
-                            {report.values?.length ? report.values.map((val: any) => {
-                                let displayVal = val.value_text;
-                                if (val.field?.field_type === "grid" && val.value_text) {
-                                    try {
-                                        const rowObj = JSON.parse(val.value_text);
-                                        displayVal = Object.entries(rowObj).map(([k, v]) => `${k}: ${v}`).join(", ");
-                                    } catch { /* leave the raw text as-is */ }
-                                }
-
-                                // A photo field's value is the uploaded image's URL. It
-                                // rendered here as that URL, in the reading box, so the
-                                // one thing a reviewer needed to see was a link they
-                                // could not even click.
-                                const isPhoto = isPhotoValue(val.field?.field_type, val.value_text);
-
-                                return (
-                                    <div
-                                        key={val.value_id}
-                                        className={`px-4 py-3 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 text-xs ${val.is_valid
-                                            ? "bg-white text-slate-700"
-                                            : "bg-[hsl(var(--warning-light))]/70"
-                                            }`}
-                                    >
-                                        <div className="space-y-1">
-                                            <div className="font-bold text-sm text-slate-800">{val.field?.label}</div>
-                                            {!val.is_valid && (
-                                                <div className="text-[10px] text-amber-700 font-extrabold flex items-center gap-1 bg-amber-100/60 w-fit px-2 py-0.5 rounded-full">
-                                                    <FileWarning size={12} className="text-amber-600" />
-                                                    <span>{val.validation_error || "Out of compliance safe range"}</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                        {isPhoto ? (
-                                            <CompliancePhotoThumb
-                                                src={val.value_text}
-                                                label={val.field?.label || "Photo"}
-                                                className="self-start sm:self-center"
-                                            />
-                                        ) : (
-                                            <div className={`text-base font-black px-3.5 py-1.5 rounded-xl text-center self-start sm:self-center ${val.is_valid
-                                                ? "bg-slate-50 text-slate-800 border border-slate-100"
-                                                : "bg-red-50 text-red-600 border border-red-100"
-                                                }`}>
-                                                {displayVal}
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            }) : (
-                                <p className="px-4 py-3 text-xs text-slate-400">No readings recorded.</p>
-                            )}
+                    <section className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                                Logged readings
+                            </Label>
+                            {/* The answer to the reviewer's first question, before
+                                any scrolling: is anything out of range? */}
+                            <span
+                                role="status"
+                                className={cn(
+                                    "inline-flex items-center gap-1 text-[11px] font-bold",
+                                    outOfRange > 0 ? "text-[hsl(var(--warning-fg))]" : "text-emerald-700"
+                                )}
+                            >
+                                {outOfRange > 0
+                                    ? <><FileWarning size={12} aria-hidden="true" /> {outOfRange} of {readings.length} out of range</>
+                                    : <><CheckCircle2 size={12} aria-hidden="true" /> {readings.length} readings, all in range</>}
+                            </span>
                         </div>
-                    </div>
+
+                        {readings.length > 0 ? (
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
+                                {readings.map(val => <ReadingTile key={val.value_id} val={val} />)}
+                            </div>
+                        ) : (
+                            <p className="rounded-xl border border-slate-200 px-4 py-3 text-xs text-slate-400">No readings recorded.</p>
+                        )}
+                    </section>
 
                     {/* Corrective actions */}
                     {report.corrective_actions?.length > 0 && (
-                        <div className="p-4 bg-rose-50/50 border border-rose-100 rounded-2xl space-y-1">
-                            <Label className="text-[10px] text-rose-800 font-black uppercase tracking-widest">
+                        <section className="space-y-1 rounded-2xl border border-rose-100 bg-rose-50/50 p-4">
+                            <Label className="text-[10px] font-black uppercase tracking-widest text-rose-800">
                                 Corrective action logged
                             </Label>
-                            <p className="text-xs text-rose-900 italic font-semibold">
+                            <p className="text-xs font-semibold italic text-rose-900">
                                 &quot;{report.corrective_actions[0].action_taken}&quot;
                             </p>
-                        </div>
+                        </section>
                     )}
 
                     {/* Sign-off */}
                     {approval && (
-                        <div className="space-y-1 p-4 border border-slate-100 bg-slate-50/40 rounded-2xl">
-                            <Label className="text-[10px] text-slate-400 font-black uppercase tracking-widest">
+                        <section className="space-y-1 rounded-2xl border border-slate-100 bg-slate-50/40 p-4">
+                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">
                                 Manager sign-off
                             </Label>
-                            <p className="text-xs text-slate-700 font-semibold">
+                            <p className="text-xs font-semibold text-slate-700">
                                 {`${approval.manager?.first_name || ""} ${approval.manager?.last_name || ""}`.trim() || "Unknown"}
-                                {approval.approved_at ? ` · ${new Date(approval.approved_at).toLocaleString()}` : ""}
+                                {approval.approved_at ? ` · ${new Date(approval.approved_at).toLocaleString("en-AU", WHEN)}` : ""}
                             </p>
                             {approval.notes && (
-                                <p className="text-xs text-slate-600 italic">&quot;{approval.notes}&quot;</p>
+                                <p className="text-xs italic text-slate-600">&quot;{approval.notes}&quot;</p>
                             )}
-                        </div>
+                        </section>
                     )}
 
                     {/* Signatures */}
-                    <div className="space-y-2">
-                        <Label className="text-[10px] text-slate-400 uppercase tracking-widest font-black">
+                    <section className="space-y-2">
+                        <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">
                             Signatures
                         </Label>
                         {report.signatures?.length ? (
@@ -197,9 +239,9 @@ export function ComplianceReportDetailDialog({
                                 ))}
                             </div>
                         ) : (
-                            <p className="text-xs text-slate-400 italic">No signatures recorded.</p>
+                            <p className="text-xs italic text-slate-400">No signatures recorded.</p>
                         )}
-                    </div>
+                    </section>
                 </DialogBody>
             </DialogContent>
         </Dialog>

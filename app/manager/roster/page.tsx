@@ -25,6 +25,7 @@ import { useApprovedLeave, LeaveCellMarker, leaveBlockMessage } from "@/componen
 import { setShiftDragData, getShiftDragId, isCopyDrop, buildMoveShiftPayload, isShiftMovable } from "@/lib/shift-dnd";
 import { useEffect } from "react";
 import { toast } from "sonner";
+import { FormRunner } from "@/components/compliance/form-runner";
 import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle, RefreshCw } from "lucide-react";
 import { Reorder, AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
@@ -529,6 +530,21 @@ export default function ManagerRosterPage() {
         queryFn: () => apiGet<any[]>(`/shift/${editingShiftId}/checklist`),
         enabled: !!editingShiftId && addShiftOpen && canSeeShiftTasks,
         staleTime: 0,
+    });
+
+    /**
+     * A submitted compliance log, opened from its task in this dialog.
+     *
+     * The employee fills the form from their shift; until now the only way a
+     * manager could read what they logged was the Compliance module's report
+     * list, with no path back from the shift it belonged to. The same runner
+     * renders it read-only here.
+     */
+    const [viewingLog, setViewingLog] = useState<{ templateId: string; itemId: string; submissionId: string } | null>(null);
+    const { data: viewingLogTemplate } = useQuery({
+        queryKey: ["compliance-template-details", viewingLog?.templateId],
+        queryFn: () => apiGet<any>(`/compliance-templates/${viewingLog!.templateId}`),
+        enabled: !!viewingLog?.templateId,
     });
 
     const displayChecklist = useMemo(() => {
@@ -2195,19 +2211,47 @@ export default function ManagerRosterPage() {
                                                                         </div>
 
                                                                         <div className="flex-1 min-w-0">
-                                                                            <input
-                                                                                className="w-full bg-transparent border-none font-bold text-xs p-0 focus:ring-0 text-slate-700 placeholder-slate-400"
-                                                                                defaultValue={item.task_text}
-                                                                                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                onBlur={(e) => {
-                                                                                    if (e.target.value !== item.task_text) {
-                                                                                        handleUpdateTask(item.checklist_item_id, { task_text: e.target.value });
-                                                                                    }
-                                                                                }}
-                                                                                disabled={isEditingShiftLocked}
-                                                                            />
+                                                                            {/* Plain text on a phone. The global rule forces every input to 16px
+                                                                                there (to stop iOS zooming), which made a 12px bold task name
+                                                                                render as a 16px bold heading in a row built for something
+                                                                                smaller. Renaming stays on desktop and in Task Management. */}
+                                                                            {isMobile ? (
+                                                                                <p className="text-sm font-semibold leading-snug text-slate-700 break-words">{item.task_text}</p>
+                                                                            ) : (
+                                                                                <input
+                                                                                    className="w-full bg-transparent border-none font-bold text-xs p-0 focus:ring-0 text-slate-700 placeholder-slate-400"
+                                                                                    defaultValue={item.task_text}
+                                                                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                    onBlur={(e) => {
+                                                                                        if (e.target.value !== item.task_text) {
+                                                                                            handleUpdateTask(item.checklist_item_id, { task_text: e.target.value });
+                                                                                        }
+                                                                                    }}
+                                                                                    disabled={isEditingShiftLocked}
+                                                                                />
+                                                                                )}
                                                                             {item.instructions && (
                                                                                 <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{item.instructions}</p>
+                                                                            )}
+                                                                            {item.item_type === 'compliance_log' && (
+                                                                                item.compliance_submission_id ? (
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={(e) => {
+                                                                                            e.stopPropagation();
+                                                                                            setViewingLog({
+                                                                                                templateId: item.compliance_template_id,
+                                                                                                itemId: item.checklist_item_id,
+                                                                                                submissionId: item.compliance_submission_id,
+                                                                                            });
+                                                                                        }}
+                                                                                        className="mt-1 block text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
+                                                                                    >
+                                                                                        View submitted log →
+                                                                                    </button>
+                                                                                ) : (
+                                                                                    <p className="mt-1 text-[10px] font-medium text-slate-400">Compliance log · not submitted yet</p>
+                                                                                )
                                                                             )}
                                                                         </div>
 
@@ -2906,6 +2950,18 @@ export default function ManagerRosterPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {/* Read-only: the runner locks every input when given a submission. */}
+            {viewingLog && viewingLogTemplate && (
+                <FormRunner
+                    template={viewingLogTemplate}
+                    shiftId={editingShiftId ?? undefined}
+                    checklistItemId={viewingLog.itemId}
+                    submissionId={viewingLog.submissionId}
+                    open
+                    onClose={() => setViewingLog(null)}
+                    onComplete={() => undefined}
+                />
+            )}
         </>
     );
 

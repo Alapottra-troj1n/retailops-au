@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
                 template:ComplianceLogTemplate(name),
                 values:ComplianceSubmissionValue(
                     *,
-                    field:ComplianceField(label, field_type)
+                    field:ComplianceField(label, field_type, grid_columns_json)
                 ),
                 corrective_actions:CorrectiveAction(*),
                 approvals:Approval(*, manager:User(first_name, last_name)),

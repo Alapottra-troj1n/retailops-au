@@ -11,6 +11,7 @@ import { useModulePermissions } from "@/hooks/use-permissions";
 import { Download, Search, CheckCircle2, AlertTriangle, HelpCircle, Trash2, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
 import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
+import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
 import { toast } from "sonner";
 import {
     Dialog,
@@ -446,12 +447,11 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                                 <div className="space-y-1">
                                                     {rep.values?.map((val: any) => {
                                                         const label = val.field?.label || "Value";
-                                                        let displayVal = val.value_text;
+                                                        let displayVal = formatComplianceValue(val.field?.field_type, val.value_text);
 
                                                         if (val.field?.field_type === "grid" && val.value_text) {
                                                             try {
-                                                                const rowObj = JSON.parse(val.value_text);
-                                                                displayVal = Object.entries(rowObj).map(([k, v]) => `${k}: ${v}`).join(", ");
+                                                                displayVal = formatGridRow(JSON.parse(val.value_text), val.field?.grid_columns_json);
                                                             } catch { /* leave the raw text as-is */ }
                                                         }
 
