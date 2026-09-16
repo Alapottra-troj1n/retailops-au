@@ -222,6 +222,9 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     id: t.item_id,
                     name: t.item?.product_name || '',
                     quantity: qty,
+                    // Captured with the order so "10" reads as 10 boxes or 10 kg
+                    // forever, even if the guide item is re-united or deleted.
+                    unit: t.item?.unit ?? null,
                     completed: selectedTaskIds.has(t.order_task_id)
                 };
             });

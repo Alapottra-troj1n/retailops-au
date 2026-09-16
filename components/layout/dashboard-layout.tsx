@@ -85,7 +85,7 @@ export function DashboardLayout({
     };
 
     return (
-        <div className="flex h-screen overflow-hidden bg-[hsl(var(--background))]">
+        <div className="flex h-dvh overflow-hidden bg-[hsl(var(--background))]">
             {/* Desktop Sidebar */}
             <div className="hidden lg:block">
                 <Sidebar

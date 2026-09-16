@@ -26,6 +26,7 @@ import { setShiftDragData, getShiftDragId, isCopyDrop, buildMoveShiftPayload, is
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { FormRunner } from "@/components/compliance/form-runner";
+import { OrderReportDetailDialog, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
 import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, ArrowDownAZ, ArrowDownZA, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle } from "lucide-react";
 import { Reorder, AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
@@ -389,7 +390,13 @@ export default function OwnerRosterPage() {
         });
 
         const filtered = sorted.filter((e: any) => {
-            const matchesSearch = `${e.first_name} ${e.last_name}`.toLowerCase().includes(searchQuery.toLowerCase());
+            // Collapse runs of spaces on both sides: stored names carry stray
+            // double spaces ("JASMIN  ckz"), so "jasmin c" found nobody.
+            const norm = (v: string) => v.replace(/\s+/g, " ").trim().toLowerCase();
+            const term = norm(searchQuery);
+            const matchesSearch = !term
+                || norm(`${e.first_name ?? ""} ${e.last_name ?? ""}`).includes(term)
+                || norm(`${e.role_title ?? ""}`).includes(term);
             const matchesRole = roleFilter === "all" || (roleFilter === "rostered" ? shifts.some((s: any) => s.employee_id === e.employee_id) : e.role?.toLowerCase() === roleFilter);
             return matchesSearch && matchesRole;
         });
@@ -479,6 +486,25 @@ export default function OwnerRosterPage() {
         queryFn: () => apiGet<any>(`/compliance-templates/${viewingLog!.templateId}`),
         enabled: !!viewingLog?.templateId,
     });
+
+    /**
+     * The orders placed from this shift, so an ordering task can open the
+     * report it produced — the same "view what was submitted" the compliance
+     * tasks have. One read per open dialog, matched to tasks by category.
+     */
+    const { data: shiftOrderReports = [] } = useQuery({
+        queryKey: ["order-reports", "shift", editingShiftId],
+        queryFn: () => apiGet<OrderReportRow[]>("/order-reports", { shift_id: editingShiftId }),
+        enabled: !!editingShiftId && addShiftOpen,
+    });
+    const [viewingOrder, setViewingOrder] = useState<OrderReportRow | null>(null);
+    const orderReportForTask = (item: { order_category_id?: string | null; task_text?: string }) =>
+        shiftOrderReports.find(r =>
+            (item.order_category_id && r.categoryId === item.order_category_id) ||
+            // Rows from before migration 002 carry no category id; the task was
+            // named "Order <category>" by the engine, so match on that.
+            (!item.order_category_id && item.task_text && item.task_text.trim().toLowerCase() === `order ${r.categoryName}`.toLowerCase())
+        ) ?? null;
 
     // Auto-scroll to highlighted checklist item once loaded
     useEffect(() => {
@@ -2044,6 +2070,20 @@ export default function OwnerRosterPage() {
                                                                                     <p className="mt-1 text-[10px] font-medium text-slate-400">Compliance log · not submitted yet</p>
                                                                                 )
                                                                             )}
+                                                                            {item.item_type === 'order' && (() => {
+                                                                                const placed = orderReportForTask(item);
+                                                                                return placed ? (
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={(e) => { e.stopPropagation(); setViewingOrder(placed); }}
+                                                                                        className="mt-1 block text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
+                                                                                    >
+                                                                                        View submitted order →
+                                                                                    </button>
+                                                                                ) : (
+                                                                                    <p className="mt-1 text-[10px] font-medium text-slate-400">Order · not placed yet</p>
+                                                                                );
+                                                                            })()}
                                                                         </div>
 
                                                                         <div className="flex items-center gap-3 shrink-0">
@@ -2188,6 +2228,46 @@ export default function OwnerRosterPage() {
                                     </div>
                                 )}
                             </div>
+
+                                {/* Orders placed from this shift. Listed on their own, not
+                                    only on ordering tasks: the daily order is usually placed
+                                    from the ordering screen with the shift attached, and the
+                                    shift may carry no ordering task row at all — so the tasks
+                                    list alone would never show it. */}
+                                {shiftOrderReports.length > 0 && (
+                                    <div className="mt-3 overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm shrink-0">
+                                        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/50 px-4 py-2">
+                                            <span className="text-xs font-black uppercase tracking-wider text-slate-700">Orders placed from this shift</span>
+                                            <Badge variant="secondary" className="rounded-md bg-slate-200/50 px-1.5 py-0.5 text-[9px] font-black tracking-tight text-slate-600">
+                                                {shiftOrderReports.length}
+                                            </Badge>
+                                        </div>
+                                        <ul className="divide-y divide-slate-50">
+                                            {shiftOrderReports.map(r => {
+                                                const sent = r.items.filter(i => i.completed && i.quantity > 0).length;
+                                                return (
+                                                    <li key={r.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                                                        <div className="min-w-0">
+                                                            <p className="truncate text-xs font-bold text-slate-700">{r.categoryName}</p>
+                                                            <p className="text-[10px] text-slate-400">
+                                                                {new Date(r.confirmedAt).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}
+                                                                {" · "}{sent} of {r.items.length} products
+                                                                {r.confirmedByUserName ? ` · ${r.confirmedByUserName}` : ""}
+                                                            </p>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setViewingOrder(r)}
+                                                            className="shrink-0 text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
+                                                        >
+                                                            View order →
+                                                        </button>
+                                                    </li>
+                                                );
+                                            })}
+                                        </ul>
+                                    </div>
+                                )}
 
                                 <div className="mt-4 pt-4 border-t border-slate-100 shrink-0">
                                     <p className="text-[10px] text-slate-400 leading-tight">
@@ -2826,6 +2906,9 @@ export default function OwnerRosterPage() {
                     onComplete={() => undefined}
                 />
             )}
+            {viewingOrder && (
+                <OrderReportDetailDialog report={viewingOrder} onClose={() => setViewingOrder(null)} />
+            )}
         </>
     );
 
@@ -3173,12 +3256,14 @@ export default function OwnerRosterPage() {
 
 
                     {/* 2. Day selector & Search/filters */}
-                    <div className="flex flex-col  shrink-0 ">
+                    {/* Pinned: the search box and the role filter stay reachable
+                        while the list scrolls, and the keyboard has less to cover. */}
+                    <div className="sticky top-0 z-20 flex flex-col shrink-0 bg-[hsl(var(--background))]">
                         {/* Search, Filters & Employee Count Sticky Info */}
                         <div className="px-6 pb-3 pt-1 flex items-center justify-between ">
                             {!isSearchExpanded && (
                                 <h3 className="text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] shrink-0">
-                                    {paginatedEmployees.length} {paginatedEmployees.length === 1 ? 'Employee' : 'Employees'}
+                                    {filteredEmployees.length} {filteredEmployees.length === 1 ? 'Employee' : 'Employees'}
                                 </h3>
                             )}
                             {!isSearchExpanded ? (
@@ -3200,7 +3285,7 @@ export default function OwnerRosterPage() {
                                     <Button variant="outline" size="icon" className="h-10 w-10 rounded-xl " onClick={() => setIsSearchExpanded(true)}>
                                         <Search size={16} className="text-[hsl(var(--muted-foreground))]" />
                                     </Button>
-                                    <DropdownMenu>
+                                    <DropdownMenu modal={false}>
                                         <DropdownMenuTrigger asChild>
                                             <Button variant="outline" className="h-10 rounded-xl gap-2 px-4  hover:bg-[hsl(var(--muted))]/30 text-xs  focus:ring-[hsl(var(--brand))]/10">
                                                 <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
@@ -3259,7 +3344,10 @@ export default function OwnerRosterPage() {
                         const isPastDay = selectedDateObj < today;
 
                         // Filter employees based on search/role (already handled by paginatedEmployees)
-                        const activeEmployees = paginatedEmployees;
+                        // The whole filtered roster. This was `paginatedEmployees` — the
+                        // desktop's page-of-10 slice — but the phone has no pager, so any
+                        // business with more than ten staff could never scroll to the rest.
+                        const activeEmployees = filteredEmployees;
 
                         const dayDrafts = employees.reduce((acc: any, emp: any) => {
                             const shifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
@@ -3883,7 +3971,7 @@ export default function OwnerRosterPage() {
                                                     <Button variant="outline" size="icon" className="h-10 w-10 rounded-xl bg-white shadow-sm border-[hsl(var(--border))]" onClick={() => setIsSearchExpanded(true)}>
                                                         <Search size={16} className="text-[hsl(var(--muted-foreground))]" />
                                                     </Button>
-                                                    <DropdownMenu>
+                                                    <DropdownMenu modal={false}>
                                                         <DropdownMenuTrigger asChild>
                                                             <Button variant="outline" className="h-10 rounded-xl gap-2 px-4 bg-white border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10">
                                                                 <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />

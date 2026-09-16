@@ -271,7 +271,9 @@ export default function OrderReports() {
                                                             <tr key={`${item.id || itemIdx}-${itemIdx}`} className="hover:bg-slate-50/30 transition-colors">
                                                                 <td className="p-3 pl-4 font-bold text-slate-800">{item.name}</td>
                                                                 <td className="p-3 text-center font-extrabold text-slate-700">
-                                                                    {item.completed && item.quantity > 0 ? item.quantity : "—"}
+                                                                    {item.completed && item.quantity > 0
+                                                                        ? <>{item.quantity}{item.unit && <span className="ml-1 text-[10px] font-semibold text-slate-500">{item.unit}</span>}</>
+                                                                        : "—"}
                                                                 </td>
                                                                 <td className="p-3 text-center">
                                                                     {item.completed ? (
