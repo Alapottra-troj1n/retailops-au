@@ -10,14 +10,24 @@ import { createNotification } from '@/lib/notifications';
 /**
  * GET /api/order-reports
  * Retrieves permanent historical order reports for the business.
- * Access: Owner, Manager, Employee
+ * Access: Owner, Manager (read-only, own business)
+ *
+ * Query params (optional):
+ *   ?shift_id=uuid     — only the orders placed from one shift, so the roster
+ *                         can show "View submitted order" on that shift's tasks
+ *   ?category_id=uuid  — only one order category
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requirePermission('order_guide', 'read', 'owner');
+        // Managers read too: the roster's shift dialog shows them the order
+        // that was placed from a task, exactly as it shows a compliance log.
+        const authUser = await requirePermission('order_guide', 'read', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const supabase = createAdminClient();
+        const { searchParams } = new URL(request.url);
+        const shiftFilter = searchParams.get('shift_id');
+        const categoryFilter = searchParams.get('category_id');
 
         // Reads the OrderReport table (migration 001), not AuditLog. The write
         // moved there in d7a49ef, leaving the audit write best-effort; a history
@@ -28,7 +38,7 @@ export async function GET(request: NextRequest) {
         // Category name comes from OrderCategory so a rename is reflected here,
         // with the name captured in the payload as the fallback for a category
         // that has since been deleted.
-        const { data, error } = await supabase
+        let query = supabase
             .from('OrderReport')
             .select(`
                 report_id,
@@ -45,7 +55,10 @@ export async function GET(request: NextRequest) {
             `)
             .eq('business_id', authUser.business_id)
             .order('confirmed_at', { ascending: false });
+        if (shiftFilter) query = query.eq('shift_id', shiftFilter);
+        if (categoryFilter) query = query.eq('category_id', categoryFilter);
 
+        const { data, error } = await query;
         if (error) return errorResponse(error.message, 400);
 
         const userIds = [...new Set((data ?? []).map((r: any) => r.confirmed_by).filter(Boolean))];
@@ -93,17 +106,35 @@ export async function GET(request: NextRequest) {
             }
         }
 
+        // Units for each ordered product. Reports written before 2026-09-16
+        // carry no unit in their payload — "10" with nothing to say whether
+        // that is 10 tomatoes or 10 boxes — so the guide item is consulted by
+        // id. A payload unit, once present, wins: it is what was true when the
+        // order was placed, even if the guide item has since changed.
+        const itemIds = [...new Set((data ?? []).flatMap((r: any) => (r.payload?.items ?? []).map((i: any) => i.id).filter(Boolean)))];
+        const unitById: Record<string, string> = {};
+        if (itemIds.length > 0) {
+            const { data: guideItems } = await supabase
+                .from('OrderGuideItem')
+                .select('item_id, unit')
+                .in('item_id', itemIds);
+            for (const gi of guideItems ?? []) if (gi.unit) unitById[gi.item_id] = gi.unit;
+        }
+
         const reports = (data ?? []).map((report: any) => {
             const payload = report.payload || {};
             const userInfo = report.confirmed_by ? usersMap[report.confirmed_by] : null;
             return {
                 id: report.report_id,
                 date: report.order_date,
+                shiftId: report.shift_id ?? null,
+                categoryId: report.category_id ?? null,
+                proofImageUrl: report.proof_image_url ?? payload.proofImageUrl ?? null,
                 categoryName: report.category?.category_name || payload.categoryName || 'Unknown Category',
                 totalQuantity: report.total_quantity ?? payload.totalQuantity ?? 0,
                 orderReference: report.order_reference ?? payload.orderReference ?? null,
                 progress: payload.progress || 0,
-                items: payload.items || [],
+                items: (payload.items || []).map((i: any) => ({ ...i, unit: i.unit ?? unitById[i.id] ?? null })),
                 confirmedAt: report.confirmed_at,
                 confirmedBy: report.confirmed_by,
                 confirmedByUserName: userInfo ? `${userInfo.first_name} ${userInfo.last_name}` : 'System',
