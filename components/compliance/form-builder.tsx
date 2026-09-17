@@ -7,6 +7,8 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Plus, Trash2, Settings2, ShieldAlert, GripVertical, ChevronUp, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { FormRunner } from "@/components/compliance/form-runner";
+import { SignedNumberInput } from "@/components/compliance/signed-number-input";
+import { allowsNegative, unitFor } from "@/lib/compliance-units";
 import { useQuery } from "@tanstack/react-query";
 import { apiGet } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
@@ -814,40 +816,52 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                                 <div className="grid grid-cols-2 gap-2">
                                                                     <div>
                                                                         <Label className="text-xs text-slate-500">Absolute Min</Label>
-                                                                        <Input
-                                                                            type="number"
-                                                                            value={field.validation.min_value}
-                                                                            onChange={(e) => updateValidation(field.id, "min_value", e.target.value)}
-                                                                            className="bg-white border-slate-200 text-xs text-slate-800"
+                                                                        <SignedNumberInput
+                                                                            size="sm"
+                                                                            value={String(field.validation.min_value ?? "")}
+                                                                            onChange={(v) => updateValidation(field.id, "min_value", v)}
+                                                                            unit={unitFor(field.field_type)}
+                                                                            allowNegative={allowsNegative(field.field_type)}
+                                                                            integer={field.field_type === "number"}
+                                                                            aria-label={`${field.label || "Field"} absolute min`}
                                                                         />
                                                                     </div>
                                                                     <div>
                                                                         <Label className="text-xs text-slate-500">Absolute Max</Label>
-                                                                        <Input
-                                                                            type="number"
-                                                                            value={field.validation.max_value}
-                                                                            onChange={(e) => updateValidation(field.id, "max_value", e.target.value)}
-                                                                            className="bg-white border-slate-200 text-xs text-slate-800"
+                                                                        <SignedNumberInput
+                                                                            size="sm"
+                                                                            value={String(field.validation.max_value ?? "")}
+                                                                            onChange={(v) => updateValidation(field.id, "max_value", v)}
+                                                                            unit={unitFor(field.field_type)}
+                                                                            allowNegative={allowsNegative(field.field_type)}
+                                                                            integer={field.field_type === "number"}
+                                                                            aria-label={`${field.label || "Field"} absolute max`}
                                                                         />
                                                                     </div>
                                                                 </div>
                                                                 <div className="grid grid-cols-2 gap-2">
                                                                     <div>
                                                                         <Label className="text-xs text-slate-500">Range Target Start</Label>
-                                                                        <Input
-                                                                            type="number"
-                                                                            value={field.validation.accepted_range_start}
-                                                                            onChange={(e) => updateValidation(field.id, "accepted_range_start", e.target.value)}
-                                                                            className="bg-white border-slate-200 text-xs text-slate-800"
+                                                                        <SignedNumberInput
+                                                                            size="sm"
+                                                                            value={String(field.validation.accepted_range_start ?? "")}
+                                                                            onChange={(v) => updateValidation(field.id, "accepted_range_start", v)}
+                                                                            unit={unitFor(field.field_type)}
+                                                                            allowNegative={allowsNegative(field.field_type)}
+                                                                            integer={field.field_type === "number"}
+                                                                            aria-label={`${field.label || "Field"} range target start`}
                                                                         />
                                                                     </div>
                                                                     <div>
                                                                         <Label className="text-xs text-slate-500">Range Target End</Label>
-                                                                        <Input
-                                                                            type="number"
-                                                                            value={field.validation.accepted_range_end}
-                                                                            onChange={(e) => updateValidation(field.id, "accepted_range_end", e.target.value)}
-                                                                            className="bg-white border-slate-200 text-xs text-slate-800"
+                                                                        <SignedNumberInput
+                                                                            size="sm"
+                                                                            value={String(field.validation.accepted_range_end ?? "")}
+                                                                            onChange={(v) => updateValidation(field.id, "accepted_range_end", v)}
+                                                                            unit={unitFor(field.field_type)}
+                                                                            allowNegative={allowsNegative(field.field_type)}
+                                                                            integer={field.field_type === "number"}
+                                                                            aria-label={`${field.label || "Field"} range target end`}
                                                                         />
                                                                     </div>
                                                                 </div>

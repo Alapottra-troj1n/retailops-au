@@ -14,6 +14,8 @@ import {
     sheetHeaderClass,
 } from "@/components/ui/dialog";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
+import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
 
 /**
  * "Approvals" tab of the compliance hub — the sign-off queue.
@@ -34,6 +36,13 @@ export function ApprovalsPanel() {
     const [notes, setNotes] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [hasSigned, setHasSigned] = useState(false);
+    /**
+     * Photos the approver has opened on the selected submission, by value id.
+     * A photo is the evidence a log rests on — a thumbnail glanced at in a
+     * list is not a review of it — so Approve waits until each has been
+     * opened at full size. Reject does not: a log can be sent back unseen.
+     */
+    const [viewedPhotoIds, setViewedPhotoIds] = useState<Set<string>>(new Set());
     const padRef = useRef<SignaturePadHandle>(null);
 
     const { data: queue, isLoading } = useQuery({
@@ -50,6 +59,7 @@ export function ApprovalsPanel() {
             setSelectedSub(null);
             setNotes("");
             setHasSigned(false);
+            setViewedPhotoIds(new Set());
             padRef.current?.clear();
             queryClient.invalidateQueries({ queryKey: ["compliance-approvals-queue"] });
             // The reports tab lists these same submissions, so its cache is
@@ -81,7 +91,16 @@ export function ApprovalsPanel() {
         }
     };
 
+    const photoValues: any[] = (selectedSub?.values ?? []).filter((v: any) => isPhotoValue(v.field?.field_type, v.value_text));
+    const unviewedPhotos = photoValues.filter(v => !viewedPhotoIds.has(v.value_id));
+
     const handleReview = async (status: 'approved' | 'rejected') => {
+        if (status === 'approved' && unviewedPhotos.length > 0) {
+            toast.error(unviewedPhotos.length === 1
+                ? "Open the photo before approving this log."
+                : `Open all ${unviewedPhotos.length} photos before approving this log.`);
+            return;
+        }
         if (selectedSub.template?.manager_signature_required && !hasSigned) {
             toast.error("Your signature is required to sign off on this template.");
             return;
@@ -131,14 +150,18 @@ export function ApprovalsPanel() {
                     {selectedSub.values?.map((val: any) => {
                         const isValValid = val.is_valid;
 
-                        // Handle Grid Values representation
-                        let displayVal = val.value_text;
+                        // The same reading as the reports list shows it once
+                        // approved: the figure with its unit and a real minus, a
+                        // grid row per column, and a photo as a thumbnail. Before
+                        // this the approver saw a bare URL where the photo was,
+                        // and only found the picture after signing it off.
+                        let displayVal = formatComplianceValue(val.field?.field_type, val.value_text);
                         if (val.field?.field_type === "grid" && val.value_text) {
                             try {
-                                const rowObj = JSON.parse(val.value_text);
-                                displayVal = Object.entries(rowObj).map(([k, v]) => `${k}: ${v}`).join(", ");
+                                displayVal = formatGridRow(JSON.parse(val.value_text), val.field?.grid_columns_json);
                             } catch { /* leave the raw text as-is */ }
                         }
+                        const photo = isPhotoValue(val.field?.field_type, val.value_text);
 
                         return (
                             <div
@@ -160,12 +183,29 @@ export function ApprovalsPanel() {
                                         </div>
                                     )}
                                 </div>
-                                <div className={`text-base font-black px-3.5 py-1.5 rounded-xl text-center self-start sm:self-center shrink-0 ${!isValValid
-                                    ? "bg-red-50 text-red-600 border border-red-100"
-                                    : "bg-slate-50 text-slate-800 border border-slate-100"
-                                    }`}>
-                                    {displayVal}
-                                </div>
+                                {photo ? (
+                                    <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                                        {viewedPhotoIds.has(val.value_id) ? (
+                                            <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-emerald-600">
+                                                <Check size={12} aria-hidden="true" /> Reviewed
+                                            </span>
+                                        ) : (
+                                            <span className="text-[10px] font-bold text-amber-600">Tap to review</span>
+                                        )}
+                                        <CompliancePhotoThumb
+                                            src={val.value_text}
+                                            label={val.field?.label || "Photo"}
+                                            onView={() => setViewedPhotoIds(prev => new Set(prev).add(val.value_id))}
+                                        />
+                                    </div>
+                                ) : (
+                                    <div className={`text-base font-black px-3.5 py-1.5 rounded-xl text-center self-start sm:self-center shrink-0 ${!isValValid
+                                        ? "bg-red-50 text-red-600 border border-red-100"
+                                        : "bg-slate-50 text-slate-800 border border-slate-100"
+                                        }`}>
+                                        {displayVal}
+                                    </div>
+                                )}
                             </div>
                         );
                     })}
@@ -234,7 +274,14 @@ export function ApprovalsPanel() {
     );
 
     const reviewActions = selectedSub && (
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end sm:gap-3">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-end sm:gap-3">
+            {unviewedPhotos.length > 0 && (
+                <p className="col-span-2 text-[10px] font-bold text-amber-700 sm:mr-auto" role="status">
+                    {unviewedPhotos.length === 1
+                        ? "Open the photo above to approve."
+                        : `Open all ${unviewedPhotos.length} photos above to approve.`}
+                </p>
+            )}
             <Button
                 type="button"
                 disabled={isSubmitting}
@@ -247,7 +294,8 @@ export function ApprovalsPanel() {
             </Button>
             <Button
                 type="button"
-                disabled={isSubmitting}
+                disabled={isSubmitting || unviewedPhotos.length > 0}
+                aria-disabled={unviewedPhotos.length > 0}
                 onClick={() => handleReview("approved")}
                 className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-[hsl(var(--brand))] px-4 text-xs font-black text-white shadow-sm hover:bg-[hsl(var(--brand))]/90 sm:px-6 sm:h-10"
             >
@@ -292,6 +340,7 @@ export function ApprovalsPanel() {
                                         setSelectedSub(sub);
                                         setNotes("");
                                         setHasSigned(false);
+                                        setViewedPhotoIds(new Set());
                                         padRef.current?.clear();
                                     }}
                                     className={`w-full text-left p-3 sm:p-4 rounded-xl sm:rounded-2xl border transition-all shadow-xs flex items-center sm:items-start gap-3 sm:gap-3.5 ${isSelected

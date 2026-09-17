@@ -86,12 +86,15 @@ export function CompliancePhotoThumb({
     label,
     size = "md",
     className,
+    onView,
 }: {
     src: string;
     label: string;
     /** `sm` for a table cell, `md` for the detail dialog. */
     size?: "sm" | "md";
     className?: string;
+    /** Fires when the viewer opens — the approvals queue counts it as reviewed. */
+    onView?: () => void;
 }) {
     const [open, setOpen] = useState(false);
 
@@ -99,7 +102,7 @@ export function CompliancePhotoThumb({
         <>
             <button
                 type="button"
-                onClick={(e) => { e.stopPropagation(); setOpen(true); }}
+                onClick={(e) => { e.stopPropagation(); setOpen(true); onView?.(); }}
                 aria-label={`View photo: ${label}`}
                 className={cn(
                     "group relative shrink-0 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 transition-all",
