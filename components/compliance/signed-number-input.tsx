@@ -13,6 +13,13 @@ import { normaliseSignedNumber } from "@/lib/compliance-units";
    magnitude is typed on the keypad, the direction is a tap, and the unit sits
    in the box so nobody has to remember what "3" was a measure of.
 
+   The box is a text input with a numeric keypad hint, not `type="number"`.
+   A number input hands React "" for a half-typed "-" and then "-1" for the
+   next keystroke; the old code stripped that minus as noise and the reading
+   came out positive, so on a laptop keyboard the sign could never be typed.
+   Here every keystroke is seen: a typed minus is the same as tapping "−",
+   and anything that is not a digit or a point is dropped as it is typed.
+
    The stored value stays a plain ASCII number string ("-18", "3.5") — the
    validation engine and the reports read it exactly as before.
    ============================================ */
@@ -36,6 +43,15 @@ interface SignedNumberInputProps {
     size?: "default" | "sm";
 }
 
+/** The magnitude as typed, reduced to digits and at most one decimal point. */
+function cleanMagnitude(raw: string, integer: boolean): string {
+    const digitsAndPoints = raw.replace(/[^\d.]/g, "");
+    if (integer) return digitsAndPoints.replace(/\./g, "");
+    const firstPoint = digitsAndPoints.indexOf(".");
+    if (firstPoint === -1) return digitsAndPoints;
+    return digitsAndPoints.slice(0, firstPoint + 1) + digitsAndPoints.slice(firstPoint + 1).replace(/\./g, "");
+}
+
 export function SignedNumberInput({
     value,
     onChange,
@@ -50,13 +66,30 @@ export function SignedNumberInput({
     ...aria
 }: SignedNumberInputProps) {
     const normalised = normaliseSignedNumber(value);
-    const negative = allowNegative && normalised.startsWith("-");
-    const magnitude = negative ? normalised.slice(1) : normalised;
+    const storedNegative = normalised.startsWith("-");
+    const magnitude = storedNegative ? normalised.slice(1) : normalised;
 
-    const compose = (sign: boolean, mag: string) => {
-        const m = mag.replace(/^-/, "");
-        if (m === "") return "";
-        return sign ? `-${m}` : m;
+    // A sign chosen before any digits exist has no value to live in ("-" alone
+    // is not a reading), so it is kept here until the first digit arrives.
+    // Without this, tapping "−" and then typing 18 logged +18.
+    const [pendingNegative, setPendingNegative] = React.useState(false);
+    const negative = allowNegative && (magnitude === "" ? pendingNegative : storedNegative);
+
+    const compose = (sign: boolean, mag: string) => (mag === "" ? "" : sign ? `-${mag}` : mag);
+
+    const setSign = (isNeg: boolean) => {
+        setPendingNegative(isNeg);
+        onChange(compose(isNeg, magnitude));
+    };
+
+    const handleTyped = (raw: string) => {
+        // A minus typed on a keyboard (ASCII or the typographic one a phone
+        // offers) is the sign switch by another route; a plus is the other.
+        const typedNegative = /^\s*[-−‐‑‒–—]/.test(raw);
+        const typedPositive = /^\s*\+/.test(raw);
+        const sign = allowNegative && (typedNegative || (negative && !typedPositive));
+        setPendingNegative(sign);
+        onChange(compose(sign, cleanMagnitude(raw, integer)));
     };
 
     const boxHeight = size === "sm" ? "h-8" : "h-11 sm:h-9";
@@ -79,7 +112,7 @@ export function SignedNumberInput({
                             disabled={disabled}
                             aria-pressed={negative === isNeg}
                             aria-label={isNeg ? "Below zero" : "Above zero"}
-                            onClick={() => onChange(compose(isNeg, magnitude))}
+                            onClick={() => setSign(isNeg)}
                             className={cn(
                                 "rounded-md px-2.5 font-bold transition-all",
                                 size === "sm" ? "text-xs" : "text-sm",
@@ -100,15 +133,14 @@ export function SignedNumberInput({
             <div className="relative min-w-0 flex-1">
                 <input
                     id={id}
-                    type="number"
+                    type="text"
                     // The keypad is for the magnitude; the sign is the switch.
                     inputMode={integer ? "numeric" : "decimal"}
-                    step={integer ? 1 : "any"}
-                    min={allowNegative ? 0 : undefined}
+                    autoComplete="off"
                     value={magnitude}
                     disabled={disabled}
                     placeholder={placeholder}
-                    onChange={e => onChange(compose(negative, e.target.value))}
+                    onChange={e => handleTyped(e.target.value)}
                     aria-label={aria["aria-label"]}
                     aria-invalid={aria["aria-invalid"]}
                     className={cn(

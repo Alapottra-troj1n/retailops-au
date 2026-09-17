@@ -27,6 +27,7 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 import { FormRunner } from "@/components/compliance/form-runner";
 import { OrderReportDetailDialog, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
+import { ShiftOrdersPanel } from "@/components/order-guide/shift-orders-panel";
 import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle, RefreshCw } from "lucide-react";
 import { Reorder, AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
@@ -119,6 +120,41 @@ function formatDate(d: Date | string) {
     const dateObj = d instanceof Date ? d : new Date(d);
     if (isNaN(dateObj.getTime())) return "";
     return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
+}
+
+/* ── Role filter labels ──────────────────────────────────
+   One place for what a role reads as. The filter used to list the raw
+   'custom' value as an option called "Custom" — every custom role lumped
+   together — and once chosen, the button and each row fell back to "Staff".
+   Custom roles are keyed by their title ("custom:head chef") so each is its
+   own option, and every label comes from here. */
+const normRole = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+const titleCase = (v: string) => v.split(" ").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+
+/** What a filter option, or the filter button, reads. */
+function roleOptionLabel(key: string): string {
+    if (key === "all") return "All Roles";
+    if (key === "rostered") return "Rostered Only";
+    if (key === "manager") return "Managers";
+    if (key === "employee") return "Staff";
+    if (key === "supervisor") return "Supervisors";
+    if (key.startsWith("custom:")) {
+        const title = key.slice(7);
+        if (!title) return "Custom role";
+        // A custom role titled "Staff" or "Manager" would be indistinguishable
+        // from the built-in option next to it; say which one this is.
+        const clashes = ["staff", "manager", "managers", "supervisor", "supervisors", "employee"].includes(title);
+        return clashes ? `${titleCase(title)} (custom role)` : titleCase(title);
+    }
+    return titleCase(key);
+}
+
+/** What an employee row reads under the name. */
+function employeeRoleLabel(emp: { role?: string | null; role_title?: string | null }): string {
+    if (emp.role === "manager") return "Manager";
+    if (emp.role === "supervisor") return "Supervisor";
+    if (emp.role === "custom") return (emp.role_title ?? "").trim() || "Custom role";
+    return "Staff";
 }
 
 function getPeriodOptions(period: RosterPeriod, count: number = 12): { label: string, start: string, end: string, offset: number }[] {
@@ -415,6 +451,10 @@ export default function ManagerRosterPage() {
             return indexA - indexB;
         });
 
+        // On the phone the roster is one day at a time, so "Rostered Only"
+        // means rostered on THAT day; the desktop grid shows the whole range.
+        const rosteredDayKey = isMobile && rosterDates[selectedDayIndex] ? formatDate(rosterDates[selectedDayIndex]) : null;
+
         const filtered = sorted.filter((e: any) => {
             // Collapse runs of spaces on both sides: stored names carry stray
             // double spaces ("JASMIN  ckz"), so "jasmin c" found nobody.
@@ -423,7 +463,12 @@ export default function ManagerRosterPage() {
             const matchesSearch = !term
                 || norm(`${e.first_name ?? ""} ${e.last_name ?? ""}`).includes(term)
                 || norm(`${e.role_title ?? ""}`).includes(term);
-            const matchesRole = roleFilter === "all" || (roleFilter === "rostered" ? shifts.some((s: any) => s.employee_id === e.employee_id) : e.role?.toLowerCase() === roleFilter);
+            const matchesRole = roleFilter === "all"
+                || (roleFilter === "rostered"
+                    ? shifts.some((s: any) => s.employee_id === e.employee_id && (!rosteredDayKey || String(s.shift_date).startsWith(rosteredDayKey)))
+                    : roleFilter.startsWith("custom:")
+                        ? e.role === "custom" && `custom:${normRole(e.role_title)}` === roleFilter
+                        : String(e.role ?? "").toLowerCase() === roleFilter);
             return matchesSearch && matchesRole;
         });
 
@@ -436,7 +481,7 @@ export default function ManagerRosterPage() {
         }
 
         return filtered;
-    }, [employees, searchQuery, roleFilter, orderedEmployeeIds, shifts]);
+    }, [employees, searchQuery, roleFilter, orderedEmployeeIds, shifts, isMobile, rosterDates, selectedDayIndex]);
 
     const paginatedEmployees = useMemo(() => {
         const start = (currentPage - 1) * pageSize;
@@ -509,9 +554,14 @@ export default function ManagerRosterPage() {
     const isCurrentShiftDraft = currentEditingShift && currentEditingShift.shift_status !== 'published';
 
     // Get unique roles for filter
+    // The built-in roles present, plus one option per custom role TITLE.
     const roles = useMemo(() => {
-        const allRoles = employees.map((e: any) => e.role).filter(Boolean);
-        return Array.from(new Set(allRoles));
+        const keys = new Set<string>();
+        for (const e of employees as any[]) {
+            if (!e.role) continue;
+            keys.add(e.role === "custom" ? `custom:${normRole(e.role_title)}` : String(e.role).toLowerCase());
+        }
+        return [...keys].sort((a, b) => roleOptionLabel(a).localeCompare(roleOptionLabel(b)));
     }, [employees]);
 
     const { data: rosters = [], isFetching: isFetchingRosters } = useQuery({
@@ -1652,6 +1702,7 @@ export default function ManagerRosterPage() {
         let published = 0;
         let drafts = 0;
         let total = 0;
+        let hiddenByFilter = 0;
         let totalHours = 0;
         let totalPublishedHours = 0;
         let totalDraftHours = 0;
@@ -1660,8 +1711,13 @@ export default function ManagerRosterPage() {
         const filteredIds = new Set(filteredEmployees.map((e: any) => e.employee_id));
 
         for (const s of shifts) {
-            // Only include shifts for employees currently in the filtered list
-            if (!filteredIds.has(s.employee_id)) continue;
+            // Only include shifts for employees currently in the filtered list —
+            // but count the ones left out, so an empty summary can say why.
+            if (!filteredIds.has(s.employee_id)) {
+                const dd = s.shift_date?.split('T')[0] || s.shift_date;
+                if (dd >= rangeStart && dd <= rangeEnd) hiddenByFilter++;
+                continue;
+            }
 
             const d = s.shift_date?.split('T')[0] || s.shift_date;
             if (d < rangeStart || d > rangeEnd) continue;
@@ -1692,6 +1748,7 @@ export default function ManagerRosterPage() {
         }
         return {
             total,
+            hiddenByFilter,
             published,
             drafts,
             modified: 0,
@@ -2441,44 +2498,8 @@ export default function ManagerRosterPage() {
                             </div>
 
                                 {/* Orders placed from this shift. Listed on their own, not
-                                    only on ordering tasks: the daily order is usually placed
-                                    from the ordering screen with the shift attached, and the
-                                    shift may carry no ordering task row at all — so the tasks
-                                    list alone would never show it. */}
-                                {shiftOrderReports.length > 0 && (
-                                    <div className="mt-3 overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm shrink-0">
-                                        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/50 px-4 py-2">
-                                            <span className="text-xs font-black uppercase tracking-wider text-slate-700">Orders placed from this shift</span>
-                                            <Badge variant="secondary" className="rounded-md bg-slate-200/50 px-1.5 py-0.5 text-[9px] font-black tracking-tight text-slate-600">
-                                                {shiftOrderReports.length}
-                                            </Badge>
-                                        </div>
-                                        <ul className="divide-y divide-slate-50">
-                                            {shiftOrderReports.map(r => {
-                                                const sent = r.items.filter(i => i.completed && i.quantity > 0).length;
-                                                return (
-                                                    <li key={r.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                                                        <div className="min-w-0">
-                                                            <p className="truncate text-xs font-bold text-slate-700">{r.categoryName}</p>
-                                                            <p className="text-[10px] text-slate-400">
-                                                                {new Date(r.confirmedAt).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}
-                                                                {" · "}{sent} of {r.items.length} products
-                                                                {r.confirmedByUserName ? ` · ${r.confirmedByUserName}` : ""}
-                                                            </p>
-                                                        </div>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setViewingOrder(r)}
-                                                            className="shrink-0 text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
-                                                        >
-                                                            View order →
-                                                        </button>
-                                                    </li>
-                                                );
-                                            })}
-                                        </ul>
-                                    </div>
-                                )}
+                                    only on ordering tasks — see ShiftOrdersPanel. */}
+                                <ShiftOrdersPanel reports={shiftOrderReports} onView={setViewingOrder} className="mt-3 shrink-0" />
 
                                 <div className="mt-4 pt-4 border-t border-slate-100 shrink-0">
                                     <p className="text-[10px] text-slate-400 leading-tight">
@@ -3419,7 +3440,7 @@ export default function ManagerRosterPage() {
                                         <DropdownMenuTrigger asChild>
                                             <Button variant="outline" className="h-10 rounded-xl gap-2 px-4  hover:bg-[hsl(var(--muted))]/30 text-xs  focus:ring-[hsl(var(--brand))]/10">
                                                 <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
+                                                <span className="font-semibold">{roleOptionLabel(roleFilter)}</span>
                                                 <ChevronDown size={14} className="opacity-50" />
                                             </Button>
                                         </DropdownMenuTrigger>
@@ -3435,7 +3456,7 @@ export default function ManagerRosterPage() {
                                                         roleFilter === r.toLowerCase() && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]"
                                                     )}
                                                 >
-                                                    {r === 'manager' ? 'Managers' : r === 'employee' ? 'Staff' : r.split(' ').map((word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(' ')}
+                                                    {roleOptionLabel(r)}
                                                 </DropdownMenuItem>
                                             ))}
                                         </DropdownMenuContent>
@@ -3517,7 +3538,7 @@ export default function ManagerRosterPage() {
                                                                             : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
                                                                 )}
                                                             >
-                                                                {emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}
+                                                                {employeeRoleLabel(emp)}
                                                             </Badge>
                                                         </div>
                                                     </div>
@@ -3702,7 +3723,7 @@ export default function ManagerRosterPage() {
                             <DropdownMenuTrigger asChild>
                                 <Button variant="outline" className="h-10 rounded-xl gap-2 px-3 border-[hsl(var(--border))] bg-white hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10 focus:border-transparent">
                                     <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
+                                    <span className="font-semibold">{roleOptionLabel(roleFilter)}</span>
                                     <ChevronDown size={14} className="opacity-50" />
                                 </Button>
                             </DropdownMenuTrigger>
@@ -3718,7 +3739,7 @@ export default function ManagerRosterPage() {
                                             roleFilter === r.toLowerCase() && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]"
                                         )}
                                     >
-                                        {r === 'manager' ? 'Managers' : r === 'employee' ? 'Staff' : r.split(' ').map((word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(' ')}
+                                        {roleOptionLabel(r)}
                                     </DropdownMenuItem>
                                 ))}
                             </DropdownMenuContent>
@@ -3908,7 +3929,14 @@ export default function ManagerRosterPage() {
                                 </div>
                             </div>
                         ) : (
-                            currentRoster && !readOnly && canDeleteRoster && (
+                            <div className="flex items-center gap-3">
+                            {/* A filter hiding every rostered person is not an empty week. */}
+                            {statusSummary.hiddenByFilter > 0 && (
+                                <span className="text-xs text-[hsl(var(--muted-foreground))] italic">
+                                    No shifts for this filter · {statusSummary.hiddenByFilter} hidden by the search or role filter
+                                </span>
+                            )}
+                            {currentRoster && !readOnly && canDeleteRoster && (
                                 <Button
                                     size="sm"
                                     variant="outline"
@@ -3917,7 +3945,8 @@ export default function ManagerRosterPage() {
                                 >
                                     <Trash2 size={12} className="mr-1" /> Delete Empty Roster
                                 </Button>
-                            )
+                            )}
+                            </div>
                         )
                     )}
                 </div>
@@ -4087,7 +4116,7 @@ export default function ManagerRosterPage() {
                                             <DropdownMenuTrigger asChild>
                                                 <Button variant="outline" className="h-10 rounded-xl gap-2 px-4 bg-white border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10">
                                                     <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                    <span className="font-semibold">{roleFilter === 'all' ? 'All Roles' : (roleFilter === 'rostered' ? 'Rostered Only' : (roleFilter === 'manager' ? 'Managers' : 'Staff'))}</span>
+                                                    <span className="font-semibold">{roleOptionLabel(roleFilter)}</span>
                                                     <ChevronDown size={14} className="opacity-50" />
                                                 </Button>
                                             </DropdownMenuTrigger>
@@ -4103,7 +4132,7 @@ export default function ManagerRosterPage() {
                                                             roleFilter === r.toLowerCase() && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]"
                                                         )}
                                                     >
-                                                        {r === 'manager' ? 'Managers' : r === 'employee' ? 'Staff' : r.split(' ').map((word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(' ')}
+                                                        {roleOptionLabel(r)}
                                                     </DropdownMenuItem>
                                                 ))}
                                             </DropdownMenuContent>
@@ -4185,7 +4214,7 @@ export default function ManagerRosterPage() {
                                                                                     : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
                                                                         )}
                                                                     >
-                                                                        {emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}
+                                                                        {employeeRoleLabel(emp)}
                                                                     </Badge>
                                                                 </div>
                                                             </div>
@@ -4431,7 +4460,7 @@ export default function ManagerRosterPage() {
                                                         <span className={cn(
                                                             "font-black uppercase tracking-widest relative z-10",
                                                             rosterPeriod === "monthly" ? "text-[8px] text-[hsl(var(--brand))]" : "text-[10px] text-[hsl(var(--muted-foreground))]"
-                                                        )}>{emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}</span>
+                                                        )}>{employeeRoleLabel(emp)}</span>
                                                     </div>
 
                                                     {/* Actions Menu - Always on hover, kept compact within column */}
