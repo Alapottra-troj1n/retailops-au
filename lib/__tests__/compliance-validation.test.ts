@@ -214,3 +214,30 @@ describe('validateValue — conditional mandatory', () => {
         expect(err).toBe('Fridge Temp cannot be greater than 5.');
     });
 });
+
+describe('validateValue — readings below zero', () => {
+    it('accepts a negative temperature against a negative floor', () => {
+        expect(validateValue('-18', field(), validation({ min_value: -20, max_value: -5 }))).toBeNull();
+    });
+
+    it('rejects a reading below a negative floor with the floor in the message', () => {
+        expect(validateValue('-25', field(), validation({ min_value: -20 }))).toBe('Fridge Temp cannot be less than -20.');
+    });
+
+    it('reads the typographic minus a phone keyboard types as a sign', () => {
+        expect(validateValue('−18', field(), validation({ min_value: -20 }))).toBeNull();
+    });
+
+    // A "Numbers Only" text preset (^d+$) chosen before the field became a
+    // temperature used to fail every reading below zero. Numeric fields are
+    // proven numbers and range-checked; a text pattern is ignored for them.
+    it('ignores a leftover text pattern on a numeric field', () => {
+        expect(validateValue('-18', field(), validation({ regex_pattern: '^\d+$' }))).toBeNull();
+        expect(validateValue('-18', field({ field_type: 'number' }), validation({ regex_pattern: '^\d+$' }))).toBeNull();
+    });
+
+    it('still applies a pattern to a text field', () => {
+        expect(validateValue('-18', field({ field_type: 'text' }), validation({ regex_pattern: '^\d+$' })))
+            .toBe('Fridge Temp does not match the required pattern.');
+    });
+});

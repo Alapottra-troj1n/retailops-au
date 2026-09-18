@@ -129,8 +129,15 @@ export function validateValue(
         }
     }
 
-    // 4. Regex Checks
-    if (validation?.regex_pattern && trimmed !== '') {
+    // 4. Regex Checks — text fields only.
+    //
+    // The builder offers its pattern presets ("Numbers Only" is ^d+$) for
+    // text fields and hides them for numeric ones, but a pattern chosen while
+    // a field was text survived the switch to Temperature, and then failed
+    // every reading below zero: "-18" does not match ^d+$. A numeric field
+    // is already proven a number and range-checked above; a text pattern has
+    // nothing left to say about it.
+    if (validation?.regex_pattern && trimmed !== '' && !numericTypes.includes(field.field_type)) {
         try {
             const rx = new RegExp(validation.regex_pattern);
             if (!rx.test(trimmed)) {
