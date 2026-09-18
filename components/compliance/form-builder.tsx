@@ -144,6 +144,13 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
     const updateField = (id: string, key: string, value: any) => {
         setFields(fields.map(f => {
             if (f.id === id) {
+                // A text pattern ("Numbers Only" is ^d+$) must not follow a
+                // field into a numeric type: the settings panel hides it there,
+                // so it could never be removed, and it rejected every reading
+                // below zero.
+                if (key === "field_type" && ["number", "decimal", "temperature", "weight", "currency"].includes(value)) {
+                    return { ...f, [key]: value, validation: { ...f.validation, regex_pattern: "" } };
+                }
                 return { ...f, [key]: value };
             }
             return f;
