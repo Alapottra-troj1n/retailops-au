@@ -58,7 +58,7 @@ export const TIMESHEET_SETTINGS_DEFAULTS: TimesheetSettings = {
     timesheet_auto_approve: false,
     timesheet_auto_approve_tolerance_minutes: 0,
     timesheet_grace_minutes: 10,
-    timesheet_rounding_minutes: 10,
+    timesheet_rounding_minutes: 0,
     timesheet_rounding_mode: 'up',
     pay_week_start_day: 1,
     super_rate: 12,

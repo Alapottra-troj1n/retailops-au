@@ -1112,6 +1112,7 @@ describe('10.1 — worked time is rounded to the business block', () => {
             ],
             error: null,
         };
+        tables.Business = { data: { timesheet_rounding_minutes: 10 }, error: null };
 
         const results = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
 

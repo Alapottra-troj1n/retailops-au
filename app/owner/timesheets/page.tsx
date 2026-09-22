@@ -67,7 +67,16 @@ const ROLE = "owner" as const;
 
 export default function OwnerTimesheetsPage() {
     const queryClient = useQueryClient();
-    const { user } = useAuth();
+    const { user, fullName } = useAuth();
+    const currentUser = useMemo(() => {
+        const role = user?.role ? user.role.toLowerCase() : "owner";
+        const name = fullName || [user?.first_name, user?.last_name].filter(Boolean).join(" ") || user?.email || "User";
+        return {
+            role,
+            name,
+            attribution: `Manually matched with the roster by ${role}: ${name}`,
+        };
+    }, [user, fullName]);
 
     const [statusFilter, setStatusFilter] = useState<StatusKey>("all");
     const [employeeFilter, setEmployeeFilter] = useState<string>("all");
@@ -202,8 +211,31 @@ export default function OwnerTimesheetsPage() {
     /* ── Mutations ──────────────────────────────────────── */
 
     const statusMutation = useMutation({
-        mutationFn: ({ id, status }: { id: string; status: TimesheetStatus }) =>
-            apiPut(`/timesheets/${id}`, { status }),
+        mutationFn: ({
+            id,
+            status,
+            notes,
+            actual_hours,
+            actual_start,
+            actual_end,
+            break_hours,
+        }: {
+            id: string;
+            status?: TimesheetStatus;
+            notes?: string;
+            actual_hours?: number;
+            actual_start?: string;
+            actual_end?: string;
+            break_hours?: number;
+        }) =>
+            apiPut(`/timesheets/${id}`, {
+                ...(status ? { status } : {}),
+                ...(notes !== undefined ? { notes } : {}),
+                ...(actual_hours !== undefined ? { actual_hours } : {}),
+                ...(actual_start !== undefined ? { actual_start } : {}),
+                ...(actual_end !== undefined ? { actual_end } : {}),
+                ...(break_hours !== undefined ? { break_hours } : {}),
+            }),
         onSuccess: () => {
             toast.success("Timesheet updated");
             queryClient.invalidateQueries({ queryKey: ["timesheets"] });
@@ -409,11 +441,11 @@ export default function OwnerTimesheetsPage() {
      * rostered shift behind it.
      */
     const matchRosterMutation = useMutation({
-        mutationFn: () =>
+        mutationFn: (ids?: string[] | void) =>
             apiPost<BulkResult>("/timesheets/bulk/match-roster", {
-                timesheet_ids: [...effectiveSelected],
+                timesheet_ids: (ids && ids.length > 0) ? ids : [...effectiveSelected],
             }),
-        onSuccess: (data: BulkResult) => {
+        onSuccess: (data: BulkResult, variables) => {
             const updated = data?.updated ?? 0;
             const skipped = data?.skipped?.length ?? 0;
 
@@ -427,9 +459,36 @@ export default function OwnerTimesheetsPage() {
 
             queryClient.invalidateQueries({ queryKey: ["timesheets"] });
             setSelectedIds(new Set());
+            // Keep detail drawer open and immediately update its displayed hours and match status
+            setDetailTs(prev => {
+                if (!prev) return null;
+                const wasMatched = !variables || variables.length === 0 || variables.includes(prev.timesheet_id);
+                if (!wasMatched) return prev;
+                const matchAttribution = currentUser.attribution;
+                const nextNotes = prev.notes
+                    ? (prev.notes.includes("Manually matched") ? prev.notes : `${prev.notes} · ${matchAttribution}`)
+                    : matchAttribution;
+                return {
+                    ...prev,
+                    actual_hours: prev.rostered_hours ?? prev.actual_hours,
+                    actual_start: prev.rostered_start ?? prev.actual_start,
+                    actual_end: prev.rostered_end ?? prev.actual_end,
+                    break_hours: 0,
+                    notes: nextNotes,
+                };
+            });
         },
         onError: (err: Error) => toast.error(err.message),
     });
+
+    // Keep detailTs in sync with fresh data from queries (e.g. after match or repricing)
+    useEffect(() => {
+        if (!detailTs) return;
+        const fresh = timesheets.find(t => t.timesheet_id === detailTs.timesheet_id);
+        if (fresh) {
+            setDetailTs(fresh);
+        }
+    }, [timesheets]);
 
     /* ── Handlers ───────────────────────────────────────── */
 
@@ -852,19 +911,101 @@ export default function OwnerTimesheetsPage() {
                 onClear={() => setSelectedIds(new Set())}
             />
 
-            {/* The sheet closes itself before these fire, so the confirm opens
-                onto the page rather than stacking on top of an open sheet. */}
+            {/* ── Slide-Over Timesheet Detail Drawer ─────────── */}
             <TimesheetDetailDialog
                 timesheet={detailTs}
+                currentUser={currentUser}
                 superRate={superRate}
                 onClose={() => setDetailTs(null)}
-                onEdit={openEditDialog}
-                onApprove={ts => setConfirmAction({ kind: "approve", ts })}
-                onReject={ts => setConfirmAction({ kind: "reject", ts })}
-                // Owner-only, matching the route and the list's row menu — and
-                // the only route to a reopen from the calendar, which has no row
-                // menu of its own.
-                onUnapprove={ts => setConfirmAction({ kind: "reopen", ts })}
+                onMatchRoster={ts => matchRosterMutation.mutate([ts.timesheet_id])}
+                onSaveNotes={async (ts, notes) => {
+                    await statusMutation.mutateAsync({ id: ts.timesheet_id, notes });
+                }}
+                onSaveHours={async (ts, hours, notes) => {
+                    const isMatchingRoster =
+                        ts.rostered_hours != null &&
+                        Number(ts.rostered_hours) > 0 &&
+                        Math.abs(hours - Number(ts.rostered_hours)) < 0.01;
+
+                    const matchAttribution = currentUser.attribution;
+
+                    let finalNotes = notes !== undefined ? notes : (ts.notes ?? undefined);
+                    if (isMatchingRoster) {
+                        if (!finalNotes || !finalNotes.trim()) {
+                            finalNotes = matchAttribution;
+                        } else if (!finalNotes.includes("Manually matched")) {
+                            finalNotes = `${finalNotes} · ${matchAttribution}`;
+                        }
+                    }
+
+                    await statusMutation.mutateAsync({
+                        id: ts.timesheet_id,
+                        actual_hours: hours,
+                        ...(finalNotes !== undefined ? { notes: finalNotes } : {}),
+                        ...(isMatchingRoster ? {
+                            actual_start: ts.rostered_start ?? undefined,
+                            actual_end: ts.rostered_end ?? undefined,
+                            break_hours: 0,
+                        } : {}),
+                    });
+
+                    setDetailTs(prev => {
+                        if (!prev || prev.timesheet_id !== ts.timesheet_id) return prev;
+                        return {
+                            ...prev,
+                            actual_hours: hours,
+                            notes: finalNotes ?? prev.notes,
+                            ...(isMatchingRoster ? {
+                                actual_start: ts.rostered_start ?? prev.actual_start,
+                                actual_end: ts.rostered_end ?? prev.actual_end,
+                                break_hours: 0,
+                            } : {}),
+                        };
+                    });
+                }}
+                onApprove={(ts, notes, actualHours) => {
+                    const isMatchingRoster =
+                        actualHours !== undefined &&
+                        ts.rostered_hours != null &&
+                        Number(ts.rostered_hours) > 0 &&
+                        Math.abs(actualHours - Number(ts.rostered_hours)) < 0.01;
+
+                    const matchAttribution = currentUser.attribution;
+
+                    let finalNotes = notes !== undefined ? notes : (ts.notes ?? undefined);
+                    if (isMatchingRoster) {
+                        if (!finalNotes || !finalNotes.trim()) {
+                            finalNotes = matchAttribution;
+                        } else if (!finalNotes.includes("Manually matched")) {
+                            finalNotes = `${finalNotes} · ${matchAttribution}`;
+                        }
+                    }
+
+                    statusMutation.mutate({
+                        id: ts.timesheet_id,
+                        status: "approved",
+                        notes: finalNotes,
+                        actual_hours: actualHours,
+                        ...(isMatchingRoster ? {
+                            actual_start: ts.rostered_start ?? undefined,
+                            actual_end: ts.rostered_end ?? undefined,
+                            break_hours: 0,
+                        } : {}),
+                    });
+                    setDetailTs(null);
+                }}
+                onReject={(ts, notes) => {
+                    statusMutation.mutate({
+                        id: ts.timesheet_id,
+                        status: "rejected",
+                        notes: notes !== undefined ? notes : (ts.notes ?? undefined),
+                    });
+                    setDetailTs(null);
+                }}
+                onUnapprove={ts => {
+                    statusMutation.mutate({ id: ts.timesheet_id, status: "pending" });
+                    setDetailTs(null);
+                }}
             />
 
             <TimesheetConfirm

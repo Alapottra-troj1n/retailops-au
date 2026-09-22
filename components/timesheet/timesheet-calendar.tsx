@@ -615,15 +615,25 @@ export function TimesheetCalendar({
                                             const span = ts.actual_start && ts.actual_end
                                                 ? `${formatStoredTime(ts.actual_start)}–${formatStoredTime(ts.actual_end)}`
                                                 : null;
-                                            const tooltip = [
-                                                `${emp.first_name} ${emp.last_name}`,
-                                                `${formatDecimalHours(worked)} worked${rostered > 0 ? ` · ${formatDecimalHours(rostered)} rostered` : ""}`,
-                                                over ? `${formatDecimalHours(variance)} over roster`
-                                                    : under ? `${formatDecimalHours(-variance)} under roster` : null,
-                                                span,
-                                                ts.status ?? "pending",
-                                                ts.flags || null,
-                                            ].filter(Boolean).join(" · ");
+                                            const tooltipParts: string[] = [
+                                                `${emp.first_name} ${emp.last_name}${emp.role_title ? ` (${emp.role_title})` : ""}`,
+                                                `Rostered: ${rostered > 0 ? formatDecimalHours(rostered) : "0m"}${ts.rostered_start && ts.rostered_end ? ` (${formatStoredTime(ts.rostered_start)}–${formatStoredTime(ts.rostered_end)})` : ""}`,
+                                                `Worked: ${formatDecimalHours(worked)}${span ? ` (${span})` : ""}`,
+                                            ];
+                                            if (Number(ts.break_hours ?? 0) > 0) {
+                                                tooltipParts.push(`Break: ${formatDecimalHours(ts.break_hours)}`);
+                                            }
+                                            if (over) {
+                                                tooltipParts.push(`Vs Roster: +${formatDecimalHours(variance)} over roster`);
+                                            } else if (under) {
+                                                tooltipParts.push(`Vs Roster: −${formatDecimalHours(-variance)} under roster`);
+                                            } else if (rostered > 0) {
+                                                tooltipParts.push("Vs Roster: Matched with roster");
+                                            }
+                                            tooltipParts.push(`Status: ${ts.status ?? "pending"}`);
+                                            if (ts.flags) tooltipParts.push(`Flags: ${ts.flags}`);
+                                            if (ts.notes) tooltipParts.push(`Notes: ${ts.notes}`);
+                                            const tooltip = tooltipParts.join("\n");
 
                                             return (
                                                 <td
@@ -636,7 +646,7 @@ export function TimesheetCalendar({
                                                         exists to show. */}
                                                     <div className="flex items-center gap-0.5">
                                                         {allowed && (
-                                                            <input
+                                                             <input
                                                                 type="checkbox"
                                                                 checked={picked}
                                                                 onChange={() => onToggleSelect!(ts.timesheet_id)}
@@ -647,41 +657,39 @@ export function TimesheetCalendar({
                                                         <button
                                                             onClick={() => onCellClick?.(ts)}
                                                             title={tooltip}
-                                                            aria-label={tooltip}
+                                                            aria-label={tooltipParts.join(" · ")}
                                                             className={cn(
-                                                                "min-w-0 flex-1 rounded-md border px-0.5 py-1 text-center text-[10px] font-bold tabular-nums transition-transform active:scale-95",
+                                                                "min-w-0 flex-1 rounded-md border px-1 py-1 text-center text-[10px] font-bold tabular-nums transition-transform active:scale-95 group",
                                                                 STATUS_CELL[ts.status ?? "pending"] ?? STATUS_CELL.pending,
-                                                                // Warnings are marked with a ring as well as colour, so
-                                                                // the signal survives a colour-blind reader.
-                                                                //
-                                                                // Selection deliberately adds NOTHING here: the ticked
-                                                                // box beside the chip already says the cell is picked,
-                                                                // and a second brand ring on top of it competed with the
-                                                                // warning ring — the one outline in this grid that means
-                                                                // something you have to act on.
                                                                 warn && "ring-1 ring-inset ring-[hsl(var(--warning))]"
                                                             )}
                                                         >
-                                                            <span className="block leading-tight">
-                                                                {formatDecimalHours(worked)}
-                                                                {/* Direction against the roster, as a glyph the
-                                                                    colour never has to carry. */}
-                                                                {(over || under) && (
-                                                                    <span className="ml-0.5 font-black" aria-hidden="true">
-                                                                        {over ? "▲" : "▼"}
+                                                            <div className="flex flex-col items-center gap-0.5">
+                                                                <span className="font-bold tabular-nums flex items-center gap-0.5 w-full justify-center text-[10px] leading-tight">
+                                                                    <span className="text-[8px] font-bold opacity-60 shrink-0">WR:</span>
+                                                                    <span>{formatDecimalHours(worked)}</span>
+                                                                    {(over || under) && (
+                                                                        <span className="font-black text-[8px]" aria-hidden="true">
+                                                                            {over ? "▲" : "▼"}
+                                                                        </span>
+                                                                    )}
+                                                                    {warn && <span className="text-[9px] text-[hsl(var(--warning-fg))]" aria-hidden="true">!</span>}
+                                                                </span>
+
+                                                                <span className={cn(
+                                                                    "font-bold tabular-nums flex items-center gap-0.5 w-full justify-center text-[10px] leading-tight",
+                                                                    rostered > 0 ? "opacity-75" : "text-amber-600 opacity-80"
+                                                                )}>
+                                                                    <span className="text-[8px] font-bold opacity-60 shrink-0">RH:</span>
+                                                                    <span>{rostered > 0 ? formatDecimalHours(rostered) : "0m"}</span>
+                                                                </span>
+
+                                                                {!compact && span && (
+                                                                    <span className="hidden sm:block text-[9px] font-medium leading-tight opacity-70 truncate max-w-full">
+                                                                        {span}
                                                                     </span>
                                                                 )}
-                                                                {warn && <span className="ml-0.5" aria-hidden="true">!</span>}
-                                                            </span>
-                                                            {/* Week view only, and not on a phone: 07:00–15:30
-                                                                does not fit a 40px cell. */}
-                                                            {!compact && (
-                                                                <span className="hidden sm:block text-[10px] font-medium leading-tight opacity-80">
-                                                                    {span
-                                                                        ? span
-                                                                        : rostered > 0 ? `of ${formatDecimalHours(rostered)}` : " "}
-                                                                </span>
-                                                            )}
+                                                            </div>
                                                         </button>
                                                     </div>
                                                 </td>
