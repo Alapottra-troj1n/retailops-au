@@ -9,7 +9,7 @@
 --     1. Auto-approve a generated timesheet when it matches the roster
 --        (on/off, with a tolerance in minutes).
 --     2. A configurable grace period (default 10 minutes).
---     3. Rounding of worked time to a block (default: up to 10 minutes).
+--     3. Rounding of worked time to a block (default: 0 minutes / no rounding).
 --     4. The day the pay week starts on, so "this week" means the same thing
 --        in the list, the calendar and the Generate dialog.
 --     5. The superannuation rate (default 12%, the SG rate from 1 July 2025),
@@ -33,7 +33,7 @@ ALTER TABLE "Business"
     ADD COLUMN IF NOT EXISTS timesheet_auto_approve                    BOOLEAN       NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS timesheet_auto_approve_tolerance_minutes  INTEGER       NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS timesheet_grace_minutes                   INTEGER       NOT NULL DEFAULT 10,
-    ADD COLUMN IF NOT EXISTS timesheet_rounding_minutes                INTEGER       NOT NULL DEFAULT 10,
+    ADD COLUMN IF NOT EXISTS timesheet_rounding_minutes                INTEGER       NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS timesheet_rounding_mode                   TEXT          NOT NULL DEFAULT 'up',
     ADD COLUMN IF NOT EXISTS pay_week_start_day                        SMALLINT      NOT NULL DEFAULT 1,
     ADD COLUMN IF NOT EXISTS super_rate                                NUMERIC(5,2)  NOT NULL DEFAULT 12.00;

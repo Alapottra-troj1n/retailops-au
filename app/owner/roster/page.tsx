@@ -371,12 +371,15 @@ export default function OwnerRosterPage() {
 
     const periodOptions = useMemo(() => getPeriodOptions(rosterPeriod), [rosterPeriod]);
 
-    // Search, Filter & Pagination State
+    // Search, Filter & Scroll-Pagination State
     const [searchQuery, setSearchQuery] = useState("");
     const [isSearchExpanded, setIsSearchExpanded] = useState(false);
     const [roleFilter, setRoleFilter] = useState("all");
-    const [currentPage, setCurrentPage] = useState(1);
-    const pageSize = 10;
+    const ROSTER_PAGE_SIZE = 20;
+    const [visibleCount, setVisibleCount] = useState(ROSTER_PAGE_SIZE);
+    const sentinelRef = React.useRef<HTMLDivElement>(null);
+    const resetPagination = useCallback(() => setVisibleCount(ROSTER_PAGE_SIZE), []);
+    const setCurrentPage = (_p: number) => resetPagination();
 
     const { data: employees = [] } = useQuery({
         queryKey: ["employees"],
@@ -457,12 +460,48 @@ export default function OwnerRosterPage() {
         return filtered;
     }, [employees, searchQuery, roleFilter, orderedEmployeeIds, shifts, isMobile, rosterDates, selectedDayIndex]);
 
-    const paginatedEmployees = useMemo(() => {
-        const start = (currentPage - 1) * pageSize;
-        return filteredEmployees.slice(start, start + pageSize);
-    }, [filteredEmployees, currentPage, pageSize]);
+    // Progressive scroll loading slice (20 employees per page on scroll)
+    const visibleEmployees = useMemo(() => {
+        return filteredEmployees.slice(0, visibleCount);
+    }, [filteredEmployees, visibleCount]);
+    const paginatedEmployees = visibleEmployees;
 
-    const totalPages = Math.ceil(filteredEmployees.length / pageSize);
+    // Reset visible count when search filter or date interval changes
+    useEffect(() => {
+        setVisibleCount(ROSTER_PAGE_SIZE);
+    }, [searchQuery, roleFilter, rosterDates]);
+
+    const handleRosterScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+        const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+        if (scrollHeight - scrollTop - clientHeight < 160) {
+            setVisibleCount((prev) => {
+                if (prev < filteredEmployees.length) {
+                    return Math.min(prev + ROSTER_PAGE_SIZE, filteredEmployees.length);
+                }
+                return prev;
+            });
+        }
+    }, [filteredEmployees.length]);
+
+    useEffect(() => {
+        const el = sentinelRef.current;
+        if (!el) return;
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries[0]?.isIntersecting) {
+                    setVisibleCount((prev) => {
+                        if (prev < filteredEmployees.length) {
+                            return Math.min(prev + ROSTER_PAGE_SIZE, filteredEmployees.length);
+                        }
+                        return prev;
+                    });
+                }
+            },
+            { root: null, rootMargin: "160px" }
+        );
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [filteredEmployees.length, visibleCount]);
     const dynamicRosterShiftTypes = useMemo(() => {
         const baseTypes = ['morning', 'day', 'afternoon', 'evening', 'night', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
         const activeTypes = shifts.map((s: any) => s.shift_type?.toLowerCase()).filter(Boolean);
@@ -4167,10 +4206,13 @@ export default function OwnerRosterPage() {
                     </div>
                 ) : (
                     /* DESKTOP GRID VIEW */
-                    <div className={cn(
-                        "overflow-y-auto w-full max-h-[calc(100vh-320px)] scrollbar-thin",
-                        (rosterPeriod === "monthly" || rosterPeriod === "fortnightly") ? "overflow-x-hidden" : "overflow-x-auto"
-                    )}>
+                    <div
+                        onScroll={handleRosterScroll}
+                        className={cn(
+                            "overflow-y-auto w-full max-h-[calc(100vh-320px)] scrollbar-thin",
+                            (rosterPeriod === "monthly" || rosterPeriod === "fortnightly") ? "overflow-x-hidden" : "overflow-x-auto"
+                        )}
+                    >
                         <table className={cn(
                             "w-full text-sm border-separate border-spacing-0",
                             (rosterPeriod === "monthly" || rosterPeriod === "fortnightly") ? "table-fixed" : ""
@@ -4224,12 +4266,11 @@ export default function OwnerRosterPage() {
                             <Reorder.Group
                                 as="tbody"
                                 axis="y"
-                                values={paginatedEmployees.map(e => e.employee_id)}
+                                values={visibleEmployees.map(e => e.employee_id)}
                                 onReorder={(newOrder) => {
-                                    // Update only the current page's order in the main list
-                                    const start = (currentPage - 1) * pageSize;
+                                    // Update visible slice order in the main list
                                     const updated = [...orderedEmployeeIds];
-                                    const pageIds = paginatedEmployees.map(e => e.employee_id);
+                                    const pageIds = visibleEmployees.map(e => e.employee_id);
                                     const firstIndex = updated.indexOf(pageIds[0]);
                                     if (firstIndex !== -1) {
                                         updated.splice(firstIndex, pageIds.length, ...newOrder);
@@ -4544,81 +4585,31 @@ export default function OwnerRosterPage() {
                                 )}
                             </Reorder.Group>
                         </table>
+                        {visibleCount < filteredEmployees.length && (
+                            <div ref={sentinelRef} className="h-9 w-full flex items-center justify-center text-xs text-[hsl(var(--muted-foreground))] py-2 border-t border-[hsl(var(--border))]/40">
+                                <span className="animate-pulse font-medium">Loading more employees...</span>
+                            </div>
+                        )}
                     </div>
                 )}
 
-                {/* Pagination Controls */}
-                {totalPages > 1 && (
-                    <div className="flex flex-col sm:flex-row items-center justify-between px-6 py-4 bg-[hsl(var(--muted))]/20 border-t border-[hsl(var(--border))] gap-4 sm:gap-0">
-                        <div className="text-xs text-[hsl(var(--muted-foreground))] font-medium">
-                            Showing <span className="text-[hsl(var(--foreground))] font-bold">{Math.min(filteredEmployees.length, (currentPage - 1) * pageSize + 1)}</span> to <span className="text-[hsl(var(--foreground))] font-bold">{Math.min(filteredEmployees.length, currentPage * pageSize)}</span> of <span className="text-[hsl(var(--foreground))] font-bold">{filteredEmployees.length}</span> employees
+                {/* Scroll-Based Employee Counter Footer */}
+                {filteredEmployees.length > 0 && (
+                    <div className="flex items-center justify-between px-6 py-3 bg-[hsl(var(--muted))]/20 border-t border-[hsl(var(--border))] text-xs text-[hsl(var(--muted-foreground))]">
+                        <div className="font-medium">
+                            Showing <span className="text-[hsl(var(--foreground))] font-bold">{Math.min(visibleCount, filteredEmployees.length)}</span> of{" "}
+                            <span className="text-[hsl(var(--foreground))] font-bold">{filteredEmployees.length}</span> employees
                         </div>
-                        <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-2 sm:pb-0 scrollbar-none">
-                            <Button
-                                variant="outline"
-                                size="icon"
-                                disabled={currentPage === 1}
-                                onClick={() => setCurrentPage(1)}
-                                className="h-8 w-8 rounded-lg border-[hsl(var(--border))] shrink-0"
-                            >
-                                <ChevronsLeft size={14} />
-                            </Button>
-                            <Button
-                                variant="outline"
-                                size="icon"
-                                disabled={currentPage === 1}
-                                onClick={() => setCurrentPage(currentPage - 1)}
-                                className="h-8 w-8 rounded-lg border-[hsl(var(--border))] shrink-0"
-                            >
-                                <ChevronLeft size={14} />
-                            </Button>
-
-                            <div className="flex items-center gap-1 mx-1 shrink-0">
-                                {Array.from({ length: totalPages }, (_, i) => i + 1)
-                                    .filter(p => {
-                                        if (isMobile) return Math.abs(p - currentPage) <= 0; // Only show current page on mobile
-                                        return p === 1 || p === totalPages || Math.abs(p - currentPage) <= 1;
-                                    })
-                                    .map((p, i, arr) => {
-                                        if (i > 0 && p !== arr[i - 1] + 1) {
-                                            return <span key={`dots-${p}`} className="text-[hsl(var(--muted-foreground))]">...</span>;
-                                        }
-                                        return (
-                                            <button
-                                                key={p}
-                                                onClick={() => setCurrentPage(p)}
-                                                className={cn(
-                                                    "h-8 w-8 text-xs font-bold rounded-lg transition-all",
-                                                    currentPage === p
-                                                        ? "bg-[hsl(var(--brand))] text-white"
-                                                        : "hover:bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
-                                                )}
-                                            >
-                                                {isMobile ? `Page ${p}` : p}
-                                            </button>
-                                        );
-                                    })}
+                        {visibleCount < filteredEmployees.length ? (
+                            <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))] font-medium animate-pulse">
+                                <span>Scroll down to load more</span>
+                                <ChevronDown size={14} />
                             </div>
-
-                            <Button
-                                variant="outline"
-                                size="icon"
-                                disabled={currentPage >= totalPages}
-                                onClick={() => setCurrentPage(currentPage + 1)}
-                                className="h-8 w-8 rounded-lg border-[hsl(var(--border))] shrink-0"
-                            >
-                                <ChevronRight size={14} />
-                            </Button>
-                            <Button
-                                variant="outline"
-                                size="icon"
-                                disabled={currentPage >= totalPages}
-                                onClick={() => setCurrentPage(totalPages)}
-                                className="h-8 w-8 rounded-lg border-[hsl(var(--border))] shrink-0"
-                            >
-                                <ChevronsRight size={14} />
-                            </Button>
-                        </div>
+                        ) : (
+                            <div className="text-xs text-[hsl(var(--muted-foreground))] font-medium">
+                                All employees loaded
+                            </div>
+                        )}
                     </div>
                 )}
                 {dialogsJSX}

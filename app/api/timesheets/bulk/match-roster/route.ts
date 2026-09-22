@@ -74,6 +74,7 @@ type Row = {
     rostered_end: string | null;
     rostered_hours: number | null;
     gross_pay: number | null;
+    notes: string | null;
 };
 
 export async function POST(request: NextRequest) {
@@ -102,7 +103,7 @@ export async function POST(request: NextRequest) {
             .select(`
                 timesheet_id, business_id, employee_id, date, status,
                 actual_start, actual_end, actual_hours, break_hours,
-                rostered_start, rostered_end, rostered_hours, gross_pay
+                rostered_start, rostered_end, rostered_hours, gross_pay, notes
             `)
             .eq('business_id', authUser.business_id)
             .in('timesheet_id', ids);
@@ -178,6 +179,10 @@ export async function POST(request: NextRequest) {
          */
         let updatedCount = 0;
 
+        const roleStr = authUser.role === 'custom' ? (authUser.role_name || 'custom') : authUser.role.toLowerCase();
+        const nameStr = [authUser.first_name, authUser.last_name].filter(Boolean).join(' ') || authUser.email;
+        const matchAttribution = `Manually matched with the roster by ${roleStr}: ${nameStr}`;
+
         for (const ts of eligible) {
             const rosteredHours = Number(ts.rostered_hours ?? 0);
 
@@ -187,6 +192,7 @@ export async function POST(request: NextRequest) {
                 actual_hours: Number(rosteredHours.toFixed(2)),
                 // See the note at the top — `rostered_hours` is a raw span.
                 break_hours: 0,
+                notes: ts.notes ? `${ts.notes} · ${matchAttribution}` : matchAttribution,
                 updated_at: new Date().toISOString(),
             };
 
@@ -241,7 +247,7 @@ export async function POST(request: NextRequest) {
                     break_hours: updates.break_hours,
                     gross_pay: updates.gross_pay,
                 },
-                reason: `Matched to rostered hours (${eligible.length} selected)`,
+                reason: matchAttribution,
             });
         }
 
