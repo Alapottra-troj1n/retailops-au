@@ -46,20 +46,32 @@ export function validateValue(
     const trimmed = (value ?? '').trim();
 
     // 1. Mandatory Check
-    if (field.is_required && trimmed === '') {
-        return `${field.label} is required.`;
+    if (field.is_required) {
+        if (field.field_type === 'checkbox') {
+            if (trimmed !== 'true') {
+                return `${field.label} must be checked.`;
+            }
+        } else if (trimmed === '') {
+            return `${field.label} is required.`;
+        }
     }
 
     // 2. Conditional Mandatory Check
     //
     // This MUST run before the empty-value early return below. It only ever fires
-    // for an empty value, so placing it after that return made it unreachable —
+    // for an unsatisfied value, so placing it after that return made it unreachable —
     // conditional requirements were silently never enforced.
-    if (trimmed === '' && validation?.conditional_field_id) {
+    if (validation?.conditional_field_id) {
         const sibling = siblingValues.find(v => v.field_id === validation.conditional_field_id);
         const conditionMet = !!sibling && sibling.value_text === validation.conditional_value;
         if (conditionMet) {
-            return `${field.label} is required under this condition.`;
+            if (field.field_type === 'checkbox') {
+                if (trimmed !== 'true') {
+                    return `${field.label} must be checked under this condition.`;
+                }
+            } else if (trimmed === '') {
+                return `${field.label} is required under this condition.`;
+            }
         }
     }
 

@@ -886,6 +886,11 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                                         placeholder="e.g. 12"
                                                                         className="bg-white border-slate-200 text-xs text-slate-800"
                                                                     />
+                                                                    <p className="mt-1 text-[10px] text-slate-400">
+                                                                        {['temperature', 'weight', 'currency'].includes(field.field_type)
+                                                                            ? "⚠️ Not applied to physical measurements (temperature/weight) so valid repeat readings across shifts are not blocked."
+                                                                            : "Blocks identical values from being submitted within this time window."}
+                                                                    </p>
                                                                 </div>
                                                             </div>
                                                         ) : (

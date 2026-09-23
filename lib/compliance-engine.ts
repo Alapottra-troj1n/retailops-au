@@ -354,7 +354,9 @@ export async function validateSubmission(
         }
 
         // Duplicate window validation (prevent submitting duplicate readings within N hours)
-        if (valConfig?.duplicate_hours_window && input.value_text !== '') {
+        // Recurring physical measurements (temperature, weight, currency) are excluded so identical valid readings across shifts are not blocked.
+        const isRecurringMeasurement = ['temperature', 'weight', 'currency'].includes(field.field_type);
+        if (valConfig?.duplicate_hours_window && input.value_text !== '' && !isRecurringMeasurement) {
             const windowHours = valConfig.duplicate_hours_window;
             const checkTime = new Date(Date.now() - windowHours * 60 * 60 * 1000).toISOString();
             
@@ -380,20 +382,31 @@ export async function validateSubmission(
         }
     }
 
-    // 3. Check for missing required fields that weren't sent in payload.
+    // 3. Check for missing required and conditionally required fields that weren't sent in payload.
     //
     // Grids are included. They used to be excluded outright, so marking a
     // temperature grid "required" bought nothing — a log could be submitted
     // with zero rows in it and still read as complete. A grid sends one value
     // per row, so "no values for this field" is precisely "no rows".
     fields.forEach(field => {
-        if (field.is_required) {
-            const hasVal = values.some(v => v.field_id === field.field_id);
+        const valConfig = validationMap.get(field.field_id);
+        let isConditionallyRequired = false;
+        if (valConfig?.conditional_field_id) {
+            const sibling = values.find(v => v.field_id === valConfig.conditional_field_id);
+            if (sibling && sibling.value_text === valConfig.conditional_value) {
+                isConditionallyRequired = true;
+            }
+        }
+
+        if (field.is_required || isConditionallyRequired) {
+            const hasVal = values.some(v => v.field_id === field.field_id && v.value_text !== undefined && v.value_text !== null && v.value_text.trim() !== '');
             if (!hasVal) {
                 errors.push({
                     field_id: field.field_id,
                     row_index: 0,
-                    error: `${field.label} is required.`
+                    error: isConditionallyRequired
+                        ? `${field.label} is required under this condition.`
+                        : `${field.label} is required.`
                 });
             }
         }

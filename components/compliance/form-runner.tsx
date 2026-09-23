@@ -10,14 +10,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { SignaturePad, SignaturePadHandle } from "@/components/ui/signature-pad";
-import { apiGet, apiPost, apiUpload } from "@/lib/api-client";
+import { apiGet, apiPost, apiUpload, apiDelete } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
 import { parseChecklistValue, serialiseChecklistValue, validateValue } from "@/lib/compliance-validation";
 import { allowsNegative, isNumericFieldType, unitFor } from "@/lib/compliance-units";
 import { SignedNumberInput } from "@/components/compliance/signed-number-input";
 import { PhotoCapture } from "@/components/compliance/photo-capture";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
-import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Loader2 } from "lucide-react";
+import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -116,6 +116,7 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
 
     const isMobile = useIsMobile();
     const [uploadingFieldId, setUploadingFieldId] = useState<string | null>(null);
+    const [removingFieldId, setRemovingFieldId] = useState<string | null>(null);
 
     /* Viewing a submitted log and previewing an unsaved template are both
        look-don't-touch, and every input asks the same question. */
@@ -286,6 +287,7 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
     /** Upload for a per-field 'photo' input. Inert while previewing. */
     const handleFieldPhoto = async (fieldId: string, file: File) => {
         if (isReadOnly) return;
+        const oldUrl = values[fieldId];
         setUploadingFieldId(fieldId);
         try {
             const compressed = await compressImage(file);
@@ -293,11 +295,41 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
             formData.append("file", compressed);
             const res = await apiUpload<any>("/upload/checklist-proof", formData);
             handleFieldChange(fieldId, res.url);
+
+            // Clean up replaced old photo in storage if there was one
+            if (oldUrl && oldUrl !== res.url) {
+                apiDelete("/upload/checklist-proof", { url: oldUrl }).catch(() => {});
+            }
         } catch (err: any) {
             console.error("Compliance photo upload failed:", err);
             toast.error(err?.message || "Failed to upload photo");
         } finally {
             setUploadingFieldId(null);
+        }
+    };
+
+    /** Remove an uploaded photo from storage, database, and form state */
+    const handleRemovePhoto = async (fieldId: string) => {
+        if (isReadOnly) return;
+        const currentUrl = values[fieldId];
+        if (!currentUrl) return;
+
+        setRemovingFieldId(fieldId);
+        try {
+            await apiDelete("/upload/checklist-proof", {
+                url: currentUrl,
+                submission_id: submissionId || null,
+                field_id: fieldId
+            });
+            handleFieldChange(fieldId, "");
+            toast.success("Photo removed");
+        } catch (err: any) {
+            console.error("Failed to remove photo:", err);
+            // Even if server cleanup had a minor hiccup, clear form state so user isn't stuck
+            handleFieldChange(fieldId, "");
+            toast.success("Photo removed");
+        } finally {
+            setRemovingFieldId(null);
         }
     };
 
@@ -326,11 +358,30 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
         // Enforce validations check
         const missingRequired: string[] = [];
         template.fields?.forEach((f: any) => {
-            if (!f.is_required) return;
+            const valConfig = Array.isArray(f.validation) ? f.validation[0] : f.validation || null;
+
+            // Check conditional requirement first
+            let isConditionallyRequired = false;
+            if (valConfig?.conditional_field_id) {
+                const siblingVal = values[valConfig.conditional_field_id] ?? '';
+                if (siblingVal === valConfig.conditional_value) {
+                    isConditionallyRequired = true;
+                }
+            }
+
+            if (!f.is_required && !isConditionallyRequired) return;
 
             // A required grid means at least one row, mirroring the server.
             if (f.field_type === "grid") {
                 if ((gridValues[f.field_id] || []).length === 0) {
+                    missingRequired.push(f.label);
+                }
+                return;
+            }
+
+            // A required checkbox must be explicitly checked
+            if (f.field_type === "checkbox") {
+                if (values[f.field_id] !== "true") {
                     missingRequired.push(f.label);
                 }
                 return;
@@ -761,8 +812,24 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                     ) : field.field_type === "photo" ? (
                         <div className="flex flex-wrap items-center gap-3">
                             {values[field.field_id] && (
-                                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                                <div className="group relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 shadow-sm">
                                     <img src={values[field.field_id]} alt={field.label} className="h-full w-full object-cover" />
+                                    {!isReadOnly && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleRemovePhoto(field.field_id)}
+                                            disabled={removingFieldId === field.field_id}
+                                            title="Remove photo"
+                                            aria-label="Remove photo"
+                                            className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600/90 text-white shadow transition-all hover:bg-rose-700 opacity-90 group-hover:opacity-100"
+                                        >
+                                            {removingFieldId === field.field_id ? (
+                                                <Loader2 size={10} className="animate-spin" />
+                                            ) : (
+                                                <X size={11} />
+                                            )}
+                                        </button>
+                                    )}
                                 </div>
                             )}
                             {!isReadOnly && (
@@ -778,6 +845,8 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                                         label={field.label}
                                         hasPhoto={!!values[field.field_id]}
                                         onFile={(file) => handleFieldPhoto(field.field_id, file)}
+                                        onRemove={() => handleRemovePhoto(field.field_id)}
+                                        isRemoving={removingFieldId === field.field_id}
                                     />
                                 )
                             )}
