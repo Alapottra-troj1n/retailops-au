@@ -38,6 +38,7 @@ interface CalendarAttendanceRecord {
     total_hours: number;
     total_break_minutes: number;
     is_manual: boolean;
+    is_absent?: boolean;
     raw_logs: any[];
 }
 
@@ -54,6 +55,7 @@ interface AttendanceCalendarProps {
     onPeriodChange?: (p: "week" | "fortnight" | "month") => void;
     anchor?: Date;
     onAnchorChange?: (d: Date) => void;
+    statusFilter?: string;
 }
 
 /* ===== Helpers ===== */
@@ -71,7 +73,7 @@ export function getStartOfMonth(date: Date): Date {
     return new Date(date.getFullYear(), date.getMonth(), 1);
 }
 
-function generateDateRange(anchor: Date, period: "week" | "fortnight" | "month"): string[] {
+export function generateDateRange(anchor: Date, period: "week" | "fortnight" | "month"): string[] {
     const dates: string[] = [];
     let start: Date;
     let count: number;
@@ -118,7 +120,7 @@ function formatTime(iso: string | null, timezone: string): string {
     }).format(date);
 }
 
-function getRangeLabel(dates: string[]): string {
+export function getRangeLabel(dates: string[]): string {
     if (dates.length === 0) return "";
     const first = new Date(dates[0] + "T00:00:00");
     const last = new Date(dates[dates.length - 1] + "T00:00:00");
@@ -126,6 +128,15 @@ function getRangeLabel(dates: string[]): string {
     const fmtFirst = first.toLocaleDateString("en-AU", { day: "numeric", month: "short" });
     const fmtLast = last.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
     return `${fmtFirst} – ${fmtLast}`;
+}
+
+export function getPeriodRange(anchor: Date, period: "week" | "fortnight" | "month"): { from: string; to: string; label: string } {
+    const dates = generateDateRange(anchor, period);
+    return {
+        from: dates[0] || "",
+        to: dates[dates.length - 1] || "",
+        label: getRangeLabel(dates),
+    };
 }
 
 function isWeekend(dateStr: string): boolean {
@@ -147,6 +158,7 @@ export function AttendanceCalendar({
     anchor: propsAnchor,
     onPeriodChange,
     period: propsPeriod,
+    statusFilter = "all",
 }: AttendanceCalendarProps) {
     const [localPeriod, setLocalPeriod] = useState<"week" | "fortnight" | "month">("week");
     const [localAnchor, setLocalAnchor] = useState(() => getStartOfWeek(new Date()));
@@ -403,6 +415,7 @@ export function AttendanceCalendar({
                                                 isWeekend={weekend}
                                                 isCompact={isCompact}
                                                 timezone={timezone}
+                                                statusFilter={statusFilter}
                                                 onClick={() => onCellClick(records, emp, dateStr)}
                                             />
                                         );
@@ -465,6 +478,7 @@ function CalendarCell({
     isWeekend,
     isCompact,
     timezone,
+    statusFilter = "all",
     onClick,
 }: {
     records: CalendarAttendanceRecord[];
@@ -475,21 +489,23 @@ function CalendarCell({
     isWeekend: boolean;
     isCompact: boolean;
     timezone: string;
+    statusFilter?: string;
     onClick: () => void;
 }) {
-    const hasRecords = records.length > 0;
-    const totalMinutes = records.reduce((sum, r) => sum + r.total_hours, 0);
-    const totalBreakMinutes = records.reduce((sum, r) => sum + r.total_break_minutes, 0);
-    const isPartial = records.some((r) => r.sessions.some((s: any) => !s.clock_in || !s.clock_out));
-    const isManual = records.some((r) => r.is_manual);
+    const attendedRecords = records.filter((r) => !r.is_absent);
+    const hasRecords = attendedRecords.length > 0;
+    const totalMinutes = attendedRecords.reduce((sum, r) => sum + r.total_hours, 0);
+    const totalBreakMinutes = attendedRecords.reduce((sum, r) => sum + r.total_break_minutes, 0);
+    const isPartial = attendedRecords.some((r) => r.sessions.some((s: any) => !s.clock_in || !s.clock_out));
+    const isManual = attendedRecords.some((r) => r.is_manual);
 
     // Parent sorts records DESCENDING (newest first)
     // For a single day's cell:
-    // records[0] is the LATEST session
-    // records[records.length - 1] is the EARLIEST session
-    const firstIn = records[records.length - 1]?.first_in;
-    const lastOut = records[0]?.last_out;
-    const sessionCount = records.reduce((sum, r) => sum + r.sessions.length, 0);
+    // attendedRecords[0] is the LATEST session
+    // attendedRecords[attendedRecords.length - 1] is the EARLIEST session
+    const firstIn = attendedRecords[attendedRecords.length - 1]?.first_in;
+    const lastOut = attendedRecords[0]?.last_out;
+    const sessionCount = attendedRecords.reduce((sum, r) => sum + r.sessions.length, 0);
 
     let bgClass = "";
     let textClass = "";
@@ -514,7 +530,7 @@ function CalendarCell({
         if (totalBreakMinutes > 0) {
             tooltipParts.push(`Total Break: ${formatDuration(totalBreakMinutes)}`);
             // Show individual break times
-            for (const rec of records) {
+            for (const rec of attendedRecords) {
                 for (const sess of rec.sessions) {
                     if (sess.breaks && sess.breaks.length > 0) {
                         for (let b = 0; b < sess.breaks.length; b++) {
@@ -533,13 +549,14 @@ function CalendarCell({
         if (isManual) tooltipParts.push("Manual entry");
         if (sessionCount > 1) tooltipParts.push(`${sessionCount} sessions`);
     } else {
-        tooltipParts.push(rosterMinutes > 0 ? "No attendance recorded" : "No records");
+        tooltipParts.push(rosterMinutes > 0 ? "No attendance recorded (Absent)" : "No records");
     }
 
     // Comparison logic: mismatch if rostered but no record, or hours differ significantly
-    // Only flag as absent if the date is in the past
+    // Only flag as absent if the date is in the past or an absent record is present
     const isPast = dateStr < todayStr;
-    const isAbsent = rosterMinutes > 0 && !hasRecords && isPast;
+    const isAbsentRecord = records.some((r) => r.is_absent);
+    const isAbsent = isAbsentRecord || (statusFilter === "all" && rosterMinutes > 0 && !hasRecords && isPast);
     const hasMismatch = (rosterMinutes > 0 && hasRecords && Math.abs(totalMinutes - rosterMinutes) > 15) || isAbsent;
 
     return (

@@ -20,7 +20,7 @@ import {
     calculateTotalHours
 } from "@/lib/attendance-grouper";
 import { ManualEntryModal } from "@/components/attendance/manual-entry-modal";
-import { AttendanceCalendar, getStartOfWeek } from "@/components/attendance/attendance-calendar";
+import { AttendanceCalendar, getStartOfWeek, getStartOfMonth, getPeriodRange } from "@/components/attendance/attendance-calendar";
 import { shiftDateKey } from "@/lib/calendar-period";
 import {
     Clock,
@@ -45,7 +45,9 @@ import {
     ClipboardList,
     CheckCircle2,
     XCircle,
-    MinusCircle
+    MinusCircle,
+    UserX,
+    Filter
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { AttendanceLog } from "@/types/database";
@@ -53,6 +55,7 @@ import { cn } from "@/lib/utils";
 import { EditAttendanceModal } from "@/components/attendance/edit-attendance-modal";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone, createBusinessTimestamp } from "@/lib/timezone-utils";
+import { identifyAbsentShifts, mergeAttendanceWithAbsences } from "@/lib/attendance-absent";
 
 /* ===== Types ===== */
 
@@ -87,6 +90,7 @@ interface GroupedAttendance {
         role_title: string;
     } | null;
     date: string;
+    searchDate?: string;
     first_in: string | null;
     last_out: string | null;
     sessions: Session[];
@@ -96,6 +100,8 @@ interface GroupedAttendance {
     device_info: string;
     override_reason?: string;
     raw_logs: AttendanceRecord[];
+    is_absent?: boolean;
+    shift?: any;
 }
 
 /* ===== Helpers ===== */
@@ -190,10 +196,49 @@ function ManagerAttendanceContent() {
     const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
+    const [listPeriod, setListPeriod] = useState<"week" | "fortnight" | "month" | "custom">("week");
     const [calendarAnchor, setCalendarAnchor] = useState<Date>(() => getStartOfWeek(new Date()));
     const [calendarPeriod, setCalendarPeriod] = useState<"week" | "fortnight" | "month">("week");
     const [selectedManualEntry, setSelectedManualEntry] = useState<{ employeeId: string; date: string; inTime?: string; outTime?: string } | null>(null);
+    const [statusFilter, setStatusFilter] = useState<"all" | "present" | "absent" | "incomplete" | "manual">("all");
     const queryClient = useQueryClient();
+
+    const currentPeriodRange = useMemo(() => {
+        if (listPeriod === "custom") return null;
+        return getPeriodRange(calendarAnchor, listPeriod);
+    }, [calendarAnchor, listPeriod]);
+
+    // Keep fromDate & toDate synced with current period when not in custom mode
+    useEffect(() => {
+        if (listPeriod !== "custom" && currentPeriodRange) {
+            setFromDate(currentPeriodRange.from);
+            setToDate(currentPeriodRange.to);
+        }
+    }, [listPeriod, currentPeriodRange]);
+
+    const navigatePeriod = (dir: 1 | -1) => {
+        const d = new Date(calendarAnchor);
+        if (listPeriod === "week") d.setDate(d.getDate() + 7 * dir);
+        else if (listPeriod === "fortnight") d.setDate(d.getDate() + 14 * dir);
+        else if (listPeriod === "month") d.setMonth(d.getMonth() + dir);
+        setCalendarAnchor(d);
+    };
+
+    const goToCurrentPeriod = () => {
+        if (listPeriod === "month") {
+            setCalendarAnchor(getStartOfMonth(new Date()));
+        } else {
+            setCalendarAnchor(getStartOfWeek(new Date()));
+        }
+    };
+
+    const isCurrentPeriod = useMemo(() => {
+        if (listPeriod === "custom") return false;
+        const nowAnchor = listPeriod === "month" ? getStartOfMonth(new Date()) : getStartOfWeek(new Date());
+        return calendarAnchor.getFullYear() === nowAnchor.getFullYear() &&
+               calendarAnchor.getMonth() === nowAnchor.getMonth() &&
+               calendarAnchor.getDate() === nowAnchor.getDate();
+    }, [calendarAnchor, listPeriod]);
 
     // Supabase Realtime Subscription for live updates
     useEffect(() => {
@@ -295,7 +340,7 @@ function ManagerAttendanceContent() {
             return true;
         });
 
-        return filteredSessions
+        const attendedRecords = filteredSessions
             .flatMap((group) =>
                 group.sessions.map((session) => {
                     // Build a Session object for each work session
@@ -349,15 +394,35 @@ function ManagerAttendanceContent() {
                             .filter(Boolean)
                             .join("; "),
                         raw_logs: session.all_logs as AttendanceRecord[],
+                        is_absent: false,
                     } as GroupedAttendance;
                 })
-            )
-            .sort((a, b) => {
-                const dateA = new Date(a.first_in || a.date).getTime();
-                const dateB = new Date(b.first_in || b.date).getTime();
-                return dateB - dateA;
-            });
-    }, [records, shifts, attendanceRequests, fromDate, toDate, businessTimezone]);
+            );
+
+        // Filter shifts by supervisor if supervisor role
+        const relevantShifts = user?.role === 'supervisor'
+            ? shifts.filter((s: any) => s.employee_id === user.employee_id)
+            : shifts;
+
+        // Filter shifts to date range
+        const scopedShifts = relevantShifts.filter((s: any) => {
+            const shiftDate = s.shift_date?.split('T')[0] || s.shift_date;
+            if (fromDate && toDate) return shiftDate >= fromDate && shiftDate <= toDate;
+            if (fromDate) return shiftDate >= fromDate;
+            if (toDate) return shiftDate <= toDate;
+            return true;
+        });
+
+        // Identify absent shifts
+        const absentRecords = identifyAbsentShifts(
+            scopedShifts,
+            attendedRecords,
+            businessTimezone
+        );
+
+        // Merge attended and absent records
+        return mergeAttendanceWithAbsences(attendedRecords, absentRecords) as GroupedAttendance[];
+    }, [records, shifts, attendanceRequests, fromDate, toDate, businessTimezone, user]);
 
     // If targetShift is fetched, automatically set filters to that shift's date to load the correct logs
     useEffect(() => {
@@ -395,6 +460,7 @@ function ManagerAttendanceContent() {
 
     const activeShift = useMemo(() => {
         if (!detailRow) return null;
+        if (detailRow.shift) return detailRow.shift;
 
         const cleanShiftDate = (sDate: string) => sDate?.split("T")[0] || sDate;
 
@@ -481,17 +547,29 @@ function ManagerAttendanceContent() {
 
 
     const filteredData: GroupedAttendance[] = useMemo(() => {
-        if (!searchQuery) return groupedRecords;
+        let list = groupedRecords;
+
+        if (statusFilter === "present") {
+            list = list.filter(r => !r.is_absent && r.sessions.every(s => s.clock_in && s.clock_out));
+        } else if (statusFilter === "absent") {
+            list = list.filter(r => r.is_absent);
+        } else if (statusFilter === "incomplete") {
+            list = list.filter(r => !r.is_absent && r.sessions.some(s => !s.clock_in || !s.clock_out));
+        } else if (statusFilter === "manual") {
+            list = list.filter(r => !r.is_absent && r.is_manual);
+        }
+
+        if (!searchQuery) return list;
 
         const q = searchQuery.toLowerCase();
-        return groupedRecords.filter(row => {
+        return list.filter(row => {
             const firstName = row.Employee?.first_name?.toLowerCase() || "";
             const lastName = row.Employee?.last_name?.toLowerCase() || "";
             const searchDate = row.date || ""; // We can add formatting here if needed
             const fullName = `${firstName} ${lastName}`;
             return fullName.includes(q) || firstName.includes(q) || lastName.includes(q) || searchDate.includes(q);
         });
-    }, [groupedRecords, searchQuery]);
+    }, [groupedRecords, searchQuery, statusFilter]);
 
     const filteredEmployees = useMemo(() => {
         if (!searchQuery) return employees;
@@ -502,6 +580,12 @@ function ManagerAttendanceContent() {
             return fullName.includes(q) || role.includes(q);
         });
     }, [employees, searchQuery]);
+
+    const calendarEmployees = useMemo(() => {
+        if (statusFilter === "all") return filteredEmployees;
+        const matchingEmployeeIds = new Set(filteredData.map((r) => r.employee_id));
+        return filteredEmployees.filter((e: any) => matchingEmployeeIds.has(e.employee_id));
+    }, [filteredEmployees, filteredData, statusFilter]);
     // Extract unique employees for manual entry modal
     const uniqueEmployees = useMemo(() => {
         const employees = new Map<string, { employee_id: string; first_name: string; last_name: string }>();
@@ -566,60 +650,84 @@ function ManagerAttendanceContent() {
         {
             key: "first_in",
             label: "First In",
-            render: (row) => (
-                <div className="flex items-center gap-2">
-                    <ArrowDownCircle
-                        size={16}
-                        className={cn(
-                            row.first_in
-                                ? "text-[hsl(var(--success))]"
-                                : "text-[hsl(var(--muted-foreground))]/40"
-                        )}
-                    />
-                    <span
-                        className={cn(
-                            "text-sm font-medium",
-                            row.first_in
-                                ? "text-[hsl(var(--foreground))]"
-                                : "text-[hsl(var(--muted-foreground))]/50"
-                        )}
-                    >
-                        {formatTime(row.first_in, businessTimezone)}
-                    </span>
-                </div>
-            ),
+            render: (row) => {
+                if (row.is_absent) {
+                    return (
+                        <span className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200/60 px-2 py-0.5 rounded">
+                            No Clock In
+                        </span>
+                    );
+                }
+                return (
+                    <div className="flex items-center gap-2">
+                        <ArrowDownCircle
+                            size={16}
+                            className={cn(
+                                row.first_in
+                                    ? "text-[hsl(var(--success))]"
+                                    : "text-[hsl(var(--muted-foreground))]/40"
+                            )}
+                        />
+                        <span
+                            className={cn(
+                                "text-sm font-medium",
+                                row.first_in
+                                    ? "text-[hsl(var(--foreground))]"
+                                    : "text-[hsl(var(--muted-foreground))]/50"
+                            )}
+                        >
+                            {formatTime(row.first_in, businessTimezone)}
+                        </span>
+                    </div>
+                );
+            },
         },
         {
             key: "last_out",
             label: "Last Out",
-            render: (row) => (
-                <div className="flex items-center gap-2">
-                    <ArrowUpCircle
-                        size={16}
-                        className={cn(
-                            row.last_out
-                                ? "text-[hsl(var(--warning))]"
-                                : "text-[hsl(var(--muted-foreground))]/40"
-                        )}
-                    />
-                    <span
-                        className={cn(
-                            "text-sm font-medium",
-                            row.last_out
-                                ? "text-[hsl(var(--foreground))]"
-                                : "text-[hsl(var(--muted-foreground))]/50"
-                        )}
-                    >
-                        {formatTime(row.last_out, businessTimezone)}
-                    </span>
-                </div>
-            ),
+            render: (row) => {
+                if (row.is_absent) {
+                    return <span className="text-xs text-[hsl(var(--muted-foreground))]/40">--:--</span>;
+                }
+                return (
+                    <div className="flex items-center gap-2">
+                        <ArrowUpCircle
+                            size={16}
+                            className={cn(
+                                row.last_out
+                                    ? "text-[hsl(var(--warning))]"
+                                    : "text-[hsl(var(--muted-foreground))]/40"
+                            )}
+                        />
+                        <span
+                            className={cn(
+                                "text-sm font-medium",
+                                row.last_out
+                                    ? "text-[hsl(var(--foreground))]"
+                                    : "text-[hsl(var(--muted-foreground))]/50"
+                            )}
+                        >
+                            {formatTime(row.last_out, businessTimezone)}
+                        </span>
+                    </div>
+                );
+            },
         },
         {
             key: "total_hours",
             label: "Total Hours",
             sortable: true,
             render: (row) => {
+                if (row.is_absent) {
+                    return (
+                        <div className="flex items-center gap-1.5">
+                            <span className="text-sm font-semibold text-[hsl(var(--muted-foreground))] tabular-nums">0h 0m</span>
+                            <span className="text-[10px] font-medium text-rose-600 dark:text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded-full">
+                                absent
+                            </span>
+                        </div>
+                    );
+                }
                 const hasIncomplete = row.sessions.some(
                     (s) => !s.clock_in || !s.clock_out
                 );
@@ -671,23 +779,42 @@ function ManagerAttendanceContent() {
         {
             key: "sessions_count",
             label: "Sessions",
-            render: (row) => (
-                <button
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        setDetailRow(row);
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))] hover:bg-[hsl(var(--brand))]/15 px-2.5 py-1 rounded-full transition-colors"
-                >
-                    <Layers size={12} />
-                    {row.sessions.length} {row.sessions.length === 1 ? "session" : "sessions"}
-                </button>
-            ),
+            render: (row) => {
+                if (row.is_absent) {
+                    return (
+                        <button
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                setDetailRow(row);
+                            }}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-200/60 dark:border-rose-900/40 px-2.5 py-1 rounded-full transition-colors"
+                        >
+                            <AlertCircle size={12} className="text-rose-500" />
+                            Absent
+                        </button>
+                    );
+                }
+                return (
+                    <button
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailRow(row);
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))] hover:bg-[hsl(var(--brand))]/15 px-2.5 py-1 rounded-full transition-colors"
+                    >
+                        <Layers size={12} />
+                        {row.sessions.length} {row.sessions.length === 1 ? "session" : "sessions"}
+                    </button>
+                );
+            },
         },
         {
             key: "override",
             label: "Status",
             render: (row) => {
+                if (row.is_absent) {
+                    return <StatusBadge status="absent" label="Absent" />;
+                }
                 const hasPending = row.sessions.some((s: any) => s.has_pending_request);
 
                 if (hasPending) {
@@ -717,37 +844,60 @@ function ManagerAttendanceContent() {
         },
         {
             key: "actions",
-            label: "Edit",
-            render: (row) => (
-                <button
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        setEditingLog({ ...row.raw_logs[0], all_logs: row.raw_logs, Employee: row.Employee });
-                        setIsEditModalOpen(true);
-                    }}
-                    className="p-2 rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))] transition-all"
-                    title="Edit Session"
-                >
-                    <Edit2 size={16} />
-                </button>
-            ),
+            label: "Action",
+            render: (row) => {
+                if (row.is_absent) {
+                    return (
+                        <button
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                const shift = row.shift;
+                                setSelectedManualEntry({
+                                    employeeId: row.employee_id,
+                                    date: row.date,
+                                    inTime: shift?.start_time ? formatTime(shift.start_time, businessTimezone) : undefined,
+                                    outTime: shift?.end_time ? formatTime(shift.end_time, businessTimezone) : undefined,
+                                });
+                                setIsManualEntryModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 transition-all"
+                            title="Record Attendance for Missed Shift"
+                        >
+                            <Plus size={14} />
+                            <span>Mark In</span>
+                        </button>
+                    );
+                }
+                return (
+                    <button
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingLog({ ...row.raw_logs[0], all_logs: row.raw_logs, Employee: row.Employee });
+                            setIsEditModalOpen(true);
+                        }}
+                        className="p-2 rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))] transition-all"
+                        title="Edit Session"
+                    >
+                        <Edit2 size={16} />
+                    </button>
+                );
+            },
         },
     ];
 
     /* ── Summary stats ── */
-    const totalSessions = filteredData.length;
-    const missingPunch = filteredData.filter(
-        (r: GroupedAttendance) => r.sessions.some((s: Session) => !s.clock_in || !s.clock_out)
+    const totalRecords = groupedRecords.length;
+    const totalAbsent = groupedRecords.filter((r: GroupedAttendance) => r.is_absent).length;
+    const missingPunch = groupedRecords.filter(
+        (r: GroupedAttendance) => !r.is_absent && r.sessions.some((s: Session) => !s.clock_in || !s.clock_out)
     ).length;
-    const manualEntries = filteredData.filter((r: GroupedAttendance) => r.is_manual).length;
-    const totalWorkedMinutes = filteredData.reduce(
-        (sum, r: GroupedAttendance) => sum + r.total_hours,
-        0
-    );
-    const totalBreakMinutesAll = filteredData.reduce(
-        (sum, r: GroupedAttendance) => sum + r.total_break_minutes,
-        0
-    );
+    const manualEntries = groupedRecords.filter((r: GroupedAttendance) => !r.is_absent && r.is_manual).length;
+    const totalWorkedMinutes = groupedRecords
+        .filter((r: GroupedAttendance) => !r.is_absent)
+        .reduce((sum, r: GroupedAttendance) => sum + r.total_hours, 0);
+    const totalBreakMinutesAll = groupedRecords
+        .filter((r: GroupedAttendance) => !r.is_absent)
+        .reduce((sum, r: GroupedAttendance) => sum + r.total_break_minutes, 0);
 
     const handleRowClick = useCallback((row: GroupedAttendance) => {
         setDetailRow(row);
@@ -763,7 +913,7 @@ function ManagerAttendanceContent() {
             pageDescription={layoutRole === 'supervisor' ? "Review and manage your clock in/out records" : "Review employee clock in/out records"}
         >
             {/* Summary Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-4 sm:mb-6">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-4 mb-4 sm:mb-6">
                 <div className="flex items-center gap-2.5 sm:gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:p-5 shadow-sm">
                     <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
                         <Clock size={18} className="sm:w-6 sm:h-6" />
@@ -772,7 +922,7 @@ function ManagerAttendanceContent() {
                         <p className="text-[10px] sm:text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider truncate">
                             Total Shifts
                         </p>
-                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">{totalSessions}</p>
+                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">{totalRecords}</p>
                     </div>
                 </div>
 
@@ -790,6 +940,50 @@ function ManagerAttendanceContent() {
                     </div>
                 </div>
 
+                <button
+                    type="button"
+                    onClick={() => setStatusFilter((curr) => curr === "absent" ? "all" : "absent")}
+                    className={cn(
+                        "text-left flex items-center gap-2.5 sm:gap-4 rounded-xl border p-3 sm:p-5 shadow-sm transition-all cursor-pointer",
+                        statusFilter === "absent"
+                            ? "border-rose-300 dark:border-rose-800 bg-rose-50/30 dark:bg-rose-950/20 ring-2 ring-rose-400/20"
+                            : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]/40"
+                    )}
+                    title={statusFilter === "absent" ? "Clear Absent filter" : "Filter by Absent"}
+                >
+                    <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-rose-500/10 text-rose-500 dark:text-rose-400">
+                        <UserX size={18} className="sm:w-6 sm:h-6" />
+                    </div>
+                    <div className="min-w-0">
+                        <p className="text-[10px] sm:text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider truncate">
+                            Absent
+                        </p>
+                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate text-[hsl(var(--foreground))]">{totalAbsent}</p>
+                    </div>
+                </button>
+
+                <button
+                    type="button"
+                    onClick={() => setStatusFilter((curr) => curr === "incomplete" ? "all" : "incomplete")}
+                    className={cn(
+                        "text-left flex items-center gap-2.5 sm:gap-4 rounded-xl border p-3 sm:p-5 shadow-sm transition-all cursor-pointer",
+                        statusFilter === "incomplete"
+                            ? "border-[hsl(var(--warning))] bg-[hsl(var(--warning-light))]/40 ring-2 ring-[hsl(var(--warning))]/40"
+                            : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--warning))]/50"
+                    )}
+                    title={statusFilter === "incomplete" ? "Clear Incomplete filter" : "Filter by Incomplete"}
+                >
+                    <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--warning-light))] text-[hsl(var(--warning))]">
+                        <AlertCircle size={18} className="sm:w-6 sm:h-6" />
+                    </div>
+                    <div className="min-w-0">
+                        <p className="text-[10px] sm:text-xs font-semibold text-[hsl(var(--warning))] uppercase tracking-wider truncate">
+                            Incomplete
+                        </p>
+                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">{missingPunch}</p>
+                    </div>
+                </button>
+
                 <div className="flex items-center gap-2.5 sm:gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:p-5 shadow-sm">
                     <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-amber-50 text-amber-600">
                         <Coffee size={18} className="sm:w-6 sm:h-6" />
@@ -803,23 +997,11 @@ function ManagerAttendanceContent() {
                         </p>
                     </div>
                 </div>
-
-                <div className="flex items-center gap-2.5 sm:gap-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:p-5 shadow-sm">
-                    <div className="flex h-9 w-9 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-lg sm:rounded-xl bg-[hsl(var(--warning-light))] text-[hsl(var(--warning))]">
-                        <AlertCircle size={18} className="sm:w-6 sm:h-6" />
-                    </div>
-                    <div className="min-w-0">
-                        <p className="text-[10px] sm:text-xs font-semibold text-[hsl(var(--warning))] uppercase tracking-wider truncate">
-                            Incomplete
-                        </p>
-                        <p className="text-lg sm:text-2xl font-bold mt-0.5 truncate">{missingPunch}</p>
-                    </div>
-                </div>
             </div>
 
-            {/* Filters & View Toggle */}
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-                <div className="flex flex-wrap items-center gap-3">
+            {/* Top Toolbar: View Toggle & Status Filter on Left; Search & Manual Entry on Right */}
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+                <div className="flex items-center gap-3">
                     {/* View Toggle */}
                     <div className="flex items-center bg-[hsl(var(--muted))] rounded-lg p-0.5">
                         <button
@@ -848,40 +1030,24 @@ function ManagerAttendanceContent() {
                         </button>
                     </div>
 
-                    {viewMode === "list" && (
-                        <>
-                            <button
-                                onClick={() => stepDays(-1)}
-                                disabled={!canStepDays}
-                                aria-label="Previous day"
-                                title={canStepDays ? "Previous day" : "Pick a date first"}
-                                className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 text-[hsl(var(--muted-foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--brand-light))] hover:text-[hsl(var(--brand))] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[hsl(var(--card))] disabled:hover:text-[hsl(var(--muted-foreground))]"
-                            >
-                                <ChevronLeft size={16} />
-                            </button>
-                            <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 shadow-sm">
-                                <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">From</span>
-                                <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="bg-transparent text-sm focus:outline-none" />
-                            </div>
-                            <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 shadow-sm">
-                                <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">To</span>
-                                <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="bg-transparent text-sm focus:outline-none" />
-                            </div>
-                            <button
-                                onClick={() => stepDays(1)}
-                                disabled={!canStepDays}
-                                aria-label="Next day"
-                                title={canStepDays ? "Next day" : "Pick a date first"}
-                                className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 text-[hsl(var(--muted-foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--brand-light))] hover:text-[hsl(var(--brand))] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[hsl(var(--card))] disabled:hover:text-[hsl(var(--muted-foreground))]"
-                            >
-                                <ChevronRight size={16} />
-                            </button>
-                            <button onClick={() => { setFromDate(today); setToDate(today); }} className={cn("text-xs font-medium px-3 py-1.5 rounded-lg transition-colors", fromDate === today && toDate === today ? "bg-[hsl(var(--brand))] text-white" : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--brand-light))] hover:text-[hsl(var(--brand))]")}>Today</button>
-                            {(fromDate !== today || toDate !== today) && (
-                                <button onClick={() => { setFromDate(""); setToDate(""); }} className="text-xs font-medium text-[hsl(var(--brand))] hover:underline underline-offset-4">All Time</button>
-                            )}
-                        </>
-                    )}
+                    {/* Status Filter Dropdown */}
+                    <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 shadow-sm">
+                        <Filter size={14} className="text-[hsl(var(--muted-foreground))] shrink-0" />
+                        <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
+                            Status:
+                        </span>
+                        <select
+                            value={statusFilter}
+                            onChange={(e) => setStatusFilter(e.target.value as any)}
+                            className="bg-transparent text-xs font-semibold text-[hsl(var(--foreground))] focus:outline-none cursor-pointer pr-1"
+                        >
+                            <option value="all" className="bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">All Statuses</option>
+                            <option value="present" className="bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">Present</option>
+                            <option value="absent" className="bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">Absent {totalAbsent > 0 ? `(${totalAbsent})` : ""}</option>
+                            <option value="incomplete" className="bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">Incomplete {missingPunch > 0 ? `(${missingPunch})` : ""}</option>
+                            <option value="manual" className="bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">Manual {manualEntries > 0 ? `(${manualEntries})` : ""}</option>
+                        </select>
+                    </div>
                 </div>
 
                 <div className="flex items-center gap-3 w-full lg:w-auto">
@@ -914,6 +1080,144 @@ function ManagerAttendanceContent() {
                 </div>
             </div>
 
+            {/* Row 2: List View Controls (Period Tabs on Left below Status, Date Range with Prev/Next on Right — Same as Calendar View) */}
+            {viewMode === "list" && (
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    {/* Period selector on Left */}
+                    <div className="flex items-center bg-[hsl(var(--muted))] rounded-lg p-0.5">
+                        {(
+                            [
+                                { id: "week", label: "Weekly" },
+                                { id: "fortnight", label: "Fortnightly" },
+                                { id: "month", label: "Monthly" },
+                                { id: "custom", label: "Custom" },
+                            ] as const
+                        ).map((p) => (
+                            <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => {
+                                    setListPeriod(p.id);
+                                    if (p.id !== "custom") {
+                                        setCalendarPeriod(p.id);
+                                    }
+                                }}
+                                className={cn(
+                                    "px-3 py-1.5 text-xs font-semibold rounded-md transition-all",
+                                    listPeriod === p.id
+                                        ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                                        : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                                )}
+                            >
+                                {p.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Date Navigation on Right (Same layout as Calendar view) */}
+                    {listPeriod !== "custom" && currentPeriodRange && (
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => navigatePeriod(-1)}
+                                className="p-1.5 rounded-lg hover:bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
+                                aria-label="Previous period"
+                            >
+                                <ChevronLeft size={18} />
+                            </button>
+                            <span className="text-sm font-semibold min-w-45 text-center text-[hsl(var(--foreground))]">
+                                {currentPeriodRange.label}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => navigatePeriod(1)}
+                                className="p-1.5 rounded-lg hover:bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors"
+                                aria-label="Next period"
+                            >
+                                <ChevronRight size={18} />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={goToCurrentPeriod}
+                                className="text-xs font-medium px-3 py-1.5 rounded-lg bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand))]/90 transition-colors shadow-sm"
+                            >
+                                Today
+                            </button>
+                        </div>
+                    )}
+
+                    {/* Custom Date Range Picker (Opens on Right when Custom is selected) */}
+                    {listPeriod === "custom" && (
+                        <div className="flex items-center gap-2 flex-wrap animate-in fade-in">
+                            <button
+                                type="button"
+                                onClick={() => stepDays(-1)}
+                                disabled={!canStepDays}
+                                aria-label="Previous day"
+                                title={canStepDays ? "Previous day" : "Pick a date first"}
+                                className="p-1.5 rounded-lg hover:bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                                <ChevronLeft size={18} />
+                            </button>
+
+                            <div className="flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 shadow-sm text-xs">
+                                <span className="font-medium text-[hsl(var(--muted-foreground))]">From</span>
+                                <input
+                                    type="date"
+                                    value={fromDate}
+                                    onChange={(e) => setFromDate(e.target.value)}
+                                    className="bg-transparent text-xs font-semibold focus:outline-none"
+                                />
+                            </div>
+
+                            <div className="flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 shadow-sm text-xs">
+                                <span className="font-medium text-[hsl(var(--muted-foreground))]">To</span>
+                                <input
+                                    type="date"
+                                    value={toDate}
+                                    onChange={(e) => setToDate(e.target.value)}
+                                    className="bg-transparent text-xs font-semibold focus:outline-none"
+                                />
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => stepDays(1)}
+                                disabled={!canStepDays}
+                                aria-label="Next day"
+                                title={canStepDays ? "Next day" : "Pick a date first"}
+                                className="p-1.5 rounded-lg hover:bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                                <ChevronRight size={18} />
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setFromDate(today);
+                                    setToDate(today);
+                                }}
+                                className="text-xs font-medium px-3 py-1.5 rounded-lg bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand))]/90 transition-colors shadow-sm"
+                            >
+                                Today
+                            </button>
+                            {(fromDate !== today || toDate !== today) && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setFromDate("");
+                                        setToDate("");
+                                    }}
+                                    className="text-xs font-medium text-[hsl(var(--brand))] hover:underline underline-offset-4 ml-1"
+                                >
+                                    All Time
+                                </button>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
+
             {/* View: List or Calendar */}
             {viewMode === "list" ? (
                 <DataTable
@@ -925,57 +1229,104 @@ function ManagerAttendanceContent() {
                     onRowClick={handleRowClick}
                     pageSize={10}
                     maxHeight="calc(100vh - 430px)"
-                    mobileCardRender={(row) => (
-                        <div className="p-4 flex flex-col gap-3 active:bg-[hsl(var(--muted))]/30 transition-colors">
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-sm font-bold shadow-sm">
-                                        {row.Employee?.first_name?.[0] ?? ""}{row.Employee?.last_name?.[0] ?? ""}
+                    mobileCardRender={(row) => {
+                        if (row.is_absent) {
+                            return (
+                                <div className="p-4 flex flex-col gap-3 active:bg-[hsl(var(--muted))]/30 transition-colors">
+                                    <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-sm font-bold shadow-sm">
+                                                {row.Employee?.first_name?.[0] ?? ""}{row.Employee?.last_name?.[0] ?? ""}
+                                            </div>
+                                            <div className="flex flex-col">
+                                                <span className="font-bold text-[hsl(var(--foreground))]">
+                                                    {row.Employee ? `${row.Employee.first_name} ${row.Employee.last_name}` : "Unknown"}
+                                                </span>
+                                                <span className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider">
+                                                    {new Date(row.date).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })}
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <StatusBadge status="absent" label="Absent" />
+                                            <button
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    const shift = row.shift;
+                                                    setSelectedManualEntry({
+                                                        employeeId: row.employee_id,
+                                                        date: row.date,
+                                                        inTime: shift?.start_time ? formatTime(shift.start_time, businessTimezone) : undefined,
+                                                        outTime: shift?.end_time ? formatTime(shift.end_time, businessTimezone) : undefined,
+                                                    });
+                                                    setIsManualEntryModalOpen(true);
+                                                }}
+                                                className="p-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors"
+                                                title="Record Attendance"
+                                            >
+                                                <Plus size={16} />
+                                            </button>
+                                        </div>
                                     </div>
-                                    <div className="flex flex-col">
-                                        <span className="font-bold text-[hsl(var(--foreground))]">
-                                            {row.Employee ? `${row.Employee.first_name} ${row.Employee.last_name}` : "Unknown"}
-                                        </span>
-                                        <span className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider">
-                                            {new Date(row.date).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })}
-                                        </span>
+                                    <div className="flex items-center justify-between text-xs text-rose-600 font-semibold bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/60 dark:border-rose-900 px-3 py-1.5 rounded-lg">
+                                        <span>No Attendance Recorded</span>
+                                        <span className="text-[11px] font-normal text-rose-700 dark:text-rose-300">Rostered: {formatDuration(row.rostered_minutes)}</span>
                                     </div>
                                 </div>
-                                <div className="flex items-center gap-3">
-                                    <div className="flex flex-col items-end">
-                                        <span className="text-sm font-black text-[hsl(var(--brand))]">{formatDuration(row.total_hours)}</span>
-                                        <span className="text-[10px] text-[hsl(var(--muted-foreground))] uppercase font-bold">{row.sessions.length} {row.sessions.length === 1 ? 'session' : 'sessions'}</span>
+                            );
+                        }
+                        return (
+                            <div className="p-4 flex flex-col gap-3 active:bg-[hsl(var(--muted))]/30 transition-colors">
+                                <div className="flex items-center justify-between">
+                                    <div className="flex items-center gap-3">
+                                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-sm font-bold shadow-sm">
+                                            {row.Employee?.first_name?.[0] ?? ""}{row.Employee?.last_name?.[0] ?? ""}
+                                        </div>
+                                        <div className="flex flex-col">
+                                            <span className="font-bold text-[hsl(var(--foreground))]">
+                                                {row.Employee ? `${row.Employee.first_name} ${row.Employee.last_name}` : "Unknown"}
+                                            </span>
+                                            <span className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider">
+                                                {new Date(row.date).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })}
+                                            </span>
+                                        </div>
                                     </div>
-                                    <button
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            setEditingLog({ ...row.raw_logs[0], all_logs: row.raw_logs, Employee: row.Employee });
-                                            setIsEditModalOpen(true);
-                                        }}
-                                        className="p-2 -mr-2 rounded-full hover:bg-[hsl(var(--brand-light))]/50 transition-colors"
-                                    >
-                                        <Edit2 size={16} className="text-[hsl(var(--brand))]" />
-                                    </button>
+                                    <div className="flex items-center gap-3">
+                                        <div className="flex flex-col items-end">
+                                            <span className="text-sm font-black text-[hsl(var(--brand))]">{formatDuration(row.total_hours)}</span>
+                                            <span className="text-[10px] text-[hsl(var(--muted-foreground))] uppercase font-bold">{row.sessions.length} {row.sessions.length === 1 ? 'session' : 'sessions'}</span>
+                                        </div>
+                                        <button
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                setEditingLog({ ...row.raw_logs[0], all_logs: row.raw_logs, Employee: row.Employee });
+                                                setIsEditModalOpen(true);
+                                            }}
+                                            className="p-2 -mr-2 rounded-full hover:bg-[hsl(var(--brand-light))]/50 transition-colors"
+                                        >
+                                            <Edit2 size={16} className="text-[hsl(var(--brand))]" />
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-4">
+                                    <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--success))] font-bold bg-[hsl(var(--success-light))]/20 px-2 py-1 rounded-lg">
+                                        <ArrowDownCircle size={12} />
+                                        {formatTime(row.first_in, businessTimezone)}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--warning))] font-bold bg-[hsl(var(--warning-light))]/20 px-2 py-1 rounded-lg">
+                                        <ArrowUpCircle size={12} />
+                                        {formatTime(row.last_out, businessTimezone)}
+                                    </div>
+                                    {row.is_manual && <StatusBadge status="manual" className="scale-75 origin-left" />}
                                 </div>
                             </div>
-                            <div className="flex items-center gap-4">
-                                <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--success))] font-bold bg-[hsl(var(--success-light))]/20 px-2 py-1 rounded-lg">
-                                    <ArrowDownCircle size={12} />
-                                    {formatTime(row.first_in, businessTimezone)}
-                                </div>
-                                <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--warning))] font-bold bg-[hsl(var(--warning-light))]/20 px-2 py-1 rounded-lg">
-                                    <ArrowUpCircle size={12} />
-                                    {formatTime(row.last_out, businessTimezone)}
-                                </div>
-                                {row.is_manual && <StatusBadge status="manual" className="scale-75 origin-left" />}
-                            </div>
-                        </div>
-                    )}
+                        );
+                    }}
                 />
             ) : (
                 <AttendanceCalendar
                     data={filteredData}
-                    employees={filteredEmployees.map((e: any) => ({
+                    employees={calendarEmployees.map((e: any) => ({
                         employee_id: e.employee_id,
                         first_name: e.first_name,
                         last_name: e.last_name,
@@ -987,7 +1338,11 @@ function ManagerAttendanceContent() {
                     anchor={calendarAnchor}
                     onAnchorChange={setCalendarAnchor}
                     period={calendarPeriod}
-                    onPeriodChange={setCalendarPeriod}
+                    onPeriodChange={(p) => {
+                        setCalendarPeriod(p);
+                        setListPeriod(p);
+                    }}
+                    statusFilter={statusFilter}
                     onCellClick={(records, employee, date) => {
                         if (records.length > 0) {
                             setDetailRow(records[0] as GroupedAttendance);
@@ -1094,130 +1449,170 @@ function ManagerAttendanceContent() {
                                 </div>
                             )}
 
-                            <p className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider mb-3 flex items-center gap-1.5">
-                                <Layers size={12} />
-                                {detailRow.sessions.length} {detailRow.sessions.length === 1 ? "Session" : "Sessions"}
-                            </p>
-                            <div className="space-y-3">
-                                {detailRow.sessions.map((s: Session, i: number) => {
-                                    const isIncomplete = !s.clock_in || !s.clock_out;
-                                    return (
-                                        <div
-                                            key={i}
-                                            className={cn(
-                                                "flex flex-col gap-4 p-4 rounded-xl border transition-colors",
-                                                isIncomplete
-                                                    ? "border-[hsl(var(--warning))]/30 bg-[hsl(var(--warning-light))]/10"
-                                                    : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30"
-                                            )}
-                                        >
-                                            <div className="flex items-center gap-4">
-                                                {/* Session number */}
-                                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs font-bold">
-                                                    {i + 1}
-                                                </div>
-
-                                                {/* Times */}
-                                                <div className="flex-1 grid grid-cols-3 gap-2 text-sm">
-                                                    <div>
-                                                        <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-medium">
-                                                            In
-                                                        </p>
-                                                        <p className="font-semibold flex items-center gap-1">
-                                                            <ArrowDownCircle
-                                                                size={12}
-                                                                className={cn(
-                                                                    s.clock_in
-                                                                        ? "text-[hsl(var(--success))]"
-                                                                        : "text-[hsl(var(--muted-foreground))]/40"
-                                                                )}
-                                                            />
-                                                            {formatTime(s.clock_in, businessTimezone)}
-                                                        </p>
-                                                    </div>
-                                                    <div>
-                                                        <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-medium">
-                                                            Out
-                                                        </p>
-                                                        <p className="font-semibold flex items-center gap-1">
-                                                            <ArrowUpCircle
-                                                                size={12}
-                                                                className={cn(
-                                                                    s.clock_out
-                                                                        ? "text-[hsl(var(--warning))]"
-                                                                        : "text-[hsl(var(--muted-foreground))]/40"
-                                                                )}
-                                                            />
-                                                            {formatTime(s.clock_out, businessTimezone)}
-                                                        </p>
-                                                    </div>
-                                                    <div>
-                                                        <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-medium">
-                                                            Duration
-                                                        </p>
-                                                        <p className="font-semibold tabular-nums">
-                                                            {s.duration_minutes != null
-                                                                ? formatDuration(s.duration_minutes)
-                                                                : "—"}
-                                                        </p>
-                                                    </div>
-                                                </div>
-
-                                                {/* Edit Button - Mobile Only */}
-                                                <button
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        // Pass only logs for this specific session
-                                                        setEditingLog({
-                                                            ...s.raw_logs[0],
-                                                            all_logs: s.raw_logs,
-                                                            Employee: detailRow.Employee
-                                                        });
-                                                        setIsEditModalOpen(true);
-                                                    }}
-                                                    className="flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--warning-light))]/50 text-[hsl(var(--warning-foreground))] hover:bg-[hsl(var(--warning))] hover:text-white transition-all shadow-sm"
-                                                    title="Edit this session"
-                                                >
-                                                    <Edit2 size={14} />
-                                                </button>
+                            {detailRow.is_absent ? (
+                                <div className="space-y-4 mb-4 animate-in fade-in">
+                                    <div className="p-4 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm text-[hsl(var(--foreground))]">
+                                        <div className="flex items-start gap-3">
+                                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-500/10 text-rose-500 dark:text-rose-400 mt-0.5">
+                                                <UserX size={16} />
                                             </div>
-
-                                            {/* Breaks Section */}
-                                            {s.breaks && s.breaks.length > 0 && (
-                                                <div className="mt-2 pt-3 border-t border-[hsl(var(--border))]/50">
-                                                    <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-bold mb-2 flex items-center gap-1.5">
-                                                        <Coffee size={12} className="text-[hsl(var(--brand))]" />
-                                                        Breaks ({s.breaks.length / 2 | 0})
-                                                    </p>
-                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
-                                                        {(() => {
-                                                            const pairs = [];
-                                                            for (let b = 0; b < s.breaks.length; b++) {
-                                                                if (s.breaks[b].event_type === 'BREAK_START') {
-                                                                    const end = s.breaks.find((bx: any, idx: number) => idx > b && bx.event_type === 'BREAK_END');
-                                                                    pairs.push({ start: s.breaks[b], end });
-                                                                }
-                                                            }
-                                                            return pairs.map((pair, idx) => (
-                                                                <div key={idx} className="flex items-center justify-between text-xs bg-[hsl(var(--background))] px-2.5 py-1.5 rounded-lg border border-[hsl(var(--border))]/50">
-                                                                    <div className="flex items-center gap-3">
-                                                                        <span className="text-[hsl(var(--muted-foreground))] font-medium">#{idx + 1}</span>
-                                                                        <div className="flex items-center gap-2">
-                                                                            <span className="font-semibold text-[hsl(var(--foreground))]">{formatTime(pair.start.timestamp, businessTimezone)}</span>
-                                                                            <ArrowRight size={10} className="text-[hsl(var(--muted-foreground))]" />
-                                                                            <span className="font-semibold text-[hsl(var(--foreground))]">{pair.end ? formatTime(pair.end.timestamp, businessTimezone) : '—'}</span>
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            ));
-                                                        })()}
-                                                    </div>
-                                                </div>
-                                            )}
+                                            <div className="space-y-1 min-w-0">
+                                                <p className="font-semibold text-sm text-[hsl(var(--foreground))]">Absent from Rostered Shift</p>
+                                                <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
+                                                    Employee was scheduled for this shift but did not clock in or clock out. No attendance logs were captured by the system.
+                                                </p>
+                                            </div>
                                         </div>
-                                    );
-                                })}
-                            </div>
+                                        <div className="mt-4 pt-3 border-t border-[hsl(var(--border))] flex flex-wrap items-center justify-between gap-2">
+                                            <span className="text-xs text-[hsl(var(--muted-foreground))] font-medium">Was the employee actually present?</span>
+                                            <Button
+                                                size="sm"
+                                                onClick={() => {
+                                                    const shift = detailRow.shift || activeShift;
+                                                    setSelectedManualEntry({
+                                                        employeeId: detailRow.employee_id,
+                                                        date: detailRow.date,
+                                                        inTime: shift?.start_time ? formatTime(shift.start_time, businessTimezone) : undefined,
+                                                        outTime: shift?.end_time ? formatTime(shift.end_time, businessTimezone) : undefined,
+                                                    });
+                                                    setIsManualEntryModalOpen(true);
+                                                }}
+                                                className="bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white text-xs h-8 shadow-sm font-medium"
+                                            >
+                                                <Plus size={14} className="mr-1" />
+                                                Record Manual Entry
+                                            </Button>
+                                        </div>
+                                    </div>
+                                </div>
+                            ) : (
+                                <>
+                                    <p className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider mb-3 flex items-center gap-1.5">
+                                        <Layers size={12} />
+                                        {detailRow.sessions.length} {detailRow.sessions.length === 1 ? "Session" : "Sessions"}
+                                    </p>
+                                    <div className="space-y-3">
+                                        {detailRow.sessions.map((s: Session, i: number) => {
+                                            const isIncomplete = !s.clock_in || !s.clock_out;
+                                            return (
+                                                <div
+                                                    key={i}
+                                                    className={cn(
+                                                        "flex flex-col gap-4 p-4 rounded-xl border transition-colors",
+                                                        isIncomplete
+                                                            ? "border-[hsl(var(--warning))]/30 bg-[hsl(var(--warning-light))]/10"
+                                                            : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30"
+                                                    )}
+                                                >
+                                                    <div className="flex items-center gap-4">
+                                                        {/* Session number */}
+                                                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs font-bold">
+                                                            {i + 1}
+                                                        </div>
+
+                                                        {/* Times */}
+                                                        <div className="flex-1 grid grid-cols-3 gap-2 text-sm">
+                                                            <div>
+                                                                <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-medium">
+                                                                    In
+                                                                </p>
+                                                                <p className="font-semibold flex items-center gap-1">
+                                                                    <ArrowDownCircle
+                                                                        size={12}
+                                                                        className={cn(
+                                                                            s.clock_in
+                                                                                ? "text-[hsl(var(--success))]"
+                                                                                : "text-[hsl(var(--muted-foreground))]/40"
+                                                                        )}
+                                                                    />
+                                                                    {formatTime(s.clock_in, businessTimezone)}
+                                                                </p>
+                                                            </div>
+                                                            <div>
+                                                                <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-medium">
+                                                                    Out
+                                                                </p>
+                                                                <p className="font-semibold flex items-center gap-1">
+                                                                    <ArrowUpCircle
+                                                                        size={12}
+                                                                        className={cn(
+                                                                            s.clock_out
+                                                                                ? "text-[hsl(var(--warning))]"
+                                                                                : "text-[hsl(var(--muted-foreground))]/40"
+                                                                        )}
+                                                                    />
+                                                                    {formatTime(s.clock_out, businessTimezone)}
+                                                                </p>
+                                                            </div>
+                                                            <div>
+                                                                <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-medium">
+                                                                    Duration
+                                                                </p>
+                                                                <p className="font-semibold tabular-nums">
+                                                                    {s.duration_minutes != null
+                                                                        ? formatDuration(s.duration_minutes)
+                                                                        : "—"}
+                                                                </p>
+                                                            </div>
+                                                        </div>
+
+                                                        {/* Edit Button - Mobile Only */}
+                                                        <button
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                // Pass only logs for this specific session
+                                                                setEditingLog({
+                                                                    ...s.raw_logs[0],
+                                                                    all_logs: s.raw_logs,
+                                                                    Employee: detailRow.Employee
+                                                                });
+                                                                setIsEditModalOpen(true);
+                                                            }}
+                                                            className="flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--warning-light))]/50 text-[hsl(var(--warning-foreground))] hover:bg-[hsl(var(--warning))] hover:text-white transition-all shadow-sm"
+                                                            title="Edit this session"
+                                                        >
+                                                            <Edit2 size={14} />
+                                                        </button>
+                                                    </div>
+
+                                                    {/* Breaks Section */}
+                                                    {s.breaks && s.breaks.length > 0 && (
+                                                        <div className="mt-2 pt-3 border-t border-[hsl(var(--border))]/50">
+                                                            <p className="text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))] font-bold mb-2 flex items-center gap-1.5">
+                                                                <Coffee size={12} className="text-[hsl(var(--brand))]" />
+                                                                Breaks ({s.breaks.length / 2 | 0})
+                                                            </p>
+                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+                                                                {(() => {
+                                                                    const pairs = [];
+                                                                    for (let b = 0; b < s.breaks.length; b++) {
+                                                                        if (s.breaks[b].event_type === 'BREAK_START') {
+                                                                            const end = s.breaks.find((bx: any, idx: number) => idx > b && bx.event_type === 'BREAK_END');
+                                                                            pairs.push({ start: s.breaks[b], end });
+                                                                        }
+                                                                    }
+                                                                    return pairs.map((pair, idx) => (
+                                                                        <div key={idx} className="flex items-center justify-between text-xs bg-[hsl(var(--background))] px-2.5 py-1.5 rounded-lg border border-[hsl(var(--border))]/50">
+                                                                            <div className="flex items-center gap-3">
+                                                                                <span className="text-[hsl(var(--muted-foreground))] font-medium">#{idx + 1}</span>
+                                                                                <div className="flex items-center gap-2">
+                                                                                    <span className="font-semibold text-[hsl(var(--foreground))]">{formatTime(pair.start.timestamp, businessTimezone)}</span>
+                                                                                    <ArrowRight size={10} className="text-[hsl(var(--muted-foreground))]" />
+                                                                                    <span className="font-semibold text-[hsl(var(--foreground))]">{pair.end ? formatTime(pair.end.timestamp, businessTimezone) : '—'}</span>
+                                                                                </div>
+                                                                            </div>
+                                                                        </div>
+                                                                    ));
+                                                                })()}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </>
+                            )}
 
                             {/* Manual Entry / Override History Section (Owner Only) */}
                             {detailRow.is_manual && user?.role === 'owner' && (

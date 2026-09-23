@@ -97,6 +97,7 @@ function StatusBadge({ status, label, className, ghost }: { status: string; labe
         signed: { variant: "success", label: "Signed" },
         unsigned: { variant: "secondary", label: "Not signed" },
         voided: { variant: "danger", label: "Voided" },
+        absent: { variant: "danger", label: "Absent" },
     };
 
     const config = statusMap[status?.toLowerCase()] || { variant: "secondary" as const, label: status };
