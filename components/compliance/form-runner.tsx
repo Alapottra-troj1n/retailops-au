@@ -229,7 +229,8 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
 
             // Validate value in real time
             const siblingArray = Object.entries(nextVals).map(([fid, val]) => ({ field_id: fid, value_text: val }));
-            const error = validateValue(value, field, field.validation?.[0] || null, siblingArray);
+            const valConfig = Array.isArray(field.validation) ? field.validation[0] : field.validation || null;
+            const error = validateValue(value, field, valConfig, siblingArray);
 
             setValidationErrors(prevErrors => {
                 const nextErrors = { ...prevErrors };
@@ -248,8 +249,8 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
     // Check if any error is range-related or validation fail
     useEffect(() => {
         const hasErrors = Object.keys(validationErrors).length > 0;
-        setShowCorrectiveActionInput(hasErrors && template.corrective_action_required);
-    }, [validationErrors, template]);
+        setShowCorrectiveActionInput(hasErrors);
+    }, [validationErrors]);
 
     // Grid controls
     const addGridRow = (fieldId: string) => {
@@ -347,9 +348,15 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
         }
 
         const hasErrors = Object.keys(validationErrors).length > 0;
-        if (hasErrors && template.corrective_action_required && !correctiveAction.trim()) {
-            toast.error("Validation failed. Corrective action is required to submit.");
-            return;
+        if (hasErrors) {
+            if (template.corrective_action_required && !correctiveAction.trim()) {
+                toast.error("Validation failed. Corrective action is required to submit.");
+                return;
+            }
+            if ((shiftId || checklistItemId) && !correctiveAction.trim()) {
+                toast.error("Out-of-range reading detected. Corrective action is required to complete this shift task.");
+                return;
+            }
         }
 
         if (template.employee_signature_required && !hasSigned) {
@@ -964,11 +971,18 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                                 <FileWarning className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
                                 <div className="space-y-1">
                                     <span className="font-black uppercase tracking-wider text-amber-900">Validation Warning Raised</span>
-                                    <p className="text-amber-755">One or more values logged fall outside acceptable compliance levels. You must document what immediate corrective action was taken before saving.</p>
+                                    <p className="text-amber-755">
+                                        One or more values logged fall outside acceptable compliance levels.
+                                        {(template.corrective_action_required || shiftId || checklistItemId)
+                                            ? " You must document what immediate corrective action was taken before saving."
+                                            : " Please document what immediate corrective action was taken."}
+                                    </p>
                                 </div>
                             </div>
                             <div className="space-y-1">
-                                <Label className="text-xs font-bold text-amber-900">Corrective Action Taken *</Label>
+                                <Label className="text-xs font-bold text-amber-900">
+                                    Corrective Action Taken {(template.corrective_action_required || shiftId || checklistItemId) ? "*" : "(Recommended)"}
+                                </Label>
                                 <textarea
                                     value={correctiveAction}
                                     disabled={isReadOnly}

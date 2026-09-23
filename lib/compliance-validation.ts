@@ -1,4 +1,5 @@
 import { ComplianceField, ComplianceFieldValidation } from '@/types/database';
+import { normaliseSignedNumber } from '@/lib/compliance-units';
 
 export interface FieldValueInput {
     field_id: string;
@@ -36,8 +37,6 @@ export function serialiseChecklistValue(selected: string[]): string {
 /**
  * Validates a single value against field validation rules.
  */
-import { normaliseSignedNumber } from '@/lib/compliance-units';
-
 export function validateValue(
     value: string,
     field: ComplianceField,
@@ -109,23 +108,41 @@ export function validateValue(
         }
 
         // Min / Max Checks
-        if (validation?.min_value !== null && validation?.min_value !== undefined && num < Number(validation.min_value)) {
-            return `${field.label} cannot be less than ${validation.min_value}.`;
-        }
-        if (validation?.max_value !== null && validation?.max_value !== undefined && num > Number(validation.max_value)) {
-            return `${field.label} cannot be greater than ${validation.max_value}.`;
+        const hasMin = validation?.min_value !== null && validation?.min_value !== undefined;
+        const hasMax = validation?.max_value !== null && validation?.max_value !== undefined;
+        if (hasMin && hasMax) {
+            const lowerMinMax = Math.min(Number(validation!.min_value), Number(validation!.max_value));
+            const upperMinMax = Math.max(Number(validation!.min_value), Number(validation!.max_value));
+            if (num < lowerMinMax) {
+                return `${field.label} cannot be less than ${lowerMinMax}.`;
+            }
+            if (num > upperMinMax) {
+                return `${field.label} cannot be greater than ${upperMinMax}.`;
+            }
+        } else if (hasMin && num < Number(validation!.min_value)) {
+            return `${field.label} cannot be less than ${validation!.min_value}.`;
+        } else if (hasMax && num > Number(validation!.max_value)) {
+            return `${field.label} cannot be greater than ${validation!.max_value}.`;
         }
 
         // Range Checks
-        if (validation?.accepted_range_start !== null && validation?.accepted_range_start !== undefined) {
-            if (num < Number(validation.accepted_range_start)) {
-                return `${field.label} is below the safe range of ${validation.accepted_range_start}.`;
+        const hasRangeStart = validation?.accepted_range_start !== null && validation?.accepted_range_start !== undefined;
+        const hasRangeEnd = validation?.accepted_range_end !== null && validation?.accepted_range_end !== undefined;
+        if (hasRangeStart && hasRangeEnd) {
+            const startVal = Number(validation!.accepted_range_start);
+            const endVal = Number(validation!.accepted_range_end);
+            const safeFloor = Math.min(startVal, endVal);
+            const safeCeiling = Math.max(startVal, endVal);
+            if (num < safeFloor) {
+                return `${field.label} is below the safe range of ${safeFloor}.`;
             }
-        }
-        if (validation?.accepted_range_end !== null && validation?.accepted_range_end !== undefined) {
-            if (num > Number(validation.accepted_range_end)) {
-                return `${field.label} is above the safe range of ${validation.accepted_range_end}.`;
+            if (num > safeCeiling) {
+                return `${field.label} is above the safe range of ${safeCeiling}.`;
             }
+        } else if (hasRangeStart && num < Number(validation!.accepted_range_start)) {
+            return `${field.label} is below the safe range of ${validation!.accepted_range_start}.`;
+        } else if (hasRangeEnd && num > Number(validation!.accepted_range_end)) {
+            return `${field.label} is above the safe range of ${validation!.accepted_range_end}.`;
         }
     }
 
