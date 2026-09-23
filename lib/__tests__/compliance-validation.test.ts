@@ -62,6 +62,20 @@ describe('validateValue — mandatory', () => {
     it('tolerates a null value without throwing', () => {
         expect(validateValue(null as unknown as string, field(), null)).toBeNull();
     });
+
+    it('enforces that a required checkbox must be explicitly checked (true)', () => {
+        const checkboxField = field({ field_type: 'checkbox', is_required: true, label: 'Safety Confirmed' });
+        expect(validateValue('false', checkboxField, null)).toBe('Safety Confirmed must be checked.');
+        expect(validateValue('', checkboxField, null)).toBe('Safety Confirmed must be checked.');
+        expect(validateValue('true', checkboxField, null)).toBeNull();
+    });
+
+    it('allows an optional checkbox to be false or empty', () => {
+        const checkboxField = field({ field_type: 'checkbox', is_required: false, label: 'Safety Confirmed' });
+        expect(validateValue('false', checkboxField, null)).toBeNull();
+        expect(validateValue('', checkboxField, null)).toBeNull();
+        expect(validateValue('true', checkboxField, null)).toBeNull();
+    });
 });
 
 describe('validateValue — numeric types', () => {
@@ -253,6 +267,14 @@ describe('validateValue — conditional mandatory', () => {
             siblings
         );
         expect(err).toBe('Fridge Temp cannot be greater than 5.');
+    });
+
+    it('enforces that a conditionally required checkbox must be true when condition is met', () => {
+        const checkboxField = field({ field_type: 'checkbox', is_required: false, label: 'Secondary Check' });
+        expect(validateValue('false', checkboxField, conditional, siblings)).toBe(
+            'Secondary Check must be checked under this condition.'
+        );
+        expect(validateValue('true', checkboxField, conditional, siblings)).toBeNull();
     });
 });
 

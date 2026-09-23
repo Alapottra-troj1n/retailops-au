@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Camera, Upload, RefreshCcw, Check, Loader2, AlertTriangle } from "lucide-react";
+import { Camera, Upload, RefreshCcw, Check, Loader2, AlertTriangle, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
     Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
@@ -29,6 +29,8 @@ import { cn } from "@/lib/utils";
 
 interface PhotoCaptureProps {
     onFile: (file: File) => void;
+    onRemove?: () => void;
+    isRemoving?: boolean;
     disabled?: boolean;
     hasPhoto?: boolean;
     /** Names the thing being photographed in the dialog's title. */
@@ -41,7 +43,7 @@ function prefersNativeCamera(): boolean {
     return navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 }
 
-export function PhotoCapture({ onFile, disabled, hasPhoto, label }: PhotoCaptureProps) {
+export function PhotoCapture({ onFile, onRemove, isRemoving, disabled, hasPhoto, label }: PhotoCaptureProps) {
     const captureRef = React.useRef<HTMLInputElement>(null);
     const uploadRef = React.useRef<HTMLInputElement>(null);
     const [webcamOpen, setWebcamOpen] = React.useState(false);
@@ -87,12 +89,12 @@ export function PhotoCapture({ onFile, disabled, hasPhoto, label }: PhotoCapture
             <div className="flex flex-wrap items-center gap-2">
                 <button
                     type="button"
-                    disabled={disabled}
+                    disabled={disabled || isRemoving}
                     onClick={takePhoto}
                     className={cn(
                         buttonClass,
                         "border-[hsl(var(--brand))]/40 bg-[hsl(var(--brand-light))]/60 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]",
-                        disabled && "cursor-not-allowed opacity-60"
+                        (disabled || isRemoving) && "cursor-not-allowed opacity-60"
                     )}
                 >
                     <Camera size={14} aria-hidden="true" />
@@ -100,17 +102,36 @@ export function PhotoCapture({ onFile, disabled, hasPhoto, label }: PhotoCapture
                 </button>
                 <button
                     type="button"
-                    disabled={disabled}
+                    disabled={disabled || isRemoving}
                     onClick={() => uploadRef.current?.click()}
                     className={cn(
                         buttonClass,
                         "border-dashed border-slate-250 text-slate-550 hover:border-[hsl(var(--brand))]/40 hover:text-[hsl(var(--brand))]",
-                        disabled && "cursor-not-allowed opacity-60"
+                        (disabled || isRemoving) && "cursor-not-allowed opacity-60"
                     )}
                 >
                     <Upload size={14} aria-hidden="true" />
                     {hasPhoto ? "Replace from device" : "Upload"}
                 </button>
+                {hasPhoto && onRemove && (
+                    <button
+                        type="button"
+                        disabled={disabled || isRemoving}
+                        onClick={onRemove}
+                        className={cn(
+                            buttonClass,
+                            "border-rose-200 bg-rose-50/60 text-rose-600 hover:bg-rose-100 hover:text-rose-700 hover:border-rose-300",
+                            (disabled || isRemoving) && "cursor-not-allowed opacity-60"
+                        )}
+                    >
+                        {isRemoving ? (
+                            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                            <Trash2 size={14} aria-hidden="true" />
+                        )}
+                        Remove photo
+                    </button>
+                )}
             </div>
 
             {webcamOpen && (
