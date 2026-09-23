@@ -871,6 +871,11 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                                                             aria-label={`${field.label || "Field"} range target end`}
                                                                         />
                                                                     </div>
+                                                                    {field.validation.accepted_range_start !== "" && field.validation.accepted_range_end !== "" && (
+                                                                        <p className="col-span-2 text-[11px] text-slate-500 font-medium">
+                                                                            Safe range: {Math.min(Number(field.validation.accepted_range_start), Number(field.validation.accepted_range_end))} {unitFor(field.field_type)} to {Math.max(Number(field.validation.accepted_range_start), Number(field.validation.accepted_range_end))} {unitFor(field.field_type)}
+                                                                        </p>
+                                                                    )}
                                                                 </div>
                                                                 <div>
                                                                     <Label className="text-xs text-slate-500">Prevent Duplicate Submissions (Hours Window)</Label>
@@ -1020,19 +1025,45 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                                     description,
                                     corrective_action_required: correctiveActionRequired,
                                     employee_signature_required: employeeSignatureRequired,
-                                    fields: fields.map((f, index) => ({
-                                        field_id: f.id,
-                                        label: f.label || "Untitled field",
-                                        field_type: f.field_type,
-                                        instructions: f.instructions || null,
-                                        is_required: f.is_required,
-                                        sort_order: index,
-                                        grid_columns_json: f.field_type === "grid" ? f.grid_columns_json : null,
-                                        options_json: CHOICE_TYPES.includes(f.field_type)
-                                            ? (f.options_json || []).map((o: string) => o.trim()).filter(Boolean)
-                                            : null,
-                                        validation: [],
-                                    })),
+                                    fields: fields.map((f, index) => {
+                                        const hasValidation = f.validation && (
+                                            f.validation.min_value !== "" ||
+                                            f.validation.max_value !== "" ||
+                                            f.validation.accepted_range_start !== "" ||
+                                            f.validation.accepted_range_end !== "" ||
+                                            f.validation.regex_pattern !== "" ||
+                                            f.validation.duplicate_hours_window !== "" ||
+                                            f.validation.conditional_field_id !== ""
+                                        );
+
+                                        const previewValidation = hasValidation ? [{
+                                            validation_id: "preview-val-" + f.id,
+                                            field_id: f.id,
+                                            min_value: f.validation.min_value === "" ? null : Number(f.validation.min_value),
+                                            max_value: f.validation.max_value === "" ? null : Number(f.validation.max_value),
+                                            accepted_range_start: f.validation.accepted_range_start === "" ? null : Number(f.validation.accepted_range_start),
+                                            accepted_range_end: f.validation.accepted_range_end === "" ? null : Number(f.validation.accepted_range_end),
+                                            regex_pattern: f.validation.regex_pattern || null,
+                                            duplicate_hours_window: f.validation.duplicate_hours_window === "" ? null : Number(f.validation.duplicate_hours_window),
+                                            conditional_field_id: f.validation.conditional_field_id || null,
+                                            conditional_value: f.validation.conditional_value || null,
+                                            created_at: new Date().toISOString()
+                                        }] : [];
+
+                                        return {
+                                            field_id: f.id,
+                                            label: f.label || "Untitled field",
+                                            field_type: f.field_type,
+                                            instructions: f.instructions || null,
+                                            is_required: f.is_required,
+                                            sort_order: index,
+                                            grid_columns_json: f.field_type === "grid" ? f.grid_columns_json : null,
+                                            options_json: CHOICE_TYPES.includes(f.field_type)
+                                                ? (f.options_json || []).map((o: string) => o.trim()).filter(Boolean)
+                                                : null,
+                                            validation: previewValidation,
+                                        };
+                                    }),
                                 }}
                             />
                         </div>

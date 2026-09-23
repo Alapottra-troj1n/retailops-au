@@ -130,6 +130,47 @@ describe('validateValue — numeric types', () => {
         );
         expect(err).toBeNull();
     });
+
+    it('handles inverted freezer safe range when entered start > end (e.g. -15 to -22)', () => {
+        const val = validation({ accepted_range_start: -15, accepted_range_end: -22 });
+        // Reading within -22 to -15
+        expect(validateValue('-18', field(), val)).toBeNull();
+        expect(validateValue('-22', field(), val)).toBeNull();
+        expect(validateValue('-15', field(), val)).toBeNull();
+
+        // Reading too warm (-10°C is > -15°C)
+        expect(validateValue('-10', field(), val)).toBe(
+            'Fridge Temp is above the safe range of -15.'
+        );
+
+        // Reading too cold (-25°C is < -22°C)
+        expect(validateValue('-25', field(), val)).toBe(
+            'Fridge Temp is below the safe range of -22.'
+        );
+    });
+
+    it('handles inverted min and max values safely', () => {
+        const val = validation({ min_value: 10, max_value: 2 });
+        expect(validateValue('5', field(), val)).toBeNull();
+        expect(validateValue('1', field(), val)).toBe(
+            'Fridge Temp cannot be less than 2.'
+        );
+        expect(validateValue('15', field(), val)).toBe(
+            'Fridge Temp cannot be greater than 10.'
+        );
+    });
+
+    it('enforces zero boundary accurately in safe ranges', () => {
+        const val = validation({ accepted_range_start: 0, accepted_range_end: 5 });
+        expect(validateValue('0', field(), val)).toBeNull();
+        expect(validateValue('5', field(), val)).toBeNull();
+        expect(validateValue('-1', field(), val)).toBe(
+            'Fridge Temp is below the safe range of 0.'
+        );
+        expect(validateValue('6', field(), val)).toBe(
+            'Fridge Temp is above the safe range of 5.'
+        );
+    });
 });
 
 describe('validateValue — regex', () => {
