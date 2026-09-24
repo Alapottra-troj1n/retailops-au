@@ -2,35 +2,24 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getImpersonationSession } from '@/lib/impersonation';
-import { fetchCustomRole } from '@/lib/auth';
-import type { PermissionMap } from '@/types/database';
+import { resolveUserRoleClaims } from '@/lib/auth';
+import type { RoleClaims } from '@/lib/permissions/resolve-roles';
 
 /**
- * Resolve the display name and module matrix for a "User" row, so the client can
- * gate its own UI (useAuth -> usePermission).
+ * Resolve every custom role a "User" row holds into the display names and the
+ * merged module matrix, so the client can gate its own UI (useAuth ->
+ * usePermission).
  *
- * Returns nulls for the four built-in roles, which are still decided by
- * requireRole()'s allow-lists rather than by a matrix. For a custom role that no
- * longer resolves the matrix is {} — no access — never null, which the client
- * would read as "not a custom user".
+ * `permissions` is null for the owner and for a built-in user with no add-on
+ * roles, which are decided by requireRole()'s allow-lists alone. For a 'custom'
+ * user whose roles no longer resolve it is {} — no access — never null, which
+ * the client would read as "not a custom user".
+ *
+ * The first argument is unused and kept for the call sites' shape: resolution
+ * always goes through the admin client — see resolveUserRoleClaims.
  */
-async function resolveRoleFields(
-    client: any,
-    userRecord: any
-): Promise<{ role_name: string | null; role_slug: string | null; permissions: PermissionMap | null }> {
-    if (userRecord?.role !== 'custom') {
-        return { role_name: null, role_slug: null, permissions: null };
-    }
-
-    const resolved = userRecord.custom_role_id
-        ? await fetchCustomRole(client, userRecord.custom_role_id, userRecord.business_id)
-        : null;
-
-    return {
-        role_name: resolved?.name ?? null,
-        role_slug: resolved?.slug ?? null,
-        permissions: resolved?.permissions ?? {},
-    };
+async function resolveRoleFields(_client: any, userRecord: any): Promise<RoleClaims> {
+    return resolveUserRoleClaims(userRecord);
 }
 
 /**
@@ -78,7 +67,6 @@ export async function GET() {
                     business: userRecord.Business,
                     employee_id: linkedEmp?.employee_id,
                     can_order_liquor: userRecord.can_order_liquor ?? false,
-                    custom_role_id: userRecord.custom_role_id ?? null,
                     ...roleFields,
                     // Impersonation metadata
                     is_impersonating: true,
@@ -150,7 +138,6 @@ export async function GET() {
                 business: userRecord.Business,
                 employee_id: linkedEmp?.employee_id,
                 can_order_liquor: userRecord.can_order_liquor ?? false,
-                custom_role_id: userRecord.custom_role_id ?? null,
                 ...roleFields,
             });
         }

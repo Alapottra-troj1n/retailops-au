@@ -7,6 +7,12 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { logAudit } from '@/lib/audit';
 import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
 import { getSiteUrl } from '@/lib/utils/url';
+import {
+    parseRoleAssignment,
+    finalRoleSet,
+    validateRolesExist,
+    applyRoleAssignment,
+} from '@/lib/permissions/assign-roles';
 import { reclaimOrphanAuthUser, describeReclaimFailure, type ReclaimResult } from '@/lib/supabase/reclaim-auth-user';
 import {
     generateJoinCode,
@@ -153,24 +159,39 @@ export async function POST(request: NextRequest) {
                 continue;
             }
 
-            // A custom invite must name a live role in the inviter's business.
-            let resolvedInviteRoleId: string | null = null;
-            if (invite_as === 'custom') {
-                if (!inviteCustomRoleId) {
-                    results.push({ email, success: false, error: 'custom_role_id is required when inviting into a custom role' });
+            // The custom roles to hold: required (at least one) for a 'custom'
+            // invite, optional add-ons on top of Staff, Supervisor or Manager.
+            // Each must be a live role in the inviter's business.
+            const requestedRoles = parseRoleAssignment({
+                custom_role_ids: emp.custom_role_ids,
+                custom_role_id: inviteCustomRoleId,
+                primary_custom_role_id: emp.primary_custom_role_id,
+            });
+            if (requestedRoles && 'error' in requestedRoles) {
+                results.push({ email, success: false, error: requestedRoles.error });
+                continue;
+            }
+            const inviteBase = ['manager', 'supervisor', 'custom'].includes(invite_as) ? invite_as : 'employee';
+            const inviteRoles = finalRoleSet({
+                currentBase: inviteBase,
+                nextBase: inviteBase,
+                currentRoleIds: [],
+                requested: requestedRoles,
+            });
+            if ('error' in inviteRoles) {
+                results.push({ email, success: false, error: inviteRoles.error });
+                continue;
+            }
+            if (inviteRoles.roleIds.length > 0) {
+                if (authUser.role !== 'owner') {
+                    results.push({ email, success: false, error: 'Only owners can assign custom roles' });
                     continue;
                 }
-                const { data: roleRow } = await adminClient
-                    .from('CustomRole')
-                    .select('role_id, business_id, is_active')
-                    .eq('role_id', inviteCustomRoleId)
-                    .maybeSingle();
-
-                if (!roleRow || roleRow.business_id !== authUser.business_id || !roleRow.is_active) {
-                    results.push({ email, success: false, error: 'That role does not exist in your business' });
+                const invalid = await validateRolesExist(adminClient, authUser.business_id, inviteRoles.roleIds);
+                if (invalid) {
+                    results.push({ email, success: false, error: invalid });
                     continue;
                 }
-                resolvedInviteRoleId = roleRow.role_id;
             }
 
             // Check if employee already exists (by email or ID)
@@ -335,23 +356,39 @@ export async function POST(request: NextRequest) {
             const finalRole = existingEmployee?.role ||
                 (['manager', 'supervisor', 'custom'].includes(invite_as) ? invite_as : 'employee');
 
-            // Managers, supervisors and custom roles all get a User record — the
-            // role lives in the User table, and 'custom' additionally carries the
-            // id of the owner-defined role it resolves against.
-            if (finalRole === 'manager' || finalRole === 'supervisor' || finalRole === 'custom') {
+            // For an EXISTING employee already on 'custom', reuse their stored
+            // role rather than the invite payload — inviting someone to set a
+            // password should not silently re-scope them.
+            const rolesToHold: { roleIds: string[]; primaryId: string | null } =
+                existingEmployee?.role === 'custom' && existingEmployee.custom_role_id
+                    ? { roleIds: [existingEmployee.custom_role_id], primaryId: existingEmployee.custom_role_id }
+                    : inviteRoles;
+
+            // Managers, supervisors, custom roles — and Staff holding add-on
+            // roles — all get a User record: the role lives in the User table,
+            // and UserCustomRole hangs off it.
+            if (finalRole !== 'employee' || rolesToHold.roleIds.length > 0) {
                 const userInsert: Record<string, any> = {
                     user_id: authUserId, business_id: authUser.business_id,
                     role: finalRole, first_name, last_name,
                 };
-                if (finalRole === 'custom') {
-                    // For an EXISTING employee already on 'custom', reuse their
-                    // stored role rather than the invite payload — inviting
-                    // someone to set a password should not silently re-scope them.
-                    userInsert.custom_role_id = existingEmployee?.role === 'custom'
-                        ? existingEmployee.custom_role_id
-                        : resolvedInviteRoleId;
-                }
                 await supabase.from('User').insert(userInsert);
+
+                if (rolesToHold.roleIds.length > 0) {
+                    const assigned = await applyRoleAssignment(adminClient, {
+                        userId: authUserId,
+                        businessId: authUser.business_id,
+                        roleIds: rolesToHold.roleIds,
+                        primaryId: rolesToHold.primaryId,
+                        assignedBy: authUser.user_id,
+                    });
+                    if (assigned.error) {
+                        // The invitation is already out; report it rather than
+                        // pretending it all went through.
+                        results.push({ email, success: false, error: `Invited, but ${assigned.error.charAt(0).toLowerCase()}${assigned.error.slice(1)}` });
+                        continue;
+                    }
+                }
             }
 
             results.push({

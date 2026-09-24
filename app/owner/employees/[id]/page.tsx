@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { DashboardLayout } from "@/components/layout";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -13,10 +13,12 @@ import { apiGet, apiPut, apiPost, apiDelete, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
 import { useModulePermissions } from "@/hooks/use-permissions";
 import {
-    MoveLeft, Save, Trash2, User, Shield, FileText,
-    Plus, Clock, Calendar, Briefcase, CalendarClock, Edit3,
-    ChevronDown, ChevronUp, AlertTriangle
+    MoveLeft, Save, Trash2, Shield, Plus, Edit3, AlertTriangle, ChevronDown,
+    Phone, Mail, MoreHorizontal, KeyRound,
 } from "lucide-react";
+import {
+    DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from "@/components/ui/dialog";
@@ -25,15 +27,170 @@ import { Switch } from "@/components/ui/switch";
 import { EmployeeShifts } from "./components/employee-shifts";
 import { EmployeeTimesheets } from "./components/employee-timesheets";
 import { EmployeeLeave } from "./components/employee-leave";
-import { PayrollDetailsFields } from "@/components/payroll/payroll-details-fields";
+import { PayrollDetailsFields, type SectionShellProps } from "@/components/payroll/payroll-details-fields";
 import { PAYROLL_DETAIL_FIELDS } from "@/lib/employee-columns";
 import { isValidPassword, PASSWORD_TOO_SHORT, PASSWORD_RULE_TEXT } from "@/lib/utils/password";
-import Link from "next/link";
+import { BaseLevelPicker, CustomRolesPicker, type CustomRoleOption } from "@/components/employees/custom-roles-picker";
 
-/** An owner-defined role, as far as the access dropdown needs to know it. */
-interface CustomRoleOption {
-    role_id: string;
-    name: string;
+/** Role ids held, primary first, from an employee record. */
+const heldRoleIds = (emp: any): string[] =>
+    Array.isArray(emp?.custom_roles) && emp.custom_roles.length > 0
+        ? emp.custom_roles.map((r: any) => r.role_id)
+        : emp?.custom_role_id ? [emp.custom_role_id] : [];
+
+type TabKey = "profile" | "employment" | "access" | "shifts" | "timesheets" | "leave";
+
+/** Tab from the URL, including the names used before the redesign. */
+function toTabKey(raw: string | null): TabKey {
+    switch (raw) {
+        case "employment": case "shifts": case "timesheets": case "leave": case "access": case "profile":
+            return raw;
+        case "auth": case "security":
+            return "access";
+        default: // "overview", "general", "compliance", or nothing
+            return "profile";
+    }
+}
+
+/** The one white sheet a tab's content sits on; sections divide it. */
+function Sheet({ children }: { children: React.ReactNode }) {
+    return (
+        <div className="-mx-4 divide-y divide-[hsl(var(--border))] overflow-hidden border-y border-[hsl(var(--border))] bg-[hsl(var(--card))] sm:mx-0 sm:rounded-xl sm:border-x">
+            {children}
+        </div>
+    );
+}
+
+/** Which sections this owner has folded away, remembered on this device only. */
+const COLLAPSED_KEY = "employee-detail:collapsed-sections";
+
+function readCollapsed(): Set<string> {
+    try {
+        const raw = window.localStorage.getItem(COLLAPSED_KEY);
+        return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+        return new Set(); // private window, blocked storage: everything open
+    }
+}
+
+/** Storage is only written by this page, so there is nothing to subscribe to. */
+const noopSubscribe = () => () => {};
+
+function rememberCollapsed(id: string, collapsed: boolean) {
+    try {
+        const set = readCollapsed();
+        if (collapsed) set.add(id);
+        else set.delete(id);
+        window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...set]));
+    } catch {
+        // Not remembered; the section still toggles.
+    }
+}
+
+/**
+ * One section of a tab's sheet. With a title it collapses: the heading is the
+ * toggle, so the long Employment & pay tab can be folded to the one part being
+ * worked on. The folded state is remembered per device and read after mount —
+ * never during render, which would break hydration.
+ */
+function Section({
+    title, description, action, children,
+}: { title?: string; description?: string; action?: React.ReactNode; children: React.ReactNode }) {
+    const id = title ? title.toLowerCase().replace(/[^a-z0-9]+/g, "-") : undefined;
+    const panelId = React.useId();
+    // The remembered state, read from storage on the client and "open" on the
+    // server, so the first render matches what the server sent.
+    const rememberedClosed = React.useSyncExternalStore(
+        noopSubscribe,
+        () => (id ? readCollapsed().has(id) : false),
+        () => false
+    );
+    const [toggled, setToggled] = useState<boolean | null>(null);
+    const open = toggled ?? !rememberedClosed;
+
+    if (!title) {
+        return <section className="px-5 py-6 sm:px-6">{children}</section>;
+    }
+
+    const toggle = () => {
+        rememberCollapsed(id!, open);
+        setToggled(!open);
+    };
+
+    return (
+        <section className="px-5 sm:px-6">
+            <div className="flex items-center justify-between gap-4 py-4">
+                <div className="min-w-0 flex-1">
+                    <h2 className="text-base font-semibold text-[hsl(var(--foreground))]">
+                        <button
+                            type="button"
+                            onClick={toggle}
+                            aria-expanded={open}
+                            aria-controls={panelId}
+                            className="-mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-1 text-left sm:min-h-0 transition-colors hover:bg-[hsl(var(--muted))]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand))]/25"
+                        >
+                            <ChevronDown
+                                size={18}
+                                aria-hidden="true"
+                                className={cn(
+                                    "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform duration-200",
+                                    !open && "-rotate-90"
+                                )}
+                            />
+                            <span className="truncate">{title}</span>
+                        </button>
+                    </h2>
+                    {description && open && (
+                        <p className="mt-0.5 pl-6.5 text-sm text-[hsl(var(--muted-foreground))]">{description}</p>
+                    )}
+                </div>
+                {open && action}
+            </div>
+            <div id={panelId} hidden={!open} className="pb-6">
+                {children}
+            </div>
+        </section>
+    );
+}
+
+/** The payroll block's three sections, collapsible like the rest of the page. */
+function PayrollSection({ title, description, children }: SectionShellProps) {
+    return <Section title={title} description={description}>{children}</Section>;
+}
+
+/** A native select that looks like the Input beside it. */
+function SelectField({
+    label, value, onChange, options, required, disabled, placeholder, hint,
+}: {
+    label: string;
+    value: string;
+    onChange: (value: string) => void;
+    options: [string, string][];
+    required?: boolean;
+    disabled?: boolean;
+    placeholder?: string;
+    hint?: string;
+}) {
+    const id = React.useId();
+    return (
+        <div className="space-y-1.5">
+            <label htmlFor={id} className="text-sm font-medium text-[hsl(var(--foreground))]">
+                {label}
+                {required && !value && <span className="ml-0.5 text-[hsl(var(--danger))]">*</span>}
+            </label>
+            <select
+                id={id}
+                value={value}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.value)}
+                className="flex h-10 w-full rounded-lg border border-[hsl(var(--input))] bg-transparent px-3 text-base transition-colors focus:border-[hsl(var(--brand))] focus:outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]/20 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm"
+            >
+                {placeholder && <option value="" disabled>{placeholder}</option>}
+                {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
+            </select>
+            {hint && <p className="text-xs text-[hsl(var(--muted-foreground))]">{hint}</p>}
+        </div>
+    );
 }
 
 export default function OwnerEmployeeDetailPage() {
@@ -43,14 +200,19 @@ export default function OwnerEmployeeDetailPage() {
     const queryClient = useQueryClient();
     const employeeId = params.id as string;
 
-    // Get initial tab from search params
-    const initialTab = searchParams.get('tab') || 'overview';
-    const [activeTab, setActiveTab] = useState(initialTab);
+    // One level of tabs, kept in the URL so a refresh or a shared link lands on
+    // the same one. Names from before the redesign still resolve.
+    const [activeTab, setActiveTab] = useState<TabKey>(() => toTabKey(searchParams.get('tab')));
+    const changeTab = (next: TabKey) => {
+        setActiveTab(next);
+        const params = new URLSearchParams(searchParams.toString());
+        params.set('tab', next);
+        router.replace(`?${params.toString()}`, { scroll: false });
+    };
 
     const [editing, setEditing] = useState(false);
     const [formData, setFormData] = useState<any>(null);
     const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-    const [deleteConfirmText, setDeleteConfirmText] = useState("");
 
     // Rate update state
     const [rateOpen, setRateOpen] = useState(false);
@@ -129,6 +291,11 @@ export default function OwnerEmployeeDetailPage() {
                 abn: employee.abn || "",
                 tfn: employee.tfn || "",
                 can_order_liquor: employee.can_order_liquor ?? false,
+                // Every custom role held, primary first — an array, so it is
+                // compared below through `custom_role_key`, a scalar.
+                custom_role_ids: heldRoleIds(employee),
+                primary_custom_role_id: heldRoleIds(employee)[0] ?? null,
+                custom_role_key: heldRoleIds(employee).join(','),
             };
 
             // Scalar check to prevent infinite loop
@@ -137,13 +304,13 @@ export default function OwnerEmployeeDetailPage() {
                 'emergency_contact_name', 'emergency_contact_phone',
                 'bank_account_name', 'bank_bsb', 'bank_account_number',
                 'abn', 'tfn', 'role_title', 'role', 'employment_type',
-                // custom_role_id decides WHICH owner-defined role is shown, and
-                // leaving it out of this check meant a move from one custom role
-                // to another changed nothing here: `role` reads 'custom' on both
-                // sides, every other field matches, so the form was judged
-                // up-to-date and kept the previous role id. The dropdown then
-                // showed the role the person used to have.
-                'custom_role_id',
+                // The custom roles decide what this person can open, and leaving
+                // them out of this check meant a change of roles changed nothing
+                // here: `role` reads the same on both sides, every other field
+                // matches, so the form was judged up-to-date and kept the
+                // previous roles. Compared as a joined key — the array itself is
+                // a new object on every render and would never compare equal.
+                'custom_role_key',
                 'pay_cycle', 'status', 'can_order_liquor',
             ];
 
@@ -157,11 +324,19 @@ export default function OwnerEmployeeDetailPage() {
         }
     }, [employee, editing, formData]);
 
-    // Handle initial tab update if search params change
+    // Follow the URL when it changes underneath us (back/forward).
     useEffect(() => {
         const tab = searchParams.get('tab');
-        if (tab) setActiveTab(tab);
+        if (tab) setActiveTab(toTabKey(tab));
     }, [searchParams]);
+
+    // Unsaved edits span tabs and are easy to walk away from; ask first.
+    useEffect(() => {
+        if (!editing) return;
+        const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
+    }, [editing]);
 
     const updateMutation = useMutation({
         mutationFn: ({ data }: { data: any }) => {
@@ -270,12 +445,12 @@ export default function OwnerEmployeeDetailPage() {
             return;
         }
 
-        // "Custom" without a role id is not a level — it is an unfinished
-        // choice, and the API rejects it with a message written for a developer
-        // ("custom_role_id is required when assigning a custom role"). Catch it
-        // at the control that produced it and say which control to fix.
-        if (formData.role === 'custom' && !formData.custom_role_id) {
-            toast.error("Pick which custom role this person holds under System Access Level.");
+        // "Custom roles only" with no role picked is not a level — it is an
+        // unfinished choice. Catch it at the control that produced it and say
+        // which control to fix, rather than letting the API refuse it.
+        const nextRoleIds: string[] = formData.custom_role_ids ?? [];
+        if (formData.role === 'custom' && nextRoleIds.length === 0) {
+            toast.error("Pick at least one custom role for this person under System Access Level.");
             setActiveTab("employment");
             return;
         }
@@ -286,7 +461,7 @@ export default function OwnerEmployeeDetailPage() {
             'first_name', 'last_name', 'email', 'phone', 'date_of_birth',
             'emergency_contact_name', 'emergency_contact_phone',
             'bank_account_name', 'bank_bsb', 'bank_account_number',
-            'role_title', 'role', 'custom_role_id', 'employment_type',
+            'role_title', 'role', 'employment_type',
             'pay_cycle', 'status', 'can_order_liquor', 'password',
             // Tax, superannuation and address. Without these here the new inputs
             // render and accept typing but are never included in the payload.
@@ -322,19 +497,123 @@ export default function OwnerEmployeeDetailPage() {
             }
         });
 
+        // The custom roles travel as one complete set with its primary, and only
+        // when something about them changed — including the primary alone. They
+        // are also sent whenever the base role changes: without them the API
+        // reads a base-role change as "clear the roles", which is right for a
+        // demotion but wrong when the owner kept the roles on purpose.
+        const savedRoleIds = heldRoleIds(employee);
+        const nextPrimary = formData.primary_custom_role_id ?? nextRoleIds[0] ?? null;
+        const rolesChanged =
+            nextRoleIds.length !== savedRoleIds.length ||
+            nextRoleIds.some((id) => !savedRoleIds.includes(id)) ||
+            (nextPrimary ?? null) !== (savedRoleIds[0] ?? null);
+        if (rolesChanged || dataToSend.role !== undefined) {
+            dataToSend.custom_role_ids = nextRoleIds;
+            dataToSend.primary_custom_role_id = nextPrimary;
+        }
+
         if (Object.keys(dataToSend).length === 0) {
             setEditing(false);
             return;
         }
 
-        // The API requires custom_role_id whenever role is 'custom'. The diff
-        // above omits it when the role was already 'custom' and only the target
-        // role changed, so re-attach it here.
-        if (dataToSend.role === 'custom' && !dataToSend.custom_role_id) {
-            dataToSend.custom_role_id = formData.custom_role_id;
-        }
-
         updateMutation.mutate({ data: dataToSend });
+    };
+
+    // Should the header be compact? Decided from <main>'s scroll position with
+    // HYSTERESIS: compact past 80px, full again only back near the top.
+    //
+    // A single threshold flickered. Compacting makes the header ~50px shorter,
+    // the content under it moves up by that much, the browser's scroll
+    // anchoring pulls the scroll position back across the threshold, the header
+    // grows again — and round it went, most visibly after tapping something
+    // that re-rendered the page mid-scroll. The gap between the two thresholds
+    // is wider than the height change, so the change can never undo itself.
+    const stuckSentinel = React.useRef<HTMLDivElement>(null);
+    const hasEmployee = Boolean(employee);
+    const [isStuck, setIsStuck] = useState(false);
+    useEffect(() => {
+        const main = stuckSentinel.current?.closest("main");
+        if (!main) return;
+        const COMPACT_AFTER = 80;
+        const EXPAND_BEFORE = 4;
+        let frame = 0;
+        const update = () => {
+            frame = 0;
+            const y = main.scrollTop;
+            setIsStuck((was) => (was ? y > EXPAND_BEFORE : y > COMPACT_AFTER));
+        };
+        const onScroll = () => { if (!frame) frame = requestAnimationFrame(update); };
+        main.addEventListener("scroll", onScroll, { passive: true });
+        // Scroll anchoring is what yanked the scroll to the top the moment the
+        // header compacted (measured: 90 -> 0 in one frame, then back and
+        // forth). It is a property of the scroller, so it is switched off on
+        // <main> for as long as this page is open, and restored on the way out.
+        const previousAnchor = main.style.overflowAnchor;
+        main.style.overflowAnchor = "none";
+        return () => {
+            main.removeEventListener("scroll", onScroll);
+            if (frame) cancelAnimationFrame(frame);
+            main.style.overflowAnchor = previousAnchor;
+        };
+    // Re-armed once the record loads: before that the sentinel is not rendered.
+    }, [hasEmployee]);
+
+    // Compacting the header must not move the content by a single pixel. When
+    // it did, two things undid it: the browser's scroll anchoring pulled the
+    // scroll position back by the height the header lost, and on a page only a
+    // little taller than the screen the scroll was clamped to the top. Either
+    // way it crossed back over the threshold, the header grew again, and it
+    // flickered every frame. So the height the header gives up goes to a
+    // spacer DIRECTLY under it, before paint: the content stays exactly where
+    // it was. By the time the header compacts (80px down) the spacer is already
+    // scrolled up behind it, so it is never seen. Set on the element, not in
+    // state, so it costs no extra render.
+    const stickyHeader = React.useRef<HTMLDivElement>(null);
+    const heightSpacer = React.useRef<HTMLDivElement>(null);
+    const fullHeaderHeight = React.useRef(0);
+    React.useLayoutEffect(() => {
+        const header = stickyHeader.current;
+        const spacer = heightSpacer.current;
+        if (!header || !spacer) return;
+        if (!isStuck) {
+            fullHeaderHeight.current = header.offsetHeight;
+            spacer.style.height = "0px";
+        } else {
+            spacer.style.height = `${Math.max(0, fullHeaderHeight.current - header.offsetHeight)}px`;
+        }
+    }, [isStuck, hasEmployee]);
+
+    // The tab strip on a phone: which edge has more tabs beyond it (for the
+    // fade), and the chosen tab kept in view — opening ?tab=leave used to land
+    // with Leave scrolled off the right-hand side.
+    const tabStrip = React.useRef<HTMLDivElement>(null);
+    const [tabOverflow, setTabOverflow] = useState<"none" | "left" | "right" | "both">("none");
+    const measureTabStrip = React.useCallback(() => {
+        const el = tabStrip.current;
+        if (!el) return;
+        const left = el.scrollLeft > 4;
+        const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+        setTabOverflow(left && right ? "both" : left ? "left" : right ? "right" : "none");
+    }, []);
+    useEffect(() => {
+        const el = tabStrip.current;
+        if (!el) return;
+        const active = el.querySelector<HTMLElement>('[data-state="active"]');
+        active?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+        const settle = window.setTimeout(measureTabStrip, 350);
+        window.addEventListener("resize", measureTabStrip);
+        return () => {
+            window.clearTimeout(settle);
+            window.removeEventListener("resize", measureTabStrip);
+        };
+    }, [activeTab, hasEmployee, measureTabStrip]);
+
+    /** Throw away every unsaved edit, on every tab. */
+    const discardChanges = () => {
+        setEditing(false);
+        setFormData(null); // the form re-seeds from the saved record
     };
 
     const updateField = (field: string, value: any) => {
@@ -374,897 +653,558 @@ export default function OwnerEmployeeDetailPage() {
     const data = formData || employee;
 
     /**
-     * The value the System Access Level select must be showing.
-     *
-     * A custom role is identified by "custom:<uuid>" because the role alone does
-     * not say WHICH one — but the option carrying that value only exists if the
-     * role came back from /api/roles, and that endpoint returns ACTIVE roles
-     * only, after its own request has resolved.
-     *
-     * A `<select>` whose value matches no option has selectedIndex -1: the
-     * browser shows the first entry ("Employee") and, once opened, highlights
-     * nothing — which is why the level looked wrong AND why no option in the
-     * list looked like the current one. `accessOptionMissing` below closes that
-     * gap by rendering the held role itself.
+     * The BASE level the System Access Level select shows. Which custom roles
+     * the person holds — on top of it, or as the whole of it for "Custom roles
+     * only" — is the picker underneath, since that answer is a set.
      */
-    const accessValue =
-        data.role === 'custom'
-            // Even with no id — a row from before migration 027, or a broken
-            // assignment. Falling through to `data.role` here produced the bare
-            // string "custom", which matches no option and put the control back
-            // to showing "Employee" for someone who is not one.
-            ? `custom:${data.custom_role_id ?? ''}`
-            : data.role || "employee";
+    const accessValue = data.role || "employee";
 
-    /**
-     * The employee holds a custom role that the dropdown cannot offer — the
-     * roles list has not loaded yet, or the role has since been deactivated or
-     * deleted. Either way it still has to be the selected option, or the control
-     * silently misreports this person's access.
-     */
-    const accessOptionMissing =
-        data.role === 'custom' &&
-        !(customRoles ?? []).some((r: CustomRoleOption) => r.role_id === data.custom_role_id);
+    /** Held role ids, primary first, as the form currently has them. */
+    const formRoleIds: string[] = data.custom_role_ids ?? heldRoleIds(data);
 
-    /**
-     * The selected custom role is backed by a role that still exists.
-     *
-     * Distinct from `!accessOptionMissing`, which is also true while the roles
-     * query is in flight — this one is only consulted once `customRoles` has
-     * arrived, so a warning never flashes during load.
-     */
-    const accessResolved =
-        !!data.custom_role_id &&
-        (customRoles ?? []).some((r: CustomRoleOption) => r.role_id === data.custom_role_id);
-
-    /**
-     * The colour a level wears, wherever it appears.
-     *
-     * The control used to be a plain grey select whose only clue to a promotion
-     * was the word inside it, backed up by a 10px line underneath. An access
-     * level is the most consequential field on this page — it decides what the
-     * person can open — so it is the one that should be impossible to misread at
-     * a glance. Same palette as the Access column on the employees list, so a
-     * custom role is the same violet in both places.
-     */
-    const toneFor = (role: string | null | undefined) =>
-        role === 'custom'
-            ? {
-                field: "border-violet-400 bg-violet-50 text-violet-900 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-100",
-                icon: "text-violet-600 dark:text-violet-300",
-            }
-            : role === 'manager'
-                ? {
-                    field: "border-[hsl(var(--brand))]/50 bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]",
-                    icon: "text-[hsl(var(--brand))]",
-                }
-                : role === 'supervisor'
-                    ? {
-                        field: "border-blue-400 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100",
-                        icon: "text-blue-600 dark:text-blue-300",
-                    }
-                    : {
-                        field: "border-[hsl(var(--input))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]",
-                        icon: "text-[hsl(var(--muted-foreground))]",
-                    };
-
-    /**
-     * Colours for the OPTIONS, which are a separate problem from the field.
-     *
-     * A native <select> renders its popup with the control's own background and
-     * text colour unless each <option> declares its own — so the tint that makes
-     * the closed field readable at a glance was also painting the entire open
-     * dropdown violet (or brand blue, or blue) with matching text, and every
-     * option inherited the field's 16px bold. That is the "odd background": not
-     * the field, the list. Pinning the options to the normal surface keeps the
-     * tint where it is useful and leaves the menu looking like a menu.
-     */
-    const ACCESS_OPTION_CLASS = cn(
-        "[&>option]:bg-[hsl(var(--card))] [&>option]:text-[hsl(var(--foreground))]",
-        "[&>option]:font-medium [&>option]:text-sm",
-        "[&>option:disabled]:text-[hsl(var(--muted-foreground))]",
-        "[&>optgroup]:bg-[hsl(var(--card))] [&>optgroup]:text-[hsl(var(--muted-foreground))]",
-        "[&>optgroup]:font-semibold",
-        "[&>optgroup>option]:bg-[hsl(var(--card))] [&>optgroup>option]:text-[hsl(var(--foreground))]",
-        "[&>optgroup>option]:font-medium [&>optgroup>option]:text-sm",
-        "[&>optgroup>option:disabled]:text-[hsl(var(--muted-foreground))]"
+    /** Names of the roles held, including any since deleted, for the picker. */
+    const heldRoleNames: Record<string, string> = Object.fromEntries(
+        (employee?.custom_roles ?? []).map((r: any) => [r.role_id, r.name])
     );
 
-    /** What a level is called, in words. */
-    const labelFor = (role: string | null | undefined, customRoleId: string | null | undefined) => {
-        if (role === 'custom') {
-            const live = (customRoles ?? []).find((r: CustomRoleOption) => r.role_id === customRoleId);
-            return live?.name || employee?.role_name || 'Custom role';
-        }
-        if (role === 'manager') return 'Manager';
-        if (role === 'supervisor') return 'Supervisor';
-        return 'Employee';
+    /** What a level is called, in words: "Head Chef +1", "Manager + Bookkeeper". */
+    const labelFor = (role: string | null | undefined, roleIds: string[]) => {
+        const names = roleIds.map((id) =>
+            (customRoles ?? []).find((r: CustomRoleOption) => r.role_id === id)?.name ?? heldRoleNames[id] ?? 'Custom role'
+        );
+        const extra = names.length > 1 ? ` +${names.length - 1}` : '';
+        if (role === 'custom') return names.length > 0 ? `${names[0]}${extra}` : 'Custom role';
+        const base = role === 'manager' ? 'Manager' : role === 'supervisor' ? 'Supervisor' : 'Employee';
+        return names.length > 0 ? `${base} + ${names[0]}${extra}` : base;
     };
 
-    /** The control follows the PENDING choice, so picking a level previews it. */
-    const accessTone = toneFor(data.role);
-
     /**
-     * The header chip follows the SAVED record.
-     *
-     * Deliberately not `data`: that carries an unsaved selection, and a chip at
-     * the top of the page announcing a promotion that has not been written yet
-     * is a claim about this person's access that is not true.
+     * The header chip follows the SAVED record — not `data`, which carries an
+     * unsaved selection. A chip announcing a promotion that has not been
+     * written yet would be a claim about this person's access that is untrue.
      */
-    const savedAccessTone = toneFor(employee?.role);
-    const savedAccessLabel = labelFor(employee?.role, employee?.custom_role_id);
+    const savedAccessLabel = labelFor(employee?.role, heldRoleIds(employee));
 
+
+    const fullName = `${employee.first_name ?? ""} ${employee.last_name ?? ""}`.trim() || "Employee";
+    const initials = `${employee.first_name?.[0] ?? ""}${employee.last_name?.[0] ?? ""}`.toUpperCase() || "?";
+    const isLocked = data.status === 'inactive' || data.status === 'invited';
+
+    const openRateEditor = (rate?: any) => {
+        setEditingRateId(rate?.rate_history_id ?? null);
+        setNewRate(rate ? rate.weekday_rate.toString() : "");
+        setEffectiveFrom(rate ? rate.effective_from : "");
+        setSaturdayMultiplier(rate ? rate.saturday_multiplier.toString() : "1.25");
+        setSundayMultiplier(rate ? rate.sunday_multiplier.toString() : "1.50");
+        setPublicHolidayMultiplier(rate?.public_holiday_multiplier?.toString() || "2.50");
+        setEveningRate(rate?.evening_rate?.toString() || "");
+        setEveningStartTime(rate?.evening_start_time?.toString() || "");
+        setEveningEndTime(rate?.evening_end_time?.toString() || "");
+        setRateOpen(true);
+    };
+
+    // `short` is what a phone shows: six full names run ~500px on a 390px
+    // screen, so half the tabs sat off the edge with nothing to say they existed.
+    const TABS: { value: TabKey; label: string; short: string }[] = [
+        { value: "profile", label: "Profile", short: "Profile" },
+        { value: "employment", label: "Employment & pay", short: "Pay" },
+        { value: "access", label: "Access", short: "Access" },
+        { value: "shifts", label: "Roster & attendance", short: "Roster" },
+        { value: "timesheets", label: "Timesheets", short: "Timesheets" },
+        { value: "leave", label: "Leave", short: "Leave" },
+    ];
 
     return (
         <DashboardLayout role="owner" pageTitle="" pageDescription="" actions={null}>
-            <div className="flex flex-col gap-4">
-                <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => router.back()}
-                    className="flex items-center justify-center text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]/30 w-10 h-10 rounded-full transition-colors"
+            <Tabs
+                value={activeTab}
+                onValueChange={(v) => changeTab(v as TabKey)}
+                className={cn("w-full", editing && "pb-24")}
+            >
+                {/* Marks the top of the page; once it scrolls away the header is stuck. */}
+                <div ref={stuckSentinel} aria-hidden="true" className="h-px" />
+
+                {/*
+                  ── Sticky header: who this is, how to reach them, and the tabs ──
+                  Pinned to the top of the scrolling <main> while the tab's content
+                  scrolls beneath. The negative margins cancel <main>'s padding so it
+                  sits flush under the top bar and spans the full width; the inner
+                  column lines up with the content below. Once stuck, the profile row
+                  folds down to name + actions — on a phone, the full header plus the
+                  tabs would otherwise hold a third of the screen.
+                */}
+                <div
+                    ref={stickyHeader}
+                    className={cn(
+                        "sticky -top-3 z-30 [overflow-anchor:none] -mx-4 -mt-[calc(0.75rem+1px)] bg-[hsl(var(--background))] px-4 pt-3",
+                        "sm:-top-4 sm:-mt-[calc(1rem+1px)] sm:pt-4 lg:-top-6 lg:-mx-6 lg:-mt-[calc(1.5rem+1px)] lg:px-6 lg:pt-6",
+                        "border-b border-[hsl(var(--border))] transition-shadow duration-200",
+                        isStuck && "shadow-[0_1px_2px_0_rgb(0_0_0/0.05)]"
+                    )}
                 >
-                    <MoveLeft size={28} strokeWidth={2.5} />
-                </Button>
+                    <div className="mx-auto max-w-5xl">
+                        {/*
+                          On a phone, expanded, the header takes two rows: back + actions,
+                          then the person at full width — squeezed into one row the name
+                          truncated to "jasmin jj …". From sm up, and whenever stuck
+                          (details folded away), it is one row.
+                        */}
+                        <header
+                            className={cn(
+                                "flex flex-wrap items-center gap-x-3 gap-y-3 sm:flex-nowrap",
+                                isStuck ? "flex-nowrap pb-2" : "pb-4"
+                            )}
+                        >
+                            <button
+                                type="button"
+                                onClick={() => router.push("/owner/employees")}
+                                aria-label="Back to employees"
+                                title="Back to employees"
+                                className="-ml-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-full sm:h-9 sm:w-9 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand))]/25"
+                            >
+                                <MoveLeft size={22} strokeWidth={2} aria-hidden="true" />
+                            </button>
 
-                <div className="flex flex-col lg:flex-row bg-[hsl(var(--background))] rounded-xl border border-[hsl(var(--border))] lg:overflow-hidden lg:h-[calc(100vh-120px)] relative">
-                    <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full flex flex-col lg:flex-row h-full">
-                        {/* Minimal Sidebar Navigation */}
-                        <div className="w-full lg:w-64 bg-[hsl(var(--muted))]/20 flex flex-col shrink-0 border-b lg:border-b-0 lg:border-r border-[hsl(var(--border))]">
-                            {/* Profile Info Section */}
-                            <div className="p-4 lg:p-6">
-                                <div className="flex flex-row lg:flex-col items-center lg:text-center gap-4 lg:space-y-4 mb-2 lg:mb-8">
-                                    <div className="relative">
-                                        <div className="flex h-16 w-16 lg:h-20 lg:w-20 items-center justify-center rounded-2xl bg-[hsl(var(--brand))] text-white text-2xl lg:text-3xl font-bold shadow-sm">
-                                            {employee.first_name?.[0]}{employee.last_name?.[0]}
-                                        </div>
-                                        <div className="absolute -bottom-1 -right-1">
-                                            <StatusBadge status={employee.status} className="h-5 lg:h-6 border-2 border-[hsl(var(--background))] px-1.5 lg:px-2 text-[9px] lg:text-[10px]" />
-                                        </div>
-                                    </div>
-                                    <div className="min-w-0">
-                                        <h1 className="text-base lg:text-lg font-bold text-[hsl(var(--foreground))] leading-tight truncate">
-                                            {employee.first_name} {employee.last_name}
-                                        </h1>
-                                        <p className="text-[10px] lg:text-xs text-[hsl(var(--muted-foreground))] mt-0.5 truncate">
-                                            {employee.role_title || 'Employee'}
-                                        </p>
+                            <div
+                                className={cn(
+                                    "flex min-w-0 items-center gap-3",
+                                    isStuck ? "order-2 flex-1" : "order-3 basis-full sm:order-2 sm:basis-auto sm:flex-1"
+                                )}
+                            >
+                            <div
+                                aria-hidden="true"
+                                className={cn(
+                                    "flex shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] font-bold text-[hsl(var(--brand))]",
+                                    isStuck ? "h-8 w-8 text-xs" : "h-12 w-12 text-base sm:h-14 sm:w-14 sm:text-lg"
+                                )}
+                            >
+                                {initials}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                                <h1
+                                    className={cn(
+                                        "truncate font-bold tracking-tight text-[hsl(var(--foreground))]",
+                                        isStuck ? "text-base" : "text-xl sm:text-2xl"
+                                    )}
+                                >
+                                    {fullName}
+                                </h1>
+                                {!isStuck && (
+                                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-sm text-[hsl(var(--muted-foreground))]">
+                                        <span className="truncate">{employee.role_title || "No job title"}</span>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="tabular-nums">{employee.employee_id}</span>
+                                        <StatusBadge status={employee.status} />
                                         {/*
-                                          The access level, named and coloured, on the
-                                          screen you land on.
-
-                                          It used to print the raw column here — "(custom)"
-                                          in faded 10px grey — which is the database's word
-                                          for it, not the owner's. The role's own name says
-                                          what was actually granted, and the chip carries
-                                          the same colour the Employment tab's control and
-                                          the employees list use for that level.
+                                          The SAVED access, named: "Manager + Bookkeeper",
+                                          never the raw "custom". Neutral chip — status hues
+                                          are for status, and access is not one.
                                         */}
-                                        <span className={cn(
-                                            "mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[10px] lg:text-[11px] font-bold",
-                                            savedAccessTone.field
-                                        )}>
-                                            <Shield size={11} aria-hidden="true" className="shrink-0" />
+                                        <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-2.5 py-0.5 text-xs font-medium text-[hsl(var(--foreground))]">
+                                            <Shield size={12} aria-hidden="true" className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                                             <span className="truncate">{savedAccessLabel}</span>
                                         </span>
                                     </div>
-                                </div>
-                            </div>
-
-                            <div className="px-3 pb-3 lg:pb-0 flex-1 overflow-x-auto lg:overflow-x-visible no-scrollbar">
-                                <TabsList className="flex flex-row lg:flex-col h-auto bg-transparent p-0 gap-1 items-center lg:items-stretch w-max lg:w-full">
-                                    <TabsTrigger value="overview" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <User size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
-                                        <span>Personal</span>
-                                    </TabsTrigger>
-                                    <TabsTrigger value="employment" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <Briefcase size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
-                                        <span>Employment</span>
-                                    </TabsTrigger>
-                                    <TabsTrigger value="shifts" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <CalendarClock size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
-                                        <span>Roster</span>
-                                    </TabsTrigger>
-                                    <TabsTrigger value="timesheets" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <Clock size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
-                                        <span>Timesheets</span>
-                                    </TabsTrigger>
-                                    <TabsTrigger value="leave" className="justify-start px-4 py-2 lg:py-2.5 rounded-lg data-[state=active]:bg-[hsl(var(--background))] data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:border-[hsl(var(--border))] transition-all text-xs lg:text-sm font-medium gap-2 lg:gap-3 hover:bg-[hsl(var(--muted))]/30 border border-transparent whitespace-nowrap">
-                                        <Calendar size={16} className="shrink-0 lg:w-4.5 lg:h-4.5" />
-                                        <span>Leave</span>
-                                    </TabsTrigger>
-                                </TabsList>
-                            </div>
-                        </div>
-
-                        {/* Simple Content Area */}
-                        <div className="flex-1 flex flex-col min-h-0 bg-[hsl(var(--background))] relative">
-                            {/* Simple Actions Bar */}
-                            <div className="sticky lg:absolute top-0 lg:top-6 right-0 lg:right-8 z-30 flex items-center justify-end gap-3 p-4 lg:p-0 bg-[hsl(var(--background))]/80 lg:bg-transparent backdrop-blur-md lg:backdrop-blur-none border-b lg:border-b-0 border-[hsl(var(--border))]">
-                                {(activeTab === 'overview' || activeTab === 'employment') && editing && (
-                                    <div className="flex gap-2 w-full lg:w-auto">
-                                        <Button
-                                            variant="outline"
-                                            className="flex-1 lg:flex-none rounded-lg px-4 h-9 text-xs"
-                                            onClick={() => {
-                                                setEditing(false);
-                                                // Reset to original employee data
-                                                const normalizedData = {
-                                                    ...employee,
-                                                    date_of_birth: employee.date_of_birth || employee.dob || "",
-                                                    bank_account_name: employee.bank_account_name || "",
-                                                    bank_bsb: employee.bank_bsb || "",
-                                                    bank_account_number: employee.bank_account_number || "",
-                                                    abn: employee.abn || "",
-                                                    tfn: employee.tfn || "",
-                                                    can_order_liquor: employee.can_order_liquor ?? false,
-                                                };
-                                                setFormData(normalizedData);
-                                            }}
-                                        >
-                                            Cancel
-                                        </Button>
-                                        <Button
-                                            className="flex-1 lg:flex-none rounded-lg px-4 h-9 font-bold bg-[hsl(var(--brand))] text-white text-xs"
-                                            onClick={handleSave}
-                                            loading={updateMutation.isPending}
-                                        >
-                                            Save
-                                        </Button>
-                                    </div>
                                 )}
                             </div>
+                            </div>
 
-                            {/* Scrollable Tab Content */}
-                            <div className="flex-1 overflow-y-auto pt-4 lg:pt-16 custom-scrollbar">
-                                <div className="w-full mx-auto px-4 lg:px-8 pb-16">
-                                    <TabsContent value="overview" className="mt-0 space-y-8 lg:space-y-12">
-                                        <Tabs defaultValue="general" className="w-full">
-                                            <div className="flex justify-center mb-6 lg:mb-8 overflow-x-auto no-scrollbar">
-                                                <TabsList className="bg-[hsl(var(--muted))]/30 p-1 rounded-lg w-max flex">
-                                                    <TabsTrigger value="general" className="rounded-md px-4 lg:px-6 py-1.5 text-[10px] lg:text-xs font-semibold data-[state=active]:bg-white data-[state=active]:shadow-sm whitespace-nowrap">General</TabsTrigger>
-                                                    <TabsTrigger value="auth" className="rounded-md px-4 lg:px-6 py-1.5 text-[10px] lg:text-xs font-semibold data-[state=active]:bg-white data-[state=active]:shadow-sm whitespace-nowrap">Security</TabsTrigger>
-                                                    <TabsTrigger value="compliance" className="rounded-md px-4 lg:px-6 py-1.5 text-[10px] lg:text-xs font-semibold data-[state=active]:bg-white data-[state=active]:shadow-sm whitespace-nowrap">Documents</TabsTrigger>
-                                                </TabsList>
-                                            </div>
-
-                                            <TabsContent value="general" className="mt-0 space-y-10">
-                                                <section className="space-y-6">
-                                                    <div>
-                                                        <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">Identity & Contact</h3>
-                                                        <p className="text-sm text-[hsl(var(--muted-foreground))]">Core information used for identification.</p>
-                                                    </div>
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                                        <Input label="Employee ID" value={data.employee_id || ""} disabled={true} />
-                                                        <Input label="First Name" showAsterisk value={data.first_name || ""} onChange={(e) => updateField("first_name", e.target.value)} />
-                                                        <Input label="Last Name" showAsterisk value={data.last_name || ""} onChange={(e) => updateField("last_name", e.target.value)} />
-                                                        {/*
-                                                          Wrapped so the hint below sits under the field
-                                                          rather than becoming its own grid cell.
-
-                                                          Someone added by hand with no email cannot sign
-                                                          in at all, and nothing on this page said so: the
-                                                          "Set Account Password" field appears only once an
-                                                          email exists, so an empty Email box looked the
-                                                          same whether an account was coming or was never
-                                                          possible. Say which, and say it is optional —
-                                                          casual staff who only ever get rostered and
-                                                          clocked in at the kiosk do not need a login.
-                                                        */}
-                                                        <div className="space-y-1.5">
-                                                            <Input label="Email Address" showAsterisk type="email" value={data.email || ""} onChange={(e) => updateField("email", e.target.value)} />
-                                                            {!employee.user_id && !data.email && (
-                                                                <p className="ml-0.5 flex items-start gap-1.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
-                                                                    <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
-                                                                    <span>
-                                                                        No email, so this person cannot sign in to the app. Add one to set up their login. They can still be rostered and clocked in without it.
-                                                                    </span>
-                                                                </p>
-                                                            )}
-                                                        </div>
-                                                        {!employee.user_id && data.email && (
-                                                            <Input
-                                                                label="Set Account Password"
-                                                                showAsterisk
-                                                                type="password"
-                                                                placeholder="Min. 6 characters"
-                                                                value={data.password || ""}
-                                                                onChange={(e) => updateField("password", e.target.value)}
-                                                            />
-                                                        )}
-                                                        <Input label="Phone Number" value={data.phone || ""} onChange={(e) => updateField("phone", e.target.value)} />
-                                                        <Input
-                                                            label="Date of Birth"
-                                                            type={data.date_of_birth ? "date" : "text"}
-                                                            placeholder="Not Set"
-                                                            value={data.date_of_birth || ""}
-                                                            onFocus={(e) => e.target.type = 'date'}
-                                                            onBlur={(e) => { if (!e.target.value) e.target.type = 'text' }}
-                                                            onChange={(e) => updateField("date_of_birth", e.target.value)}
-                                                        />
-                                                    </div>
-                                                </section>
-
-                                                <section className="space-y-6 pt-4">
-                                                    <div>
-                                                        <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">Emergency Contacts</h3>
-                                                        <p className="text-sm text-[hsl(var(--muted-foreground))]">Contacts to reach in case of emergency.</p>
-                                                    </div>
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                                        <Input label="Primary Contact Name" value={data.emergency_contact_name || ""} onChange={(e) => updateField("emergency_contact_name", e.target.value)} />
-                                                        <Input label="Primary Contact Phone" value={data.emergency_contact_phone || ""} onChange={(e) => updateField("emergency_contact_phone", e.target.value)} />
-                                                    </div>
-                                                </section>
-                                            </TabsContent>
-
-                                            <TabsContent value="auth" className="mt-0">
-                                                <div className="space-y-6">
-                                                    <div>
-                                                        <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">Security & System Permissions</h3>
-                                                        <p className="text-sm text-[hsl(var(--muted-foreground))]">Manage access controls and special feature permissions.</p>
-                                                    </div>
-
-                                                    {data.role === 'manager' ? (
-                                                        <div className="space-y-6">
-                                                            {data.role === 'manager' && (
-                                                                <Card className="border border-[hsl(var(--border))] bg-white">
-                                                                    <CardContent className="p-6 flex items-center justify-between gap-6">
-                                                                        <div className="space-y-1 max-w-lg">
-                                                                            <p className="font-bold text-sm text-[hsl(var(--foreground))]">Liquor Ordering Authorization</p>
-                                                                            <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
-                                                                                Allow this manager to finalize daily liquor/alcohol orders. If disabled, they can count liquor stock, but cannot submit the replenishment order to liquor suppliers.
-                                                                            </p>
-                                                                        </div>
-                                                                        <Switch
-                                                                            checked={!!data.can_order_liquor}
-                                                                            onCheckedChange={(val) => {
-                                                                                updateField("can_order_liquor", val);
-                                                                            }}
-                                                                        />
-                                                                    </CardContent>
-                                                                </Card>
-                                                            )}
-                                                        </div>
-                                                    ) : (
-                                                        <div className="text-center p-8 rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))]/5">
-                                                            <Shield size={32} className="text-[hsl(var(--muted-foreground))] opacity-30 mx-auto mb-3" />
-                                                            <p className="text-sm text-[hsl(var(--muted-foreground))] font-medium">Standard Employee Permissions</p>
-                                                            <p className="text-xs text-[hsl(var(--muted-foreground))] mt-1 max-w-md mx-auto">
-                                                                Standard employee accounts cannot manage catalogs, setup suppliers, or place liquor orders. Permissions can be set if their System Access Level is upgraded to Manager.
-                                                            </p>
-                                                        </div>
-                                                    )}
-
-                                                    {/* Password Reset Section */}
-                                                    <Card className="border border-[hsl(var(--border))] bg-white">
-                                                        <CardContent className="p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-                                                            <div className="space-y-1 max-w-lg">
-                                                                <p className="font-bold text-sm text-[hsl(var(--foreground))]">Reset Account Password</p>
-                                                                {data.user_id ? (
-                                                                    <p className="text-xs text-[hsl(var(--muted-foreground))] leading-relaxed">
-                                                                        Force update the password for this user's account. They will use the new password on their next sign in.
-                                                                    </p>
-                                                                ) : (
-                                                                    <p className="text-xs text-amber-600 bg-amber-50 dark:bg-amber-950/20 px-2.5 py-1.5 rounded-lg border border-amber-200/50 leading-relaxed">
-                                                                        No login account exists for this employee. Users must have a system account (linked email) to reset their password.
-                                                                    </p>
-                                                                )}
-                                                            </div>
-                                                            <Button
-                                                                variant="outline"
-                                                                disabled={!data.user_id}
-                                                                onClick={() => setResetModalOpen(true)}
-                                                                className="text-xs shrink-0 rounded-lg"
-                                                            >
-                                                                Reset Password
-                                                            </Button>
-                                                        </CardContent>
-                                                    </Card>
-                                                </div>
-                                            </TabsContent>
-
-                                            <TabsContent value="compliance" className="mt-0">
-                                                <div className="space-y-6">
-                                                    <div>
-                                                        <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">Compliance & Certifications</h3>
-                                                        <p className="text-sm text-[hsl(var(--muted-foreground))]">Active qualifications and documentation.</p>
-                                                    </div>
-                                                    {data.certificates && data.certificates.length > 0 ? (
-                                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                                            {data.certificates.map((cert: any) => (
-                                                                <div key={cert.certificate_id} className="flex items-center justify-between p-4 rounded-xl border border-[hsl(var(--border))] bg-white shadow-sm">
-                                                                    <div>
-                                                                        <p className="font-bold text-sm">{cert.name}</p>
-                                                                        {cert.expiry_date && (
-                                                                            <p className="text-[10px] text-[hsl(var(--muted-foreground))] mt-0.5">Expires: {new Date(cert.expiry_date).toLocaleDateString()}</p>
-                                                                        )}
-                                                                    </div>
-                                                                    <StatusBadge status={cert.expiry_date && new Date(cert.expiry_date) < new Date() ? "expired" : "active"} className="px-2 py-0.5" />
-                                                                </div>
-                                                            ))}
-                                                        </div>
-                                                    ) : (
-                                                        <div className="text-center p-12 rounded-xl border-2 border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))]/5">
-                                                            <FileText size={32} className="text-[hsl(var(--muted-foreground))] opacity-30 mx-auto mb-3" />
-                                                            <p className="text-sm text-[hsl(var(--muted-foreground))] font-medium">No documentation records found</p>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </TabsContent>
-                                        </Tabs>
-
+                            {/* One tap to reach them — the most common reason to open this page.
+                                Icon-only on phones, where the header row is narrow. */}
+                            <div className={cn("ml-auto flex shrink-0 items-center gap-2", isStuck ? "order-3" : "order-2 sm:order-3")}>
+                                {employee.phone && (
+                                    <Button variant="outline" size="sm" className="h-10 w-10 px-0 sm:h-8 sm:w-auto sm:px-3" asChild>
+                                        <a href={`tel:${employee.phone}`} aria-label={`Call ${fullName}`}>
+                                            <Phone size={14} aria-hidden="true" />
+                                            <span className="ml-1.5 hidden sm:inline">Call</span>
+                                        </a>
+                                    </Button>
+                                )}
+                                {employee.email && (
+                                    <Button variant="outline" size="sm" className="h-10 w-10 px-0 sm:h-8 sm:w-auto sm:px-3" asChild>
+                                        <a href={`mailto:${employee.email}`} aria-label={`Email ${fullName}`}>
+                                            <Mail size={14} aria-hidden="true" />
+                                            <span className="ml-1.5 hidden sm:inline">Email</span>
+                                        </a>
+                                    </Button>
+                                )}
+                                <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                        <Button variant="outline" size="sm" className="h-10 w-10 px-0 sm:h-8 sm:w-8" aria-label="More actions">
+                                            <MoreHorizontal size={16} aria-hidden="true" />
+                                        </Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="w-52">
+                                        <DropdownMenuItem
+                                            disabled={!employee.user_id}
+                                            onClick={() => setResetModalOpen(true)}
+                                            className="cursor-pointer"
+                                        >
+                                            <KeyRound size={14} className="mr-2" aria-hidden="true" />
+                                            Reset password
+                                        </DropdownMenuItem>
                                         {/*
-                                          Dangerous Zone.
-
-                                          Hidden outright rather than disabled for a role without delete: a
-                                          greyed-out "Permanent Account Deletion" panel is a large block of
-                                          alarm that exists only to say no. /api/employees/[id] gates its
-                                          DELETE at 'delete', so an "Add & edit" role can still correct this
-                                          person's record and deactivate them -- just not erase them.
+                                          Hidden, not disabled, for a role without delete —
+                                          /api/employees/[id] gates DELETE at 'delete'.
                                         */}
                                         {canDeleteEmployee && (
-                                            <div className="pt-8 lg:pt-12 border-t border-[hsl(var(--border))]">
-                                                <div className="bg-[hsl(var(--danger-light))]/10 rounded-xl p-6 lg:p-8 border border-[hsl(var(--danger))]/20 flex flex-col md:flex-row md:items-center justify-between gap-6">
-                                                    <div className="space-y-2">
-                                                        <h3 className="text-sm lg:text-base font-bold text-[hsl(var(--danger))] flex items-center gap-2 uppercase tracking-wide">
-                                                            <Trash2 size={16} className="lg:w-4.5 lg:h-4.5" /> Danger Zone
-                                                        </h3>
-                                                        <div>
-                                                            <p className="text-xs lg:text-sm font-bold text-[hsl(var(--foreground))]">Permanent Account Deletion</p>
-                                                            <p className="text-[10px] lg:text-xs text-[hsl(var(--muted-foreground))] max-w-md leading-relaxed">
-                                                                This will permanently remove the employee and all historical data. This action cannot be undone.
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    <Button
-                                                        variant="danger"
-                                                        className="shrink-0 rounded-lg px-6 h-10 font-bold text-xs w-full lg:w-auto"
-                                                        onClick={() => {
-                                                            setDeleteConfirmText("");
-                                                            setDeleteModalOpen(true);
-                                                        }}
-                                                        loading={deleteMutation.isPending}
-                                                    >
-                                                        Delete Record
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        )}
-                                    </TabsContent>
-
-                                    <TabsContent value="employment" className="mt-0 space-y-12">
-                                        <section className="space-y-6">
-                                            <div>
-                                                <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">Employment Structure</h3>
-                                                <p className="text-sm text-[hsl(var(--muted-foreground))]">Role and contractual details.</p>
-                                            </div>
-                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                                <Input label="Position / Role (Job Title)" value={data.role_title || ""} onChange={(e) => updateField("role_title", e.target.value)} />
-                                                <div className="space-y-1.5 focus-within:text-[hsl(var(--brand))] transition-colors group">
-                                                    <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5 group-focus-within:text-[hsl(var(--brand))]">
-                                                        System Access Level <span className="text-[#FF4A4A]">*</span>
-                                                    </label>
-                                                    <div className="relative">
-                                                        {/*
-                                                          One select covers both built-in and owner-defined
-                                                          roles. Custom roles carry their id in the option
-                                                          value ("custom:<uuid>") because the role alone is
-                                                          not enough to identify WHICH custom role — the API
-                                                          needs both.
-                                                        */}
-                                                        <select
-                                                            value={accessValue}
-                                                            aria-label="System access level"
-                                                            onChange={(e) => {
-                                                                const val = e.target.value;
-                                                                if (val.startsWith('custom:')) {
-                                                                    updateField("role", "custom");
-                                                                    updateField("custom_role_id", val.slice('custom:'.length));
-                                                                } else {
-                                                                    updateField("role", val);
-                                                                    // Clear it, or moving to a built-in role
-                                                                    // would still send a stale role id.
-                                                                    updateField("custom_role_id", null);
-                                                                }
-                                                            }}
-                                                            className={cn(
-                                                                // Taller, bolder and bigger than the fields
-                                                                // around it, because it is the field that
-                                                                // decides what this person can open.
-                                                                "flex h-12 w-full cursor-pointer appearance-none rounded-lg border-2 pl-10 pr-9 text-base font-bold",
-                                                                "transition-colors focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/25",
-                                                                accessTone.field,
-                                                                // Keeps the tint out of the open dropdown.
-                                                                ACCESS_OPTION_CLASS
-                                                            )}
-                                                        >
-                                                            <option value="employee">Employee</option>
-                                                            <option
-                                                                value="manager"
-                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'manager'}
-                                                            >
-                                                                Manager
-                                                            </option>
-                                                            <option
-                                                                value="supervisor"
-                                                                disabled={(data.status === 'inactive' || data.status === 'invited') && employee?.role !== 'supervisor'}
-                                                            >
-                                                                Supervisor
-                                                            </option>
-                                                            {/*
-                                                              The role this person actually holds, when the
-                                                              list cannot offer it: still loading, or
-                                                              deactivated since it was assigned. Without this
-                                                              option the value matches nothing, and a select
-                                                              with selectedIndex -1 shows its FIRST entry and
-                                                              highlights none of them when opened.
-                                                            */}
-                                                            {accessOptionMissing && (
-                                                                // Same expression as accessValue, so the two
-                                                                // cannot disagree — including the id-less
-                                                                // case, where both resolve to "custom:".
-                                                                <option value={accessValue}>
-                                                                    {employee?.role_name
-                                                                        || (data.custom_role_id ? "Custom role" : "Custom role (not set)")}
-                                                                    {customRoles && data.custom_role_id ? " — no longer available" : ""}
-                                                                </option>
-                                                            )}
-                                                            {customRoles && customRoles.length > 0 && (
-                                                                <optgroup label="Custom roles">
-                                                                    {customRoles.map((r: CustomRoleOption) => (
-                                                                        <option
-                                                                            key={r.role_id}
-                                                                            value={`custom:${r.role_id}`}
-                                                                            disabled={
-                                                                                (data.status === 'inactive' || data.status === 'invited') &&
-                                                                                employee?.custom_role_id !== r.role_id
-                                                                            }
-                                                                        >
-                                                                            {r.name}
-                                                                        </option>
-                                                                    ))}
-                                                                </optgroup>
-                                                            )}
-                                                        </select>
-                                                        <span className={cn(
-                                                            "pointer-events-none absolute left-3 top-1/2 -translate-y-1/2",
-                                                            accessTone.icon
-                                                        )}>
-                                                            <Shield size={17} aria-hidden="true" />
-                                                        </span>
-                                                        <span className={cn(
-                                                            "pointer-events-none absolute right-3 top-1/2 -translate-y-1/2",
-                                                            accessTone.icon
-                                                        )}>
-                                                            <ChevronDown size={16} aria-hidden="true" />
-                                                        </span>
-                                                    </div>
-                                                    {/*
-                                                      No "Currently: …" line any more — the control above
-                                                      states the level in its own text, at its own size and
-                                                      in its own colour. Restating it in 10px grey underneath
-                                                      was the only place it was legible, which was the
-                                                      problem rather than the fix.
-                                                    */}
-                                                    {/*
-                                                      The role is 'custom' but no live role backs it — the
-                                                      assignment predates migration 027, or the role was
-                                                      deleted underneath it. Saving in this state is refused
-                                                      by handleSave, so say what to do instead of letting the
-                                                      owner discover it at the Save button.
-                                                    */}
-                                                    {data.role === 'custom' && customRoles && !accessResolved && (
-                                                        <p className="ml-0.5 flex items-start gap-1.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
-                                                            <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
-                                                            <span>
-                                                                {customRoles.length === 0
-                                                                    ? "No custom roles exist yet — create one in Settings → Roles, or move this person to a built-in level."
-                                                                    : "This person's custom role is no longer available. Choose one from the list before saving."}
-                                                            </span>
-                                                        </p>
-                                                    )}
-                                                    {data.role === 'custom' && accessResolved && (
-                                                        <p className="ml-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                                                            Module access for this role is set in{" "}
-                                                            <Link href="/owner/settings/roles" className="font-semibold text-[hsl(var(--brand))] underline underline-offset-2">
-                                                                Settings &rarr; Roles
-                                                            </Link>
-                                                        </p>
-                                                    )}
-                                                    {/*
-                                                      Says why most of the list is greyed out.
-
-                                                      An invited or deactivated person cannot be moved to a
-                                                      higher level, so every option but their current one is
-                                                      disabled — with nothing explaining it, the dropdown
-                                                      just looked broken.
-
-                                                      'invited' covers two different people, and saying
-                                                      "has not accepted their invite" to both was wrong for
-                                                      one of them:
-
-                                                        user_id set  — invited by email; an auth account
-                                                                       exists and is waiting on them.
-                                                        user_id null — added by hand with no login at all.
-                                                                       /api/employees stores them as
-                                                                       'invited' rather than 'inactive' on
-                                                                       purpose (:532-539) — 'inactive' is the
-                                                                       terminated state and would hide them
-                                                                       from every roster query.
-
-                                                      Nobody ever sent that second person an invite, so
-                                                      telling their manager to wait for one described a
-                                                      step that does not exist. Point at the fix instead:
-                                                      the email + password fields on Overview → General are
-                                                      what create the account.
-                                                    */}
-                                                    {(data.status === 'inactive' || data.status === 'invited') && (
-                                                        <p className="ml-0.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
-                                                            {data.status === 'inactive'
-                                                                ? "This person is deactivated, so their access level cannot be changed. Reactivate them first."
-                                                                : data.user_id
-                                                                    ? "This person has not accepted their invite yet, so their access level cannot be changed."
-                                                                    : "This person has no login account, so their access level cannot be changed. Add an email address and password under Overview → General to create one."}
-                                                        </p>
-                                                    )}
-                                                </div>
-                                                <div className="space-y-1.5">
-                                                    <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5">
-                                                        Employment Basis <span className={cn(
-                                                            "ml-0.5 transition-colors duration-200",
-                                                            data.employment_type ? "text-[hsl(var(--foreground))]" : "text-[#FF4A4A]"
-                                                        )}>*</span>
-                                                    </label>
-                                                    <select
-                                                        value={data.employment_type || "full_time"}
-                                                        onChange={(e) => updateField("employment_type", e.target.value)}
-                                                        className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none"
-                                                    >
-                                                        <option value="full_time">Full Time</option>
-                                                        <option value="part_time">Part Time</option>
-                                                        <option value="casual">Casual</option>
-                                                        <option value="contract">Contract</option>
-                                                    </select>
-                                                </div>
-                                                <div className="space-y-1.5">
-                                                    <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5">
-                                                        Pay Cycle <span className={cn(
-                                                            "ml-0.5 transition-colors duration-200",
-                                                            data.pay_cycle ? "text-[hsl(var(--foreground))]" : "text-[#FF4A4A]"
-                                                        )}>*</span>
-                                                    </label>
-                                                    <select
-                                                        value={data.pay_cycle || ""}
-                                                        onChange={(e) => updateField("pay_cycle", e.target.value)}
-                                                        className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none"
-                                                    >
-                                                        <option value="" disabled>Not Set</option>
-                                                        <option value="weekly">Weekly</option>
-                                                        <option value="fortnightly">Fortnightly</option>
-                                                        <option value="monthly">Monthly</option>
-                                                    </select>
-                                                </div>
-                                                <div className="space-y-1.5">
-                                                    <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5">Lifecycle Status</label>
-                                                    <select
-                                                        value={data.status || "active"}
-                                                        onChange={(e) => updateField("status", e.target.value)}
-                                                        disabled={data.status === 'invited'}
-                                                        className="flex h-10 w-full rounded-md border border-[hsl(var(--input))] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[hsl(var(--brand))]/20 appearance-none"
-                                                    >
-                                                        <option value="active">Active Service</option>
-                                                        <option value="inactive">Inactive</option>
-                                                        <option value="invited" disabled>Awaiting Onboarding</option>
-                                                    </select>
-                                                    {data.status === 'invited' && <p className="text-[10px] text-[hsl(var(--muted-foreground))] pt-1 ml-0.5">Locked until onboarding complete.</p>}
-                                                </div>
-                                                <Input
-                                                    label="TFN"
-                                                    showAsterisk
-                                                    value={data.tfn || ""}
-                                                    onChange={(e) => updateField("tfn", e.target.value)}
-                                                    placeholder="Format: 000 000 000"
-                                                />
-                                            </div>
-                                        </section>
-
-                                        <section className="space-y-6 pt-6 border-t border-[hsl(var(--border))]">
-                                            <div>
-                                                <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">Bank & Identity</h3>
-                                                <p className="text-sm text-[hsl(var(--muted-foreground))]">Financial details for payroll processing.</p>
-                                            </div>
-                                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                                <Input label="Account Name" value={data.bank_account_name || ""} onChange={(e) => updateField("bank_account_name", e.target.value)} />
-                                                <Input label="BSB Number" value={data.bank_bsb || ""} onChange={(e) => updateField("bank_bsb", e.target.value)} />
-                                                <Input label="Account Number" value={data.bank_account_number || ""} onChange={(e) => updateField("bank_account_number", e.target.value)} />
-                                            </div>
-                                        </section>
-
-                                        {/* Home address, TFN declaration and superannuation.
-                                            Shared with the onboarding form — Xero Payroll needs
-                                            the same set from both. TFN and ABN moved in here from
-                                            "Bank & Identity" so the whole declaration reads as one
-                                            thing. */}
-                                        <PayrollDetailsFields data={data} updateField={updateField} />
-
-                                        <section className="space-y-6 pt-6 border-t border-[hsl(var(--border))]">
-                                            <div className="flex items-center justify-between">
-                                                <div>
-                                                    <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">Pay Scale History</h3>
-                                                    <p className="text-sm text-[hsl(var(--muted-foreground))]">Historical record of hourly rates.</p>
-                                                </div>
-                                                <Button
-                                                    size="sm"
-                                                    variant="outline"
-                                                    className="rounded-lg px-4"
-                                                    onClick={() => {
-                                                        setEditingRateId(null);
-                                                        setNewRate("");
-                                                        setEffectiveFrom("");
-                                                        setSaturdayMultiplier("1.25");
-                                                        setSundayMultiplier("1.50");
-                                                        setPublicHolidayMultiplier("2.50");
-                                                        setEveningRate("");
-                                                        setEveningStartTime("");
-                                                        setEveningEndTime("");
-                                                        setRateOpen(true);
-                                                    }}
+                                            <>
+                                                <DropdownMenuSeparator />
+                                                <DropdownMenuItem
+                                                    onClick={() => setDeleteModalOpen(true)}
+                                                    className="cursor-pointer text-[hsl(var(--danger))] focus:text-[hsl(var(--danger))]"
                                                 >
-                                                    <Plus size={14} className="mr-2" /> Add Rate
-                                                </Button>
-                                            </div>
-
-                                            <div className="border border-[hsl(var(--border))] rounded-xl overflow-hidden shadow-sm bg-white">
-                                                {/* Desktop Table */}
-                                                <div className="hidden lg:block overflow-x-auto no-scrollbar">
-                                                    <table className="w-full text-sm text-left">
-                                                        <thead>
-                                                            <tr className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/10 text-xs font-bold uppercase text-[hsl(var(--muted-foreground))]">
-                                                                <th className="px-6 py-4">Effective</th>
-                                                                <th className="px-6 py-4">Status</th>
-                                                                <th className="px-6 py-4">Base Rate</th>
-                                                                <th className="px-6 py-4">Sat Multi</th>
-                                                                <th className="px-6 py-4">Sun Multi</th>
-                                                                <th className="px-6 py-4">Holi Multi</th>
-                                                                <th className="px-6 py-4">Eve Rate</th>
-                                                                <th className="px-6 py-4">Eve Window</th>
-                                                                <th className="px-6 py-4 text-right">Actions</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody className="divide-y divide-[hsl(var(--border))]">
-                                                            {isLoadingRates ? (
-                                                                <tr><td colSpan={9} className="px-6 py-8 text-center text-xs text-[hsl(var(--muted-foreground))]">Loading...</td></tr>
-                                                            ) : rateHistory && rateHistory.length > 0 ? (
-                                                                rateHistory.map((rate: any) => (
-                                                                    <tr key={rate.rate_history_id} className="hover:bg-[hsl(var(--muted))]/5 transition-colors">
-                                                                        <td className="px-6 py-4 font-medium">{new Date(rate.effective_from).toLocaleDateString()}</td>
-                                                                        <td className="px-6 py-4">
-                                                                            {rate.effective_to ? (
-                                                                                <span className="text-[10px] font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/20 px-2 py-0.5 rounded">Past</span>
-                                                                            ) : (
-                                                                                <span className="text-[10px] font-bold text-[hsl(var(--success))] bg-[hsl(var(--success))]/10 px-2 py-0.5 rounded">Current</span>
-                                                                            )}
-                                                                        </td>
-                                                                        <td className="px-6 py-4 font-bold text-[hsl(var(--brand))]">${rate.weekday_rate?.toFixed(2)}/hr</td>
-                                                                        <td className="px-6 py-4 text-xs">{rate.saturday_multiplier}x</td>
-                                                                        <td className="px-6 py-4 text-xs">{rate.sunday_multiplier}x</td>
-                                                                        <td className="px-6 py-4 text-xs">{rate.public_holiday_multiplier}x</td>
-                                                                        <td className="px-6 py-4 text-xs">{rate.evening_rate ? `$${rate.evening_rate.toFixed(2)}` : "—"}</td>
-                                                                        <td className="px-6 py-4 text-xs">
-                                                                            {rate.evening_start_time !== null && rate.evening_end_time !== null
-                                                                                ? `${rate.evening_start_time}:00 - ${rate.evening_end_time}:00`
-                                                                                : "—"}
-                                                                        </td>
-                                                                        <td className="px-6 py-4 text-right">
-                                                                            <Button
-                                                                                variant="ghost"
-                                                                                size="sm"
-                                                                                className="h-8 w-8 p-0"
-                                                                                onClick={() => {
-                                                                                    setEditingRateId(rate.rate_history_id);
-                                                                                    setNewRate(rate.weekday_rate.toString());
-                                                                                    setEffectiveFrom(rate.effective_from);
-                                                                                    setSaturdayMultiplier(rate.saturday_multiplier.toString());
-                                                                                    setSundayMultiplier(rate.sunday_multiplier.toString());
-                                                                                    setPublicHolidayMultiplier(rate.public_holiday_multiplier?.toString() || "2.50");
-                                                                                    setEveningRate(rate.evening_rate?.toString() || "");
-                                                                                    setEveningStartTime(rate.evening_start_time?.toString() || "");
-                                                                                    setEveningEndTime(rate.evening_end_time?.toString() || "");
-                                                                                    setRateOpen(true);
-                                                                                }}
-                                                                            >
-                                                                                <Edit3 size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                                            </Button>
-                                                                        </td>
-                                                                    </tr>
-                                                                ))
-                                                            ) : (
-                                                                <tr><td colSpan={9} className="px-6 py-12 text-center text-xs text-[hsl(var(--muted-foreground))] uppercase tracking-widest">No history found</td></tr>
-                                                            )}
-                                                        </tbody>
-                                                    </table>
-                                                </div>
-
-                                                {/* Mobile Card List */}
-                                                <div className="lg:hidden divide-y divide-[hsl(var(--border))]">
-                                                    {isLoadingRates ? (
-                                                        <div className="p-8 text-center text-xs text-[hsl(var(--muted-foreground))]">Loading...</div>
-                                                    ) : rateHistory && rateHistory.length > 0 ? (
-                                                        rateHistory.map((rate: any) => (
-                                                            <div key={rate.rate_history_id} className="p-4 space-y-3">
-                                                                <div className="flex items-center justify-between">
-                                                                    <div className="space-y-0.5">
-                                                                        <p className="text-[10px] font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">Effective Date</p>
-                                                                        <p className="font-bold text-sm">{new Date(rate.effective_from).toLocaleDateString()}</p>
-                                                                    </div>
-                                                                    {rate.effective_to ? (
-                                                                        <span className="text-[10px] font-medium text-[hsl(var(--muted-foreground))] bg-[hsl(var(--muted))]/20 px-2 py-0.5 rounded">Past</span>
-                                                                    ) : (
-                                                                        <span className="text-[10px] font-bold text-[hsl(var(--success))] bg-[hsl(var(--success))]/10 px-2 py-0.5 rounded">Current</span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="grid grid-cols-2 gap-4 pt-2">
-                                                                    <div>
-                                                                        <p className="text-[10px] font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">Base Rate</p>
-                                                                        <p className="font-bold text-[hsl(var(--brand))]">${rate.weekday_rate?.toFixed(2)}/hr</p>
-                                                                    </div>
-                                                                    <div>
-                                                                        <p className="text-[10px] font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">Weekend Multipliers</p>
-                                                                        <p className="text-xs">Sat: {rate.saturday_multiplier}x · Sun: {rate.sunday_multiplier}x</p>
-                                                                    </div>
-                                                                </div>
-                                                                <div className="flex items-center justify-between pt-2">
-                                                                    <div>
-                                                                        <p className="text-[10px] font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">Evening Rate</p>
-                                                                        <p className="text-xs">{rate.evening_rate ? `$${rate.evening_rate.toFixed(2)} (${rate.evening_start_time}:00-${rate.evening_end_time}:00)` : "No evening rate"}</p>
-                                                                    </div>
-                                                                    <Button
-                                                                        variant="outline"
-                                                                        size="sm"
-                                                                        className="h-8 rounded-lg text-[10px]"
-                                                                        onClick={() => {
-                                                                            setEditingRateId(rate.rate_history_id);
-                                                                            setNewRate(rate.weekday_rate.toString());
-                                                                            setEffectiveFrom(rate.effective_from);
-                                                                            setSaturdayMultiplier(rate.saturday_multiplier.toString());
-                                                                            setSundayMultiplier(rate.sunday_multiplier.toString());
-                                                                            setPublicHolidayMultiplier(rate.public_holiday_multiplier?.toString() || "2.50");
-                                                                            setEveningRate(rate.evening_rate?.toString() || "");
-                                                                            setEveningStartTime(rate.evening_start_time?.toString() || "");
-                                                                            setEveningEndTime(rate.evening_end_time?.toString() || "");
-                                                                            setRateOpen(true);
-                                                                        }}
-                                                                    >
-                                                                        Edit Rate
-                                                                    </Button>
-                                                                </div>
-                                                            </div>
-                                                        ))
-                                                    ) : (
-                                                        <div className="p-12 text-center text-xs text-[hsl(var(--muted-foreground))] uppercase tracking-widest">No history found</div>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        </section>
-                                    </TabsContent>
-
-                                    <TabsContent value="shifts" className="mt-0 animate-in slide-in-from-right-4 duration-300">
-                                        <EmployeeShifts employeeId={employeeId} />
-                                    </TabsContent>
-
-                                    <TabsContent value="timesheets" className="mt-0 animate-in slide-in-from-right-4 duration-300">
-                                        <EmployeeTimesheets employeeId={employeeId} />
-                                    </TabsContent>
-
-                                    <TabsContent value="leave" className="mt-0 animate-in slide-in-from-right-4 duration-300">
-                                        <EmployeeLeave employeeId={employeeId} />
-                                    </TabsContent>
-                                </div>
+                                                    <Trash2 size={14} className="mr-2" aria-hidden="true" />
+                                                    Delete employee…
+                                                </DropdownMenuItem>
+                                            </>
+                                        )}
+                                    </DropdownMenuContent>
+                                </DropdownMenu>
                             </div>
+                        </header>
+
+                        {/* One level of tabs. Everything that used to hide behind a second
+                            row (General / Security / Documents) sits on its tab's single scroll. */}
+                        <div
+                            ref={tabStrip}
+                            onScroll={measureTabStrip}
+                            className={cn(
+                                "-mx-4 overflow-x-auto px-4 no-scrollbar sm:mx-0 sm:px-0",
+                                // A soft fade on whichever edge has more tabs beyond it.
+                                tabOverflow === "right" && "mask-[linear-gradient(to_right,black_85%,transparent)]",
+                                tabOverflow === "left" && "mask-[linear-gradient(to_left,black_85%,transparent)]",
+                                tabOverflow === "both" && "mask-[linear-gradient(to_right,transparent,black_12%,black_88%,transparent)]"
+                            )}
+                        >
+                            <TabsList className="-mb-px h-auto w-max gap-0 rounded-none bg-transparent p-0 sm:gap-1">
+                                {TABS.map((tab) => (
+                                    <TabsTrigger
+                                        key={tab.value}
+                                        value={tab.value}
+                                        className={cn(
+                                            "relative min-h-11 rounded-none border-b-2 border-transparent px-3 pb-3 pt-2 text-sm font-medium text-[hsl(var(--muted-foreground))] shadow-none transition-colors sm:min-h-0 sm:pt-1",
+                                            "hover:text-[hsl(var(--foreground))]",
+                                            "data-[state=active]:border-[hsl(var(--brand))] data-[state=active]:bg-transparent data-[state=active]:text-[hsl(var(--brand))] data-[state=active]:shadow-none"
+                                        )}
+                                    >
+                                        <span className="sm:hidden">{tab.short}</span>
+                                        <span className="hidden sm:inline">{tab.label}</span>
+                                    </TabsTrigger>
+                                ))}
+                            </TabsList>
                         </div>
-                    </Tabs>
+                    </div>
                 </div>
-            </div>
+
+                {/* Takes up the height the header gives up when compact — see heightSpacer. */}
+                <div ref={heightSpacer} aria-hidden="true" className="[overflow-anchor:none]" />
+
+                <div className="mx-auto w-full max-w-5xl">
+                    {/* ── Profile ─────────────────────────────────────────────── */}
+                    <TabsContent value="profile" className="mt-6">
+                        <Sheet>
+                            <Section title="Contact details">
+                                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                                    <Input label="First name" showAsterisk value={data.first_name || ""} onChange={(e) => updateField("first_name", e.target.value)} />
+                                    <Input label="Last name" showAsterisk value={data.last_name || ""} onChange={(e) => updateField("last_name", e.target.value)} />
+                                    <div className="space-y-1.5">
+                                        <Input label="Email" type="email" value={data.email || ""} onChange={(e) => updateField("email", e.target.value)} />
+                                        {/* Someone added by hand with no email cannot sign in, and
+                                            nothing else on the page says so. Optional: casual staff
+                                            who are only rostered and use the kiosk don't need one. */}
+                                        {!employee.user_id && !data.email && (
+                                            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                                Optional. Without an email they can be rostered and use the kiosk, but can&rsquo;t sign in to the app.
+                                            </p>
+                                        )}
+                                    </div>
+                                    <Input label="Phone" type="tel" value={data.phone || ""} onChange={(e) => updateField("phone", e.target.value)} />
+                                    {!employee.user_id && data.email && (
+                                        <Input
+                                            label="Password for their login"
+                                            showAsterisk
+                                            type="password"
+                                            placeholder={`At least ${PASSWORD_RULE_TEXT.replace(/^at least /i, "")}`}
+                                            value={data.password || ""}
+                                            onChange={(e) => updateField("password", e.target.value)}
+                                            hint="Saving creates their login with this email."
+                                        />
+                                    )}
+                                    <Input
+                                        label="Date of birth"
+                                        type="date"
+                                        value={data.date_of_birth || ""}
+                                        onChange={(e) => updateField("date_of_birth", e.target.value)}
+                                    />
+                                </div>
+                            </Section>
+
+                            <Section title="Emergency contact">
+                                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                                    <Input label="Name" value={data.emergency_contact_name || ""} onChange={(e) => updateField("emergency_contact_name", e.target.value)} />
+                                    <Input label="Phone" type="tel" value={data.emergency_contact_phone || ""} onChange={(e) => updateField("emergency_contact_phone", e.target.value)} />
+                                </div>
+                            </Section>
+
+                            <Section title="Certificates">
+                                {data.certificates && data.certificates.length > 0 ? (
+                                    <ul className="divide-y divide-[hsl(var(--border))] rounded-lg border border-[hsl(var(--border))]">
+                                        {data.certificates.map((cert: any) => {
+                                            const expired = !!cert.expiry_date && new Date(cert.expiry_date) < new Date();
+                                            return (
+                                                <li key={cert.certificate_id} className="flex items-center justify-between gap-3 px-4 py-3">
+                                                    <div className="min-w-0">
+                                                        <p className="truncate text-sm font-medium text-[hsl(var(--foreground))]">{cert.name}</p>
+                                                        {cert.expiry_date && (
+                                                            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                                                {expired ? "Expired" : "Expires"} {new Date(cert.expiry_date).toLocaleDateString("en-AU")}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                    <StatusBadge status={expired ? "expired" : "active"} />
+                                                </li>
+                                            );
+                                        })}
+                                    </ul>
+                                ) : (
+                                    <p className="text-sm text-[hsl(var(--muted-foreground))]">No certificates on file.</p>
+                                )}
+                            </Section>
+                        </Sheet>
+                    </TabsContent>
+
+                    {/* ── Employment & pay ────────────────────────────────────── */}
+                    <TabsContent value="employment" className="mt-6">
+                        <Sheet>
+                            <Section title="Job">
+                                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                                    <Input label="Job title" value={data.role_title || ""} onChange={(e) => updateField("role_title", e.target.value)} placeholder="e.g. Barista" />
+                                    <SelectField
+                                        label="Employment type"
+                                        required
+                                        value={data.employment_type || "full_time"}
+                                        onChange={(v) => updateField("employment_type", v)}
+                                        options={[
+                                            ["full_time", "Full time"],
+                                            ["part_time", "Part time"],
+                                            ["casual", "Casual"],
+                                            ["contract", "Contract"],
+                                        ]}
+                                    />
+                                    <SelectField
+                                        label="Pay cycle"
+                                        required
+                                        value={data.pay_cycle || ""}
+                                        onChange={(v) => updateField("pay_cycle", v)}
+                                        placeholder="Choose a pay cycle"
+                                        options={[
+                                            ["weekly", "Weekly"],
+                                            ["fortnightly", "Fortnightly"],
+                                            ["monthly", "Monthly"],
+                                        ]}
+                                    />
+                                    <SelectField
+                                        label="Status"
+                                        value={data.status || "active"}
+                                        onChange={(v) => updateField("status", v)}
+                                        disabled={data.status === 'invited'}
+                                        hint={data.status === 'invited' ? "Becomes active once they finish onboarding." : undefined}
+                                        options={[
+                                            ["active", "Active"],
+                                            ["inactive", "Inactive"],
+                                            ...(data.status === 'invited' ? [["invited", "Awaiting onboarding"] as [string, string]] : []),
+                                        ]}
+                                    />
+                                </div>
+                            </Section>
+
+                            <Section
+                                title="Pay rates"
+                                description="Hourly rate and penalty multipliers, newest first."
+                                action={
+                                    <Button size="sm" variant="outline" onClick={() => openRateEditor()}>
+                                        <Plus size={14} className="mr-1.5" aria-hidden="true" /> Add rate
+                                    </Button>
+                                }
+                            >
+                                {isLoadingRates ? (
+                                    <div className="space-y-2" aria-busy="true">
+                                        <div className="skeleton h-12 rounded-lg" />
+                                        <div className="skeleton h-12 rounded-lg" />
+                                    </div>
+                                ) : rateHistory && rateHistory.length > 0 ? (
+                                    <ul className="divide-y divide-[hsl(var(--border))] rounded-lg border border-[hsl(var(--border))]">
+                                        {rateHistory.map((rate: any) => (
+                                            <li key={rate.rate_history_id}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openRateEditor(rate)}
+                                                    className="group grid w-full grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-4 py-3 text-left transition-colors hover:bg-[hsl(var(--muted))]/50 focus:outline-none focus-visible:bg-[hsl(var(--muted))]/60 sm:grid-cols-[9rem_1fr_auto]"
+                                                    aria-label={`Edit the rate from ${new Date(rate.effective_from).toLocaleDateString("en-AU")}`}
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <span className="text-lg font-bold tabular-nums text-[hsl(var(--foreground))]">
+                                                            ${rate.weekday_rate?.toFixed(2)}
+                                                        </span>
+                                                        <span className="text-xs text-[hsl(var(--muted-foreground))]">/hr</span>
+                                                    </span>
+                                                    <span className="order-3 col-span-2 text-xs text-[hsl(var(--muted-foreground))] sm:order-none sm:col-span-1">
+                                                        From {new Date(rate.effective_from).toLocaleDateString("en-AU")}
+                                                        {" · "}Sat {rate.saturday_multiplier}× · Sun {rate.sunday_multiplier}× · Public holiday {rate.public_holiday_multiplier}×
+                                                        {rate.evening_rate
+                                                            ? ` · Evenings $${rate.evening_rate.toFixed(2)} (${rate.evening_start_time}:00–${rate.evening_end_time}:00)`
+                                                            : ""}
+                                                    </span>
+                                                    <span className="flex items-center gap-2">
+                                                        {!rate.effective_to && (
+                                                            <span className="rounded-full bg-[hsl(var(--success-light))] px-2.5 py-0.5 text-xs font-medium text-[hsl(var(--success-fg))]">
+                                                                Current
+                                                            </span>
+                                                        )}
+                                                        <Edit3 size={14} aria-hidden="true" className="text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+                                                    </span>
+                                                </button>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                ) : (
+                                    <div className="rounded-lg border border-dashed border-[hsl(var(--border))] px-4 py-6 text-center">
+                                        <p className="text-sm font-medium text-[hsl(var(--foreground))]">No pay rate yet</p>
+                                        <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">Timesheets can&rsquo;t be costed until one is added.</p>
+                                    </div>
+                                )}
+                            </Section>
+
+                            <Section title="Bank account">
+                                <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+                                    <Input label="Account name" value={data.bank_account_name || ""} onChange={(e) => updateField("bank_account_name", e.target.value)} />
+                                    <Input label="BSB" inputMode="numeric" value={data.bank_bsb || ""} onChange={(e) => updateField("bank_bsb", e.target.value)} placeholder="000-000" />
+                                    <Input label="Account number" inputMode="numeric" value={data.bank_account_number || ""} onChange={(e) => updateField("bank_account_number", e.target.value)} />
+                                </div>
+                            </Section>
+
+                            {/* Home address, TFN declaration and superannuation — shared with
+                                onboarding, because Xero Payroll needs the same set from both.
+                                It carries the ONLY TFN input now: this page used to show a
+                                second one, bound to the same field, above it. */}
+                            <PayrollDetailsFields data={data} updateField={updateField} Shell={PayrollSection} />
+                        </Sheet>
+                    </TabsContent>
+
+                    {/* ── Access ──────────────────────────────────────────────── */}
+                    <TabsContent value="access" className="mt-6">
+                        <Sheet>
+                            {isLocked && (
+                                <div className="px-5 pt-6 sm:px-6">
+                                    <p className="flex items-start gap-2 rounded-lg bg-[hsl(var(--warning-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--warning-fg))]">
+                                        <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                        <span>
+                                            {data.status === 'inactive'
+                                                ? "This person is deactivated, so their access can't be raised. Reactivate them first."
+                                                : data.user_id
+                                                    ? "This person hasn't accepted their invite yet, so their access can't be raised."
+                                                    : "This person has no login yet, so their access can't be raised."}
+                                            {!data.user_id && data.status === 'invited' && (
+                                                <>
+                                                    {" "}
+                                                    <button type="button" onClick={() => changeTab("profile")} className="font-semibold underline underline-offset-2">
+                                                        Add their email
+                                                    </button>
+                                                    {" "}to create one.
+                                                </>
+                                            )}
+                                        </span>
+                                    </p>
+                                </div>
+                            )}
+
+                            <Section title="Access level" description={`What ${data.first_name || "this person"} can open. Changes apply the next time they load a page.`}>
+                                <BaseLevelPicker
+                                    value={accessValue}
+                                    // The custom roles stay picked across a change of level —
+                                    // Manager -> Supervisor keeps "Bookkeeper" unless the owner
+                                    // unticks it below, in plain view.
+                                    onChange={(level) => updateField("role", level)}
+                                    isDisabled={(level) => isLocked && employee?.role !== level}
+                                />
+                                {data.role === 'custom' && formRoleIds.length === 0 && (
+                                    <p className="mt-2 flex items-start gap-1.5 text-xs font-medium text-[hsl(var(--warning-fg))]">
+                                        <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
+                                        <span>Pick at least one custom role below, or choose another level.</span>
+                                    </p>
+                                )}
+                                {/* Manager-only permission, beside the level that makes it apply. */}
+                                {data.role === 'manager' && (
+                                    <label className="mt-4 flex cursor-pointer items-start justify-between gap-6 rounded-lg border border-[hsl(var(--border))] px-4 py-3">
+                                        <span>
+                                            <span className="block text-sm font-medium text-[hsl(var(--foreground))]">Can place liquor orders</span>
+                                            <span className="block text-xs text-[hsl(var(--muted-foreground))]">
+                                                Without this they can count liquor stock but not send the order to suppliers.
+                                            </span>
+                                        </span>
+                                        <Switch
+                                            checked={!!data.can_order_liquor}
+                                            onCheckedChange={(val) => updateField("can_order_liquor", val)}
+                                            aria-label="Can place liquor orders"
+                                        />
+                                    </label>
+                                )}
+                            </Section>
+
+                            <Section>
+                                <CustomRolesPicker
+                                    roles={customRoles}
+                                    value={formRoleIds}
+                                    primaryId={data.primary_custom_role_id ?? formRoleIds[0] ?? null}
+                                    baseRole={data.role || 'employee'}
+                                    heldNames={heldRoleNames}
+                                    lockAdding={isLocked}
+                                    onChange={(ids, primary) => {
+                                        updateField("custom_role_ids", ids);
+                                        updateField("primary_custom_role_id", primary);
+                                    }}
+                                />
+                            </Section>
+                        </Sheet>
+                    </TabsContent>
+
+                    <TabsContent value="shifts" className="mt-6">
+                        <EmployeeShifts employeeId={employeeId} />
+                    </TabsContent>
+                    <TabsContent value="timesheets" className="mt-6">
+                        <EmployeeTimesheets employeeId={employeeId} />
+                    </TabsContent>
+                    <TabsContent value="leave" className="mt-6">
+                        <EmployeeLeave employeeId={employeeId} />
+                    </TabsContent>
+                </div>
+            </Tabs>
+
+            {/*
+              Save bar. Appears only once something has changed, stays in reach on
+              every tab — edits on Profile and Access save together — and clears
+              the phone's bottom app bar. It used to float at the top of the pane,
+              out of sight at the bottom of a long form.
+            */}
+            {editing && (
+                <div
+                    role="region"
+                    aria-label="Unsaved changes"
+                    className="fixed inset-x-0 bottom-24 z-40 px-4 lg:bottom-6 lg:left-auto lg:right-8 lg:px-0 animate-in fade-in slide-in-from-bottom-2 duration-200"
+                >
+                    <div className="mx-auto flex max-w-md items-center gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2.5 pl-4 pr-2.5 shadow-[0_25px_50px_-12px_rgb(0_0_0/0.25)]">
+                        <p className="flex-1 text-sm font-medium text-[hsl(var(--foreground))]">Unsaved changes</p>
+                        <Button variant="ghost" size="sm" onClick={discardChanges} disabled={updateMutation.isPending}>
+                            Discard
+                        </Button>
+                        <Button size="sm" onClick={handleSave} loading={updateMutation.isPending}>
+                            Save changes
+                        </Button>
+                    </div>
+                </div>
+            )}
 
             {/* Pay Rate Dialog - Unchanged Logic */}
             <Dialog open={rateOpen} onOpenChange={setRateOpen}>
@@ -1303,11 +1243,11 @@ export default function OwnerEmployeeDetailPage() {
                                 </div>
                                 <div className="space-y-1.5">
                                     <Input label="Eve Start" type="number" value={eveningStartTime} onChange={(e) => setEveningStartTime(e.target.value)} placeholder="18" />
-                                    <p className="text-[9px] text-[hsl(var(--muted-foreground))] text-center">24h format (e.g. 18 = 6 PM)</p>
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))] text-center">24h format (e.g. 18 = 6 PM)</p>
                                 </div>
                                 <div className="space-y-1.5">
                                     <Input label="Eve End" type="number" value={eveningEndTime} onChange={(e) => setEveningEndTime(e.target.value)} placeholder="23" />
-                                    <p className="text-[9px] text-[hsl(var(--muted-foreground))] text-center">24h format (e.g. 23 = 11 PM)</p>
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))] text-center">24h format (e.g. 23 = 11 PM)</p>
                                 </div>
                             </div>
                         </div>

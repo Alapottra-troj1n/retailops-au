@@ -918,9 +918,9 @@ describe('GET /api/roles', () => {
         };
         tables.User = {
             data: [
-                { custom_role_id: 'role-1' },
-                { custom_role_id: 'role-1' },
-                { custom_role_id: 'role-2' },
+                { user_id: 'u-1', custom_role_id: 'role-1' },
+                { user_id: 'u-2', custom_role_id: 'role-1' },
+                { user_id: 'u-3', custom_role_id: 'role-2' },
             ],
             error: null,
         };

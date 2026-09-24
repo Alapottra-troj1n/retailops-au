@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthUser } from '@/lib/auth';
+import { getScopedAuthUser } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 interface RouteParams {
@@ -15,7 +15,7 @@ interface RouteParams {
  */
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await getAuthUser();
+        const authUser = await getScopedAuthUser('timesheets', 'read');
         if (!authUser) {
             return errorResponse('Unauthorized', 401);
         }

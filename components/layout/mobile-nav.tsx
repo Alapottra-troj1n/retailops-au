@@ -17,6 +17,7 @@ import {
     isEntryActive,
     isGroup,
     isMemberActive,
+    memberId,
     mobileBarItems,
     searchNav,
     visibleChildren,
@@ -125,7 +126,7 @@ export function MobileNav({ role }: MobileNavProps) {
                         const isActive = isMemberActive(item, pathname);
                         return (
                             <Link
-                                key={item.key}
+                                key={item.href}
                                 href={item.href}
                                 className={cn(
                                     // flex-1 so the tabs divide the full width evenly
@@ -284,7 +285,7 @@ export function MobileNav({ role }: MobileNavProps) {
                                                             const childActive = isMemberActive(child, pathname);
                                                             return (
                                                                 <Link
-                                                                    key={child.key}
+                                                                    key={memberId(child)}
                                                                     href={child.href}
                                                                     onClick={closeDrawer}
                                                                     className={cn(

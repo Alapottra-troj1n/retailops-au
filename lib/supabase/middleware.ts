@@ -11,7 +11,10 @@ import {
     primaryPathFor,
     slugPathFor,
     resolveSlugPath,
+    canHoldCustomRoles,
+    isAddOnBaseRole,
 } from '@/lib/permissions/modules';
+import { resolveRoleClaims, EMPTY_ROLE_CLAIMS } from '@/lib/permissions/resolve-roles';
 import type { PermissionMap } from '@/types/database';
 
 export async function updateSession(request: NextRequest) {
@@ -160,9 +163,13 @@ export async function updateSession(request: NextRequest) {
     // `role_slug` is checked by KEY PRESENCE, not truthiness: a role whose slug
     // is genuinely null writes role_slug: null, and demanding a value would then
     // re-read the row on every single request forever.
+    // `custom_role_ids` (migration 038) likewise: a manager, supervisor or
+    // employee may now hold add-on roles, so their blob must carry the role
+    // claims too before it can be trusted. Mirrors claimsHaveRoles() in
+    // lib/auth.ts, which this edge file cannot import.
     const metaHasMatrix =
-        resolvedRole !== 'custom' ||
-        ('permissions' in claims && 'role_slug' in claims);
+        !canHoldCustomRoles(resolvedRole) ||
+        ('permissions' in claims && 'role_slug' in claims && 'custom_role_ids' in claims);
 
     if (user && (!resolvedRole || !businessId || !('employee_id' in claims) || !metaHasMatrix)) {
         // Fetch employee and user records safely (cache miss)
@@ -208,31 +215,19 @@ export async function updateSession(request: NextRequest) {
             resolvedRole = userRecord.role;
             businessId = userRecord.business_id;
 
-            let roleName: string | null = null;
-            let roleSlug: string | null = null;
-            let permissions: PermissionMap | null = null;
+            // Every custom role held, merged — the same resolver lib/auth.ts
+            // uses, so the page gate and the API can never disagree. Deleted,
+            // deactivated or cross-business roles drop out; a 'custom' user
+            // left with none gets {} and loses access rather than bypassing it.
+            const roleClaims = await resolveRoleClaims(supabase, {
+                user_id: user.id,
+                role: userRecord.role,
+                business_id: userRecord.business_id,
+                custom_role_id: userRecord.custom_role_id,
+            });
 
-            if (userRecord.role === 'custom' && userRecord.custom_role_id) {
-                const { data: roleRow } = await supabase
-                    .from('CustomRole')
-                    .select('name, slug, permissions, is_active, business_id')
-                    .eq('role_id', userRecord.custom_role_id)
-                    .maybeSingle();
-
-                // Deleted, deactivated or cross-business roles resolve to an
-                // empty matrix, never to a missing one — a 'custom' user whose
-                // role went away must lose access, not bypass the check.
-                if (roleRow && roleRow.is_active && roleRow.business_id === userRecord.business_id) {
-                    roleName = roleRow.name;
-                    roleSlug = roleRow.slug ?? null;
-                    permissions = (roleRow.permissions ?? {}) as PermissionMap;
-                } else {
-                    permissions = {};
-                }
-            }
-
-            resolvedPermissions = permissions ?? undefined;
-            resolvedSlug = roleSlug ?? undefined;
+            resolvedPermissions = roleClaims.permissions ?? undefined;
+            resolvedSlug = roleClaims.role_slug ?? undefined;
 
             metadataToSet = {
                 role: userRecord.role,
@@ -241,10 +236,7 @@ export async function updateSession(request: NextRequest) {
                 last_name: userRecord.last_name,
                 employee_id: employeeRecord?.employee_id || 'none',
                 can_order_liquor: userRecord.can_order_liquor ?? false,
-                custom_role_id: userRecord.custom_role_id ?? null,
-                role_name: roleName,
-                role_slug: roleSlug,
-                permissions,
+                ...roleClaims,
             };
         } else if (employeeRecord) {
             resolvedRole = 'employee';
@@ -257,10 +249,7 @@ export async function updateSession(request: NextRequest) {
                 last_name: employeeRecord.last_name ?? '',
                 employee_id: employeeRecord.employee_id,
                 can_order_liquor: false,
-                custom_role_id: null,
-                role_name: null,
-                role_slug: null,
-                permissions: null,
+                ...EMPTY_ROLE_CLAIMS,
             };
         }
 
@@ -417,7 +406,13 @@ export async function updateSession(request: NextRequest) {
         // change anything once there is enforced by requirePermission() on the
         // API routes, which is the real write boundary — the page gate would be
         // trivially bypassed by calling the API directly.
-        if (!allowed && resolvedRole === 'custom') {
+        //
+        // The same test opens an add-on page for a manager, supervisor or
+        // employee who also holds custom roles (migration 038): Staff + "Head
+        // Chef" may open /manager/roster. It only ever ADDS pages — their own
+        // prefix was already allowed above — and a built-in user with no add-ons
+        // has no matrix, so hasAccess() is false and nothing changes for them.
+        if (!allowed && (resolvedRole === 'custom' || isAddOnBaseRole(resolvedRole))) {
             const mod = moduleForPath(pathname);
             // An unregistered path denies. A page nobody has assigned a module
             // to is one whose permissions nobody has decided, and defaulting

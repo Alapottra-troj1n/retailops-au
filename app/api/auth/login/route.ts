@@ -4,7 +4,7 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { enforceRateLimitAsync, LOGIN_IP_RULE, LOGIN_EMAIL_RULE } from '@/lib/rate-limit';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { grantedModules, slugPathFor, primaryPathFor } from '@/lib/permissions/modules';
-import type { PermissionMap } from '@/types/database';
+import { resolveUserRoleClaims, syncUserMetadata } from '@/lib/auth';
 
 /**
  * POST /api/auth/login
@@ -106,62 +106,35 @@ export async function POST(request: NextRequest) {
             //     matrix here means a user whose role changed while they were
             //     signed out gets it immediately, instead of on whichever later
             //     request happens to miss the cache.
-            let customRole: { name: string; slug: string | null; permissions: PermissionMap } | null = null;
+            // Every custom role held — for a 'custom' person the whole of their
+            // access, for a manager/supervisor/staff member their add-ons.
+            const roleClaims = await resolveUserRoleClaims(userRecord);
 
-            if (userRecord.role === 'custom' && userRecord.custom_role_id) {
-                const adminClient = createAdminClient();
-                const { data: roleRow } = await adminClient
-                    .from('CustomRole')
-                    .select('name, slug, permissions, is_active, business_id')
-                    .eq('role_id', userRecord.custom_role_id)
-                    .maybeSingle();
-
-                if (roleRow && roleRow.is_active && roleRow.business_id === userRecord.business_id) {
-                    customRole = {
-                        name: roleRow.name,
-                        slug: roleRow.slug ?? null,
-                        permissions: (roleRow.permissions ?? {}) as PermissionMap,
-                    };
-                }
-            }
-
-            // Refresh the cached metadata whenever it disagrees with the row, or
-            // whenever a custom role's matrix is missing from it.
-            const metadataStale =
-                authData.user.user_metadata?.role !== userRecord.role ||
-                (userRecord.role === 'custom' && !('permissions' in (authData.user.user_metadata || {})));
-
-            if (metadataStale) {
-                const adminClient = createAdminClient();
-                await adminClient.auth.admin.updateUserById(userId, {
-                    user_metadata: {
-                        ...authData.user.user_metadata,
-                        role: userRecord.role,
-                        custom_role_id: userRecord.custom_role_id ?? null,
-                        role_name: customRole?.name ?? null,
-                        role_slug: customRole?.slug ?? null,
-                        // Empty, never absent, for a custom role whose row no
-                        // longer resolves — they must end up with no access
-                        // rather than an unchecked one.
-                        permissions: userRecord.role === 'custom' ? (customRole?.permissions ?? {}) : null,
-                    }
-                }).catch(err => console.error('Failed to update metadata role on login:', err));
-            }
+            // Rewrite the cached claims on every sign-in, through
+            // syncUserMetadata so BOTH blobs are written. This used to write
+            // user_metadata alone — the copy readAuthClaims() ignores once
+            // app_metadata carries a role — so a role changed while the person
+            // was signed out stayed stale until some later request missed the
+            // cache. Best-effort: getAuthUser() repairs a failed write itself.
+            await syncUserMetadata(userId);
 
             // Mirrors dashboardFor() in lib/supabase/middleware.ts.
             const landingFor = (): string => {
                 if (userRecord.role === 'owner') return '/owner/dashboard';
                 if (userRecord.role === 'manager') return '/manager/dashboard';
                 if (userRecord.role === 'supervisor') return '/supervisor/dashboard';
+                // Staff who hold an add-on role have a User row (migration 038);
+                // they are still Staff and land on their own dashboard.
+                if (userRecord.role === 'employee') return '/employee/dashboard';
                 if (userRecord.role === 'custom') {
-                    const [first] = grantedModules(customRole?.permissions);
+                    const [first] = grantedModules(roleClaims.permissions);
                     // Signed in with nothing granted. /profile is reachable by
                     // any authenticated user, so it breaks the loop and shows
                     // them something — sending them back to /login would look
                     // exactly like a failed sign-in.
                     if (!first) return '/profile';
-                    return customRole?.slug
-                        ? slugPathFor(customRole.slug, first)
+                    return roleClaims.role_slug
+                        ? slugPathFor(roleClaims.role_slug, first)
                         : primaryPathFor(first);
                 }
                 return '/manager/dashboard';

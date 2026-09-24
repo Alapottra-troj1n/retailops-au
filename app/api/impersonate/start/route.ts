@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { requireRole, fetchCustomRole } from '@/lib/auth';
+import { requireRole } from '@/lib/auth';
+import { resolveRoleClaims } from '@/lib/permissions/resolve-roles';
 import { setImpersonationCookie, ImpersonationSession } from '@/lib/impersonation';
 import { logAudit } from '@/lib/audit';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
@@ -82,20 +83,24 @@ export async function POST(request: NextRequest) {
 
         if (userRecord) {
             const r = userRecord.role as string;
-            if (r === 'manager' || r === 'supervisor') {
+            // 'employee' is listed because a Staff member who holds an add-on
+            // role has a User row (migration 038) — they are still Staff.
+            if (r === 'manager' || r === 'supervisor' || r === 'employee' || r === 'custom') {
                 targetRole = r;
-            } else if (r === 'custom') {
-                targetRole = 'custom';
                 // The middleware gates pages against the impersonator's own
-                // metadata, and an owner has no matrix — so the target's matrix
-                // has to travel on the cookie or every page would be denied.
-                const resolved = userRecord.custom_role_id
-                    ? await fetchCustomRole(adminClient, userRecord.custom_role_id, authUser.business_id)
-                    : null;
-                // Empty rather than undefined: impersonating someone whose role
-                // was deleted should show what they see — nothing.
-                targetPermissions = resolved?.permissions ?? {};
-                targetSlug = resolved?.slug ?? undefined;
+                // metadata, and an owner has no matrix — so the target's merged
+                // matrix has to travel on the cookie or every page it opens
+                // would be denied. Empty rather than undefined for a 'custom'
+                // target whose roles were deleted: they see nothing, and so
+                // should the owner.
+                const claims = await resolveRoleClaims(adminClient, {
+                    user_id: target_user_id,
+                    role: r,
+                    business_id: authUser.business_id,
+                    custom_role_id: userRecord.custom_role_id,
+                });
+                targetPermissions = claims.permissions ?? undefined;
+                targetSlug = claims.role_slug ?? undefined;
             } else {
                 return errorResponse('Cannot impersonate this role', 403);
             }

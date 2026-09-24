@@ -49,7 +49,15 @@ export function SubscriptionGuard({ children }: { children: React.ReactNode }) {
                 // place and drift from it. Without this clause a custom role
                 // granted, say, Payroll would pass the middleware and then be
                 // shown "Access Denied" by this guard.
-                const allowedRoles = ['owner', 'manager', 'custom'];
+                //
+                // 'supervisor' and 'employee' for the same reason: since
+                // migration 038 either can hold an add-on custom role, and
+                // Staff + "Bookkeeper" reaches /owner/payroll through it. The
+                // middleware only lets a supervisor or employee onto an /owner
+                // page their add-on grants, so admitting them here opens nothing
+                // new — without it, the page the middleware allowed rendered
+                // "Access Denied".
+                const allowedRoles = ['owner', 'manager', 'custom', 'supervisor', 'employee'];
                 if (!userData || !allowedRoles.includes(userData.role)) {
                     console.log('[SubscriptionGuard] ❌ Unauthorized role:', userData?.role);
                     if (isMounted) setStatus('unauthorized');

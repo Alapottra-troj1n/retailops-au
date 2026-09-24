@@ -4,6 +4,7 @@ import { getAuthUser, requireRole } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createNotification } from '@/lib/notifications';
+import { getScopedAuthUser } from '@/lib/permissions';
 
 /** "Mon, 7 Sept" for an ISO date key, in the business's own language. */
 function humanDate(dateKey: string): string {
@@ -81,7 +82,9 @@ const MAX_DATES_PER_SAVE = 120;
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await getAuthUser();
+        // Scoped, so a roster add-on sees the team's availability on the roster
+        // page instead of being held to their own.
+        const authUser = await getScopedAuthUser('availability', 'read');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);

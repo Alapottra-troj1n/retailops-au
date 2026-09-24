@@ -42,7 +42,9 @@ export const AUTH_CLAIM_KEYS = [
     'business_id',
     'employee_id',
     'custom_role_id',
+    'custom_role_ids',
     'role_name',
+    'role_names',
     'role_slug',
     'permissions',
     'can_order_liquor',
@@ -77,7 +79,9 @@ export interface AuthClaims {
     employee_id?: string;
     can_order_liquor?: boolean;
     custom_role_id?: string | null;
+    custom_role_ids?: string[] | null;
     role_name?: string | null;
+    role_names?: string[] | null;
     role_slug?: string | null;
     permissions?: PermissionMap | null;
     status?: string;
