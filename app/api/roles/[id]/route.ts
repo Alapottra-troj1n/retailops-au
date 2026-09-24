@@ -5,6 +5,7 @@ import { logAudit } from '@/lib/audit';
 import { getAuditChangedBy, assertNotImpersonating } from '@/lib/impersonation';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { validateRolePayload, findRoleClash, roleClashMessage } from '@/lib/utils/roles';
+import { fetchRoleHolders } from '@/lib/permissions/resolve-roles';
 
 /**
  * Load a role and confirm it belongs to the caller's business.
@@ -41,12 +42,15 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         const role = await loadRole(admin, id, authUser.business_id);
         if (!role) return errorResponse('Role not found', 404);
 
-        const { count } = await admin
-            .from('User')
-            .select('user_id', { count: 'exact', head: true })
-            .eq('custom_role_id', id);
+        // Named, so the Roles screen can say WHO a matrix edit will change —
+        // including people who hold this as a second role or as an add-on.
+        const holders = (await fetchRoleHolders(admin, authUser.business_id, id)).get(id) ?? [];
 
-        return successResponse({ ...role, assigned_count: count ?? 0 });
+        return successResponse({
+            ...role,
+            assigned_count: holders.length,
+            holders: holders.map((h) => ({ user_id: h.user_id, name: `${h.first_name} ${h.last_name}`.trim() })),
+        });
     } catch (error) {
         console.error('Get custom role error:', error);
         return errorResponse('Internal server error', 500);
@@ -174,14 +178,13 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
         const before = await loadRole(admin, id, authUser.business_id);
         if (!before) return errorResponse('Role not found', 404);
 
-        const { data: holders } = await admin
-            .from('User')
-            .select('user_id, first_name, last_name')
-            .eq('custom_role_id', id);
+        // Everyone holding it in any position — a role that is only someone's
+        // add-on is still load-bearing for them.
+        const holders = (await fetchRoleHolders(admin, authUser.business_id, id)).get(id) ?? [];
 
-        if (holders && holders.length > 0) {
+        if (holders.length > 0) {
             return errorResponse(
-                `"${before.name}" is still assigned to ${holders.length} staff member(s). Move them to another role first.`,
+                `"${before.name}" is still assigned to ${holders.length} staff member(s). Remove it from them first.`,
                 409,
                 {
                     assigned_count: holders.length,

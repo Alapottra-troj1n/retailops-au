@@ -24,6 +24,8 @@ import {
     readNavOrder,
     searchNav,
     visibleChildren,
+    withAddOnEntries,
+    memberId,
     writeNavChildOrder,
     writeNavExpanded,
     writeNavOrder,
@@ -31,6 +33,7 @@ import {
     type NavMember,
     type SearchItem,
 } from "@/lib/nav/groups";
+import { hasAnyGrant, isAddOnBaseRole } from "@/lib/permissions/modules";
 
 /**
  * The remembered nav arrangement, cached at module scope.
@@ -81,20 +84,30 @@ interface SidebarProps {
  */
 export function useNavEntries(role: string): NavEntry[] {
     const { user } = useAuth();
-    const isCustom = user?.role === "custom";
+    // base_role, not role: on a page reached through an add-on, `role` reads
+    // "custom" (see useAuth), and the nav must still be the person's own.
+    const baseRole = user?.base_role;
+    const isCustom = baseRole === "custom";
     const permissions = user?.permissions;
     const roleSlug = user?.role_slug;
+    // A manager, supervisor or Staff member holding custom roles: their own
+    // nav — by their REAL role, not the page's literal — with the add-on
+    // modules woven into it where they normally live (see withAddOnEntries).
+    const hasAddOns = isAddOnBaseRole(baseRole) && hasAnyGrant(permissions);
 
-    return useMemo(
-        () => (isCustom ? buildCustomNavEntries(permissions, roleSlug) : navEntriesFor(role)),
-        [isCustom, permissions, roleSlug, role]
-    );
+    return useMemo(() => {
+        if (isCustom) return buildCustomNavEntries(permissions, roleSlug);
+        if (hasAddOns) return withAddOnEntries(navEntriesFor(baseRole!), permissions, baseRole);
+        return navEntriesFor(role);
+    }, [isCustom, hasAddOns, baseRole, permissions, roleSlug, role]);
 }
 
 /** The role string the nav should be built for, after the custom-role override. */
 export function useNavRole(role: string): string {
     const { user } = useAuth();
-    return user?.role === "custom" ? "custom" : role;
+    if (user?.base_role === "custom") return "custom";
+    if (isAddOnBaseRole(user?.base_role) && hasAnyGrant(user?.permissions)) return user!.base_role;
+    return role;
 }
 
 /**
@@ -115,7 +128,7 @@ function NavChildRow({
 
     return (
         <Reorder.Item
-            value={child.key}
+            value={memberId(child)}
             // Handle-only, exactly as at the top level: without it a child row is
             // itself the drag target, and every click meant to navigate risks
             // being swallowed as a two-pixel drag instead.
@@ -201,7 +214,7 @@ function NavRow({
         () => applyChildOrder(visibleChildren(navEntry), childOrder),
         [navEntry, childOrder]
     );
-    const childKeys = useMemo(() => children.map((child) => child.key as string), [children]);
+    const childKeys = useMemo(() => children.map((child) => memberId(child)), [children]);
     const expandable = isGroup(navEntry) && !isCollapsed;
     const isActive = isEntryActive(navEntry, pathname);
 
@@ -425,7 +438,7 @@ function NavRow({
                         >
                             {children.map((child) => (
                                 <NavChildRow
-                                    key={child.key}
+                                    key={memberId(child)}
                                     child={child}
                                     isActive={isMemberActive(child, pathname)}
                                 />
@@ -455,7 +468,7 @@ function NavRow({
                                 const childActive = isMemberActive(child, pathname);
                                 return (
                                     <motion.div
-                                        key={child.key}
+                                        key={memberId(child)}
                                         initial={{ opacity: 0, y: -8 }}
                                         animate={{ opacity: 1, y: 0 }}
                                         transition={{

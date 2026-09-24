@@ -64,7 +64,7 @@ export default function OwnerRolesPage() {
     const handleDelete = (role: RoleRow) => {
         if (role.assigned_count > 0) {
             toast.error(
-                `"${role.name}" is still assigned to ${plural(role.assigned_count, "staff member")}. Move them to another role first.`
+                `"${role.name}" is still assigned to ${plural(role.assigned_count, "staff member")}. Remove it from them first.`
             );
             return;
         }

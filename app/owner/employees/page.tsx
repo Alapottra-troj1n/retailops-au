@@ -24,6 +24,7 @@ import { toast } from "sonner";
 import { UserPlus, Users, Send, RefreshCw, Copy, Check, MoreHorizontal, Eye, ExternalLink, Trash2, AlertTriangle, Filter, X, Briefcase, User, ShieldCheck, UserPlus2, ChevronRight, Shield, Lock, CreditCard, ChevronDown, Info, Plus, UserCheck } from "lucide-react";
 import type { Employee } from "@/types/database";
 import { useAuth } from "@/hooks/use-auth";
+import { CustomRolesPicker } from "@/components/employees/custom-roles-picker";
 import { createClient } from "@/lib/supabase/client";
 import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from "@/lib/utils/employee-id";
 import { useBusinessTimezone } from "@/lib/timezone-context";
@@ -48,12 +49,24 @@ type RoleFilter = "all" | "employee" | "manager" | "supervisor" | "custom";
  * thing the owner assigned; "Custom" is a fallback for a role that has since
  * been deleted, and it still beats "Staff".
  */
-function accessLabel(row: { role?: string | null; role_name?: string | null }): string {
+function accessLabel(row: {
+    role?: string | null;
+    role_name?: string | null;
+    custom_roles?: { name: string }[] | null;
+}): string {
+    // Every custom role held, primary first — "Manager + Bookkeeper",
+    // "Head Chef +1". Falls back to the single role_name from before
+    // multiple roles existed.
+    const names = (row.custom_roles ?? []).map((r) => r.name);
+    if (names.length === 0 && row.role_name) names.push(row.role_name);
+    const extra = names.length > 1 ? ` +${names.length - 1}` : '';
+    const addOn = names.length > 0 ? ` + ${names[0]}${extra}` : '';
+
     switch (row.role) {
-        case 'manager': return 'Manager';
-        case 'supervisor': return 'Supervisor';
-        case 'custom': return row.role_name || 'Custom';
-        default: return 'Staff';
+        case 'manager': return `Manager${addOn}`;
+        case 'supervisor': return `Supervisor${addOn}`;
+        case 'custom': return names.length > 0 ? `${names[0]}${extra}` : 'Custom';
+        default: return `Staff${addOn}`;
     }
 }
 
@@ -360,11 +373,17 @@ export default function OwnerEmployeesPage() {
         if (!manualData.first_name || !manualData.last_name || !manualData.start_date) {
             return toast.error("Please fill in first name, last name, and start date.");
         }
-        if (manualData.role === 'custom' && !manualData.custom_role_id) {
-            return toast.error("Pick which custom role this person should have.");
+        const manualRoleIds: string[] = manualData.custom_role_ids ?? [];
+        if (manualData.role === 'custom' && manualRoleIds.length === 0) {
+            return toast.error("Pick at least one custom role for this person.");
+        }
+        if (manualRoleIds.length > 0 && !(manualData.email && manualData.password)) {
+            return toast.error("Give this person an email and password to assign them a custom role.");
         }
         addManualMutation.mutate({
             ...manualData,
+            custom_role_ids: manualRoleIds,
+            primary_custom_role_id: manualData.primary_custom_role_id ?? manualRoleIds[0] ?? null,
             invite_as: manualData.role, // Map role to invite_as for backward compatibility in backend if needed
             weekday_rate: manualData.weekday_rate ? parseFloat(manualData.weekday_rate) : undefined
         });
@@ -1165,35 +1184,20 @@ export default function OwnerEmployeesPage() {
                                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest pl-1">Choose Access Level</label>
                                 <div className="relative group">
                                     {/*
-                                      Custom roles carry their id in the option value
-                                      ("custom:<uuid>") because the role alone does not
-                                      say WHICH custom role — the API needs both.
+                                      The BASE level. Custom roles — on top of it, or as
+                                      the whole of it for "Custom roles only" — are picked
+                                      below, because the answer is a set.
                                     */}
                                     <select
-                                        value={
-                                            manualData.role === 'custom' && manualData.custom_role_id
-                                                ? `custom:${manualData.custom_role_id}`
-                                                : manualData.role
-                                        }
-                                        onChange={(e) => {
-                                            const val = e.target.value;
-                                            if (val.startsWith('custom:')) {
-                                                setManualData({ ...manualData, role: 'custom', custom_role_id: val.slice('custom:'.length) });
-                                            } else {
-                                                setManualData({ ...manualData, role: val, custom_role_id: null });
-                                            }
-                                        }}
+                                        value={manualData.role}
+                                        onChange={(e) => setManualData({ ...manualData, role: e.target.value })}
                                         className="w-full h-12 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 outline-none transition-all focus:ring-4 focus:ring-[hsl(var(--brand))]/10 focus:border-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/30 appearance-none cursor-pointer pr-10"
                                     >
                                         <option value="employee">Standard Staff Member</option>
                                         <option value="manager">Business Manager</option>
                                         <option value="supervisor">Supervisor</option>
                                         {customRoles && customRoles.length > 0 && (
-                                            <optgroup label="Custom roles">
-                                                {customRoles.map((r: any) => (
-                                                    <option key={r.role_id} value={`custom:${r.role_id}`}>{r.name}</option>
-                                                ))}
-                                            </optgroup>
+                                            <option value="custom">Custom roles only</option>
                                         )}
                                     </select>
                                     <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 group-hover:text-[hsl(var(--brand))] transition-colors">
@@ -1207,6 +1211,22 @@ export default function OwnerEmployeesPage() {
                                     <p className="text-[10px] text-slate-500 italic">Managers can edit rosters and manage team members. Supervisors can view all rosters and mark attendance manually. Custom roles reach only the modules you granted them in Settings &rarr; Roles.</p>
                                 </div>
                             </div>
+                            {/*
+                              Owners only — /api/roles is owner-gated, so a manager
+                              gets no list and no picker, and the API refuses a
+                              role assignment from anyone else anyway.
+                            */}
+                            {customRoles && customRoles.length > 0 && (
+                                <CustomRolesPicker
+                                    roles={customRoles}
+                                    value={manualData.custom_role_ids ?? []}
+                                    primaryId={manualData.primary_custom_role_id ?? null}
+                                    baseRole={manualData.role}
+                                    onChange={(ids, primary) =>
+                                        setManualData({ ...manualData, custom_role_ids: ids, primary_custom_role_id: primary })
+                                    }
+                                />
+                            )}
                         </div>
 
                         {/* Identity Section */}

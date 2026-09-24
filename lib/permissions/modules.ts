@@ -685,6 +685,122 @@ export function hasApiAccess(
     return impliedReadModules(perms).has(mod);
 }
 
+// ── Multiple roles ───────────────────────────────────────────────────────────
+// A person keeps a BASE role in User.role — owner, manager, supervisor, employee
+// or 'custom' — and may also hold up to MAX_CUSTOM_ROLES owner-defined roles
+// (UserCustomRole, migration 038). Their matrices are merged into the single
+// `permissions` claim every guard reads, so nothing downstream needs to know how
+// many roles produced it.
+//
+//   base 'custom'                    the matrix is everything, as before
+//   base manager/supervisor/employee the matrix is an ADD-ON: the base role keeps
+//                                    exactly what it had, and the matrix only
+//                                    adds modules on top of it
+//   base 'owner'                     never holds add-ons; it already has it all
+
+/** Most custom roles one person may hold. Also enforced by set_user_custom_roles(). */
+export const MAX_CUSTOM_ROLES = 5;
+
+/** The built-in roles a custom role can be layered on top of. */
+export const ADD_ON_BASE_ROLES = ['manager', 'supervisor', 'employee'] as const;
+export type AddOnBaseRole = (typeof ADD_ON_BASE_ROLES)[number];
+
+export function isAddOnBaseRole(role: unknown): role is AddOnBaseRole {
+    return typeof role === 'string' && (ADD_ON_BASE_ROLES as readonly string[]).includes(role);
+}
+
+/** Can a person on this base role hold custom roles at all? Everyone but the owner. */
+export function canHoldCustomRoles(role: unknown): boolean {
+    return role === 'custom' || isAddOnBaseRole(role);
+}
+
+/**
+ * Merge several roles' matrices: for each module, the MOST permissive level any
+ * of them grants. Adding a role can therefore only ever add access — never take
+ * it away — which is the only rule an owner can predict without a table.
+ *
+ * Every input is normalised first, so an ownerOnly module, an unknown key or an
+ * unrecognised level in one stored role cannot leak into the result. An empty
+ * list merges to {} — no access — never to undefined.
+ */
+export function mergePermissions(maps: Array<PermissionMap | null | undefined>): PermissionMap {
+    const merged: PermissionMap = {};
+
+    for (const map of maps) {
+        const { permissions } = normalisePermissions(map);
+        for (const [key, level] of Object.entries(permissions) as [ModuleKey, AccessLevel][]) {
+            const current = merged[key];
+            if (!current || LEVEL_RANK[level] > LEVEL_RANK[current]) merged[key] = level;
+        }
+    }
+
+    return merged;
+}
+
+/** One module in a merged matrix, and which roles put it there. */
+export interface EffectiveModuleAccess {
+    module: ModuleKey;
+    level: AccessLevel;
+    /** Names of the roles granting exactly `level` — the ones that decide it. */
+    grantedBy: string[];
+}
+
+/**
+ * The merged matrix, explained: for each granted module, its level and the
+ * role(s) responsible. Registry order. This is what the owner sees before
+ * saving an assignment, so "why can Sam see payroll?" is answered on screen.
+ *
+ * Same merge as mergePermissions — asserted by the custom-roles suite.
+ */
+export function effectiveAccessBreakdown(
+    roles: Array<{ name: string; permissions: PermissionMap | null | undefined }>
+): EffectiveModuleAccess[] {
+    const merged = mergePermissions(roles.map((r) => r.permissions));
+    return GRANTABLE_MODULES.filter((key) => merged[key]).map((key) => {
+        const level = merged[key]!;
+        const grantedBy = roles
+            .filter((r) => normalisePermissions(r.permissions).permissions[key] === level)
+            .map((r) => r.name);
+        return { module: key, level, grantedBy };
+    });
+}
+
+/** Does this matrix grant anything at all? A built-in role with none has no add-ons. */
+export function hasAnyGrant(perms: PermissionMap | null | undefined): boolean {
+    return grantedModules(perms).length > 0;
+}
+
+/** The URL prefix a built-in role's own pages live under. */
+export function homePrefixFor(role: string | null | undefined): string | undefined {
+    if (role === 'manager') return '/manager';
+    if (role === 'supervisor') return '/supervisor';
+    if (role === 'employee') return '/employee';
+    if (role === 'owner') return '/owner';
+    return undefined;
+}
+
+/**
+ * Is `pathname` a module page this person can only have reached through an
+ * add-on role — a page outside their base role's own prefix?
+ *
+ * WHY THE PAGE MATTERS
+ *   A Staff member holding "Timesheets" as an add-on opens two different pages
+ *   that call the SAME endpoint: /employee/timesheets (their own hours) and
+ *   /manager/timesheets (everyone's). The route cannot tell those apart by
+ *   itself, and answering both the same way either leaks everyone's hours onto
+ *   the personal page or leaves the team page showing only their own. The page
+ *   the request came from is what decides — see requirePermission().
+ *
+ * Only ever chooses BETWEEN two authorisations the person already holds, so a
+ * forged page path buys nothing it could not get by opening that page.
+ */
+export function isAddOnPage(role: string | null | undefined, pathname: string | null | undefined): boolean {
+    if (!pathname || !isAddOnBaseRole(role)) return false;
+    const home = homePrefixFor(role)!;
+    if (pathname === home || pathname.startsWith(home + '/')) return false;
+    return moduleForPath(pathname) !== undefined;
+}
+
 /** The modules a matrix grants at all, in registry order — used to build the nav. */
 export function grantedModules(perms: PermissionMap | undefined | null): ModuleKey[] {
     return GRANTABLE_MODULES.filter((key) => hasAccess(perms, key, 'read'));

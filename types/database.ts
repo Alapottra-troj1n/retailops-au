@@ -133,8 +133,32 @@ export interface User {
   updated_at: string;
   // Owner can grant this to specific managers for Liquor Key Items access
   can_order_liquor: boolean;
-  /** Set only when role === 'custom'. Points at the owner-defined CustomRole. */
+  /**
+   * The person's PRIMARY custom role, kept equal to the primary row in
+   * UserCustomRole by set_user_custom_roles() (migration 038). The full set of
+   * roles a person holds lives in that table, not here.
+   */
   custom_role_id: string | null;
+}
+
+/**
+ * One custom role a person holds (migration 038). A person keeps their base
+ * role in User.role and may hold up to MAX_CUSTOM_ROLES of these on top of it.
+ */
+export interface UserCustomRole {
+  user_id: string;
+  role_id: string;
+  business_id: string;
+  is_primary: boolean;
+  assigned_by: string | null;
+  assigned_at: string;
+}
+
+/** A held role as the employee APIs return it — enough to render a chip. */
+export interface HeldRoleSummary {
+  role_id: string;
+  name: string;
+  is_primary: boolean;
 }
 
 /**
@@ -195,6 +219,8 @@ export interface Employee {
   custom_role_id?: string | null;
   /** The custom role's display name. Null once the role is deleted. */
   role_name?: string | null;
+  /** Every custom role held, primary first. Empty when none. */
+  custom_roles?: HeldRoleSummary[];
 }
 
 export interface EmployeeRateHistory {

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthUser } from '@/lib/auth';
+import { getScopedAuthUser } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { fetchAllRows } from '@/lib/supabase-paginate';
 
@@ -28,7 +28,9 @@ type TimesheetRow = Record<string, unknown> & {
 
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await getAuthUser();
+        // Scoped: Staff with a Timesheets add-on see the team on the team page,
+        // and still only their own hours on /employee/timesheets.
+        const authUser = await getScopedAuthUser('timesheets', 'read');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         // Employees must have an employee_id linked to their account

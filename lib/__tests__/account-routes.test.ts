@@ -120,6 +120,13 @@ vi.mock('@/lib/auth', () => ({
     requireRole: async (...roles: string[]) =>
         authUser && roles.includes(authUser.role) ? authUser : null,
     getAuthUser: async () => authUser,
+    // The login route resolves the person's custom roles and re-syncs their
+    // cached claims on every sign-in; neither is under test here.
+    resolveUserRoleClaims: async () => ({
+        custom_role_id: null, custom_role_ids: [], role_name: null,
+        role_names: [], role_slug: null, permissions: null,
+    }),
+    syncUserMetadata: async () => true,
 }));
 
 vi.mock('@/lib/audit', () => ({ logAudit: async () => {} }));

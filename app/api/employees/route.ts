@@ -14,6 +14,12 @@ import {
     insertEmployeeExactly,
     describeEmployeeInsertError,
 } from '@/lib/utils/employee-id';
+import {
+    parseRoleAssignment,
+    finalRoleSet,
+    validateRolesExist,
+    applyRoleAssignment,
+} from '@/lib/permissions/assign-roles';
 
 /**
  * GET /api/employees
@@ -300,17 +306,51 @@ export async function GET(request: NextRequest) {
             }
         }
 
+        /**
+         * user_id -> every custom role they hold, primary first (migration
+         * 038), so the list can show "Manager + Bookkeeper" rather than only
+         * the primary. One query for the page. Admin client with the tenant
+         * filter: UserCustomRole's policy lets only the owner read other
+         * people's rows, and a manager's list must show the same chips.
+         * Degrades to the single User.custom_role_id above on a pre-038
+         * database, where this lookup errors and returns nothing.
+         */
+        const heldRolesByUser = new Map<string, { role_id: string; name: string; is_primary: boolean }[]>();
+        const pageUserIds = (filtered || []).map((e: any) => e.user_id).filter(Boolean) as string[];
+        if (pageUserIds.length > 0) {
+            const { data: heldRows } = await createAdminClient()
+                .from('UserCustomRole')
+                .select('user_id, role_id, is_primary, assigned_at, CustomRole(name, is_active)')
+                .eq('business_id', authUser.business_id)
+                .in('user_id', pageUserIds);
+
+            const sorted = [...(heldRows ?? [])].sort((a: any, b: any) =>
+                a.is_primary !== b.is_primary ? (a.is_primary ? -1 : 1) : String(a.assigned_at).localeCompare(String(b.assigned_at))
+            );
+            for (const row of sorted as any[]) {
+                const role = Array.isArray(row.CustomRole) ? row.CustomRole[0] : row.CustomRole;
+                if (!role?.is_active) continue;
+                const list = heldRolesByUser.get(row.user_id) ?? [];
+                list.push({ role_id: row.role_id, name: role.name, is_primary: list.length === 0 });
+                heldRolesByUser.set(row.user_id, list);
+            }
+        }
+
         // Apply roles and re-filter
         if (filtered.length > 0) {
             filtered = filtered.map((emp: any) => {
-                const customRoleId = customRoleIdMap.get(emp.user_id) ?? null;
+                const legacyRoleId = customRoleIdMap.get(emp.user_id) ?? null;
+                const legacyName = legacyRoleId ? customRoleNames.get(legacyRoleId) ?? null : null;
+                const customRoles = heldRolesByUser.get(emp.user_id)
+                    ?? (legacyRoleId && legacyName ? [{ role_id: legacyRoleId, name: legacyName, is_primary: true }] : []);
                 return {
                     ...emp,
                     role: globalRoleMap.get(emp.user_id) || emp.role || 'employee',
-                    custom_role_id: customRoleId,
+                    custom_role_id: customRoles[0]?.role_id ?? legacyRoleId,
                     // Null for a role that has since been deleted — the caller
                     // falls back to a generic label rather than showing nothing.
-                    role_name: customRoleId ? customRoleNames.get(customRoleId) ?? null : null,
+                    role_name: customRoles[0]?.name ?? legacyName,
+                    custom_roles: customRoles,
                 };
             });
 
@@ -438,6 +478,40 @@ export async function POST(request: NextRequest) {
             evening_end_time,
             opening_balances, // Optional: { [leave_type_id]: hours }
         } = body;
+
+        // --- ACCESS: authorise and validate BEFORE anything is created ---
+        // Only the owner may create someone above Staff, or give them custom
+        // roles. A manager could otherwise add a new manager — or hand out
+        // whichever custom role has the widest matrix, including one granting
+        // more than the manager has themselves. Mirrors the invite route.
+        if (!['employee', 'manager', 'supervisor', 'custom'].includes(invite_as)) {
+            return errorResponse('Unknown access level.', 400);
+        }
+        const requestedRoles = parseRoleAssignment({
+            custom_role_ids: body.custom_role_ids,
+            custom_role_id: bodyCustomRoleId,
+            primary_custom_role_id: body.primary_custom_role_id,
+        });
+        if (requestedRoles && 'error' in requestedRoles) return errorResponse(requestedRoles.error, 400);
+
+        const roleSet = finalRoleSet({
+            currentBase: invite_as,
+            nextBase: invite_as,
+            currentRoleIds: [],
+            requested: requestedRoles,
+        });
+        if ('error' in roleSet) return errorResponse(roleSet.error, 400);
+
+        if ((invite_as !== 'employee' || roleSet.roleIds.length > 0) && authUser.role !== 'owner') {
+            return errorResponse('Forbidden. Only the owner can give someone manager, supervisor or custom-role access.', 403);
+        }
+        if (roleSet.roleIds.length > 0) {
+            if (!(email && password)) {
+                return errorResponse('Give this person an email and password to assign them a role.', 400);
+            }
+            const invalid = await validateRolesExist(createAdminClient(), authUser.business_id, roleSet.roleIds);
+            if (invalid) return errorResponse(invalid, 400);
+        }
 
         const supabase = await createClient();
 
@@ -583,9 +657,10 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Step 3.5: Managers, supervisors and custom roles get a User record
-        // (system role lives in the User table).
-        if (authUserId && ['manager', 'supervisor', 'custom'].includes(invite_as)) {
+        // Step 3.5: Managers, supervisors, custom roles — and Staff who hold
+        // add-on roles — get a User record (the system role lives there, and
+        // UserCustomRole hangs off it). Validated at the top of this handler.
+        if (authUserId && (invite_as !== 'employee' || roleSet.roleIds.length > 0)) {
             const userInsert: Record<string, any> = {
                 user_id: authUserId,
                 business_id: authUser.business_id,
@@ -594,44 +669,33 @@ export async function POST(request: NextRequest) {
                 last_name,
             };
 
-            if (invite_as === 'custom') {
-                // Only owners may hand out an owner-defined role. A manager could
-                // otherwise pick whichever custom role has the widest matrix —
-                // including one granting more than the manager has themselves.
-                // Mirrors the same guard in app/api/employees/invite/route.ts.
-                if (authUser.role !== 'owner') {
-                    const cleanup = createAdminClient();
-                    await cleanup.auth.admin.deleteUser(authUserId);
-                    await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
-                    return errorResponse('Forbidden. Only owners can assign a custom role.', 403);
-                }
-
-                // Must be a live role in the CALLER's business — this is what
-                // stops a role id from another tenant being pasted in.
-                const roleAdmin = createAdminClient();
-                const { data: roleRow } = await roleAdmin
-                    .from('CustomRole')
-                    .select('role_id, business_id, is_active')
-                    .eq('role_id', bodyCustomRoleId ?? '')
-                    .maybeSingle();
-
-                if (!roleRow || roleRow.business_id !== authUser.business_id || !roleRow.is_active) {
-                    await roleAdmin.auth.admin.deleteUser(authUserId);
-                    await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
-                    return errorResponse('That role does not exist in your business.', 400);
-                }
-                userInsert.custom_role_id = roleRow.role_id;
-            }
+            const adminClient = createAdminClient();
+            const undo = async () => {
+                await adminClient.auth.admin.deleteUser(authUserId!);
+                await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
+            };
 
             const { error: userError } = await supabase.from('User').insert(userInsert);
             // Surface this failure: without the User record the account stays a plain
             // employee (can't see rosters / mark attendance as a supervisor).
             if (userError) {
                 console.error('System role (User) record creation failed:', userError.message);
-                const adminClient = createAdminClient();
-                await adminClient.auth.admin.deleteUser(authUserId);
-                await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
+                await undo();
                 return errorResponse(`Failed to assign ${invite_as} access: ${userError.message}`, 400);
+            }
+
+            if (roleSet.roleIds.length > 0) {
+                const assigned = await applyRoleAssignment(adminClient, {
+                    userId: authUserId,
+                    businessId: authUser.business_id,
+                    roleIds: roleSet.roleIds,
+                    primaryId: roleSet.primaryId,
+                    assignedBy: authUser.user_id,
+                });
+                if (assigned.error) {
+                    await undo();
+                    return errorResponse(assigned.error, 400);
+                }
             }
         }
 

@@ -18,6 +18,7 @@
 
 import {
     MODULES,
+    grantedModules,
     hasAccess,
     primaryPathFor,
     slugPathFor,
@@ -47,6 +48,13 @@ export interface NavMember {
      * which is the whole reason it is listed at all rather than dropped.
      */
     hidden?: boolean;
+    /**
+     * The TEAM view of a module this person also reaches personally — Staff
+     * holding a Timesheets add-on have "Timesheets" (their own) and "Team
+     * Timesheets". Two members then share a module key, so anything that
+     * identifies a member must use memberId(), not `key`.
+     */
+    team?: boolean;
 }
 
 export interface NavEntry {
@@ -74,6 +82,15 @@ const hiddenChild = (key: ModuleKey, label: string, href: string): NavMember => 
     href,
     hidden: true,
 });
+
+/**
+ * A member's identity within the nav — its React key and its saved drag order.
+ * The module key, except for a team view, which shares that key with the
+ * person's own page and so needs one of its own.
+ */
+export function memberId(member: NavMember): string {
+    return member.team ? `${member.key}:team` : member.key;
+}
 
 /** The members that actually render as nested rows. */
 export function visibleChildren(navEntry: NavEntry): NavMember[] {
@@ -398,6 +415,143 @@ export function buildCustomNavEntries(
     return out;
 }
 
+/**
+ * How the page an add-on opens relates to the page a built-in role already has
+ * for the same module. Anything not listed is a genuinely DIFFERENT page — the
+ * person's own records against everyone's — and gets its own "Team …" entry.
+ *
+ *   same     The same screen showing the same thing. The add-on gives nothing
+ *            new to navigate to, so it adds no entry.
+ *   upgrade  The same screen, but the add-on lets them do more on it. One
+ *            entry still, which opens the add-on's version once the grant
+ *            reaches Add & edit. A view-only grant changes nothing for them:
+ *            their own page already shows it, and sending them to the add-on
+ *            version would show read-only controls where they had working ones.
+ *
+ * Each row was checked against the page files, not assumed:
+ *   employee.visitor_log  both render VisitorLogView over the whole register
+ *   employee.shifts       both are "My Shifts" over /api/shifts/me
+ *   employee.orders       /manager/orders re-exports /employee/orders; the API
+ *                         scopes Staff to their assigned categories
+ *   supervisor.roster     /supervisor/roster re-exports /manager/roster, which
+ *                         renders read-only for a supervisor
+ *   supervisor.attendance /supervisor/attendance re-exports /manager/attendance;
+ *                         the API limits a supervisor's corrections to their own
+ *
+ * Deliberately different, so NOT here: Staff Timesheets, Attendance and Leave
+ * (only their own), Staff and Supervisor Dashboard (personal / two links, not
+ * the venue's figures). Managers have no rows at all — their pages ARE the
+ * pages an add-on opens.
+ */
+type PageOverlap = 'same' | 'upgrade';
+const PAGE_OVERLAP: Partial<Record<NavRole, Partial<Record<ModuleKey, PageOverlap>>>> = {
+    employee: { visitor_log: 'same', shifts: 'same', orders: 'upgrade' },
+    supervisor: { roster: 'upgrade', attendance: 'upgrade' },
+};
+
+/** Exposed for tests: the overlap recorded for a base role and module. */
+export function pageOverlap(role: string | null | undefined, key: ModuleKey): PageOverlap | undefined {
+    return PAGE_OVERLAP[role as NavRole]?.[key];
+}
+
+/**
+ * A built-in role's nav with the modules their add-on custom roles open woven
+ * in, each where that module normally lives.
+ *
+ * Nothing is labelled with the role. A sidebar entry called "Bookkeeper" asks
+ * people to remember who they are to find Payroll; a Payroll entry lets them
+ * find it the way everyone else does. The role is a reason for access, not a
+ * place — so Manager + "Bookkeeper" simply gains a Payroll entry, and Staff +
+ * "Head Chef" a Roster entry, as if it had always been part of their nav.
+ *
+ * Where each add-on module goes, first match wins:
+ *   1. its page is already in the nav (a manager granted Roster) — nothing;
+ *   2. the module is already in the nav at a DIFFERENT page — Staff granted
+ *      Timesheets keep /employee/timesheets (their own) — the team page sits
+ *      beside it as "Team Timesheets", so the two are told apart by name.
+ *      Unless it is the same screen (PAGE_OVERLAP): then it stays ONE entry,
+ *      which opens the add-on's version when that lets them do more;
+ *   3. the nav has the group it belongs to (Worklog, Operations) — it joins;
+ *   4. otherwise it becomes its own entry, in the position the full nav gives
+ *      that group.
+ *
+ * The base nav is never reordered or renamed: people know where their own
+ * things are, and an add-on that moved them would be a cost for a gain.
+ */
+export function withAddOnEntries(
+    base: NavEntry[],
+    permissions: PermissionMap | null | undefined,
+    /** The built-in role `base` was built for. Decides same-screen overlaps. */
+    baseRole?: string | null
+): NavEntry[] {
+    const present = new Set(base.flatMap((e) => e.members.map((member) => member.href)));
+    const additions = grantedModules(permissions).filter((key) => !present.has(primaryPathFor(key)));
+    if (additions.length === 0) return base;
+
+    const entries = base.map((navEntry) => ({ ...navEntry, members: [...navEntry.members] }));
+    const groupOrder = CUSTOM_GROUPS.map((g) => g.id);
+
+    for (const key of additions) {
+        const href = primaryPathFor(key);
+        const group = CUSTOM_GROUPS.find((g) => g.members.some((member) => member.key === key));
+        const def = group?.members.find((member) => member.key === key);
+
+        // 2. Beside the page they already have for this module — unless it is
+        // the same screen, which stays one entry (see PAGE_OVERLAP). Staff's
+        // Visitor Log is the whole register already; "Team Visitor Log" beside
+        // it was one page listed twice.
+        const holder = entries.find((e) => e.members.some((member) => member.key === key));
+        if (holder) {
+            const overlap = pageOverlap(baseRole, key);
+            if (overlap === 'upgrade' && hasAccess(permissions, key, 'write')) {
+                // Same entry, same name, same place — it now opens the version
+                // the add-on lets them edit. Replaced rather than mutated: the
+                // base nav objects are shared (NAV) and must stay untouched.
+                const at = holder.members.findIndex((member) => member.key === key);
+                const previous = holder.members[at].href;
+                holder.members[at] = { ...holder.members[at], href };
+                // A group that landed on that page lands on its new address.
+                if (holder.href === previous) holder.href = href;
+            } else if (!overlap) {
+                holder.members.push({ key, label: `Team ${MODULES[key].label}`, href, team: true });
+            }
+            continue;
+        }
+
+        const member: NavMember = { key, label: def?.label ?? MODULES[key].label, href, hidden: def?.hidden };
+
+        // 3. Into its usual group.
+        const existing = group && entries.find((e) => e.id === group.id);
+        if (existing) {
+            // A single link that becomes a group takes the group's own name:
+            // Staff's "Orders" gaining Task Management is Workflow, not a
+            // heading called "Orders" with Task Management inside it.
+            if (visibleChildren(existing).length === 1 && !member.hidden) {
+                existing.label = group!.label;
+                existing.icon = group!.icon;
+            }
+            existing.members.push(member);
+            continue;
+        }
+
+        // 4. Its own entry, before the first base entry that comes later in the
+        // full nav. Base entries with no place in that order (a Staff member's
+        // standalone Visitor Logs) never decide the position.
+        const created = group
+            ? entry(group.id, group.label, group.icon, [member], group.defaultKey)
+            : entry(key, MODULES[key].label, MODULES[key].icon, [member]);
+        const rank = groupOrder.indexOf(created.id);
+        const before = entries.findIndex((e) => {
+            const r = groupOrder.indexOf(e.id);
+            return r !== -1 && rank !== -1 && r > rank;
+        });
+        if (before === -1) entries.push(created);
+        else entries.splice(before, 0, created);
+    }
+
+    return entries;
+}
+
 /** The nav a built-in role sees. Unknown roles fall back to the narrowest list. */
 export function navEntriesFor(role: string): NavEntry[] {
     return NAV[role as NavRole] ?? NAV.employee;
@@ -712,7 +866,7 @@ export function applyChildOrder(
 ): NavMember[] {
     if (!savedOrder?.length) return children;
 
-    const byKey = new Map(children.map((member) => [member.key as string, member]));
+    const byKey = new Map(children.map((member) => [memberId(member), member]));
     const ordered: NavMember[] = [];
 
     for (const key of savedOrder) {
@@ -724,7 +878,7 @@ export function applyChildOrder(
     }
 
     for (const member of children) {
-        if (byKey.has(member.key)) ordered.push(member);
+        if (byKey.has(memberId(member))) ordered.push(member);
     }
 
     return ordered;

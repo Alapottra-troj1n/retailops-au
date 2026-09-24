@@ -30,13 +30,37 @@ export interface PayrollDetailsFieldsProps {
      * for the same number on one page, bound to different state.
      */
     showTaxIds?: boolean;
+    /**
+     * What each of the three blocks is wrapped in. Defaults to the plain
+     * headed section the onboarding form has always shown; the owner's
+     * employee page passes its collapsible section instead.
+     */
+    Shell?: React.ComponentType<SectionShellProps>;
+}
+
+export interface SectionShellProps {
+    title: string;
+    description: string;
+    children: React.ReactNode;
+}
+
+function DefaultShell({ title, description, children }: SectionShellProps) {
+    return (
+        <section className={sectionWrap}>
+            <div>
+                <h3 className={sectionHeading}>{title}</h3>
+                <p className={sectionSub}>{description}</p>
+            </div>
+            {children}
+        </section>
+    );
 }
 
 const sectionHeading = "text-lg font-bold text-[hsl(var(--foreground))]";
 const sectionSub = "text-sm text-[hsl(var(--muted-foreground))]";
 const sectionWrap = "space-y-6 pt-6 border-t border-[hsl(var(--border))]";
 const grid = "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6";
-const fieldLabel = "text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5";
+const fieldLabel = "text-sm font-medium text-[hsl(var(--foreground))]";
 
 /** Inline validity hint. Blank is not an error — these are collected over time. */
 function TaxIdHint({ value, kind }: { value: unknown; kind: "tfn" | "abn" }) {
@@ -55,19 +79,14 @@ export function PayrollDetailsFields({
     updateField,
     showAddress = true,
     showTaxIds = true,
+    Shell = DefaultShell,
 }: PayrollDetailsFieldsProps) {
     const isSmsf = data.super_fund_type === "smsf";
 
     return (
         <>
             {showAddress && (
-                <section className={sectionWrap}>
-                    <div>
-                        <h3 className={sectionHeading}>Home Address</h3>
-                        <p className={sectionSub}>
-                            Required before this employee can be sent to payroll.
-                        </p>
-                    </div>
+                <Shell title="Home Address" description="Required before this employee can be sent to payroll.">
                     <div className={grid}>
                         <Input
                             label="Address Line 1"
@@ -107,17 +126,13 @@ export function PayrollDetailsFields({
                             onChange={(e) => updateField("country", e.target.value)}
                         />
                     </div>
-                </section>
+                </Shell>
             )}
 
-            <section className={sectionWrap}>
-                <div>
-                    <h3 className={sectionHeading}>Tax Declaration</h3>
-                    <p className={sectionSub}>
-                        From the employee&apos;s TFN declaration. These determine how much tax is
-                        withheld, so they are answered by the employee, not assumed.
-                    </p>
-                </div>
+            <Shell
+                title="Tax Declaration"
+                description="From the employee's TFN declaration. These determine how much tax is withheld, so they are answered by the employee, not assumed."
+            >
                 <div className={grid}>
                     {showTaxIds && (
                         <>
@@ -234,15 +249,9 @@ export function PayrollDetailsFields({
                         onChange={(e) => updateField("tax_declaration_signed_at", e.target.value)}
                     />
                 </div>
-            </section>
+            </Shell>
 
-            <section className={sectionWrap}>
-                <div>
-                    <h3 className={sectionHeading}>Superannuation</h3>
-                    <p className={sectionSub}>
-                        The fund employer contributions are paid into.
-                    </p>
-                </div>
+            <Shell title="Superannuation" description="The fund employer contributions are paid into.">
                 <div className={grid}>
                     <div className="space-y-1.5">
                         <label className={fieldLabel}>Fund type</label>
@@ -328,7 +337,7 @@ export function PayrollDetailsFields({
                         }
                     />
                 </div>
-            </section>
+            </Shell>
         </>
     );
 }

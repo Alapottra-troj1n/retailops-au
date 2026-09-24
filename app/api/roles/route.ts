@@ -5,6 +5,7 @@ import { logAudit } from '@/lib/audit';
 import { getAuditChangedBy, assertNotImpersonating } from '@/lib/impersonation';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { validateRolePayload, findRoleClash, roleClashMessage } from '@/lib/utils/roles';
+import { fetchRoleHolders } from '@/lib/permissions/resolve-roles';
 
 /**
  * GET /api/roles
@@ -32,21 +33,14 @@ export async function GET() {
 
         if (error) return errorResponse(error.message, 400);
 
-        const { data: holders } = await admin
-            .from('User')
-            .select('custom_role_id')
-            .eq('business_id', authUser.business_id)
-            .not('custom_role_id', 'is', null);
-
-        const counts = new Map<string, number>();
-        for (const h of holders ?? []) {
-            counts.set(h.custom_role_id, (counts.get(h.custom_role_id) ?? 0) + 1);
-        }
+        // Everyone holding each role — including as a second role or as an
+        // add-on on top of manager/staff, not only as their primary.
+        const holders = await fetchRoleHolders(admin, authUser.business_id);
 
         return successResponse(
             (roles ?? []).map((r: any) => ({
                 ...r,
-                assigned_count: counts.get(r.role_id) ?? 0,
+                assigned_count: holders.get(r.role_id)?.length ?? 0,
                 module_count: Object.keys(r.permissions ?? {}).length,
             }))
         );

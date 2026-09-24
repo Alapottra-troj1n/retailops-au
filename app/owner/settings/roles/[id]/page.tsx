@@ -14,11 +14,14 @@ export default function EditRolePage() {
     const params = useParams();
     const roleId = params.id as string;
 
-    const { data: role, isLoading, error } = useQuery<RoleFormValues>({
+    const { data: role, isLoading, error } = useQuery<
+        RoleFormValues & { holders?: { user_id: string; name: string }[] }
+    >({
         queryKey: ["custom-role", roleId],
-        queryFn: () => apiGet<RoleFormValues>(`/roles/${roleId}`),
+        queryFn: () => apiGet(`/roles/${roleId}`),
         retry: false,
     });
+    const holders = role?.holders ?? [];
 
     return (
         <DashboardLayout
@@ -60,6 +63,22 @@ export default function EditRolePage() {
               if the query resolves to a different role — mounting it with stale
               initial values is the classic way an edit form saves the wrong row.
             */}
+            {/*
+              Who a save here changes. A role can now be someone's second role or
+              an add-on on top of Manager or Staff, so "the people with this job
+              title" is no longer a safe guess — name them.
+            */}
+            {role && !isLoading && holders.length > 0 && (
+                <div className="mx-auto mb-6 max-w-3xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-sm">
+                    <p className="font-semibold text-[hsl(var(--foreground))]">
+                        Saving changes what {holders.length === 1 ? "1 person" : `${holders.length} people`} can open
+                    </p>
+                    <p className="mt-1 text-[hsl(var(--muted-foreground))]">
+                        {holders.map((h) => h.name || "Unnamed").join(", ")}
+                    </p>
+                </div>
+            )}
+
             {role && !isLoading && <RoleForm key={role.role_id} initial={role} />}
         </DashboardLayout>
     );

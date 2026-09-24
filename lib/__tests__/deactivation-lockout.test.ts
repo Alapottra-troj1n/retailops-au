@@ -77,6 +77,15 @@ const ACTIVE_META = {
     first_name: 'Sam',
     last_name: 'Doe',
     status: 'active',
+    // A manager may hold add-on custom roles (migration 038), so a cached blob
+    // is only served once it carries the role claims — see claimsHaveRoles().
+    // This is the shape every writer caches now: no add-ons held.
+    custom_role_id: null,
+    custom_role_ids: [],
+    role_name: null,
+    role_names: [],
+    role_slug: null,
+    permissions: null,
 };
 
 beforeEach(() => {

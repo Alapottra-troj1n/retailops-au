@@ -4,6 +4,15 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, syncUserMetadata } from '@/lib/auth';
 import { requirePermission, hasAccess } from '@/lib/permissions';
+import { fetchHeldCustomRoles } from '@/lib/permissions/resolve-roles';
+import {
+    parseRoleAssignment,
+    finalRoleSet,
+    sameRoleSet,
+    validateRolesExist,
+    applyRoleAssignment,
+    ensureUserRow,
+} from '@/lib/permissions/assign-roles';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { EMPLOYEE_SELECT, EMPLOYEE_SELECT_REDACTED, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
@@ -136,24 +145,27 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             ? await readUserRoleRow(supabase, employee.user_id)
             : null;
 
-        // The name of the owner-defined role, so the detail page can show
-        // "Head Chef" in the access dropdown rather than the literal "custom".
-        let roleName: string | null = null;
-        if (userData?.role === 'custom' && userData.custom_role_id) {
-            const { data: roleRow } = await supabase
-                .from('CustomRole')
-                .select('name')
-                .eq('role_id', userData.custom_role_id)
-                .maybeSingle();
-            roleName = roleRow?.name ?? null;
-        }
+        // Every custom role this person holds, primary first — for a 'custom'
+        // person their whole access, for a manager/supervisor/staff member the
+        // add-ons on top of it. Named so the detail page shows "Head Chef" and
+        // not the literal "custom". Admin client: the CustomRole and
+        // UserCustomRole policies scope to the caller's own rows.
+        const heldRoles = employee.user_id && userData
+            ? await fetchHeldCustomRoles(
+                createAdminClient(),
+                employee.user_id,
+                authUser.business_id,
+                userData.custom_role_id
+            )
+            : [];
 
         return successResponse({
             ...employee,
             role: (userData as any)?.role || 'employee',
             can_order_liquor: (userData as any)?.can_order_liquor ?? false,
-            custom_role_id: (userData as any)?.custom_role_id ?? null,
-            role_name: roleName,
+            custom_role_id: heldRoles[0]?.role_id ?? null,
+            role_name: heldRoles[0]?.name ?? null,
+            custom_roles: heldRoles.map((r) => ({ role_id: r.role_id, name: r.name, is_primary: r.is_primary })),
             current_rate: (authUser.role === 'manager' && !isSelf) ? null : (currentRate || null),
             certificates: certificates || [],
         });
@@ -263,10 +275,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         const newPassword = typeof body.password === 'string' ? body.password : '';
         const wantsAccountCreation = newPassword.trim() !== '';
 
+        // A request that only reassigns custom roles has no Employee column to
+        // write either, and is just as real a change.
+        const requestedRoles = parseRoleAssignment(body);
+        if (requestedRoles && 'error' in requestedRoles) {
+            return errorResponse(requestedRoles.error, 400);
+        }
+
         if (
             Object.keys(updateData).length === 0 &&
             !wantsAccountCreation &&
-            body.can_order_liquor === undefined
+            body.can_order_liquor === undefined &&
+            requestedRoles === undefined
         ) {
             return errorResponse('No valid fields to update', 400);
         }
@@ -286,6 +306,105 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         }
 
         let targetUserId = beforeValue.user_id;
+
+        // --- ACCESS CHANGES: authorise and validate BEFORE anything is written ---
+        //
+        // Only the owner may change what someone can do: their base role, or the
+        // custom roles on top of it. This used to be checked only for
+        // role === 'custom', and only AFTER the Employee row had been written, so
+        // anyone reaching this route — a manager, a custom role with Employees
+        // access, or an employee editing their own record — could send
+        // { role: 'manager' } and be promoted. Callers that echo the unchanged
+        // role back with an ordinary edit are unaffected: only a CHANGE is refused.
+        const ASSIGNABLE_ROLES = ['employee', 'manager', 'supervisor', 'custom'];
+        const currentUserRow = targetUserId ? await readUserRoleRow(adminClient, targetUserId) : null;
+        const currentBase: string = currentUserRow?.role ?? 'employee';
+        const nextBase: string =
+            body.role !== undefined && ASSIGNABLE_ROLES.includes(body.role) ? body.role : currentBase;
+
+        const currentHeld = targetUserId && currentUserRow
+            ? await fetchHeldCustomRoles(adminClient, targetUserId, authUser.business_id, currentUserRow.custom_role_id)
+            : [];
+        const currentRoleIds = currentHeld.map((r) => r.role_id);
+
+        const roleSet = finalRoleSet({ currentBase, nextBase, currentRoleIds, requested: requestedRoles });
+        if ('error' in roleSet) return errorResponse(roleSet.error, 400);
+
+        const baseChanging = nextBase !== currentBase;
+        const rolesChanging = !sameRoleSet(roleSet.roleIds, currentRoleIds);
+
+        if ((baseChanging || rolesChanging) && authUser.role !== 'owner') {
+            return errorResponse("Forbidden. Only the owner can change someone's access level or roles.", 403);
+        }
+
+        if (rolesChanging) {
+            const invalid = await validateRolesExist(adminClient, authUser.business_id, roleSet.roleIds);
+            if (invalid) return errorResponse(invalid, 400);
+            if (roleSet.roleIds.length > 0 && !targetUserId && !wantsAccountCreation) {
+                return errorResponse('Give this person a login account before assigning them a role.', 400);
+            }
+        }
+
+        // Validation: inactive or invited employees cannot be promoted to a
+        // privileged role, nor given custom roles. 'custom' is included: an
+        // owner-defined role can carry write access to payroll or employees, so
+        // it is a promotion in exactly the sense this guard exists for — and so
+        // is an add-on role on top of Staff.
+        const PRIVILEGED_ROLES = ['manager', 'supervisor', 'custom'];
+        const promotingBase = baseChanging && PRIVILEGED_ROLES.includes(nextBase);
+        const addingRoles = roleSet.roleIds.some((rid) => !currentRoleIds.includes(rid));
+        if (promotingBase || addingRoles) {
+            const targetStatus = body.status || beforeValue.status;
+            const what = promotingBase ? `a ${nextBase} role` : 'a custom role';
+            if (targetStatus === 'inactive') {
+                return errorResponse(`Inactive employees cannot be given ${what}.`, 400);
+            }
+            if (targetStatus === 'invited') {
+                return errorResponse(`Invited employees cannot be given ${what}.`, 400);
+            }
+        }
+
+        // Validation: only owners can toggle can_order_liquor. Checked here, with
+        // the other access checks, so a refused request writes nothing.
+        if (body.can_order_liquor !== undefined && authUser.role !== 'owner') {
+            return errorResponse('Forbidden. Only owners can toggle manager liquor permissions.', 403);
+        }
+
+        /** Write the validated role set for `userId`, and audit it. */
+        const assignRoles = async (userId: string): Promise<{ error?: string }> => {
+            // Nothing held and nothing to hold: no User row needs creating.
+            if (roleSet.roleIds.length === 0 && currentRoleIds.length === 0) return {};
+
+            const ensured = await ensureUserRow(adminClient, {
+                userId,
+                businessId: authUser.business_id,
+                role: nextBase,
+                firstName: beforeValue.first_name,
+                lastName: beforeValue.last_name,
+            });
+            if (ensured.error) return ensured;
+
+            const applied = await applyRoleAssignment(adminClient, {
+                userId,
+                businessId: authUser.business_id,
+                roleIds: roleSet.roleIds,
+                primaryId: roleSet.primaryId,
+                assignedBy: authUser.user_id,
+            });
+            if (applied.error) return applied;
+
+            await logAudit({
+                businessId: authUser.business_id,
+                tableName: 'UserCustomRole',
+                recordId: userId,
+                action: 'UPDATE',
+                changedBy: authUser.user_id,
+                beforeValue: { base_role: currentBase, custom_role_ids: currentRoleIds },
+                afterValue: { base_role: nextBase, custom_role_ids: roleSet.roleIds, primary_custom_role_id: roleSet.primaryId },
+                reason: 'Custom roles changed',
+            });
+            return {};
+        };
 
         // Perform the update on Employee table
         let updatedEmployee = null;
@@ -307,65 +426,6 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             updatedEmployee = beforeValue;
         }
 
-        // Validation: only owners can toggle can_order_liquor
-        if (body.can_order_liquor !== undefined && authUser.role !== 'owner') {
-            return errorResponse('Forbidden. Only owners can toggle manager liquor permissions.', 403);
-        }
-
-
-
-        // Fetch current role to prevent falsely blocking updates for existing managers/supervisors
-        let currentRole = 'employee';
-        if (targetUserId) {
-            const { data: userRec } = await supabase.from('User').select('role').eq('user_id', targetUserId).maybeSingle();
-            if (userRec) currentRole = userRec.role;
-        }
-
-        // Validation: inactive or invited employees cannot be promoted to a
-        // privileged role. 'custom' is included: an owner-defined role can carry
-        // write access to payroll or employees, so it is a promotion in exactly
-        // the sense this guard exists for.
-        const PRIVILEGED_ROLES = ['manager', 'supervisor', 'custom'];
-        if (body.role !== undefined && body.role !== currentRole && PRIVILEGED_ROLES.includes(body.role)) {
-            const targetStatus = body.status || beforeValue.status;
-            const targetRole = body.role;
-            if (targetStatus === 'inactive') {
-                return errorResponse(`Inactive employees cannot be promoted to a ${targetRole} role.`, 400);
-            }
-            if (targetStatus === 'invited') {
-                return errorResponse(`Invited employees cannot be promoted to a ${targetRole} role.`, 400);
-            }
-        }
-
-        // --- CUSTOM ROLE VALIDATION ---
-        // Only owners may assign an owner-defined role. A manager could otherwise
-        // pick whichever custom role has the widest matrix and hand it out —
-        // including one granting more than the manager has themselves.
-        let resolvedCustomRoleId: string | null = null;
-
-        if (body.role === 'custom') {
-            if (authUser.role !== 'owner') {
-                return errorResponse('Forbidden. Only owners can assign a custom role.', 403);
-            }
-            if (!body.custom_role_id) {
-                return errorResponse('custom_role_id is required when assigning a custom role.', 400);
-            }
-
-            // Must be a live role in the CALLER's business — this is what stops a
-            // role id from another tenant being pasted in.
-            const { data: roleRow } = await adminClient
-                .from('CustomRole')
-                .select('role_id, name, business_id, is_active')
-                .eq('role_id', body.custom_role_id)
-                .maybeSingle();
-
-            if (!roleRow || roleRow.business_id !== authUser.business_id || !roleRow.is_active) {
-                return errorResponse('That role does not exist in your business.', 400);
-            }
-
-            resolvedCustomRoleId = roleRow.role_id;
-        }
-
         // --- SYSTEM ROLE SYNCHRONIZATION ---
         // Tracks whether this request changed anything that getAuthUser() caches in
         // auth metadata. If it did, the cache must be refreshed before the response
@@ -377,8 +437,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             updateData.status !== undefined && updateData.status !== beforeValue.status;
 
         const privilegesChanged =
-            body.role !== undefined ||
-            body.custom_role_id !== undefined ||
+            baseChanging ||
+            rolesChanging ||
             body.can_order_liquor !== undefined ||
             statusChanged;
 
@@ -386,24 +446,19 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         if (body.role !== undefined && targetUserId) {
             // Validation: 'owner' is deliberately absent — it is set only at
             // registration and must never be reachable through this endpoint.
-            const ASSIGNABLE_ROLES = ['employee', 'manager', 'supervisor', 'custom'];
             if (!ASSIGNABLE_ROLES.includes(body.role)) {
                 console.warn(`Attempted to set restricted role: ${body.role}`);
             } else {
-                const existingUser = await readUserRoleRow(supabase, targetUserId);
+                const existingUser = currentUserRow;
 
                 if (existingUser) {
                     const updates: Record<string, any> = {};
                     if (existingUser.role !== body.role) {
                         updates.role = body.role;
                     }
-                    // Moving to a different custom role is a privilege change even
-                    // when `role` itself stays 'custom'.
-                    if (existingUser.custom_role_id !== resolvedCustomRoleId) {
-                        // Cleared on any move away from 'custom', so a later
-                        // re-promotion cannot silently inherit the old role.
-                        updates.custom_role_id = resolvedCustomRoleId;
-                    }
+                    // The custom roles themselves — and User.custom_role_id,
+                    // which mirrors the primary — are written by
+                    // applyRoleAssignment() below, in one transaction.
                     if (body.can_order_liquor !== undefined && existingUser.can_order_liquor !== body.can_order_liquor) {
                         updates.can_order_liquor = body.can_order_liquor;
                     }
@@ -413,19 +468,6 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                             .from('User')
                             .update(updates)
                             .eq('user_id', targetUserId);
-
-                        // Fallback if an optional column does not exist.
-                        // custom_role_id cannot be dropped the way
-                        // can_order_liquor can — writing role = 'custom' without
-                        // it would leave a user with a role that resolves to
-                        // nothing — so that case fails loudly instead.
-                        if (roleUpdateError && roleUpdateError.message.includes('custom_role_id')) {
-                            console.error('Custom role assignment requires migration 027 (User.custom_role_id).');
-                            return errorResponse(
-                                'Custom roles are not available on this database yet. Apply migration 027 first.',
-                                400
-                            );
-                        }
 
                         if (roleUpdateError && roleUpdateError.message.includes('can_order_liquor')) {
                             console.warn('Omit can_order_liquor update: column does not exist in User table');
@@ -457,21 +499,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                         can_order_liquor: body.can_order_liquor !== undefined ? body.can_order_liquor : false,
                     };
 
-                    if (body.role === 'custom') {
-                        insertData.custom_role_id = resolvedCustomRoleId;
-                    }
-
                     let { error: roleCreateError } = await adminClient
                         .from('User')
                         .insert(insertData);
-
-                    if (roleCreateError && roleCreateError.message.includes('custom_role_id')) {
-                        console.error('Custom role assignment requires migration 027 (User.custom_role_id).');
-                        return errorResponse(
-                            'Custom roles are not available on this database yet. Apply migration 027 first.',
-                            400
-                        );
-                    }
 
                     // Fallback if can_order_liquor column does not exist
                     if (roleCreateError && roleCreateError.message.includes('can_order_liquor')) {
@@ -513,6 +543,15 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                     console.error('System permission update failed:', permUpdateError.message);
                 }
             }
+        }
+
+        // --- CUSTOM ROLES ---
+        // Replace the whole set in one transaction. A Staff member with no User
+        // row gets one first (role 'employee'), since assignments hang off it.
+        // Someone without a login yet is handled after account creation below.
+        if (rolesChanging && targetUserId) {
+            const assigned = await assignRoles(targetUserId);
+            if (assigned.error) return errorResponse(assigned.error, 400);
         }
 
         // --- CACHED PRIVILEGE INVALIDATION ---
@@ -670,6 +709,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             }
 
             updatedEmployee = linkedEmp || updatedEmployee;
+
+            // Roles requested alongside the new login: they could not be written
+            // earlier because there was no user to hang them on.
+            if (rolesChanging && roleSet.roleIds.length > 0) {
+                const assigned = await assignRoles(newUserId);
+                if (assigned.error) return errorResponse(`Login created, but ${assigned.error.charAt(0).toLowerCase()}${assigned.error.slice(1)}`, 400);
+                if (!(await syncUserMetadata(newUserId))) privilegeSyncFailed = true;
+            }
         }
 
 

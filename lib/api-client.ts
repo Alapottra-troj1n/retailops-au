@@ -18,6 +18,26 @@ const axiosInstance = axios.create({
 });
 
 /**
+ * Tell the server which page this request comes from.
+ *
+ * A Staff member or supervisor who also holds a custom role reaches the same
+ * endpoint from two pages — /employee/timesheets (their own hours) and
+ * /manager/timesheets (the team's, through the add-on). requirePermission()
+ * uses the page to pick which of the two views to serve; see isAddOnPage in
+ * lib/permissions/modules.ts. The browser's Referer usually says the same
+ * thing, but it can be stripped by a Referrer-Policy, and this cannot.
+ *
+ * Not a security control: it only chooses between two authorisations the
+ * signed-in person already holds.
+ */
+axiosInstance.interceptors.request.use((config) => {
+    if (typeof window !== "undefined") {
+        config.headers.set("x-page-path", window.location.pathname);
+    }
+    return config;
+});
+
+/**
  * An expired session and a permission refusal both come back as 401.
  *
  * requirePermission() returns null in two different situations — nobody is

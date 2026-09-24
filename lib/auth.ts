@@ -5,29 +5,76 @@ import { unstable_cache } from 'next/cache';
 import { UserRole, PermissionMap } from '@/types/database';
 import { readAuthClaims, authClaimsUpdate } from '@/lib/auth-claims';
 import { getImpersonationSession } from './impersonation';
+import { canHoldCustomRoles } from '@/lib/permissions/modules';
+import { resolveRoleClaims, EMPTY_ROLE_CLAIMS, type RoleClaims } from '@/lib/permissions/resolve-roles';
 
 export interface AuthUser {
     user_id: string;
     email: string;
     role: UserRole | 'employee';
+    /**
+     * The person's real built-in role, set only when requirePermission() is
+     * serving a manager, supervisor or employee THROUGH one of their add-on
+     * roles — `role` then reads 'custom' for that one request. See
+     * asAddOnUser in lib/permissions/index.ts.
+     */
+    base_role?: UserRole | 'employee';
     business_id: string;
     first_name: string;
     last_name: string;
     employee_id?: string;
     /** True if owner granted this manager access to Liquor Key Items ordering */
     can_order_liquor: boolean;
-    /** Set only when role === 'custom' — the CustomRole this user holds. */
+    /** The PRIMARY custom role this user holds, if any. */
     custom_role_id?: string;
-    /** The owner-supplied name of that role, e.g. "Head Chef". Display only. */
+    /** Every custom role held, primary first (migration 038). */
+    custom_role_ids?: string[];
+    /** The primary role's owner-supplied name, e.g. "Head Chef". Display only. */
     role_name?: string;
-    /** That role's URL segment, e.g. "head-chef". See lib/permissions slugPathFor. */
+    role_names?: string[];
+    /**
+     * The primary role's URL segment, e.g. "head-chef" — for a custom-only
+     * person. See lib/permissions slugPathFor.
+     */
     role_slug?: string;
     /**
-     * Module access matrix for a custom role. Authoritative for what this user
-     * may do — see lib/permissions. Undefined for the four built-in roles, which
-     * are still decided by requireRole()'s allow-lists.
+     * Module access matrix, merged across every custom role held. For a 'custom'
+     * user it is all they may do. For a manager, supervisor or employee it is
+     * what their add-on roles grant ON TOP of their built-in role. Undefined for
+     * the owner and for built-in users with no add-ons, who are decided by
+     * requireRole()'s allow-lists alone.
      */
     permissions?: PermissionMap;
+}
+
+/** Spread the resolved role claims onto an AuthUser. */
+function roleFieldsFor(claims: RoleClaims): Pick<
+    AuthUser,
+    'custom_role_id' | 'custom_role_ids' | 'role_name' | 'role_names' | 'role_slug' | 'permissions'
+> {
+    return {
+        custom_role_id: claims.custom_role_id ?? undefined,
+        custom_role_ids: claims.custom_role_ids,
+        role_name: claims.role_name ?? undefined,
+        role_names: claims.role_names,
+        role_slug: claims.role_slug ?? undefined,
+        permissions: claims.permissions ?? undefined,
+    };
+}
+
+/**
+ * Is the cached claims blob complete enough to serve without a DB read?
+ *
+ * A person who may hold custom roles is servable only once the role claims are
+ * actually in it — other writers touch this metadata without them (the login
+ * route merges just `role`), and a blob written before migration 038 has no
+ * `custom_role_ids`. Key PRESENCE, not truthiness: an empty list and a null
+ * slug are real answers, and demanding a value would re-read forever.
+ */
+export function claimsHaveRoles(meta: Record<string, unknown> | null | undefined): boolean {
+    if (!meta) return false;
+    if (!canHoldCustomRoles(meta.role)) return true;
+    return 'permissions' in meta && 'role_slug' in meta && 'custom_role_ids' in meta;
 }
 
 /** Columns every deployment's "User" table has. */
@@ -88,38 +135,21 @@ export async function selectUserRow(
 }
 
 /**
- * Resolve a custom role to its name and permission matrix.
+ * The role claims for a "User" row — every custom role held, merged.
  *
- * Returns null when the role is missing, soft-deleted, or belongs to another
- * business — all of which must deny rather than fall through to a default, so
- * the caller gets an empty matrix and the user simply sees nothing.
+ * Always resolved through the ADMIN client. UserCustomRole and CustomRole sit
+ * behind business-isolation RLS keyed on the JWT's own business_id claim, and
+ * the cache-miss path runs precisely when that claim may be missing — reading
+ * through the user's session then returns no rows, and an empty matrix would be
+ * cached as the person's real access.
  */
-export async function fetchCustomRole(
-    client: any,
-    roleId: string,
-    businessId: string
-): Promise<{ name: string; slug: string | null; permissions: PermissionMap } | null> {
-    try {
-        const { data, error } = await client
-            .from('CustomRole')
-            .select('name, slug, permissions, is_active, business_id')
-            .eq('role_id', roleId)
-            .maybeSingle();
-
-        if (error || !data) return null;
-        if (!data.is_active) return null;
-        if (data.business_id !== businessId) return null;
-
-        return {
-            name: data.name,
-            slug: data.slug ?? null,
-            permissions: (data.permissions ?? {}) as PermissionMap,
-        };
-    } catch (err: any) {
-        // Pre-027 databases have no CustomRole table. Deny rather than throw.
-        console.error('[Auth] fetchCustomRole failed:', err?.message ?? err);
-        return null;
-    }
+export async function resolveUserRoleClaims(userRecord: {
+    user_id: string;
+    role: string;
+    business_id: string;
+    custom_role_id?: string | null;
+}): Promise<RoleClaims> {
+    return resolveRoleClaims(createAdminClient(), userRecord);
 }
 
 /**
@@ -208,14 +238,7 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
                     // lib/supabase/middleware.ts blocks every mutation), but the
                     // owner still needs the target's matrix or every page they
                     // open would render empty.
-                    let targetRole: { name: string; slug: string | null; permissions: PermissionMap } | null = null;
-                    if (targetUser.role === 'custom' && targetUser.custom_role_id) {
-                        targetRole = await fetchCustomRole(
-                            adminClient,
-                            targetUser.custom_role_id,
-                            targetUser.business_id
-                        );
-                    }
+                    const targetClaims = await resolveRoleClaims(adminClient, targetUser);
 
                     return {
                         user_id: impersonation.target_user_id,
@@ -226,10 +249,7 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
                         last_name: targetUser.last_name,
                         employee_id: targetEmp?.employee_id,
                         can_order_liquor: targetUser.can_order_liquor ?? false,
-                        custom_role_id: targetUser.custom_role_id ?? undefined,
-                        role_name: targetRole?.name,
-                        role_slug: targetRole?.slug ?? undefined,
-                        permissions: targetUser.role === 'custom' ? (targetRole?.permissions ?? {}) : undefined,
+                        ...roleFieldsFor(targetClaims),
                     };
                 }
 
@@ -277,20 +297,10 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
         return null;
     }
 
-    // A custom role is only servable from cache once the matrix is actually in
-    // the metadata. Other writers touch this metadata without it — the login
-    // route merges just `role` — and without this clause such a user would take
-    // the fast path with permissions undefined and be denied everything they
-    // were granted. Falling through re-reads the role and repairs the cache.
-    // Key presence, not truthiness — see the matching note in
-    // lib/supabase/middleware.ts. A metadata blob written before migration 028
-    // has no role_slug at all, and such a user would otherwise keep browsing the
-    // canonical /owner and /manager URLs until something else rewrote it.
-    const metaHasMatrix =
-        meta?.role !== 'custom' ||
-        ('permissions' in (meta || {}) && 'role_slug' in (meta || {}));
-
-    if (meta && meta.role && meta.business_id && 'employee_id' in meta && metaHasMatrix) {
+    // Only servable from cache once the role claims are actually in the
+    // metadata — see claimsHaveRoles. Falling through re-reads the roles and
+    // repairs the cache.
+    if (meta && meta.role && meta.business_id && 'employee_id' in meta && claimsHaveRoles(meta)) {
         return {
             user_id: user.id,
             email: user.email!,
@@ -302,9 +312,12 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
             can_order_liquor: meta.can_order_liquor ?? false,
             // The matrix rides in the metadata so this fast path stays a single
             // auth call with no DB round-trip. It is refreshed by
-            // syncUsersWithCustomRole() whenever the owner edits the role.
+            // syncUsersWithCustomRole() whenever the owner edits a role, and by
+            // syncUserMetadata() whenever someone's roles are reassigned.
             custom_role_id: meta.custom_role_id ?? undefined,
+            custom_role_ids: meta.custom_role_ids ?? [],
             role_name: meta.role_name ?? undefined,
+            role_names: meta.role_names ?? [],
             role_slug: meta.role_slug ?? undefined,
             permissions: (meta.permissions ?? undefined) as PermissionMap | undefined,
         };
@@ -332,14 +345,12 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
     let authUser: AuthUser | null = null;
 
     if (userRecord) {
-        // A custom role carries its privileges on a separate row, so this is the
+        // Custom roles carry their privileges on separate rows, so this is the
         // one case that needs a second read. It happens on the cache-miss path
         // only — from here the matrix is written into the metadata below and the
-        // fast path serves it.
-        let customRole: { name: string; slug: string | null; permissions: PermissionMap } | null = null;
-        if (userRecord.role === 'custom' && userRecord.custom_role_id) {
-            customRole = await fetchCustomRole(supabase, userRecord.custom_role_id, userRecord.business_id);
-        }
+        // fast path serves it. A 'custom' user whose roles all fail to resolve
+        // gets {} — no access — never an unchecked undefined.
+        const roleClaims = await resolveUserRoleClaims(userRecord);
 
         authUser = {
             user_id: user.id,
@@ -350,13 +361,7 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
             last_name: userRecord.last_name,
             employee_id: employeeRecord?.employee_id,
             can_order_liquor: userRecord.can_order_liquor ?? false,
-            custom_role_id: userRecord.custom_role_id ?? undefined,
-            role_name: customRole?.name,
-            role_slug: customRole?.slug ?? undefined,
-            // Deliberately {} and not undefined when the role fails to resolve:
-            // a 'custom' user whose role was deleted must end up with no access,
-            // never with an unchecked one.
-            permissions: userRecord.role === 'custom' ? (customRole?.permissions ?? {}) : undefined,
+            ...roleFieldsFor(roleClaims),
         };
     } else if (employeeRecord) {
 
@@ -401,7 +406,12 @@ export const getAuthUser = cache(async function getAuthUser(): Promise<AuthUser 
                     employee_id: authUser.employee_id || 'none',
                     can_order_liquor: authUser.can_order_liquor,
                     custom_role_id: authUser.custom_role_id ?? null,
+                    // Written even when empty: claimsHaveRoles() checks these
+                    // keys are PRESENT, so leaving them out for a plain employee
+                    // would send every one of their requests to the database.
+                    custom_role_ids: authUser.custom_role_ids ?? [],
                     role_name: authUser.role_name ?? null,
+                    role_names: authUser.role_names ?? [],
                     role_slug: authUser.role_slug ?? null,
                     permissions: authUser.permissions ?? null,
                     status: employeeRecord?.status ?? 'active',
@@ -463,10 +473,9 @@ export async function syncUserMetadata(userId: string): Promise<boolean> {
 
         let next: Record<string, any> | null = null;
         if (userRecord) {
-            let customRole: { name: string; slug: string | null; permissions: PermissionMap } | null = null;
-            if (userRecord.role === 'custom' && userRecord.custom_role_id) {
-                customRole = await fetchCustomRole(admin, userRecord.custom_role_id, userRecord.business_id);
-            }
+            // Same rule as getAuthUser: a 'custom' user whose roles no longer
+            // resolve gets an empty matrix, not a missing one.
+            const roleClaims = await resolveRoleClaims(admin, userRecord);
 
             next = {
                 role: userRecord.role,
@@ -475,12 +484,7 @@ export async function syncUserMetadata(userId: string): Promise<boolean> {
                 last_name: userRecord.last_name,
                 employee_id: employeeRecord?.employee_id || 'none',
                 can_order_liquor: userRecord.can_order_liquor ?? false,
-                custom_role_id: userRecord.custom_role_id ?? null,
-                role_name: customRole?.name ?? null,
-                role_slug: customRole?.slug ?? null,
-                // Same rule as getAuthUser: a 'custom' user whose role no longer
-                // resolves gets an empty matrix, not a missing one.
-                permissions: userRecord.role === 'custom' ? (customRole?.permissions ?? {}) : null,
+                ...roleClaims,
                 // A manager's User row has no status; theirs lives on the
                 // Employee row, which is what deactivation writes.
                 status: employeeRecord?.status ?? 'active',
@@ -494,10 +498,7 @@ export async function syncUserMetadata(userId: string): Promise<boolean> {
                 last_name: employeeRecord.last_name ?? '',
                 employee_id: employeeRecord.employee_id,
                 can_order_liquor: false,
-                custom_role_id: null,
-                role_name: null,
-                role_slug: null,
-                permissions: null,
+                ...EMPTY_ROLE_CLAIMS,
                 status: employeeRecord.status ?? 'active',
             };
         }
@@ -549,17 +550,27 @@ export async function syncUsersWithCustomRole(
     try {
         const admin = createAdminClient();
 
-        const { data: holders, error } = await admin
-            .from('User')
-            .select('user_id')
-            .eq('custom_role_id', roleId);
+        // Holders come from UserCustomRole — EVERY person holding this role,
+        // including those for whom it is a second role or an add-on on top of
+        // manager/staff. Reading User.custom_role_id would find only the people
+        // for whom it is primary, and revoking a module from anyone else's
+        // add-on would silently not revoke.
+        //
+        // User.custom_role_id is unioned in as well: on a database not yet on
+        // migration 038 it is the only record there is.
+        const [joinRes, legacyRes] = await Promise.all([
+            admin.from('UserCustomRole').select('user_id').eq('role_id', roleId),
+            admin.from('User').select('user_id').eq('custom_role_id', roleId),
+        ]);
 
-        if (error) {
-            console.error(`[Auth] syncUsersWithCustomRole: lookup failed for ${roleId}:`, error.message);
+        if (joinRes.error && legacyRes.error) {
+            console.error(`[Auth] syncUsersWithCustomRole: lookup failed for ${roleId}:`, joinRes.error.message);
             return { total: 0, synced: 0, failed: 0 };
         }
 
-        const ids: string[] = (holders ?? []).map((h: any) => h.user_id);
+        const ids: string[] = Array.from(
+            new Set([...(joinRes.data ?? []), ...(legacyRes.data ?? [])].map((h: any) => h.user_id as string))
+        );
         if (ids.length === 0) return { total: 0, synced: 0, failed: 0 };
 
         const results = await Promise.all(ids.map((id) => syncUserMetadata(id)));
