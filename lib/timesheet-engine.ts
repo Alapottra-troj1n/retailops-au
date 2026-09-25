@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
     AttendanceLog,
     Shift,
@@ -54,12 +55,23 @@ export async function generateTimesheets(
     startDate: string, // YYYY-MM-DD
     endDate: string,   // YYYY-MM-DD
     /** One id, or a set of them — the Generate dialog's bulk selection. */
-    targetEmployeeId?: string | string[]
+    targetEmployeeId?: string | string[],
+    /**
+     * The client to read with. Left out, it is the request's cookie-session
+     * client, which is right for the manual Generate route: RLS scopes it to
+     * the caller's business. The nightly cron has no session, and under RLS
+     * every table below returns nothing to it — `Employee` comes back empty,
+     * the early return fires, and the cron reports "generated 0" as a
+     * success. That is exactly what happened from 17 July: the route was
+     * moved to the admin client, but this function kept building its own
+     * cookie client, so nothing changed. The cron now passes its admin client.
+     */
+    client?: SupabaseClient
 ) {
     const targetIds = typeof targetEmployeeId === 'string'
         ? [targetEmployeeId]
         : (targetEmployeeId ?? []).filter(Boolean);
-    const supabase = await createClient();
+    const supabase = client ?? await createClient();
 
     // 1. Fetch Data — select only columns used by processDay()
     //

@@ -7,8 +7,9 @@ import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPatch, apiPost, apiUpload } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
+import { PhotoCapture } from "@/components/ui/photo-capture";
 import { toast } from "sonner";
-import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3, Camera, Trash2, Image } from "lucide-react";
+import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3, Camera, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { ProductOrderRow } from "@/components/order-guide/ProductOrderRow";
@@ -965,50 +966,16 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                                                     </button>
                                                 </div>
                                             ))}
-                                            {isUploadingProof ? (
-                                                <div className="flex items-center gap-2 px-4 py-2 border border-slate-150 rounded-xl text-xs font-semibold text-slate-400 bg-slate-50 animate-pulse">
-                                                    <Loader2 className="animate-spin text-emerald-650 h-4 w-4" />
-                                                    Uploading...
-                                                </div>
-                                            ) : (
-                                                <DropdownMenu>
-                                                    <DropdownMenuTrigger asChild>
-                                                        <button className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-slate-355 text-xs font-bold text-slate-650 hover:text-emerald-600 hover:border-emerald-500/50 hover:bg-emerald-50/5 cursor-pointer transition-all shadow-sm">
-                                                            <Camera size={14} />
-                                                            <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
-                                                        </button>
-                                                    </DropdownMenuTrigger>
-                                                    <DropdownMenuContent align="end" className="bg-white border border-slate-100 shadow-lg rounded-xl p-1 z-99999">
-                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
-                                                            const input = document.createElement('input');
-                                                            input.type = 'file';
-                                                            input.accept = 'image/*';
-                                                            input.capture = 'environment';
-                                                            input.onchange = (e) => {
-                                                                const file = (e.target as HTMLInputElement).files?.[0];
-                                                                if (file) handleUploadProof(file);
-                                                            };
-                                                            input.click();
-                                                        }}>
-                                                            <Camera size={14} />
-                                                            Take Photo
-                                                        </DropdownMenuItem>
-                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
-                                                            const input = document.createElement('input');
-                                                            input.type = 'file';
-                                                            input.accept = 'image/*';
-                                                            input.onchange = (e) => {
-                                                                const file = (e.target as HTMLInputElement).files?.[0];
-                                                                if (file) handleUploadProof(file);
-                                                            };
-                                                            input.click();
-                                                        }}>
-                                                            <Image size={14} />
-                                                            Choose Photo
-                                                        </DropdownMenuItem>
-                                                    </DropdownMenuContent>
-                                                </DropdownMenu>
-                                            )}
+                                            {/* Camera on a phone, file picker on a desktop; every photo adds
+                                                to the set, so the actions never read Retake. */}
+                                            <PhotoCapture
+                                                size="md"
+                                                label="order proof"
+                                                multiple
+                                                busy={isUploadingProof}
+                                                hasPhoto={urls.length > 0}
+                                                onFile={handleUploadProof}
+                                            />
                                         </>
                                     );
                                 })()}

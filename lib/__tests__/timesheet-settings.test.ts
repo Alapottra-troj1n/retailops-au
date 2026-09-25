@@ -137,3 +137,84 @@ describe('validateTimesheetSettings', () => {
         expect(validateTimesheetSettings({ super_rate: 11.456 })).toEqual({ updates: { super_rate: 11.46 } });
     });
 });
+
+describe('validateTimesheetSettings — the generation schedule', () => {
+    it('accepts a full daily schedule', () => {
+        const r = validateTimesheetSettings({
+            timesheet_auto_generate: true,
+            timesheet_generation_frequency: 'daily',
+            timesheet_generation_day: 1,
+            timesheet_generation_hour: 6,
+            timesheet_generation_minute: 45,
+            timesheet_generation_anchor: null,
+        });
+        expect(r).toEqual({ updates: {
+            timesheet_auto_generate: true,
+            timesheet_generation_frequency: 'daily',
+            timesheet_generation_day: 1,
+            timesheet_generation_hour: 6,
+            timesheet_generation_minute: 45,
+            timesheet_generation_anchor: null,
+        } });
+    });
+
+    it('refuses an unknown frequency and an hour off the clock', () => {
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'hourly' })).toMatchObject({ error: expect.stringContaining('frequency') });
+        expect(validateTimesheetSettings({ timesheet_generation_hour: 24 })).toMatchObject({ error: expect.stringContaining('Run hour') });
+        expect(validateTimesheetSettings({ timesheet_generation_minute: 60 })).toMatchObject({ error: expect.stringContaining('Run minute') });
+    });
+
+    it('bounds the day by the frequency in the same request', () => {
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'weekly', timesheet_generation_day: 7 }))
+            .toMatchObject({ error: expect.stringContaining('between 0 and 6') });
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'monthly', timesheet_generation_day: 0 }))
+            .toMatchObject({ error: expect.stringContaining('between 1 and 28') });
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'monthly', timesheet_generation_day: 29 }))
+            .toMatchObject({ error: expect.stringContaining('between 1 and 28') });
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'monthly', timesheet_generation_day: 28 }))
+            .toMatchObject({ updates: { timesheet_generation_day: 28 } });
+    });
+
+    it('fortnightly needs a first run date, on the chosen weekday', () => {
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'fortnightly', timesheet_generation_day: 1 }))
+            .toMatchObject({ error: expect.stringContaining('first run date') });
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'fortnightly', timesheet_generation_day: 1, timesheet_generation_anchor: null }))
+            .toMatchObject({ error: expect.stringContaining('first run date') });
+        // 2026-09-22 is a Tuesday.
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'fortnightly', timesheet_generation_day: 1, timesheet_generation_anchor: '2026-09-22' }))
+            .toMatchObject({ error: expect.stringContaining('Monday') });
+        expect(validateTimesheetSettings({ timesheet_generation_frequency: 'fortnightly', timesheet_generation_day: 1, timesheet_generation_anchor: '2026-09-21' }))
+            .toMatchObject({ updates: { timesheet_generation_anchor: '2026-09-21' } });
+        expect(validateTimesheetSettings({ timesheet_generation_anchor: 'next monday' }))
+            .toMatchObject({ error: expect.stringContaining('YYYY-MM-DD') });
+    });
+
+    it('the last-generated marker is the system\'s, not the owner\'s', () => {
+        expect(validateTimesheetSettings({ timesheet_generated_through: '2026-01-01' }))
+            .toMatchObject({ error: expect.stringContaining('set by the system') });
+    });
+});
+
+describe('normaliseTimesheetSettings — the generation schedule', () => {
+    it('defaults reproduce the historical nightly run', () => {
+        const s = normaliseTimesheetSettings(null);
+        expect(s.timesheet_auto_generate).toBe(true);
+        expect(s.timesheet_generation_frequency).toBe('daily');
+        expect(s.timesheet_generation_hour).toBe(2);
+        expect(s.timesheet_generation_anchor).toBeNull();
+        expect(s.timesheet_generated_through).toBeNull();
+    });
+
+    it('takes date columns as keys and drops junk', () => {
+        const s = normaliseTimesheetSettings({
+            timesheet_generation_frequency: 'weekly',
+            timesheet_generated_through: '2026-09-24',
+            timesheet_generation_anchor: 'soon',
+        });
+        expect(s.timesheet_generation_frequency).toBe('weekly');
+        expect(s.timesheet_generated_through).toBe('2026-09-24');
+        expect(s.timesheet_generation_anchor).toBeNull();
+        expect(normaliseTimesheetSettings({ timesheet_generation_frequency: 'never' }).timesheet_generation_frequency)
+            .toBe(TIMESHEET_SETTINGS_DEFAULTS.timesheet_generation_frequency);
+    });
+});
