@@ -13,7 +13,32 @@
 
 export type RoundingMode = 'up' | 'nearest';
 
+export const GENERATION_FREQUENCIES = ['daily', 'weekly', 'fortnightly', 'monthly'] as const;
+export type GenerationFrequency = (typeof GENERATION_FREQUENCIES)[number];
+
 export interface TimesheetSettings {
+    /**
+     * Whether the scheduled run generates this business's timesheets at all.
+     * Off leaves everything to the Generate dialog.
+     */
+    timesheet_auto_generate: boolean;
+    /** How often the scheduled run fires. A run covers every day since the last one. */
+    timesheet_generation_frequency: GenerationFrequency;
+    /**
+     * weekly / fortnightly: the weekday it fires on, 0 = Sunday … 6 = Saturday.
+     * monthly: the day of the month, 1–28. daily: ignored.
+     */
+    timesheet_generation_day: number;
+    /** Business-local time of day it fires: hour 0–23, minute 0–59. */
+    timesheet_generation_hour: number;
+    timesheet_generation_minute: number;
+    /** Fortnightly only: a `YYYY-MM-DD` the run falls on, which fixes the week. */
+    timesheet_generation_anchor: string | null;
+    /**
+     * The last business-local day a scheduled run (or Generate now) covered.
+     * Written by the runner, never by the owner; the next run starts after it.
+     */
+    timesheet_generated_through: string | null;
     /** Approve a generated timesheet on the spot when it matches the roster. */
     timesheet_auto_approve: boolean;
     /**
@@ -38,6 +63,13 @@ export interface TimesheetSettings {
 }
 
 export const TIMESHEET_SETTINGS_COLUMNS = [
+    'timesheet_auto_generate',
+    'timesheet_generation_frequency',
+    'timesheet_generation_day',
+    'timesheet_generation_hour',
+    'timesheet_generation_minute',
+    'timesheet_generation_anchor',
+    'timesheet_generated_through',
     'timesheet_auto_approve',
     'timesheet_auto_approve_tolerance_minutes',
     'timesheet_grace_minutes',
@@ -55,6 +87,15 @@ export const TIMESHEET_SETTINGS_COLUMNS = [
  * historical 5 minutes only in spirit — the owner asked for 10.
  */
 export const TIMESHEET_SETTINGS_DEFAULTS: TimesheetSettings = {
+    // Daily at 02:00 is what the cron always did; nothing changes until an
+    // owner opens the setting.
+    timesheet_auto_generate: true,
+    timesheet_generation_frequency: 'daily',
+    timesheet_generation_day: 1,
+    timesheet_generation_hour: 2,
+    timesheet_generation_minute: 0,
+    timesheet_generation_anchor: null,
+    timesheet_generated_through: null,
     timesheet_auto_approve: false,
     timesheet_auto_approve_tolerance_minutes: 0,
     timesheet_grace_minutes: 10,
@@ -70,6 +111,15 @@ export const ROUNDING_OPTIONS = [0, 5, 10, 15, 30] as const;
 export const MAX_TOLERANCE_MINUTES = 60;
 export const MAX_GRACE_MINUTES = 30;
 export const MAX_SUPER_RATE = 25;
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const WEEKDAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** Weekday (0 = Sunday) of a `YYYY-MM-DD`, read from its parts so no timezone shifts it. */
+export function weekdayOfDateKey(dateKey: string): number {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    return new Date(y, m - 1, d).getDay();
+}
 
 /**
  * Coerce a loose row (PostgREST JSON, a PATCH body) into a full settings
@@ -87,8 +137,22 @@ export function normaliseTimesheetSettings(
     };
 
     const mode = raw.timesheet_rounding_mode;
+    const freq = raw.timesheet_generation_frequency;
+    const dateOrNull = (v: unknown): string | null =>
+        typeof v === 'string' && DATE_KEY_RE.test(v.slice(0, 10)) ? v.slice(0, 10) : null;
 
     return {
+        timesheet_auto_generate: typeof raw.timesheet_auto_generate === 'boolean'
+            ? raw.timesheet_auto_generate
+            : d.timesheet_auto_generate,
+        timesheet_generation_frequency: (GENERATION_FREQUENCIES as ReadonlyArray<unknown>).includes(freq)
+            ? (freq as GenerationFrequency)
+            : d.timesheet_generation_frequency,
+        timesheet_generation_day: num(raw.timesheet_generation_day, d.timesheet_generation_day),
+        timesheet_generation_hour: num(raw.timesheet_generation_hour, d.timesheet_generation_hour),
+        timesheet_generation_minute: num(raw.timesheet_generation_minute, d.timesheet_generation_minute),
+        timesheet_generation_anchor: dateOrNull(raw.timesheet_generation_anchor),
+        timesheet_generated_through: dateOrNull(raw.timesheet_generated_through),
         timesheet_auto_approve: typeof raw.timesheet_auto_approve === 'boolean'
             ? raw.timesheet_auto_approve
             : d.timesheet_auto_approve,
@@ -125,12 +189,63 @@ export function validateTimesheetSettings(
         updates.timesheet_auto_approve = body.timesheet_auto_approve;
     }
 
+    if ('timesheet_auto_generate' in body) {
+        if (typeof body.timesheet_auto_generate !== 'boolean') return { error: 'Automatic generation must be on or off.' };
+        updates.timesheet_auto_generate = body.timesheet_auto_generate;
+    }
+
+    // The runner owns this marker. An owner cannot move it — that would
+    // silently skip days or regenerate approved ones.
+    if ('timesheet_generated_through' in body) {
+        return { error: 'The last-generated date is set by the system and cannot be edited.' };
+    }
+
+    let frequency: GenerationFrequency | null = null;
+    if ('timesheet_generation_frequency' in body) {
+        const f = body.timesheet_generation_frequency;
+        if (!(GENERATION_FREQUENCIES as ReadonlyArray<unknown>).includes(f)) {
+            return { error: `Generation frequency must be one of ${GENERATION_FREQUENCIES.join(', ')}.` };
+        }
+        frequency = f as GenerationFrequency;
+        updates.timesheet_generation_frequency = frequency;
+    }
+
+    // The day means different things per frequency, so its bounds follow the
+    // frequency in the same request. Without one, the widest range is accepted
+    // and the schedule maths clamps at run time.
+    const dayLabel = frequency === 'monthly' ? 'Day of month' : 'Run day';
+    const [dayMin, dayMax] =
+        frequency === 'monthly' ? [1, 28]
+            : frequency === 'weekly' || frequency === 'fortnightly' ? [0, 6]
+                : [0, 28];
+
     const problems = [
         intIn('timesheet_auto_approve_tolerance_minutes', 'Auto-approve tolerance', 0, MAX_TOLERANCE_MINUTES),
         intIn('timesheet_grace_minutes', 'Grace period', 0, MAX_GRACE_MINUTES),
         intIn('pay_week_start_day', 'Pay week start day', 0, 6),
+        intIn('timesheet_generation_day', dayLabel, dayMin, dayMax),
+        intIn('timesheet_generation_hour', 'Run hour', 0, 23),
+        intIn('timesheet_generation_minute', 'Run minute', 0, 59),
     ].filter(Boolean);
     if (problems.length > 0) return { error: problems[0] as string };
+
+    if ('timesheet_generation_anchor' in body) {
+        const a = body.timesheet_generation_anchor;
+        if (a === null || a === '') {
+            if (frequency === 'fortnightly') return { error: 'A fortnightly run needs a first run date.' };
+            updates.timesheet_generation_anchor = null;
+        } else if (typeof a !== 'string' || !DATE_KEY_RE.test(a)) {
+            return { error: 'First run date must be YYYY-MM-DD.' };
+        } else {
+            const day = updates.timesheet_generation_day;
+            if (frequency === 'fortnightly' && day !== undefined && weekdayOfDateKey(a) !== day) {
+                return { error: `First run date must fall on a ${WEEKDAY_LABELS[day]}.` };
+            }
+            updates.timesheet_generation_anchor = a;
+        }
+    } else if (frequency === 'fortnightly') {
+        return { error: 'A fortnightly run needs a first run date.' };
+    }
 
     if ('timesheet_rounding_minutes' in body) {
         const n = Number(body.timesheet_rounding_minutes);

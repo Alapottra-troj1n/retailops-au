@@ -4,6 +4,7 @@ import {
     calculateShiftDuration,
     formatDurationHours,
     resolveActiveOrClosestShift,
+    pickActiveShift,
 } from '@/lib/shift-utils';
 import { ShiftType } from '@/types/database';
 
@@ -137,5 +138,46 @@ describe('resolveActiveOrClosestShift', () => {
         const other = shift('other', '2026-08-06T20:00:00', '2026-08-06T23:00:00');
         const now = new Date('2026-08-05T23:00:00Z'); // 09:00 Sydney -> inside `naive`
         expect(resolveActiveOrClosestShift([naive, other], SYD, now)?.shift_id).toBe('naive');
+    });
+});
+
+describe('pickActiveShift — which shift the checklist unlocks', () => {
+    // Times are UTC instants; the page's parser would have produced these from
+    // naive Sydney strings. The scenario is the real one from 26 Sep 2026:
+    // a 22:00–23:00 shift, then a 01:00–02:30 shift, clock-in at 00:30.
+    const at = (iso: string) => new Date(iso);
+    const parse = (iso: string) => new Date(iso);
+    const late = { shift_id: 'A', start_time: '2026-09-25T12:00:00Z', end_time: '2026-09-25T13:00:00Z' }; // 22:00–23:00 Syd
+    const early = { shift_id: 'B', start_time: '2026-09-25T15:00:00Z', end_time: '2026-09-25T16:30:00Z' }; // 01:00–02:30 Syd
+    const shifts = [late, early];
+
+    it('clocked in half an hour before the next shift: that shift is active, not the finished one', () => {
+        expect(pickActiveShift(shifts, at('2026-09-25T14:30:00Z'), true, parse)?.shift_id).toBe('B');
+    });
+
+    it('still clocked in twenty minutes after a shift ended: that shift is active (late clock-out)', () => {
+        expect(pickActiveShift(shifts, at('2026-09-25T13:20:00Z'), true, parse)?.shift_id).toBe('A');
+    });
+
+    it('inside a window, the window wins regardless of clock state', () => {
+        expect(pickActiveShift(shifts, at('2026-09-25T15:30:00Z'), false, parse)?.shift_id).toBe('B');
+        expect(pickActiveShift(shifts, at('2026-09-25T12:30:00Z'), true, parse)?.shift_id).toBe('A');
+    });
+
+    it('not clocked in: the next shift, never a finished one', () => {
+        expect(pickActiveShift(shifts, at('2026-09-25T13:20:00Z'), false, parse)?.shift_id).toBe('B');
+        expect(pickActiveShift(shifts, at('2026-09-25T17:00:00Z'), false, parse)).toBeUndefined();
+    });
+
+    it('a finished shift stops counting after 16 hours even while clocked in', () => {
+        const only = [late];
+        expect(pickActiveShift(only, at('2026-09-26T04:00:00Z'), true, parse)?.shift_id).toBe('A'); // 15h after
+        expect(pickActiveShift(only, at('2026-09-26T05:30:00Z'), true, parse)).toBeUndefined();     // 16.5h after
+    });
+
+    it('a tie between just-finished and about-to-start goes to the coming shift', () => {
+        // 13:30Z is 30m after A ends and 90m before B starts → A; 14:00Z is 60m/60m → B.
+        expect(pickActiveShift(shifts, at('2026-09-25T13:30:00Z'), true, parse)?.shift_id).toBe('A');
+        expect(pickActiveShift(shifts, at('2026-09-25T14:00:00Z'), true, parse)?.shift_id).toBe('B');
     });
 });

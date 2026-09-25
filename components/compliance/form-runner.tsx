@@ -15,9 +15,9 @@ import { compressImage } from "@/lib/image-compress";
 import { parseChecklistValue, serialiseChecklistValue, validateValue } from "@/lib/compliance-validation";
 import { allowsNegative, isNumericFieldType, unitFor } from "@/lib/compliance-units";
 import { SignedNumberInput } from "@/components/compliance/signed-number-input";
-import { PhotoCapture } from "@/components/compliance/photo-capture";
+import { PhotoCapture } from "@/components/ui/photo-capture";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
-import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Loader2, X } from "lucide-react";
+import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -812,43 +812,21 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                     ) : field.field_type === "photo" ? (
                         <div className="flex flex-wrap items-center gap-3">
                             {values[field.field_id] && (
-                                <div className="group relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 shadow-sm">
+                                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]">
                                     <img src={values[field.field_id]} alt={field.label} className="h-full w-full object-cover" />
-                                    {!isReadOnly && (
-                                        <button
-                                            type="button"
-                                            onClick={() => handleRemovePhoto(field.field_id)}
-                                            disabled={removingFieldId === field.field_id}
-                                            title="Remove photo"
-                                            aria-label="Remove photo"
-                                            className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600/90 text-white shadow transition-all hover:bg-rose-700 opacity-90 group-hover:opacity-100"
-                                        >
-                                            {removingFieldId === field.field_id ? (
-                                                <Loader2 size={10} className="animate-spin" />
-                                            ) : (
-                                                <X size={11} />
-                                            )}
-                                        </button>
-                                    )}
                                 </div>
                             )}
                             {!isReadOnly && (
-                                uploadingFieldId === field.field_id ? (
-                                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-                                        <Loader2 size={13} className="animate-spin text-[hsl(var(--brand))]" />
-                                        Uploading...
-                                    </span>
-                                ) : (
-                                    // Take one now, or pick one already taken — the
-                                    // field used to offer only the library picker.
-                                    <PhotoCapture
-                                        label={field.label}
-                                        hasPhoto={!!values[field.field_id]}
-                                        onFile={(file) => handleFieldPhoto(field.field_id, file)}
-                                        onRemove={() => handleRemovePhoto(field.field_id)}
-                                        isRemoving={removingFieldId === field.field_id}
-                                    />
-                                )
+                                // Remove lives here as a full-size pill rather than a 20px
+                                // overlay on the thumbnail: this is tapped mid-shift on a phone.
+                                <PhotoCapture
+                                    label={field.label}
+                                    busy={uploadingFieldId === field.field_id}
+                                    hasPhoto={!!values[field.field_id]}
+                                    onFile={(file) => handleFieldPhoto(field.field_id, file)}
+                                    onRemove={() => handleRemovePhoto(field.field_id)}
+                                    isRemoving={removingFieldId === field.field_id}
+                                />
                             )}
                             {isReadOnly && !values[field.field_id] && (
                                 <p className="text-[11px] font-semibold text-slate-400">No photo attached</p>

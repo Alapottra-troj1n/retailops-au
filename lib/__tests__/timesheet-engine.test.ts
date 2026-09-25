@@ -1311,3 +1311,38 @@ describe('10.2 — auto-approval when the timesheet matches the roster', () => {
         expect(results[0].status).toBe('pending');
     });
 });
+
+describe('the client is injectable — the nightly cron has no cookie session', () => {
+    it('reads through the client it is handed, not the request cookie client', async () => {
+        // What the cron actually saw from 17 July to 25 September: the cookie
+        // client, with no session behind it, gets nothing back from Employee
+        // under RLS. The engine returned [] and the cron reported success.
+        tables.Employee = { data: [], error: null };
+
+        const adminTables: Record<string, Result> = {
+            Employee: { data: [EMPLOYEE], error: null },
+            AttendanceLog: {
+                data: [
+                    log('CLOCK_IN', '2026-08-05T21:00:00Z'),
+                    log('CLOCK_OUT', '2026-08-06T05:00:00Z'),
+                ],
+                error: null,
+            },
+            Shift: { data: [], error: null },
+            PublicHoliday: { data: [], error: null },
+            LeaveRequest: { data: [], error: null },
+        };
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const admin: any = {
+            from: (t: string) => makeQuery(t, adminTables[t] ?? { data: [], error: null }),
+        };
+
+        const viaCookie = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06');
+        expect(viaCookie).toHaveLength(0);
+
+        const viaAdmin = await generateTimesheets('biz-1', '2026-08-06', '2026-08-06', undefined, admin);
+        expect(viaAdmin).toHaveLength(1);
+        expect(viaAdmin[0].employee_id).toBe('EMP001');
+        expect(viaAdmin[0].date).toBe('2026-08-06');
+    });
+});

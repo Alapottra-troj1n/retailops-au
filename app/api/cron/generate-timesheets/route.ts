@@ -1,34 +1,42 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { generateTimesheets } from '@/lib/timesheet-engine';
 import { assertCronRequest } from '@/lib/cron-auth';
-import { loadApprovedLock, withoutLocked, yesterdayIn } from '@/lib/timesheet-approved-lock';
+import {
+    BUSINESS_SCHEDULE_SELECT,
+    runScheduledGeneration,
+    type AutoRunOutcome,
+    type BusinessScheduleRow,
+} from '@/lib/timesheet-autorun';
 
 /**
  * GET /api/cron/generate-timesheets
  *
- * Scheduled task: build yesterday's timesheets for every business.
- * Access: System/Cron (CRON_SECRET). Fired nightly by pg_cron
- * (`generate-timesheets-cron`, 16:00 UTC).
+ * Scheduled task: run each business's automatic timesheet generation if it
+ * is due. Access: System/Cron (CRON_SECRET). Fired EVERY 15 MINUTES by
+ * pg_cron (`generate-timesheets-cron`, at :00, :15, :30 and :45); each business decides,
+ * in its own timezone and against its own schedule (daily / weekly /
+ * fortnightly / monthly, at the owner's chosen time), whether this tick is
+ * its run. A run covers every
+ * day since the last one, so nothing is skipped and a missed tick catches up.
+ * See lib/timesheet-schedule.ts for the rule and lib/timesheet-autorun.ts
+ * for the run itself.
  *
- * Three things this used to get wrong, each of which is why it wrote nothing
- * from 17 July onward without a single failed run in cron.job_run_details:
+ * History worth keeping, because each of these produced a cron that logged
+ * success nightly while writing nothing:
  *
- *  1. It used the cookie-session client. A cron request carries no session,
- *     and `Business` is behind an `authenticated`-only RLS policy — so the
- *     "all businesses" read returned zero rows, the route answered 200
- *     "No businesses found", and pg_cron logged a success. Every other cron
- *     route already used the admin client; this one now does too.
- *  2. "Yesterday" was UTC's. At 02:00 Sydney that is the day BEFORE yesterday
- *     locally, so timesheets lagged a full extra day. Each business now gets
- *     its own yesterday, in its own timezone.
- *  3. It upserted straight over approved timesheets (audit finding 3). The
- *     same approved-row lock the manual route uses now protects them — which
- *     matters twice over now that the engine can approve its own output.
+ *  1. It read Business with the cookie-session client. No session → RLS
+ *     returned zero businesses → "No businesses found", 200.
+ *  2. After that was moved to the admin client, the engine it called still
+ *     built its own cookie client, so every business had zero employees and
+ *     the engine returned []. The admin client now goes INTO the engine.
+ *  3. "Yesterday" was UTC's, a day behind Sydney at 02:00. Each business now
+ *     gets its own today.
+ *  4. It upserted straight over approved timesheets. The shared lock in
+ *     lib/timesheet-approved-lock.ts holds them back.
  *
- * Businesses are processed independently: one bad read stops that business,
- * not the run, and the response says which.
+ * Businesses are processed independently: one failure is reported for that
+ * business and the rest still run.
  */
 export async function GET(request: NextRequest) {
     try {
@@ -39,76 +47,54 @@ export async function GET(request: NextRequest) {
         // scheduler, authenticated by CRON_SECRET above, acting for every tenant.
         const supabase = createAdminClient();
 
-        const { data: businesses, error: businessError } = await supabase
+        const { data, error: businessError } = await supabase
             .from('Business')
-            .select('business_id, business_name, timezone');
+            .select(BUSINESS_SCHEDULE_SELECT);
 
         if (businessError) {
             return errorResponse(`Could not list businesses: ${businessError.message}`, 500);
         }
-        if (!businesses || businesses.length === 0) {
-            return successResponse({ totalGenerated: 0, businesses: [] }, 'No businesses found');
+        // The column list is assembled at runtime, which supabase-js cannot
+        // type; the shape is the one BUSINESS_SCHEDULE_SELECT names.
+        const businesses = (data ?? []) as unknown as BusinessScheduleRow[];
+        if (businesses.length === 0) {
+            return successResponse({ totalGenerated: 0, totalSkippedApproved: 0, due: 0, businesses: [] }, 'No businesses found');
         }
 
         const now = new Date();
-        let totalGenerated = 0;
-        let totalSkippedApproved = 0;
-        const results: Array<{
-            business_id: string;
-            date: string;
-            generated: number;
-            skippedApproved: number;
-            error?: string;
-        }> = [];
+        const results: AutoRunOutcome[] = [];
 
         for (const business of businesses) {
-            const date = yesterdayIn(business.timezone, now);
-            const summary = { business_id: business.business_id, date, generated: 0, skippedApproved: 0 };
-
             try {
-                const lock = await loadApprovedLock(supabase, business.business_id, date, date);
-                if ('error' in lock) {
-                    // Fail closed for this business: writing without the lock is
-                    // exactly what destroys approvals.
-                    results.push({ ...summary, error: `Could not check approved timesheets: ${lock.error}` });
-                    continue;
-                }
-
-                const generated = await generateTimesheets(business.business_id, date, date);
-                const { rows, skippedApproved } = withoutLocked(generated, lock.locked);
-                summary.skippedApproved = skippedApproved;
-                totalSkippedApproved += skippedApproved;
-
-                if (rows.length > 0) {
-                    const { error } = await supabase
-                        .from('TimeSheet')
-                        .upsert(rows, { onConflict: 'employee_id,date' });
-
-                    if (error) {
-                        results.push({ ...summary, error: `Upsert failed: ${error.message}` });
-                        continue;
-                    }
-                    summary.generated = rows.length;
-                    totalGenerated += rows.length;
-                }
-
-                results.push(summary);
+                results.push(await runScheduledGeneration(supabase, business, { now }));
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err);
-                console.error(`[cron/generate-timesheets] ${business.business_id} (${date}): ${message}`);
-                results.push({ ...summary, error: message });
+                console.error(`[cron/generate-timesheets] ${business.business_id}: ${message}`);
+                results.push({
+                    business_id: business.business_id,
+                    today: '',
+                    due: true,
+                    ran: false,
+                    window: null,
+                    generated: 0,
+                    skippedApproved: 0,
+                    error: message,
+                });
             }
         }
 
+        const totalGenerated = results.reduce((n, r) => n + r.generated, 0);
+        const totalSkippedApproved = results.reduce((n, r) => n + r.skippedApproved, 0);
+        const due = results.filter(r => r.due).length;
         const failed = results.filter(r => r.error).length;
-        const message = failed > 0
-            ? `Generated ${totalGenerated} timesheet(s); ${failed} of ${businesses.length} businesses failed.`
-            : `Generated ${totalGenerated} timesheet(s) across ${businesses.length} businesses.`;
 
-        return successResponse(
-            { totalGenerated, totalSkippedApproved, businesses: results },
-            message
-        );
+        const message = failed > 0
+            ? `Generated ${totalGenerated} timesheet(s); ${failed} of ${due} due businesses failed.`
+            : due === 0
+                ? `No business was due on this tick (${businesses.length} checked).`
+                : `Generated ${totalGenerated} timesheet(s) across ${due} due businesses.`;
+
+        return successResponse({ totalGenerated, totalSkippedApproved, due, businesses: results }, message);
     } catch (err) {
         console.error('Cron timesheets error:', err);
         return errorResponse('Internal server error', 500);

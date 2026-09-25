@@ -14,18 +14,18 @@ import {
 } from "@/components/ui/tabs";
 import { apiGet, apiPost, apiPut, apiPatch, apiUpload } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { PhotoCapture } from "@/components/ui/photo-capture";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { createBusinessTimestamp, getDateInTimezone, getTimeInTimezone } from "@/lib/timezone-utils";
 import { toast } from "sonner";
-import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Camera, Trash2, Loader2, Image } from "lucide-react";
+import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Trash2, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useClientNow } from "@/hooks/use-client-now";
 import { cn } from "@/lib/utils";
 import { isOrderTask, orderLinkForTask } from "@/lib/orders/shift-link";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { calculateShiftDuration, formatDurationHours } from "@/lib/shift-utils";
+import { calculateShiftDuration, formatDurationHours, pickActiveShift } from "@/lib/shift-utils";
 
 import { ShiftSwapDialog } from "@/components/shifts/swap-dialog";
 import { FormRunner } from "@/components/compliance/form-runner";
@@ -408,21 +408,13 @@ export default function EmployeeShiftsPage() {
         !sr.target_employee_id && sr.status === 'pending_acceptance' && sr.requester_id !== user?.employee_id
     );
 
-    // Fetch checklist for the current/most relevant shift
-    // If clocked in, the active shift might be in the past if they worked past their scheduled end time!
-    const activeShift = useMemo(() => {
-        if (ongoing.length > 0) return ongoing[0];
-        if (isClockedIn && past.length > 0) {
-            const lastShift = past[0];
-            const end = parseShiftTime(lastShift.end_time);
-            // If the shift ended less than 16 hours ago and they are still clocked in,
-            // assume this is the shift they are trying to check out of.
-            if (new Date().getTime() - end.getTime() < 16 * 60 * 60 * 1000) {
-                return lastShift;
-            }
-        }
-        return upcoming[0];
-    }, [ongoing, upcoming, past, isClockedIn, parseShiftTime]);
+    // The shift whose tasks are unlocked. One rule shared with the manager
+    // page — see pickActiveShift for why "last shift ended under 16h ago"
+    // on its own locked out anyone who clocked in early for the next one.
+    const activeShift = useMemo(
+        () => (now ? pickActiveShift(shifts, now, isClockedIn, parseShiftTime) : undefined),
+        [shifts, now, isClockedIn, parseShiftTime]
+    );
     const { data: detailsChecklist = [], isLoading: isLoadingDetailsChecklist } = useQuery({
         queryKey: ["shift-checklist", selectedShiftDetails?.shift_id],
         queryFn: () => apiGet<any[]>(`/shift/${selectedShiftDetails.shift_id}/checklist`),
@@ -1452,52 +1444,14 @@ export default function EmployeeShiftsPage() {
                                                                                         </div>
                                                                                     ))}
                                                                                     {isEditable && (
-                                                                                        <div className="flex items-center">
-                                                                                            {uploadingItemId === task.checklist_item_id ? (
-                                                                                                <span className="flex items-center gap-1.5 text-[10px] font-medium text-slate-400 animate-pulse">
-                                                                                                    <Loader2 size={12} className="animate-spin text-[hsl(var(--brand))]" />
-                                                                                                    Uploading...
-                                                                                                </span>
-                                                                                            ) : (
-                                                                                                <DropdownMenu>
-                                                                                                    <DropdownMenuTrigger asChild>
-                                                                                                        <button className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-dashed border-slate-250 text-[10px] font-bold text-slate-550 hover:text-[hsl(var(--brand))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--brand-light))]/5 cursor-pointer transition-all shadow-sm">
-                                                                                                            <Camera size={12} />
-                                                                                                            <span>{urls.length > 0 ? "Add Another" : "Add Photo"}</span>
-                                                                                                        </button>
-                                                                                                    </DropdownMenuTrigger>
-                                                                                                    <DropdownMenuContent align="end" className="bg-white border border-slate-100 shadow-lg rounded-xl p-1 z-99999">
-                                                                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
-                                                                                                            const input = document.createElement('input');
-                                                                                                            input.type = 'file';
-                                                                                                            input.accept = 'image/*';
-                                                                                                            input.capture = 'environment';
-                                                                                                            input.onchange = (e) => {
-                                                                                                                const file = (e.target as HTMLInputElement).files?.[0];
-                                                                                                                if (file) handleUploadProof(task.checklist_item_id, file);
-                                                                                                            };
-                                                                                                            input.click();
-                                                                                                        }}>
-                                                                                                            <Camera size={14} />
-                                                                                                            Take Photo
-                                                                                                        </DropdownMenuItem>
-                                                                                                        <DropdownMenuItem className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-550 hover:text-white rounded-lg cursor-pointer transition-colors" onClick={() => {
-                                                                                                            const input = document.createElement('input');
-                                                                                                            input.type = 'file';
-                                                                                                            input.accept = 'image/*';
-                                                                                                            input.onchange = (e) => {
-                                                                                                                const file = (e.target as HTMLInputElement).files?.[0];
-                                                                                                                if (file) handleUploadProof(task.checklist_item_id, file);
-                                                                                                            };
-                                                                                                            input.click();
-                                                                                                        }}>
-                                                                                                            <Image size={14} />
-                                                                                                            Choose Photo
-                                                                                                        </DropdownMenuItem>
-                                                                                                    </DropdownMenuContent>
-                                                                                                </DropdownMenu>
-                                                                                            )}
-                                                                                        </div>
+                                                                                        <PhotoCapture
+                                                                                            size="sm"
+                                                                                            label={task.task_text}
+                                                                                            multiple
+                                                                                            busy={uploadingItemId === task.checklist_item_id}
+                                                                                            hasPhoto={urls.length > 0}
+                                                                                            onFile={(file) => handleUploadProof(task.checklist_item_id, file)}
+                                                                                        />
                                                                                     )}
                                                                                 </>
                                                                             );
