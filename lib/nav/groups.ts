@@ -280,25 +280,39 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         ], 'attendance'),
     ],
 
+    /*
+      Flat, one row per module, each drawn with the module's OWN icon.
+
+      An employee reaches eight pages. Grouping earns its keep on an owner's
+      sidebar, where twenty modules would otherwise be twenty rows; here it
+      folded five everyday pages under two invented names ("My Shifts",
+      "Worklog") that cost a click and a guess each — clocking in meant
+      opening Worklog first. Eight plain rows fit the sidebar with room to
+      spare and read as what they are.
+
+      Icons come from lib/permissions/modules.ts so the sidebar, the bottom bar
+      and search all draw a module the same way; all eight are distinct, which
+      the collapsed rail needs since there the icon is all that is shown.
+    */
     employee: [
         entry('dashboard', 'Dashboard', 'LayoutDashboard', [
             m('dashboard', 'Dashboard', '/employee/dashboard'),
         ]),
-        // Availability is "when I can work" — it belongs beside the shifts it
-        // feeds, not as a peer of Leaves.
-        entry('my_shifts', 'My Shifts', 'CalendarCheck', [
+        entry('shifts', 'My Shifts', 'CalendarClock', [
             m('shifts', 'My Shifts', '/employee/shifts'),
+        ]),
+        entry('attendance', 'Attendance', 'Fingerprint', [
+            m('attendance', 'Attendance', '/employee/attendance'),
+        ]),
+        entry('availability', 'Availability', 'CalendarRange', [
             m('availability', 'Availability', '/employee/availability'),
         ]),
-        // No approvals for an employee — they raise requests, they do not
-        // decide them — so this group is three deep rather than four.
-        entry('time', 'Worklog', 'Clock', [
+        entry('timesheets', 'Timesheets', 'FileText', [
             m('timesheets', 'Timesheets', '/employee/timesheets'),
-            m('attendance', 'Attendance', '/employee/attendance'),
+        ]),
+        entry('leave', 'Leave', 'Umbrella', [
             m('leave', 'Leave', '/employee/leave'),
-        ], 'attendance'),
-        // Employees have no compliance pages, so Logs stands alone rather than
-        // as a group of one.
+        ]),
         entry('visitor_log', 'Visitor Logs', 'UserCheck', [
             m('visitor_log', 'Visitor Logs', '/employee/visitor-log'),
         ]),
@@ -313,7 +327,7 @@ export const NAV: Record<NavRole, NavEntry[]> = {
           Order Management, and it read as the link going to the wrong place.
           It never did; the destination was wearing the wrong name.
         */
-        entry('ordering', 'Orders', 'Package', [
+        entry('orders', 'Orders', 'ShoppingCart', [
             m('orders', 'Orders', '/employee/orders'),
         ]),
     ],
@@ -925,6 +939,9 @@ export function writeNavChildOrder(state: Record<string, string[]>): void {
  */
 export const MOBILE_BAR_KEYS: Partial<Record<NavRole, ModuleKey[]>> = {
     manager: ['dashboard', 'employees', 'roster', 'shifts'],
+    // The four an employee opens on shift: today, my shifts, clock in, leave.
+    // Availability, timesheets, visitor log and orders sit under More.
+    employee: ['dashboard', 'shifts', 'attendance', 'leave'],
 };
 
 /**
