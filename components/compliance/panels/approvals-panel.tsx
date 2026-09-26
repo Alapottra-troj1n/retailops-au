@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
+import { whenLabel } from "@/lib/relative-when";
 import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
 
 /**
@@ -312,15 +313,20 @@ export function ApprovalsPanel() {
 
             {/* 1. Queue list */}
             <div className="lg:col-span-1 space-y-4">
-                <h3 className="text-sm font-black text-slate-800 uppercase tracking-widest pl-1 mb-3">
-                    Pending Review ({submissions.length})
+                <h3 className="text-[11px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
+                    Waiting for sign-off{submissions.length > 0 ? ` · ${submissions.length}` : ""}
                 </h3>
                 {isLoading ? (
-                    <div className="py-8 text-center text-slate-400 text-xs font-semibold animate-pulse">Loading queue...</div>
+                    <div className="space-y-3" aria-busy="true" aria-label="Loading the queue">
+                        {[0, 1].map(i => <div key={i} className="h-16 animate-pulse rounded-xl bg-[hsl(var(--muted))]" />)}
+                    </div>
                 ) : submissions.length === 0 ? (
-                    <div className="py-16 text-center border-2 border-dashed border-slate-200 rounded-3xl bg-slate-50/50 text-slate-400 text-xs shadow-inner">
-                        <Check className="h-8 w-8 mx-auto text-emerald-500 mb-2 p-1 bg-emerald-50 border border-emerald-200 rounded-full" />
-                        <span className="font-bold">Queue is clean. No logs require review!</span>
+                    <div className="rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-10 text-center">
+                        <Check className="mx-auto mb-2 h-8 w-8 rounded-full border border-[hsl(var(--success))]/30 bg-[hsl(var(--success-light))] p-1.5 text-[hsl(var(--success-fg))]" aria-hidden="true" />
+                        <p className="text-sm font-semibold text-[hsl(var(--foreground))]">Nothing waiting</p>
+                        <p className="mx-auto mt-1 max-w-xs text-xs text-[hsl(var(--muted-foreground))]">
+                            A log lands here when a reading is out of range, or when its template asks for a manager&apos;s signature.
+                        </p>
                     </div>
                 ) : (
                     <div className="space-y-3">
@@ -357,15 +363,31 @@ export function ApprovalsPanel() {
                                         <div className="font-bold text-sm text-slate-800 truncate leading-snug" title={sub.template?.name}>
                                             {sub.template?.name}
                                         </div>
-                                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-medium">
+                                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
                                             <span className="tabular-nums font-medium text-slate-700">
-                                                {new Date(sub.submitted_at).toLocaleDateString("en-AU", { day: "2-digit", month: "short" })}
+                                                {whenLabel(sub.submitted_at)}
                                             </span>
                                             <span>·</span>
                                             <span className="truncate max-w-28 text-slate-500">
                                                 {sub.submitted_by_name || "Unknown"}
                                             </span>
                                         </div>
+                                        {(() => {
+                                            // Why it is here, before it is opened.
+                                            const out = (sub.values ?? []).filter((v: any) => v.is_valid === false);
+                                            if (out.length > 0) {
+                                                const first = out[0];
+                                                return (
+                                                    <p className="truncate text-[11px] font-bold text-[hsl(var(--warning-fg))]">
+                                                        {out.length} out of range · {first.field?.label}: {formatComplianceValue(first.field?.field_type, first.value_text)}
+                                                    </p>
+                                                );
+                                            }
+                                            if (sub.corrective_actions?.length > 0) {
+                                                return <p className="truncate text-[11px] font-bold text-[hsl(var(--warning-fg))]">Corrective action logged</p>;
+                                            }
+                                            return <p className="truncate text-[11px] font-semibold text-[hsl(var(--muted-foreground))]">Signature required</p>;
+                                        })()}
                                     </div>
 
                                     {/* Mobile only: the tap opens a sheet, so say so.

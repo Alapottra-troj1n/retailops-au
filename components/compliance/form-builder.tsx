@@ -346,8 +346,13 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
 
     return (
         <form onSubmit={handleSubmit} className="space-y-6">
-            {/* Fixed Sticky Header Panel for Template Details */}
-            <div className="sticky top-0 lg:-top-6 z-30 bg-[hsl(var(--background))] -mt-2 lg:-mt-6 pt-2 lg:pt-6 -mx-4 lg:-mx-6 px-4 lg:px-6 pb-3 transition-all">
+            {/* Sticky header for the template details. The negative top offset,
+                negative top margin and matching padding all equal main's own top
+                padding at each breakpoint (pt-3 / sm:pt-4 / lg:pt-6): a sticky
+                child parks at the scroll container's CONTENT edge, so without
+                them a strip the height of that padding showed the page scrolling
+                past above the header. */}
+            <div className="sticky -top-3 sm:-top-4 lg:-top-6 z-30 bg-[hsl(var(--background))] -mt-3 sm:-mt-4 lg:-mt-6 pt-3 sm:pt-4 lg:pt-6 -mx-4 lg:-mx-6 px-4 lg:px-6 pb-3 transition-all">
                 <Card className="border border-[hsl(var(--border))] bg-white text-slate-800 shadow-md">
                     <CardContent className="p-4 space-y-3">
                         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">

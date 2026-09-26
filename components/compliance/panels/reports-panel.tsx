@@ -2,13 +2,15 @@
 
 import React, { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Card, CardContent } from "@/components/ui/card";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiGet, apiDelete } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
-import { Download, Search, CheckCircle2, AlertTriangle, HelpCircle, Trash2, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { Download, Search, AlertTriangle, Trash2, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { toDateKey, shiftDateKey } from "@/lib/calendar-period";
+import { whenLabel } from "@/lib/relative-when";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
 import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
 import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
@@ -111,6 +113,30 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
     const activeFilterCount =
         [templateId, status, dateFrom, dateTo].filter(Boolean).length;
 
+    /*
+     * Period presets. A manager's question is "today" or "this week", not a
+     * pair of date pickers, so the presets sit on the toolbar and the pickers
+     * under Filters. The active preset is DERIVED from the two dates, so the
+     * two controls cannot disagree: typing a custom range simply lights none.
+     */
+    const today = toDateKey(new Date());
+    const PRESETS = [
+        { key: "today", label: "Today", from: today, to: today },
+        { key: "7", label: "7 days", from: shiftDateKey(today, -6), to: today },
+        { key: "30", label: "30 days", from: shiftDateKey(today, -29), to: today },
+        { key: "all", label: "All", from: "", to: "" },
+    ] as const;
+    const activePreset = PRESETS.find(p => p.from === dateFrom && p.to === dateTo)?.key ?? null;
+    const applyPreset = (key: (typeof PRESETS)[number]["key"]) => {
+        const p = PRESETS.find(x => x.key === key)!;
+        setDateFrom(p.from);
+        setDateTo(p.to);
+    };
+
+    // The summary line counts what is on screen, and says so.
+    const cleanCount = reports.filter((r: any) => !(r.corrective_actions?.length > 0) && r.status !== "rejected" && !(r.values ?? []).some((v: any) => v.is_valid === false)).length;
+    const flaggedCount = reports.length - cleanCount;
+
     const clearFilters = () => {
         setTemplateId("");
         setStatus(""); setDateFrom(""); setDateTo("");
@@ -157,78 +183,69 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
         <>
             <div className="space-y-6">
 
-                {/* Scorecards — two up on a phone, where a single column of
-                    three would push the log itself off the screen. */}
-                <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-6 print:hidden">
-                    <Card className="border border-slate-200 bg-white text-slate-800 shadow-sm">
-                        <CardContent className="flex items-center gap-3 pt-4 md:gap-4 md:pt-6">
-                            <div className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 p-2 text-emerald-600 md:p-3">
-                                <CheckCircle2 className="h-5 w-5 md:h-6 md:w-6" />
-                            </div>
-                            <div className="min-w-0">
-                                <h5 className="text-xl font-bold text-slate-800 md:text-2xl">{reports.filter((r: any) => r.status === 'approved' || (r.status === 'completed' && !r.corrective_actions?.length)).length}</h5>
-                                <p className="text-[11px] leading-tight text-slate-500 md:text-xs">Pass / Clean Logs</p>
-                            </div>
-                        </CardContent>
-                    </Card>
-
-                    <Card className="border border-slate-200 bg-white text-slate-800 shadow-sm">
-                        <CardContent className="flex items-center gap-3 pt-4 md:gap-4 md:pt-6">
-                            <div className="shrink-0 rounded-md border border-amber-200 bg-amber-50 p-2 text-amber-600 md:p-3">
-                                <AlertTriangle className="h-5 w-5 md:h-6 md:w-6" />
-                            </div>
-                            <div className="min-w-0">
-                                <h5 className="text-xl font-bold text-slate-800 md:text-2xl">{reports.filter((r: any) => r.status === 'pending_approval' || r.corrective_actions?.length > 0).length}</h5>
-                                <p className="text-[11px] leading-tight text-slate-500 md:text-xs">Out of Range / Corrective Actions</p>
-                            </div>
-                        </CardContent>
-                    </Card>
-
-                    <Card className="col-span-2 border border-slate-200 bg-white text-slate-800 shadow-sm md:col-span-1">
-                        <CardContent className="flex items-center gap-3 pt-4 md:gap-4 md:pt-6">
-                            <div className="shrink-0 rounded-md border border-slate-200 bg-slate-50 p-2 text-slate-600 md:p-3">
-                                <HelpCircle className="h-5 w-5 md:h-6 md:w-6" />
-                            </div>
-                            <div className="min-w-0">
-                                <h5 className="text-xl font-bold text-slate-800 md:text-2xl">{reports.length}</h5>
-                                <p className="text-[11px] leading-tight text-slate-500 md:text-xs">Total Submissions Checked</p>
-                            </div>
-                        </CardContent>
-                    </Card>
-                </div>
-
-                {/* Filters */}
-                <Card className="border border-slate-200 bg-white text-slate-800 shadow-sm print:hidden">
-                    <CardContent className="space-y-4 pt-4 md:pt-6">
-                        {/* Collapsed by default on a phone; always open above it,
-                            where the six controls fit on one or two rows. */}
-                        <button
-                            type="button"
-                            onClick={() => setFiltersExpanded(v => !v)}
-                            aria-expanded={filtersExpanded}
-                            className="flex h-11 w-full items-center justify-between gap-2 text-sm font-bold text-slate-700 lg:hidden"
+                {/* Toolbar: the period a manager actually asks for, then
+                    Filters and Export as quiet outline actions. The three
+                    scorecards that used to sit here counted the loaded page and
+                    called it a total; the summary line below says what it is. */}
+                <div className="space-y-3 print:hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div
+                            role="group"
+                            aria-label="Period"
+                            className="flex items-center gap-0.5 rounded-lg border border-[hsl(var(--border))]/50 bg-[hsl(var(--muted))] p-0.5"
                         >
-                            <span className="flex items-center gap-2">
-                                <SlidersHorizontal className="h-4 w-4 text-[hsl(var(--brand))]" />
+                            {PRESETS.map(p => (
+                                <button
+                                    key={p.key}
+                                    type="button"
+                                    aria-pressed={activePreset === p.key}
+                                    onClick={() => applyPreset(p.key)}
+                                    className={cn(
+                                        "h-9 rounded-md px-3 text-xs font-semibold transition-all",
+                                        activePreset === p.key
+                                            ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-xs"
+                                            : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                                    )}
+                                >
+                                    {p.label}
+                                </button>
+                            ))}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setFiltersExpanded(v => !v)}
+                                aria-expanded={filtersExpanded}
+                                className="h-9 gap-1.5 px-3 text-xs font-semibold"
+                            >
+                                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                                 Filters
                                 {activeFilterCount > 0 && (
-                                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1.5 text-[10px] font-bold text-white">
+                                    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1 text-[10px] font-bold text-white">
                                         {activeFilterCount}
                                     </span>
                                 )}
-                            </span>
-                            <ChevronDown
-                                className={cn(
-                                    "h-4 w-4 text-slate-400 transition-transform",
-                                    filtersExpanded && "rotate-180"
-                                )}
-                            />
-                        </button>
+                                <ChevronDown className={cn("h-3.5 w-3.5 text-[hsl(var(--muted-foreground))] transition-transform", filtersExpanded && "rotate-180")} aria-hidden="true" />
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={exportToCSV}
+                                aria-label="Export the logs on screen as CSV"
+                                className="h-9 gap-1.5 px-3 text-xs font-semibold"
+                            >
+                                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span className="hidden sm:inline">Export CSV</span>
+                            </Button>
+                        </div>
+                    </div>
 
-                        <div className={cn(
-                            "grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 lg:gap-4",
-                            filtersExpanded ? "grid" : "hidden lg:grid"
-                        )}>
+                    <div className={cn(
+                        "grid-cols-1 gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4",
+                        filtersExpanded ? "grid" : "hidden"
+                    )}>
                             <div className="space-y-1">
                                 <Label className="text-xs text-slate-600 font-semibold">Template</Label>
                                 <NativeSelect
@@ -244,7 +261,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                             </div>
 
                             <div className="space-y-1">
-                                <Label className="text-xs text-slate-600 font-semibold">Review Status</Label>
+                                <Label className="text-xs text-slate-600 font-semibold">Status</Label>
                                 <NativeSelect
                                     value={status}
                                     onChange={(e) => setStatus(e.target.value)}
@@ -259,7 +276,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                             </div>
 
                             <div className="space-y-1">
-                                <Label className="text-xs text-slate-600 font-semibold">From Date</Label>
+                                <Label className="text-xs text-slate-600 font-semibold">From</Label>
                                 <Input
                                     type="date"
                                     value={dateFrom}
@@ -269,7 +286,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                             </div>
 
                             <div className="space-y-1">
-                                <Label className="text-xs text-slate-600 font-semibold">To Date</Label>
+                                <Label className="text-xs text-slate-600 font-semibold">To</Label>
                                 <Input
                                     type="date"
                                     value={dateTo}
@@ -282,39 +299,37 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                 <Button
                                     variant="ghost"
                                     onClick={clearFilters}
-                                    className="h-11 text-slate-500 sm:col-span-2 md:col-span-3 lg:col-span-6 lg:h-8 lg:justify-self-end lg:px-3 lg:text-xs"
+                                    className="h-11 text-[hsl(var(--muted-foreground))] sm:col-span-2 lg:col-span-4 lg:h-8 lg:justify-self-end lg:px-3 lg:text-xs"
                                 >
                                     Clear all filters
                                 </Button>
                             )}
-                        </div>
-                    </CardContent>
-                </Card>
-
-                {/* Export */}
-                <div className="flex flex-col gap-3 print:hidden sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                        <h3 className="text-base font-bold text-slate-800 uppercase tracking-wider">Reports Log</h3>
-                        <p className="text-[11px] text-slate-400">
-                            {isMobile ? "Tap a log to view it in full." : "Select a row to view the full log."}
-                        </p>
                     </div>
-                    <Button
-                        onClick={exportToCSV}
-                        className="flex h-11 shrink-0 items-center justify-center gap-1.5 bg-[hsl(var(--brand))] text-xs font-semibold text-white shadow-sm hover:bg-[hsl(var(--brand))]/90 sm:h-8"
-                    >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>Export CSV</span>
-                    </Button>
+
+                    {!isLoading && reports.length > 0 && (
+                        <p className="text-xs text-[hsl(var(--muted-foreground))]" role="status">
+                            Showing <strong className="font-semibold text-[hsl(var(--foreground))]">{reports.length}</strong> of {totalReports} logs
+                            {" · "}<span className="font-semibold text-[hsl(var(--success-fg))]">{cleanCount} clean</span>
+                            {flaggedCount > 0 && <>{" · "}<span className="font-semibold text-[hsl(var(--warning-fg))]">{flaggedCount} out of range or with actions</span></>}
+                            {" · "}{isMobile ? "Tap a log to open it." : "Select a row to open it."}
+                        </p>
+                    )}
                 </div>
 
                 {/* Results */}
                 {isLoading ? (
-                    <div className="py-12 text-center text-slate-400 text-xs">Loading logs...</div>
+                    <div className="space-y-2" aria-busy="true" aria-label="Loading logs">
+                        {[0, 1, 2].map(i => <div key={i} className="h-16 animate-pulse rounded-xl bg-[hsl(var(--muted))]" />)}
+                    </div>
                 ) : reports.length === 0 ? (
-                    <div className="py-16 text-center border border-dashed border-slate-200 rounded bg-slate-50 text-slate-500 text-xs">
-                        <Search className="h-8 w-8 mx-auto text-slate-400 mb-1" />
-                        <span>No compliance submission reports found matching filters.</span>
+                    <div className="rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6 py-10 text-center">
+                        <Search className="mx-auto mb-2 h-7 w-7 text-[hsl(var(--muted-foreground))]/60" aria-hidden="true" />
+                        <p className="text-sm font-semibold text-[hsl(var(--foreground))]">
+                            {activePreset === "today" ? "Nothing logged today yet" : "No logs for this period"}
+                        </p>
+                        <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                            {activeFilterCount > 0 ? "Try a wider period or clear the filters." : "Logs appear here as staff complete their checks."}
+                        </p>
                     </div>
                 ) : isMobile ? (
                     /*
@@ -363,7 +378,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
 
                                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                                             <span className="tabular-nums font-medium text-slate-700">
-                                                {new Date(rep.submitted_at).toLocaleDateString("en-AU", { day: "2-digit", month: "short" })}
+                                                {whenLabel(rep.submitted_at)}
                                             </span>
                                             <span>·</span>
                                             <span className="truncate max-w-28">{rep.submitted_by_name || "Unknown"}</span>

@@ -359,7 +359,7 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                 className="w-full"
             >
                 {/* Sticky Header on Mobile: holds page name, module tabs, and right-aligned actions (static on desktop) */}
-                <div className="sticky top-0 z-30 -mx-4 px-4 pt-3 pb-2.5 bg-[hsl(var(--background))]/95 backdrop-blur-md border-b border-[hsl(var(--border))]/40 mb-3 sm:static sm:z-auto sm:mx-0 sm:px-0 sm:pt-0 sm:pb-0 sm:bg-transparent sm:backdrop-blur-none sm:border-0 sm:mb-4 transition-all">
+                <div className="sticky -top-3 -mt-3 z-30 -mx-4 px-4 pt-3 pb-2.5 bg-[hsl(var(--background))]/95 backdrop-blur-md border-b border-[hsl(var(--border))]/40 mb-3 sm:static sm:top-auto sm:mt-0 sm:z-auto sm:mx-0 sm:px-0 sm:pt-0 sm:pb-0 sm:bg-transparent sm:backdrop-blur-none sm:border-0 sm:mb-4 transition-all">
                     {/* Mobile Header: provides natural gap and title context on mobile screens (hidden on lg where DashboardLayout renders title) */}
                     <div className="lg:hidden pb-2.5">
                         <div className="flex items-center justify-between gap-3">
