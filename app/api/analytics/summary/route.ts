@@ -31,7 +31,8 @@ export async function GET(request: NextRequest) {
             supabase.from('Employee').select('*', { count: 'exact', head: true }).eq('business_id', authUser.business_id).eq('status', 'active'),
             supabase.from('TimeSheet').select('*', { count: 'exact', head: true }).eq('business_id', authUser.business_id).eq('status', 'pending'),
             supabase.from('LeaveRequest').select('*', { count: 'exact', head: true }).eq('business_id', authUser.business_id).eq('status', 'pending'),
-            supabase.from('Shift').select('*', { count: 'exact', head: true }).eq('business_id', authUser.business_id).eq('shift_date', today),
+            // Published, assigned shifts on the business's date (9.23).
+            supabase.from('Shift').select('*', { count: 'exact', head: true }).eq('business_id', authUser.business_id).eq('shift_status', 'published').not('employee_id', 'is', null).eq('shift_date', today),
             supabase.from('TimeSheet').select('gross_pay').eq('business_id', authUser.business_id).eq('date', today)
         ]);
 

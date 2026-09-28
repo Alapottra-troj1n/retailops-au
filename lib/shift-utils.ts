@@ -8,6 +8,14 @@
  * - Evening: 17:00 - 20:59
  */
 import { createBusinessTimestamp } from './timezone-utils';
+import {
+    addDaysToDate,
+    hasShiftEnded,
+    hasShiftStarted,
+    localDateOf,
+    minutesBetweenLocal,
+    normalizeLocalTimestamp,
+} from './business-time';
 export function getShiftTypeFromTime(timeStr: string): string {
     if (!timeStr) return 'morning';
 
@@ -121,6 +129,9 @@ export function resolveActiveOrClosestShift(shifts: any[], timezone: string, now
 /** How long a finished shift still counts as the active one for someone yet to clock out. */
 export const LATE_CLOCK_OUT_WINDOW_MS = 16 * 60 * 60 * 1000;
 
+/** How early before its start a shift can already be the active one (clocking in early). */
+export const MAX_EARLY_START_MS = 4 * 60 * 60 * 1000;
+
 /**
  * Which of an employee's shifts the My Shifts checklist treats as active —
  * the one whose tasks are unlocked while they are clocked in.
@@ -140,12 +151,19 @@ export const LATE_CLOCK_OUT_WINDOW_MS = 16 * 60 * 60 * 1000;
  *
  * `parse` is the caller's start/end reader, because a roster time is a naive
  * business-local string and only the page knows the business timezone.
+ *
+ * `shifts` must be the person's shifts AROUND NOW (see activeShiftWindow), not
+ * whatever period the page happens to display: fed next week's grid, "the next
+ * shift" was a shift next week and its tasks unlocked (ROSTER_AUDIT 9.6).
+ * `maxLeadMs` caps how far ahead a coming shift may start and still count; the
+ * pages pass MAX_EARLY_START_MS so a shift tomorrow is never "active" today.
  */
 export function pickActiveShift<T extends { start_time: string; end_time: string }>(
     shifts: T[],
     now: Date,
     isClockedIn: boolean,
-    parse: (iso: string) => Date
+    parse: (iso: string) => Date,
+    options: { maxLeadMs?: number } = {}
 ): T | undefined {
     const nowMs = now.getTime();
     const windows = shifts.map(s => ({ s, start: parse(s.start_time).getTime(), end: parse(s.end_time).getTime() }));
@@ -153,7 +171,10 @@ export function pickActiveShift<T extends { start_time: string; end_time: string
     const ongoing = windows.filter(w => w.start <= nowMs && nowMs <= w.end).sort((a, b) => a.start - b.start);
     if (ongoing.length > 0) return ongoing[0].s;
 
-    const next = windows.filter(w => w.start > nowMs).sort((a, b) => a.start - b.start)[0];
+    const maxLead = options.maxLeadMs ?? Infinity;
+    const next = windows
+        .filter(w => w.start > nowMs && w.start - nowMs <= maxLead)
+        .sort((a, b) => a.start - b.start)[0];
     if (!isClockedIn) return next?.s;
 
     const last = windows
@@ -162,4 +183,158 @@ export function pickActiveShift<T extends { start_time: string; end_time: string
 
     if (next && last) return next.start - nowMs <= nowMs - last.end ? next.s : last.s;
     return (last ?? next)?.s;
+}
+
+/**
+ * A line for the "Shift updated / moved" toast when the edit changed the
+ * shift's tasks (type, date or person changed). Null when nothing changed.
+ */
+export function describeTaskSync(sync: { added: number; removed: number } | null | undefined): string | null {
+    if (!sync || (sync.added === 0 && sync.removed === 0)) return null;
+    const parts: string[] = [];
+    if (sync.added > 0) parts.push(`${sync.added} task${sync.added === 1 ? '' : 's'} added`);
+    if (sync.removed > 0) parts.push(`${sync.removed} task${sync.removed === 1 ? '' : 's'} removed`);
+    return `Tasks updated to match: ${parts.join(', ')}.`;
+}
+
+// ── My Shifts: business-time helpers ─────────────────────────────────────────
+// Everything below takes "today" / "now" as business-local strings from
+// lib/business-time.ts (businessToday / businessNow), never the browser clock,
+// so a phone in another timezone sees the same week, the same "today" and the
+// same started/ended answers as the business (ROSTER_AUDIT §6, 9.11).
+
+export type RosterPeriod = 'weekly' | 'fortnightly' | 'monthly';
+export type ShiftTimeStatus = 'upcoming' | 'ongoing' | 'completed';
+
+/** Day of week of a "YYYY-MM-DD" date: 0 = Sunday … 6 = Saturday. */
+function weekdayOf(date: string): number {
+    return new Date(`${date}T00:00:00Z`).getUTCDay();
+}
+
+/**
+ * The days ("YYYY-MM-DD") the My Shifts grid shows for a period, `offset`
+ * periods away from the one containing `today`. Weeks start on Monday; a month
+ * runs from the 1st to its last day.
+ */
+export function rosterPeriodDates(today: string, period: RosterPeriod, offset: number): string[] {
+    if (!today) return [];
+    if (period === 'monthly') {
+        const [y, m] = today.split('-').map(Number);
+        const first = new Date(Date.UTC(y, m - 1 + offset, 1));
+        const daysInMonth = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+        const firstKey = first.toISOString().slice(0, 10);
+        return Array.from({ length: daysInMonth }, (_, i) => addDaysToDate(firstKey, i));
+    }
+    const length = period === 'fortnightly' ? 14 : 7;
+    const monday = addDaysToDate(today, -((weekdayOf(today) + 6) % 7));
+    const start = addDaysToDate(monday, offset * length);
+    return Array.from({ length }, (_, i) => addDaysToDate(start, i));
+}
+
+/**
+ * The date range whose shifts decide which shift is active right now:
+ * yesterday to tomorrow. Wide enough for an overnight shift that started
+ * yesterday, the 16-hour late clock-out window and an early clock-in, and
+ * fetched on its own so the displayed grid period never feeds pickActiveShift.
+ */
+export function activeShiftWindow(today: string): { from: string; to: string } {
+    return { from: addDaysToDate(today, -1), to: addDaysToDate(today, 1) };
+}
+
+/** Started / ended by the business clock. */
+export function shiftTimeStatus(shift: { start_time?: string | null; end_time?: string | null }, nowLocal: string): ShiftTimeStatus {
+    if (hasShiftEnded(shift, nowLocal)) return 'completed';
+    if (hasShiftStarted(shift, nowLocal)) return 'ongoing';
+    return 'upcoming';
+}
+
+/**
+ * Sort shifts into the three My Shifts tabs by the business clock. Pure and
+ * cheap, so the page can re-run it on every clock tick without refetching.
+ */
+export function classifyShiftsByTime<T extends { start_time: string; end_time: string }>(
+    shifts: T[],
+    nowLocal: string
+): { ongoing: T[]; upcoming: T[]; past: T[] } {
+    const byStart = (a: T, b: T) => normalizeLocalTimestamp(a.start_time).localeCompare(normalizeLocalTimestamp(b.start_time));
+    const ongoing: T[] = [];
+    const upcoming: T[] = [];
+    const past: T[] = [];
+    if (!nowLocal) return { ongoing, upcoming, past };
+    for (const s of shifts) {
+        const status = shiftTimeStatus(s, nowLocal);
+        if (status === 'ongoing') ongoing.push(s);
+        else if (status === 'upcoming') upcoming.push(s);
+        else past.push(s);
+    }
+    ongoing.sort(byStart);
+    upcoming.sort(byStart);
+    past.sort((a, b) => normalizeLocalTimestamp(b.end_time).localeCompare(normalizeLocalTimestamp(a.end_time)));
+    return { ongoing, upcoming, past };
+}
+
+/** How far through the shift the business clock is, 0–100. */
+export function shiftProgressPercent(shift: { start_time: string; end_time: string }, nowLocal: string): number {
+    const total = minutesBetweenLocal(shift.start_time, shift.end_time);
+    if (!nowLocal || total <= 0) return 0;
+    const elapsed = minutesBetweenLocal(shift.start_time, nowLocal);
+    return Math.min(100, Math.max(0, (elapsed / total) * 100));
+}
+
+/**
+ * The grid period that matches the person's roster length, for the first
+ * load only — once they pick a period themselves it is theirs (9.7).
+ */
+export function detectRosterPeriod(roster: { start_date?: string | null; end_date?: string | null } | null | undefined): RosterPeriod | null {
+    if (!roster?.start_date || !roster?.end_date) return null;
+    const days = Math.round(
+        (Date.parse(`${localDateOf(roster.end_date)}T00:00:00Z`) - Date.parse(`${localDateOf(roster.start_date)}T00:00:00Z`)) / 86_400_000
+    ) + 1;
+    if (!Number.isFinite(days) || days <= 0) return null;
+    if (days > 20) return 'monthly';
+    if (days > 10) return 'fortnightly';
+    return 'weekly';
+}
+
+/**
+ * A stored shift date or timestamp as a calendar date, e.g. "Mon, 6 Oct".
+ * Formats the DATE PART only (read as UTC and printed as UTC), so neither the
+ * viewer's timezone nor a naive-string parse can move it to another day.
+ */
+export function formatShiftDate(
+    value: string | null | undefined,
+    options: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short' }
+): string {
+    const date = localDateOf(value);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+    return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-AU', { ...options, timeZone: 'UTC' });
+}
+
+/** "HH:mm" of a stored shift timestamp, as rostered (business wall-clock). */
+export function shiftClock(value: string | null | undefined): string {
+    return value ? normalizeLocalTimestamp(value).slice(11, 16) : '';
+}
+
+/** Lead time the swap API requires before a shift starts (app/api/shifts/swaps). */
+export const SWAP_MIN_LEAD_MINUTES = 120;
+
+/**
+ * Why this shift can no longer be swapped, transferred or pooled — or null
+ * when it still can. Mirrors the swap API's own checks so the dialog says so
+ * up front instead of failing on submit.
+ */
+export function swapBlockReason(
+    shift: { start_time?: string | null; end_time?: string | null } | null | undefined,
+    nowLocal: string
+): string | null {
+    if (!shift?.start_time || !nowLocal) return null;
+    if (hasShiftStarted(shift, nowLocal)) {
+        return hasShiftEnded(shift, nowLocal)
+            ? 'This shift has already finished, so it can no longer be swapped or transferred.'
+            : 'This shift has already started, so it can no longer be swapped or transferred.';
+    }
+    if (minutesBetweenLocal(nowLocal, shift.start_time) < SWAP_MIN_LEAD_MINUTES) {
+        return `This shift starts in less than ${SWAP_MIN_LEAD_MINUTES / 60} hours. Swap and transfer requests must be made at least ${SWAP_MIN_LEAD_MINUTES / 60} hours before the start — please speak to your manager.`;
+    }
+    return null;
 }

@@ -77,12 +77,14 @@ export async function checkLeaveConflicts(
 ): Promise<ShiftConflict[]> {
     const supabase = await createClient();
 
+    // From the day BEFORE the range: an overnight shift that starts the
+    // evening before the leave ends on its first day, and is a conflict too.
     const { data, error } = await supabase
         .from('Shift')
         .select(SHIFT_CONFLICT_COLUMNS)
         .eq('business_id', businessId)
         .eq('employee_id', employeeId)
-        .gte('shift_date', startDate)
+        .gte('shift_date', addDaysToDate(dateKey(startDate), -1))
         .lte('shift_date', endDate)
         .order('shift_date', { ascending: true });
 
@@ -91,20 +93,28 @@ export async function checkLeaveConflicts(
         throw new LeaveConflictCheckError('leave conflicts', error.message);
     }
 
-    return ((data ?? []) as unknown as ShiftConflict[]).map(normaliseShift);
+    return ((data ?? []) as unknown as ShiftConflict[])
+        .filter(s => shiftTouchesRange(s, startDate, endDate))
+        .map(normaliseShift);
 }
 
 /**
- * Approved leave covering a shift date. Used by the shift routes to refuse
+ * Approved leave covering a shift. Used by the shift routes to refuse
  * rostering someone who is on leave. Only APPROVED leave blocks a shift —
  * a pending request is a question, not an absence.
+ *
+ * `lastDate` is the last calendar day the shift touches (see
+ * shiftCalendarDays in lib/roster-rules.ts). An overnight shift from 22:00 to
+ * 06:00 ENDS on the next day, and leave on that day blocks it too; checking
+ * shift_date alone let it through. Defaults to `shiftDate` for a same-day shift.
  *
  * @throws LeaveConflictCheckError when the read fails.
  */
 export async function checkShiftConflictWithLeave(
     businessId: string,
     employeeId: string,
-    shiftDate: string // YYYY-MM-DD
+    shiftDate: string, // YYYY-MM-DD
+    lastDate: string = shiftDate
 ) {
     const supabase = await createClient();
 
@@ -116,8 +126,8 @@ export async function checkShiftConflictWithLeave(
         .eq('business_id', businessId)
         .eq('employee_id', employeeId)
         .eq('status', 'approved')
-        .lte('start_date', shiftDate)
-        .gte('end_date', shiftDate);
+        .lte('start_date', dateKey(lastDate))
+        .gte('end_date', dateKey(shiftDate));
 
     if (error) {
         console.error('[leave] Shift-vs-leave check failed:', error.message);
@@ -125,6 +135,73 @@ export async function checkShiftConflictWithLeave(
     }
 
     return (data || []) as Array<Record<string, unknown> & { LeaveType?: { name: string } | null }>;
+}
+
+/** One approved-leave row as the batch check needs it. */
+export interface ApprovedLeaveRow {
+    employee_id: string;
+    start_date: string;
+    end_date: string;
+}
+
+/**
+ * Approved leave for several employees across a date range, in one read —
+ * for the copy and publish paths, which check many shifts at once.
+ *
+ * @throws LeaveConflictCheckError when the read fails (never "no leave").
+ */
+export async function loadApprovedLeave(
+    businessId: string,
+    employeeIds: string[],
+    fromDate: string,
+    toDate: string
+): Promise<ApprovedLeaveRow[]> {
+    const ids = Array.from(new Set(employeeIds.filter(Boolean)));
+    if (ids.length === 0) return [];
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+        .from('LeaveRequest')
+        .select('employee_id, start_date, end_date')
+        .eq('business_id', businessId)
+        .eq('status', 'approved')
+        .in('employee_id', ids)
+        .lte('start_date', dateKey(toDate))
+        .gte('end_date', dateKey(fromDate));
+
+    if (error) {
+        console.error('[leave] Batch leave check failed:', error.message);
+        throw new LeaveConflictCheckError('approved leave', error.message);
+    }
+    return (data ?? []) as ApprovedLeaveRow[];
+}
+
+/** YYYY-MM-DD plus whole days (calendar arithmetic, no timezone). */
+function addDaysToDate(date: string, days: number): string {
+    const d = new Date(`${date}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Does a shift touch any day of [start, end]? Its first day is shift_date;
+ * its last is the end's date, unless it ends exactly at midnight. Falls back
+ * to shift_date alone when the end is missing.
+ */
+function shiftTouchesRange(
+    s: { shift_date: string; start_time?: string | null; end_time?: string | null },
+    start: string,
+    end: string
+): boolean {
+    const first = dateKey(s.shift_date || s.start_time);
+    let last = first;
+    if (s.end_time) {
+        const e = String(s.end_time).replace(' ', 'T');
+        last = dateKey(e);
+        if (e.slice(11, 19) === '00:00:00' && last > first) last = addDaysToDate(last, -1);
+        if (last < first) last = first;
+    }
+    return first <= dateKey(end) && last >= dateKey(start);
 }
 
 /** The refusal a shift route gives when the person is on approved leave that day. */
@@ -161,18 +238,16 @@ export function attachShiftConflicts<T extends LeaveRangeLike>(
     requests: T[],
     shifts: ShiftConflict[]
 ): Array<T & { conflicting_shifts: ShiftConflict[] }> {
-    const normalised = shifts.map(normaliseShift);
     return requests.map(req => {
         const start = dateKey(req.start_date);
         const end = dateKey(req.end_date);
         return {
             ...req,
-            conflicting_shifts: normalised
-                .filter(s =>
-                    s.employee_id === req.employee_id &&
-                    s.shift_date >= start &&
-                    s.shift_date <= end
-                )
+            // Any day of the shift counts — an overnight shift ending on the
+            // first day of leave is a conflict too.
+            conflicting_shifts: shifts
+                .filter(s => s.employee_id === req.employee_id && shiftTouchesRange(s, start, end))
+                .map(normaliseShift)
                 .sort((a, b) => a.shift_date.localeCompare(b.shift_date)),
         };
     });

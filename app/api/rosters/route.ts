@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
             .eq('business_id', authUser.business_id)
             .order('start_date', { ascending: false });
 
-        if (status === 'draft' || status === 'published') {
+        if (status === 'draft' || status === 'published' || status === 'locked') {
             query = query.eq('status', status);
         }
         if (from) query = query.gte('start_date', from);
@@ -74,23 +74,29 @@ export async function POST(request: NextRequest) {
 
         const { start_date, end_date } = body;
 
-        // Validate date order
-        if (new Date(start_date) > new Date(end_date)) {
+        // Validate date order (plain YYYY-MM-DD strings compare correctly)
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(start_date) || !/^\d{4}-\d{2}-\d{2}$/.test(end_date)) {
+            return errorResponse('Dates must be in YYYY-MM-DD format.', 400);
+        }
+        if (start_date > end_date) {
             return errorResponse('start_date must be before end_date', 400);
         }
 
         const supabase = await createClient();
 
-        // Prevent duplicate overlapping roster for same business
-        const { data: existing } = await supabase
+        // Prevent duplicate overlapping roster for same business. maybeSingle
+        // on limit(1): `.single()` errored when TWO rosters overlapped, which
+        // read as "none" and let a third one in.
+        const { data: existing, error: existingError } = await supabase
             .from('Roster')
             .select('roster_id')
             .eq('business_id', authUser.business_id)
             .lte('start_date', end_date)
             .gte('end_date', start_date)
             .limit(1)
-            .single();
+            .maybeSingle();
 
+        if (existingError) return errorResponse('Failed to check existing rosters', 500);
         if (existing) {
             return errorResponse('A roster already exists that overlaps with this date range', 409);
         }
@@ -101,9 +107,11 @@ export async function POST(request: NextRequest) {
                 business_id: authUser.business_id,
                 start_date,
                 end_date,
-                status: body.status || 'draft',
+                // A new roster holds no shifts, so it is a draft: its status
+                // follows its shifts from here on (ROSTER_AUDIT.md 4.2).
+                status: 'draft',
                 created_by: authUser.user_id,
-                published_at: body.status === 'published' ? new Date().toISOString() : null
+                published_at: null
             })
             .select()
             .single();

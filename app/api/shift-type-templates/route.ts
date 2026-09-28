@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
+import { findUpcomingShiftIdsOfType } from '@/lib/checklist-engine';
 
 /**
  * GET /api/shift-type-templates
@@ -51,7 +52,22 @@ export async function POST(request: NextRequest) {
         if (validationError) return errorResponse(validationError, 400);
 
         const { shift_type, template_id } = body;
+        if (typeof shift_type !== 'string' || typeof template_id !== 'string') {
+            return errorResponse('shift_type and template_id must be strings', 400);
+        }
         const supabase = await createClient();
+
+        // The template must be this business's own. The mapping row carries the
+        // caller's business_id, and re-sync would then read another business's
+        // template (and its items) onto this business's shifts.
+        const { data: template, error: templateError } = await supabase
+            .from('ChecklistTemplate')
+            .select('template_id')
+            .eq('business_id', authUser.business_id)
+            .eq('template_id', template_id)
+            .maybeSingle();
+        if (templateError) return errorResponse(templateError.message, 400);
+        if (!template) return errorResponse('Template not found', 404);
 
         // Check if mapping already exists
         const { data: existing } = await supabase
@@ -79,7 +95,14 @@ export async function POST(request: NextRequest) {
 
         if (error) return errorResponse(error.message, 400);
 
-        return successResponse(mapping, 'Mapping created successfully', 201);
+        // Existing shifts are not changed here. Tell the caller how many upcoming
+        // shifts of this type could be updated, so it can offer to apply it
+        // (POST /api/shift-type-templates/apply).
+        const upcoming_shift_count = await findUpcomingShiftIdsOfType(authUser.business_id, shift_type, supabase)
+            .then(ids => ids.length)
+            .catch(() => null);
+
+        return successResponse({ ...mapping, upcoming_shift_count }, 'Mapping created successfully', 201);
     } catch (err) {
         console.error('Create mapping error:', err);
         return errorResponse('Internal server error', 500);
@@ -118,7 +141,14 @@ export async function DELETE(request: NextRequest) {
 
         if (error) return errorResponse(error.message, 400);
 
-        return successResponse(null, 'Mapping removed successfully');
+        // Existing shifts are not changed here. Tell the caller how many upcoming
+        // shifts of this type could be updated, so it can offer to apply it
+        // (POST /api/shift-type-templates/apply).
+        const upcoming_shift_count = await findUpcomingShiftIdsOfType(authUser.business_id, shift_type, supabase)
+            .then(ids => ids.length)
+            .catch(() => null);
+
+        return successResponse({ upcoming_shift_count }, 'Mapping removed successfully');
     } catch (err) {
         console.error('Remove mapping error:', err);
         return errorResponse('Internal server error', 500);

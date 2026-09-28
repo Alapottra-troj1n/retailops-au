@@ -29,6 +29,10 @@ type Row = Record<string, unknown>;
 type EmployeeRow = {
     employee_id: string;
     business_id: string;
+    /** Absent on old fixtures; treated as active. */
+    status?: string | null;
+    /** Deactivation date for an inactive employee (the soft-delete route sets it). */
+    end_date?: string | null;
     Business?: { timezone: string | null } | { timezone: string | null }[];
     EmployeeRateHistory?: Array<{
         weekday_rate: number; saturday_multiplier?: number; sunday_multiplier?: number;
@@ -78,23 +82,37 @@ export async function generateTimesheets(
     // `effective_from` / `effective_to` come along so processDay can pick the rate
     // that applied on the day being generated. Without them it took whichever row
     // the database happened to return first, which after any pay rise is arbitrary.
-    const employees = await fetchAllRows<EmployeeRow>(() => {
+    // Active AND inactive staff (ROSTER_AUDIT 5.2). Loading `status='active'`
+    // only meant someone deactivated on Friday never got timesheets for the
+    // Monday–Thursday they worked, and payroll reads approved timesheets only —
+    // their final days were simply not paid. Inactive staff are narrowed below
+    // to days up to their deactivation (`end_date`) on which they actually
+    // clocked something. 'invited' staff have never worked and stay excluded.
+    const loadedEmployees = await fetchAllRows<EmployeeRow>(() => {
         const q = supabase
             .from('Employee')
             .select(`
                 employee_id,
                 business_id,
+                status,
+                end_date,
                 Business:business_id(timezone),
                 EmployeeRateHistory(weekday_rate, saturday_multiplier, sunday_multiplier, public_holiday_multiplier, evening_rate, evening_start_time, evening_end_time, effective_from, effective_to)
             `)
             .eq('business_id', businessId)
-            .eq('status', 'active');
+            .in('status', ['active', 'inactive']);
 
         // Only narrow when someone was asked for. The previous form ran
         // `neq 'null'` otherwise — comparing a uuid column against the literal
         // string 'null', which happens to work but is not a filter anyone intended.
         return targetIds.length > 0 ? q.in('employee_id', targetIds) : q;
     }, 'employees');
+
+    // An inactive employee whose deactivation predates the whole range has
+    // nothing to generate.
+    const employees = loadedEmployees.filter(e =>
+        !isInactive(e) || !e.end_date || String(e.end_date).slice(0, 10) >= startDate
+    );
 
     const extendedStart = new Date(startDate);
     extendedStart.setDate(extendedStart.getDate() - 1);
@@ -112,12 +130,19 @@ export async function generateTimesheets(
         .lte('timestamp', `${extendedEndDate}T23:59:59Z`)
         .order('timestamp', { ascending: true }), 'attendance logs');
 
-    const rosterShifts = await fetchAllRows<Shift>(() => supabase
+    // PUBLISHED shifts only (ROSTER_AUDIT 5.1). A draft is a plan nobody was
+    // told about: it produced "Absent" rows and rostered hours for shifts that
+    // never reached the employee, and disagreed with the attendance page, which
+    // has always read published shifts only (lib/attendance-absent.ts). The
+    // in-memory filter below repeats the rule for rows that carry a status.
+    const rosterShifts = (await fetchAllRows<Shift>(() => supabase
         .from('Shift')
         .select('*')
         .eq('business_id', businessId)
+        .eq('shift_status', 'published')
         .gte('shift_date', startDate)
-        .lte('shift_date', endDate), 'roster shifts');
+        .lte('shift_date', endDate), 'roster shifts'))
+        .filter((s: Shift) => !s.shift_status || s.shift_status === 'published');
 
     // 2. Fetch Public Holidays
     // We match by date and state
@@ -172,6 +197,10 @@ export async function generateTimesheets(
 
         for (const employee of employees) {
             const empId = employee.employee_id;
+            const inactive = isInactive(employee);
+
+            // Nothing after the day they were deactivated.
+            if (inactive && employee.end_date && dateStr > String(employee.end_date).slice(0, 10)) continue;
 
             // --- IMPROVED CROSS-MIDNIGHT & STRAY EVENT FILTERING ---
             const empLogs = logs.filter((l: AttendanceLog) => l.employee_id === empId);
@@ -197,10 +226,15 @@ export async function generateTimesheets(
                 }
             }
 
-            const dayShift = rosterShifts.find((s: Shift) =>
-                s.employee_id === empId &&
-                (s.shift_date.split('T')[0]) === dateStr
-            );
+            // EVERY published shift of the day, earliest first (5.1). `.find`
+            // took whichever came back first, so the second half of a split
+            // shift was paid as "Over Rostered Hours" against the first.
+            const dayShifts = rosterShifts
+                .filter((s: Shift) =>
+                    s.employee_id === empId &&
+                    String(s.shift_date).slice(0, 10) === dateStr
+                )
+                .sort((a: Shift, b: Shift) => String(a.start_time).localeCompare(String(b.start_time)));
 
             // Check if employee is on leave this day. The record itself is kept,
             // not just the boolean — processDay names the leave type on the row.
@@ -211,13 +245,18 @@ export async function generateTimesheets(
             );
 
             // Skip if no logs AND no rostered shift AND not on leave
-            if (dayLogs.length === 0 && !dayShift && !dayLeave) continue;
+            if (dayLogs.length === 0 && dayShifts.length === 0 && !dayLeave) continue;
+
+            // An inactive employee gets rows only for days they actually
+            // clocked: a shift left assigned to them after they left (or a leave
+            // record) must not become an "Absent" row for someone who is gone.
+            if (inactive && dayLogs.length === 0) continue;
 
             const timesheet = processDay(
                 employee,
                 dateStr,
                 dayLogs,
-                dayShift,
+                dayShifts,
                 publicHolidays,
                 timezone,
                 settings,
@@ -230,11 +269,79 @@ export async function generateTimesheets(
     return results;
 }
 
+/** Inactive employees are generated only up to their deactivation (5.2). */
+function isInactive(employee: { status?: string | null }): boolean {
+    return employee.status === 'inactive';
+}
+
+/** One rostered shift, anchored to real instants in the business's timezone. */
+type RosterWindow = { shift: Shift; start: Date; end: Date };
+
+/** A worked session: a clock-in and its clock-out (null while dangling). */
+type Session = { in: Date; out: Date | null };
+
+/**
+ * Which rostered shift each worked session belongs to (ROSTER_AUDIT 5.1).
+ *
+ * With one shift (the common case) every session is that shift's, which is
+ * exactly what the engine did before split shifts were supported. With two or
+ * more, a session goes to the shift it overlaps most; one that overlaps none
+ * goes to the nearest shift. Returns, per window, the indexes of its sessions.
+ *
+ * Exported for tests.
+ */
+export function assignSessionsToShifts(
+    sessions: Array<{ in: Date; out: Date | null }>,
+    windows: Array<{ start: Date; end: Date }>
+): number[][] {
+    const byWindow: number[][] = windows.map(() => []);
+    if (windows.length === 0) return byWindow;
+
+    sessions.forEach((session, i) => {
+        if (windows.length === 1) {
+            byWindow[0].push(i);
+            return;
+        }
+
+        const sIn = session.in.getTime();
+        // A dangling clock-in is matched on its start alone.
+        const sOut = session.out ? session.out.getTime() : sIn;
+
+        let best = 0;
+        let bestOverlap = -1;
+        let bestGap = Infinity;
+
+        windows.forEach((w, wi) => {
+            const ws = w.start.getTime();
+            const we = w.end.getTime();
+            const overlap = Math.max(0, Math.min(sOut, we) - Math.max(sIn, ws));
+            // Distance between the two spans; 0 when they touch or overlap.
+            const gap = Math.max(0, ws - sOut, sIn - we);
+            const containsPoint = sIn === sOut && sIn >= ws && sIn < we;
+            const score = containsPoint ? 1 : overlap;
+
+            if (score > bestOverlap || (score === bestOverlap && score === 0 && gap < bestGap)) {
+                best = wi;
+                bestOverlap = score;
+                bestGap = gap;
+            }
+        });
+
+        byWindow[best].push(i);
+    });
+
+    return byWindow;
+}
+
 function processDay(
     employee: { employee_id: string; business_id: string; Business?: { timezone: string | null } | { timezone: string | null }[]; EmployeeRateHistory?: Array<{ weekday_rate: number; saturday_multiplier?: number; sunday_multiplier?: number; public_holiday_multiplier?: number; evening_rate?: number; evening_start_time?: number | null; evening_end_time?: number | null }> },
     date: string,
     logs: AttendanceLog[],
-    shift: Shift | undefined,
+    /**
+     * Every PUBLISHED shift the employee holds on `date`. Usually zero or one;
+     * a split day has two or more (5.1).
+     */
+    shifts: Shift[],
     publicHolidays: string[],
     timezone: string,
     settings: TimesheetSettings,
@@ -274,14 +381,6 @@ function processDay(
         }
     }
 
-    // A clock-in with no matching clock-out leaves `currentIn` dangling. It still
-    // counts as the start of the day: `firstIn` used to be derived from completed
-    // segments only, so anyone who forgot to clock out fell through to the "no
-    // logs at all" branch and was recorded ABSENT on $0 — and the
-    // 'Auto-filled Clock-out' / 'Forgot Clock-out' handling below was unreachable.
-    const firstIn = segments.length > 0 ? segments[0].in : currentIn;
-    const lastOut = segments.length > 0 ? segments[segments.length - 1].out : null;
-
     /**
      * Roster times are stored as NAIVE business-local wall-clock strings —
      * `app/owner/roster/page.tsx:2233` writes `${date}T${HH:mm}:00` with no offset.
@@ -294,6 +393,9 @@ function processDay(
      * Values that carry an explicit offset (or `Z`) are already absolute — the
      * roster copy routes rebuild start_time from stored values, so such rows
      * exist — and must not be re-interpreted.
+     *
+     * The date part of the stored value is used, so an overnight shift's end is
+     * read on its REAL (next) day rather than on the shift date.
      */
     const parseRosterTime = (dateStr: string, timeStr: string | null) => {
         if (!timeStr) return null;
@@ -306,8 +408,44 @@ function processDay(
         return new Date(createBusinessTimestamp(datePart || dateStr, timePart.slice(0, 5), timezone));
     };
 
-    const rosterStart: Date | null = shift ? parseRosterTime(date, shift.start_time) : null;
-    const rosterEnd: Date | null = shift ? parseRosterTime(date, shift.end_time) : null;
+    const windows: RosterWindow[] = [];
+    for (const s of shifts) {
+        const start = parseRosterTime(date, s.start_time);
+        let end = parseRosterTime(date, s.end_time);
+        if (!start || !end) continue;
+        // A legacy overnight row whose end was stored on the START date
+        // (ROSTER_AUDIT 2.1) reads as ending before it began. Read it as the
+        // overnight shift it is rather than as zero rostered hours.
+        if (end <= start) {
+            const endLocal = getTimeInTimezone(end.toISOString(), timezone);
+            end = new Date(createBusinessTimestamp(getNextDate(getDateInTimezone(start.toISOString(), timezone)), endLocal, timezone));
+        }
+        windows.push({ shift: s, start, end });
+    }
+    windows.sort((a, b) => a.start.getTime() - b.start.getTime());
+    const hasRoster = windows.length > 0;
+
+    // --- Sessions, and which shift each belongs to ---
+    //
+    // A clock-in with no matching clock-out leaves `currentIn` dangling. It
+    // counts as a session of its own when nothing else was completed — `firstIn`
+    // used to be derived from completed segments only, so anyone who forgot to
+    // clock out fell through to the "no logs at all" branch and was recorded
+    // ABSENT on $0. On a split day it also counts when it belongs to a shift
+    // that has no completed session (clocked in for the evening half, forgot to
+    // clock out); otherwise it is ignored, exactly as before.
+    const sessions: Session[] = segments.map(s => ({ in: s.in, out: s.out }));
+    if (currentIn) {
+        if (segments.length === 0) {
+            sessions.push({ in: currentIn, out: null });
+        } else if (windows.length > 1) {
+            const trial = assignSessionsToShifts([...sessions, { in: currentIn, out: null }], windows);
+            const home = trial.findIndex(ix => ix.includes(sessions.length));
+            if (home >= 0 && trial[home].length === 1) sessions.push({ in: currentIn, out: null });
+        }
+    }
+
+    const assigned = assignSessionsToShifts(sessions, windows);
 
     // --- 2. GRACE PERIOD (Snap to Roster) ---
     //
@@ -315,48 +453,81 @@ function processDay(
     // was a hard-coded 5, which is the value the flag hints in
     // timesheet-flags.tsx still describe in spirit: "more than the grace
     // period" early or late.
+    //
+    // Applied per rostered shift: the first session of a shift snaps to that
+    // shift's start, its last session to that shift's end. With one shift this
+    // is the historical "outer edges only" rule.
     const grace = Math.max(0, settings.timesheet_grace_minutes);
-    let finalStart: Date | null = firstIn;
-    let finalEnd: Date | null = lastOut;
     const flags: string[] = [];
     let status: TimesheetStatus = 'pending';
     let approvedAt: string | null = null;
-    /** Both edges landed on the roster, so the worked span IS the rostered one. */
-    let startSnapped = false;
-    let endSnapped = false;
 
-    if (firstIn && rosterStart) {
-        const diffMins = (firstIn.getTime() - rosterStart.getTime()) / (1000 * 60);
-        if (Math.abs(diffMins) <= grace) {
-            finalStart = rosterStart;
+    /** Final (snapped / auto-filled) edges of each session. */
+    const finals: Array<{ start: Date; end: Date | null }> = sessions.map(s => ({ start: s.in, end: s.out }));
+    /** Every rostered shift that was worked had both edges land on the roster. */
+    let allSnapped = hasRoster;
+    let missedShifts = 0;
+    let autoFilled = false;
+    /** Per worked window, for auto-approval. */
+    const matchedWindows: Array<{ w: RosterWindow; start: Date; end: Date | null; realOut: boolean }> = [];
+
+    windows.forEach((w, wi) => {
+        const idx = assigned[wi];
+        if (idx.length === 0) {
+            missedShifts++;
+            return;
+        }
+        const firstIdx = idx[0];
+        const lastIdx = idx[idx.length - 1];
+        const firstIn = sessions[firstIdx].in;
+        const lastOut = sessions[lastIdx].out;
+        let startSnapped = false;
+        let endSnapped = false;
+
+        const inDiff = (firstIn.getTime() - w.start.getTime()) / (1000 * 60);
+        if (Math.abs(inDiff) <= grace) {
+            finals[firstIdx].start = w.start;
             startSnapped = true;
             // No flag for successful snap (Positive case)
-        } else if (diffMins < -grace) {
+        } else if (inDiff < -grace) {
             flags.push('Early Clock-in');
         } else {
             flags.push('Late Clock-in');
         }
-    }
 
-    if (lastOut && rosterEnd) {
-        const diffMins = (lastOut.getTime() - rosterEnd.getTime()) / (1000 * 60);
-        if (Math.abs(diffMins) <= grace) {
-            finalEnd = rosterEnd;
-            endSnapped = true;
-            // No flag for successful snap (Positive case)
-        } else if (diffMins > grace) {
-            flags.push('Late Clock-out');
-        } else {
-            flags.push('Early Clock-out');
+        if (lastOut) {
+            const outDiff = (lastOut.getTime() - w.end.getTime()) / (1000 * 60);
+            if (Math.abs(outDiff) <= grace) {
+                finals[lastIdx].end = w.end;
+                endSnapped = true;
+                // No flag for successful snap (Positive case)
+            } else if (outDiff > grace) {
+                flags.push('Late Clock-out');
+            } else {
+                flags.push('Early Clock-out');
+            }
         }
-    }
 
-    if (!finalEnd && rosterEnd && finalStart) {
-        finalEnd = rosterEnd;
-        flags.push('Auto-filled Clock-out');
-    }
+        // Any dangling session in this shift is filled to the shift's end.
+        for (const i of idx) {
+            if (finals[i].end === null) {
+                finals[i].end = w.end;
+                autoFilled = true;
+            }
+        }
 
-    if (!shift && finalStart) {
+        if (!(startSnapped && endSnapped)) allSnapped = false;
+        matchedWindows.push({ w, start: finals[firstIdx].start, end: finals[lastIdx].end, realOut: !!lastOut });
+    });
+
+    if (autoFilled) flags.push('Auto-filled Clock-out');
+
+    const worked = sessions.length > 0;
+    const firstIn: Date | null = worked ? sessions[0].in : null;
+    let finalStart: Date | null = worked ? finals[0].start : null;
+    let finalEnd: Date | null = worked ? finals[finals.length - 1].end : null;
+
+    if (!hasRoster && finalStart) {
         flags.push('Unscheduled Work');
     }
 
@@ -365,12 +536,9 @@ function processDay(
         finalEnd = finalStart; // Prevents crash, but zero hours
     }
 
-    /* 
-    const snapped = flags.some(f => f.includes('Snapped'));
-    if (finalStart && shift && !snapped) {
-        flags.push('Not Exact Timing');
-    }
-    */
+    // Part of a split day was never worked. Only when something else was, so
+    // this is not confused with the whole-day "Absent" row below.
+    if (worked && missedShifts > 0) flags.push('Missed Rostered Shift');
 
     // --- 3. PAID INTERVALS ---
     //
@@ -378,19 +546,10 @@ function processDay(
     // This was `finalEnd - finalStart`, so someone who clocked out at noon and
     // back in at 15:00 without logging a break was paid for those three hours.
     //
-    // The grace-period snap applies to the outer edges only: finalStart replaces
-    // the first session's start and finalEnd the last session's end.
-    let paidIntervals: Interval[] = [];
-
-    if (finalStart && finalEnd) {
-        paidIntervals = segments.length > 0
-            ? segments.map((s, i) => ({
-                start: i === 0 ? finalStart! : s.in,
-                end: i === segments.length - 1 ? finalEnd! : s.out,
-            }))
-            // A dangling clock-in, auto-filled to the roster end.
-            : [{ start: finalStart, end: finalEnd }];
-    }
+    // Snapping moves only the edges it applies to: each rostered shift's first
+    // start and last end. A session with no end at all (no roster to fill it
+    // from) is zero hours, flagged 'Forgot Clock-out' above.
+    let paidIntervals: Interval[] = finals.map(f => ({ start: f.start, end: f.end ?? f.start }));
 
     paidIntervals = subtractIntervals(paidIntervals, breaks);
 
@@ -399,9 +558,10 @@ function processDay(
     // --- 3.1 ROUNDING ---
     //
     // Worked time is rounded to the business's block ("5 minutes becomes 10").
-    // Not when both edges snapped to the roster: the hours are then the rostered
-    // hours by definition, and rounding a 07:00–15:15 roster up to 8h20 would
-    // pay 5 minutes nobody rostered and flag every such shift Over Roster.
+    // Not when every worked shift snapped to the roster on both edges: the hours
+    // are then the rostered hours by definition, and rounding a 07:00–15:15
+    // roster up to 8h20 would pay 5 minutes nobody rostered and flag every such
+    // shift Over Roster.
     //
     // The extra minutes are ADDED TO THE LAST PAID INTERVAL rather than to the
     // hours figure alone, so `priceIntervals` below values them at the rate of
@@ -409,7 +569,7 @@ function processDay(
     // evening minutes it is. The stored clock-out stays the real one; the flag
     // says what was added.
     const roundingBlock = settings.timesheet_rounding_minutes;
-    const bothSnapped = startSnapped && endSnapped;
+    const bothSnapped = allSnapped && matchedWindows.length > 0;
     if (roundingBlock > 0 && actualHours > 0 && !bothSnapped && paidIntervals.length > 0) {
         const workedMinutes = actualHours * 60;
         const roundedMinutes = roundWorkedMinutes(workedMinutes, roundingBlock, settings.timesheet_rounding_mode);
@@ -446,7 +606,15 @@ function processDay(
     */
 
     // --- 5. OVERTIME & VARIANCE ---
-    const rosteredHours = rosterStart && rosterEnd ? calculateHours(rosterStart, rosterEnd) : 0;
+    //
+    // Rostered time is the SUM of the day's shifts, so the second half of a
+    // split shift is rostered time, not "Over Rostered Hours". The stored
+    // rostered_start/_end are the day's outer edges.
+    const rosteredHours = windows.reduce((sum, w) => sum + calculateHours(w.start, w.end), 0);
+    const rosterStart: Date | null = hasRoster ? windows[0].start : null;
+    const rosterEnd: Date | null = hasRoster
+        ? windows.reduce((latest, w) => (w.end > latest ? w.end : latest), windows[0].end)
+        : null;
     const overtimeHours = Math.max(0, actualHours - rosteredHours);
 
     if (overtimeHours > 0) {
@@ -459,10 +627,10 @@ function processDay(
         // Written as hours and minutes, not a decimal. "0.62h" is a number
         // someone has to convert in their head before it means anything; "37m"
         // is the thing itself.
-        if (shift) flags.push(`${formatDecimalHours(overtimeHours)} Over Roster`);
+        if (hasRoster) flags.push(`${formatDecimalHours(overtimeHours)} Over Roster`);
     }
 
-    if (overtimeHours > 0 && !shift) {
+    if (overtimeHours > 0 && !hasRoster) {
         flags.push('Unscheduled Work (Pay All)');
     }
 
@@ -505,8 +673,8 @@ function processDay(
     if (daysPaid.length > 1) flags.push('Split Across Days');
     if (eveningHoursTotal > 0) flags.push(`${formatDecimalHours(eveningHoursTotal)} Evening Rate`);
 
-    // If it's a "No Show" (Shift exists but no logs)
-    if (!firstIn && shift) {
+    // If it's a "No Show" — published shift(s) but no attendance at all that day.
+    if (!firstIn && hasRoster) {
         return {
             business_id: businessId,
             employee_id: empId,
@@ -537,7 +705,7 @@ function processDay(
     // from LeaveRequest, never from a timesheet; this row is a RECORD that the
     // day is accounted for, not a payable line. Giving it hours would pay the
     // same leave twice.
-    if (leave && !finalStart && !shift) {
+    if (leave && !finalStart && !hasRoster) {
         const leaveName = leave.name?.trim() || 'Leave';
 
         return {
@@ -573,12 +741,17 @@ function processDay(
     // it. The flag is the audit trail: `approved_by` stays null so it is never
     // mistaken for a manager's decision, and the approved-row lock in the
     // generate route protects it from being rewritten on the next run.
-    if (settings.timesheet_auto_approve && shift && rosterStart && rosterEnd && firstIn && lastOut) {
+    //
+    // On a split day EVERY rostered shift must have been worked and matched.
+    if (settings.timesheet_auto_approve && hasRoster && missedShifts === 0 && matchedWindows.length === windows.length) {
         const tolerance = Math.max(0, settings.timesheet_auto_approve_tolerance_minutes);
         const blocking = ['No Pay Rate Set', 'Rate Outside Effective Range', 'Auto-filled Clock-out', 'Forgot Clock-out'];
         const matches =
-            isWithinTolerance(finalStart, rosterStart, tolerance) &&
-            isWithinTolerance(finalEnd, rosterEnd, tolerance) &&
+            matchedWindows.every(m =>
+                m.realOut && m.end !== null &&
+                isWithinTolerance(m.start, m.w.start, tolerance) &&
+                isWithinTolerance(m.end, m.w.end, tolerance)
+            ) &&
             !flags.some(f => blocking.includes(f));
 
         if (matches) {
@@ -608,9 +781,49 @@ function processDay(
         break_hours: Number(breakTimeHours.toFixed(2)),
         status,
         flags: [...new Set(flags)].join(', '), // Dedupe flags
-        notes: shift ? 'System: Auto-generated from Roster' : 'System: Unscheduled work session detected',
+        notes: hasRoster ? 'System: Auto-generated from Roster' : 'System: Unscheduled work session detected',
         approved_by: null,
         approved_at: approvedAt
+    };
+}
+
+/**
+ * A day's published shifts as the timesheet's roster snapshot: the outer
+ * edges as business-local "HH:mm:ss" and the SUM of the shifts' lengths —
+ * the same figures `processDay` writes. `null` when there is no usable shift.
+ *
+ * Used by bulk match-roster to pay from the CURRENT roster rather than from a
+ * snapshot taken before the shift was edited or removed (ROSTER_AUDIT 5.3).
+ */
+export function summariseRosteredShifts(
+    shifts: Array<Pick<Shift, 'start_time' | 'end_time'>>,
+    timezone: string
+): { rostered_start: string; rostered_end: string; rostered_hours: number } | null {
+    const toInstant = (value: string) => /([Zz]|[+-]\d{2}:?\d{2})$/.test(value)
+        ? new Date(value)
+        : new Date(createBusinessTimestamp(value.slice(0, 10), value.replace(' ', 'T').slice(11, 16), timezone));
+
+    const windows = shifts
+        .filter(s => s.start_time && s.end_time)
+        .map(s => {
+            const start = toInstant(String(s.start_time));
+            let end = toInstant(String(s.end_time));
+            if (end <= start) end = new Date(end.getTime() + 24 * 3_600_000); // legacy overnight row
+            return { start, end };
+        })
+        .filter(w => !Number.isNaN(w.start.getTime()) && !Number.isNaN(w.end.getTime()))
+        .sort((a, b) => a.start.getTime() - b.start.getTime());
+
+    if (windows.length === 0) return null;
+
+    const hours = windows.reduce((sum, w) => sum + calculateHours(w.start, w.end), 0);
+    const latest = windows.reduce((l, w) => (w.end > l ? w.end : l), windows[0].end);
+    const local = (d: Date) => `${getTimeInTimezone(d.toISOString(), timezone)}:00`;
+
+    return {
+        rostered_start: local(windows[0].start),
+        rostered_end: local(latest),
+        rostered_hours: Number(hours.toFixed(2)),
     };
 }
 

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole, getAuthUser } from '@/lib/auth';
+import { requireRole, getAuthUser, getBusinessTimezone } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import {
     successResponse,
@@ -9,6 +9,9 @@ import {
 import { logAudit } from '@/lib/audit';
 import { deleteFile, storagePathFromReference } from '@/lib/storage';
 import { createNotification } from '@/lib/notifications';
+import { resyncShiftTasksSafely } from '@/lib/checklist-engine';
+import { businessNow } from '@/lib/business-time';
+import { futureShiftsOnly, notifyShiftsReleased, screenReleasableShifts, cancelPendingSwaps } from '@/lib/roster-release';
 import {
     checkLeaveConflicts,
     formatLeaveRange,
@@ -179,6 +182,23 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
                 throw checkErr;
             }
 
+            // Only shifts that have NOT STARTED are released (policy B). Leave
+            // approved after the fact must not rewrite the roster's history: a
+            // past shift stays with the person it was rostered to, as the record
+            // their timesheet and attendance are read against.
+            const businessTz = await getBusinessTimezone(authUser.business_id);
+            const nowLocal = businessNow(businessTz);
+            conflicts = futureShiftsOnly(conflicts, nowLocal);
+            // Nor a shift the person is already working: clocked in early or
+            // ticked its tasks. Taking it off them would orphan the clock-in.
+            try {
+                const screened = await screenReleasableShifts(supabase, authUser.business_id, conflicts, nowLocal, businessTz);
+                conflicts = screened.releasable;
+            } catch (screenErr) {
+                console.error(`[leave/${id}] Could not check whether rostered shifts are being worked:`, screenErr);
+                return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+            }
+
             if (conflicts.length > 0 && body.acknowledge_shift_conflicts !== true) {
                 return errorResponse(
                     `Approving will leave ${conflicts.length} rostered shift${conflicts.length === 1 ? '' : 's'} uncovered on ${describeConflictDates(conflicts)}. Confirm to approve and release ${conflicts.length === 1 ? 'that shift' : 'those shifts'}.`,
@@ -193,13 +213,20 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
                     .from('Shift')
                     .update({ employee_id: null, updated_at: new Date().toISOString() })
                     .in('shift_id', shiftIds)
-                    .eq('business_id', authUser.business_id);
+                    .eq('business_id', authUser.business_id)
+                    // Still theirs: a shift reassigned meanwhile is left alone.
+                    .eq('employee_id', targetEmployeeId);
 
                 if (releaseErr) {
                     console.error(`[leave/${id}] Could not release rostered shifts before approving:`, releaseErr.message);
                     return errorResponse('Could not release the rostered shifts, so the leave was not approved. Please try again.', 500);
                 }
                 releasedShiftIds.push(...shiftIds);
+                // A swap offered on a released shift can no longer happen.
+                await cancelPendingSwaps(supabase, authUser.business_id, null, shiftIds)
+                    .catch(err => console.error(`[leave/${id}] Could not cancel swaps on released shifts:`, err));
+                // Now unassigned: drop role-restricted pending tasks, as for any reassignment.
+                await resyncShiftTasksSafely(shiftIds, authUser.business_id, supabase);
 
                 for (const c of conflicts) {
                     await logAudit({
@@ -327,6 +354,24 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
 
         if (isBalanceMove) {
             await movePendingHours(supabase, authUser.business_id, current, status === 'approved' ? 1 : -1, `Status set to ${status}`);
+        }
+
+        // The released shifts are now open: tell whoever builds the roster, so
+        // they can be reassigned rather than discovered on the day.
+        if (releasedShiftIds.length > 0) {
+            const { data: who } = await supabase
+                .from('Employee')
+                .select('first_name, last_name')
+                .eq('employee_id', targetEmployeeId)
+                .maybeSingle();
+            const name = [who?.first_name, who?.last_name].filter(Boolean).join(' ') || 'An employee';
+            await notifyShiftsReleased(supabase, {
+                businessId: authUser.business_id,
+                shifts: conflicts,
+                employeeName: name,
+                why: `leave approved for ${formatLeaveRange(current.start_date, current.end_date)}`,
+                actorUserId: authUser.user_id,
+            });
         }
 
         const releasedNote = releasedShiftIds.length > 0

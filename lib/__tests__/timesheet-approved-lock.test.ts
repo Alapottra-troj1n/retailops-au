@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { loadApprovedLock, withoutLocked, lockKey, yesterdayIn } from '@/lib/timesheet-approved-lock';
+import { loadApprovedLock, withoutLocked, lockKey, yesterdayIn, isLockedTimesheet, LOCKED_STATUS_FILTER } from '@/lib/timesheet-approved-lock';
 
 /**
  * The approved-row lock the manual Generate route and the nightly cron share,
@@ -41,6 +41,27 @@ describe('loadApprovedLock', () => {
     it('returns the read error rather than an empty lock', async () => {
         const c = client([], { message: 'boom' });
         expect(await loadApprovedLock(c, 'biz', '2026-09-12', '2026-09-12')).toEqual({ error: 'boom' });
+    });
+});
+
+describe('isLockedTimesheet', () => {
+    it('locks approved, rejected and paid rows; pending is open', () => {
+        expect(isLockedTimesheet({ status: 'approved' })).toBe(true);
+        expect(isLockedTimesheet({ status: 'rejected' })).toBe(true);
+        expect(isLockedTimesheet({ status: 'pending', paid_in_payroll_id: 'P1' })).toBe(true);
+        expect(isLockedTimesheet({ status: 'pending', paid_in_payroll_id: null })).toBe(false);
+        expect(LOCKED_STATUS_FILTER).toBe('("approved","rejected")');
+    });
+
+    it('the lock read asks for approved AND rejected rows', async () => {
+        const filters: unknown[] = [];
+        const q: any = {
+            select: () => q, eq: () => q, gte: () => q, lte: () => q,
+            in: (c: string, v: unknown) => { filters.push([c, v]); return q; },
+            range: () => Promise.resolve({ data: [], error: null }),
+        };
+        await loadApprovedLock({ from: () => q }, 'biz', '2026-09-01', '2026-09-02');
+        expect(filters).toContainEqual(['status', ['approved', 'rejected']]);
     });
 });
 

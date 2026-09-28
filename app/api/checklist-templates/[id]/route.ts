@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
+import { detachTemplateTasks, resyncTemplateShifts, templateScopeChanged } from '@/lib/checklist-engine';
 
 function packDescription(description: string | null | undefined, category: string, selected_categories: any): string | null {
     const rawDesc = (description || '').replace(/\s*\[schedule:[0-9]+\]\s*/g, '').trim();
@@ -95,7 +96,7 @@ export async function PUT(
         // First get the current template to check if category is changing
         const { data: currentTemplate, error: fetchError } = await supabase
             .from('ChecklistTemplate')
-            .select('category, sort_order')
+            .select('category, sort_order, description, selected_categories, is_active')
             .eq('template_id', id)
             .eq('business_id', authUser.business_id)
             .single();
@@ -185,7 +186,20 @@ export async function PUT(
             }
         }
 
-        return successResponse(template, 'Template updated successfully');
+        // A change to what the template gives which shifts (its schedule, its
+        // order categories, switching it on/off) reaches upcoming shifts now,
+        // for this template only. Ticked tasks and started shifts are kept.
+        let syncWarning: string | null = null;
+        if (templateScopeChanged(currentTemplate, template)) {
+            try {
+                await resyncTemplateShifts([id], authUser.business_id, supabase);
+            } catch (syncErr: any) {
+                console.error('[ChecklistTemplate PUT] Re-sync of upcoming shifts failed:', syncErr?.message ?? syncErr);
+                syncWarning = 'Template saved, but upcoming shifts could not be updated. Their checklists may be out of date.';
+            }
+        }
+
+        return successResponse({ ...template, sync_warning: syncWarning }, syncWarning ?? 'Template updated successfully');
     } catch (err) {
         console.error('Update template error:', err);
         return errorResponse('Internal server error', 500);
@@ -225,15 +239,15 @@ export async function DELETE(
             return errorResponse(mappingError.message, 400);
         }
 
-        // 3. Delete any generated ShiftChecklistItem records linked to this template
-        const { error: shiftItemsError } = await supabase
-            .from('ShiftChecklistItem')
-            .delete()
-            .eq('source_template_id', id);
-
-        if (shiftItemsError) {
-            console.error('Failed to delete associated ShiftChecklistItem records:', shiftItemsError);
-            return errorResponse(shiftItemsError.message, 400);
+        // 3. Tasks made from this template are history (ROSTER_AUDIT.md 9.13):
+        //    only pending, untouched tasks on shifts that have not started are
+        //    removed; ticked tasks, proof photos and compliance links stay,
+        //    detached from the template.
+        try {
+            await detachTemplateTasks(id, authUser.business_id, supabase);
+        } catch (detachErr: any) {
+            console.error('Failed to detach tasks from template:', detachErr);
+            return errorResponse(detachErr?.message ?? 'Could not detach tasks from this template', 400);
         }
 
         // 4. Delete all items associated with this template

@@ -10,6 +10,9 @@ import {
 } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { addDaysISO } from "@/lib/shift-dnd";
+import { businessToday } from "@/lib/business-time";
+import { employeeName } from "@/lib/roster-view";
+import { useBusinessTimezone } from "@/lib/timezone-context";
 
 type RosterPeriod = "weekly" | "fortnightly" | "monthly";
 
@@ -48,10 +51,6 @@ interface CopySelectedDialogProps {
 
 const dateOf = (s: SelectedShift) => s.shift_date?.split("T")[0] ?? s.shift_date;
 const pretty = (iso: string) => format(parseISO(iso), "EEE d MMM");
-const todayISO = () => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
 const daysBetween = (from: string, to: string) =>
     Math.round((new Date(to + "T00:00:00Z").getTime() - new Date(from + "T00:00:00Z").getTime()) / 86_400_000);
 
@@ -93,7 +92,9 @@ export function CopySelectedDialog({
         return addDaysISO(earliest, daysBetween(from, to));
     };
 
-    const today = todayISO();
+    // "Past" on the business's calendar, not the viewer's (ROSTER_AUDIT.md 9.11).
+    const { businessTimezone } = useBusinessTimezone();
+    const today = businessToday(businessTimezone);
     const targetStart = targetStartFor(targetOffset);
     const targetEnd = targetStart ? addDaysISO(targetStart, spanDays) : null;
     const inPast = !!targetStart && targetStart < today;
@@ -105,7 +106,7 @@ export function CopySelectedDialog({
         { offset: currentOffset + 1, label: `Next ${noun}`, icon: ChevronRight },
         { offset: currentOffset - 1, label: `Prev ${noun}`, icon: ChevronLeft },
     ];
-    const employeeLabel = (e: EmployeeOption) => `${e.first_name ?? ""} ${e.last_name ?? ""}`.trim() || "Unnamed";
+    const employeeLabel = (e: EmployeeOption) => employeeName(e);
 
     return (
         <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>

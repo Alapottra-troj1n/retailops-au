@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { verifyOrderingTaskCompleteness } from '@/lib/checklist-engine';
+import { verifyOrderingTaskCompleteness, rememberRemovedTasks } from '@/lib/checklist-engine';
 
 /**
  * PATCH /api/checklist-items/[id]
@@ -52,7 +52,8 @@ export async function PATCH(
                         business_id: item.Shift.business_id,
                         shift_id: item.shift_id,
                         current_status: item.status,
-                        order_category_id: item.order_category_id ?? null
+                        order_category_id: item.order_category_id ?? null,
+                        instructions: item.instructions ?? null
                     },
                     supabase
                 );
@@ -92,7 +93,8 @@ export async function PATCH(
                     business_id: item.Shift.business_id,
                     shift_id: item.shift_id,
                     current_status: item.status,
-                    order_category_id: item.order_category_id ?? null
+                    order_category_id: item.order_category_id ?? null,
+                    instructions: item.instructions ?? null
                 },
                 supabase
             );
@@ -138,12 +140,18 @@ export async function DELETE(
         const { id } = await params;
         const supabase = await createClient();
 
-        const { error } = await supabase
+        const { data: removed, error } = await supabase
             .from('ShiftChecklistItem')
             .delete()
-            .eq('checklist_item_id', id);
+            .eq('checklist_item_id', id)
+            .eq('business_id', authUser.business_id)
+            .select('shift_id, attach_source, source_template_id, source_item_id, order_category_id');
 
         if (error) return errorResponse(error.message, 400);
+
+        // A template task removed by hand must stay removed when the shift is
+        // re-synced later (new day, new person, "Update upcoming shifts").
+        await rememberRemovedTasks(supabase, authUser.business_id, removed || [], authUser.user_id);
 
         return successResponse(null, 'Task deleted successfully');
     } catch (err) {

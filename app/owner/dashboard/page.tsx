@@ -7,6 +7,10 @@ import { MetricCard } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPut } from "@/lib/api-client";
+import { useBusinessTimezone } from "@/lib/timezone-context";
+import { useClientNow } from "@/hooks/use-client-now";
+import { businessNow, hasShiftStarted } from "@/lib/business-time";
+import { formatShiftDate, shiftClock } from "@/lib/shift-utils";
 import { toast } from "sonner";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
@@ -20,6 +24,11 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Toolti
 export default function OwnerDashboardPage() {
     const { user: authUser } = useAuth();
     const queryClient = useQueryClient();
+    // Business clock, so "has this swap's shift started" is the business's answer.
+    const { businessTimezone } = useBusinessTimezone();
+    const clientNow = useClientNow(60_000);
+    const nowLocal = clientNow ? businessNow(businessTimezone, clientNow) : "";
+    const swapExpired = (swap: { Shift?: { start_time?: string | null } | null }) => !!swap?.Shift?.start_time && !!nowLocal && hasShiftStarted(swap.Shift, nowLocal);
     const [xeroStatusParam, setXeroStatusParam] = React.useState<string | null>(null);
     const [xeroErrorMsg, setXeroErrorMsg] = React.useState<string | null>(null);
 
@@ -61,7 +70,11 @@ export default function OwnerDashboardPage() {
             toast.success("Manager shift swap updated");
             queryClient.invalidateQueries({ queryKey: ["owner-dashboard-summary"] });
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error) => {
+            // e.g. "the shift has started, the request has expired": show it and refresh the list.
+            toast.error(err.message);
+            queryClient.invalidateQueries({ queryKey: ["owner-dashboard-summary"] });
+        },
     });
 
     const isComplianceLoading = isLoading;
@@ -116,7 +129,7 @@ export default function OwnerDashboardPage() {
                 />
                 <MetricCard
                     compact
-                    title="Shifts Today"
+                    title="Published Shifts Today"
                     value={isLoading ? "—" : summary?.shifts_today ?? 0}
                     icon={<CalendarDays size={24} />}
                 />
@@ -337,7 +350,8 @@ export default function OwnerDashboardPage() {
                                     <div className="min-w-0">
                                         <p className="text-sm font-bold truncate">{swap.Requester?.first_name} {swap.Requester?.last_name}</p>
                                         <p className="text-[10px] text-[hsl(var(--muted-foreground))] truncate">
-                                            {swap.Shift?.start_time ? new Date(swap.Shift.start_time).toLocaleDateString() : "—"}
+                                            {swap.Shift?.start_time ? `${formatShiftDate(swap.Shift.start_time)} · ${shiftClock(swap.Shift.start_time)}–${shiftClock(swap.Shift.end_time)}` : "—"}
+                                            {swapExpired(swap) && <span className="ml-1 font-bold text-[hsl(var(--danger-fg))]">· Expired — shift has started</span>}
                                         </p>
                                     </div>
                                 </div>
@@ -355,6 +369,8 @@ export default function OwnerDashboardPage() {
                                         size="sm"
                                         className="flex-1 h-8 text-[10px] font-bold"
                                         onClick={() => swapMutation.mutate({ id: swap.request_id, action: "approve" })}
+                                                disabled={swapExpired(swap)}
+                                                title={swapExpired(swap) ? "The shift has already started, so this request can no longer be approved." : undefined}
                                     >
                                         <CheckCircle size={12} className="mr-1" /> Approve
                                     </Button>

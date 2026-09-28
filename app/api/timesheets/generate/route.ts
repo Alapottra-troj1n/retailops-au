@@ -1,11 +1,13 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole } from '@/lib/auth';
+import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { generateTimesheets } from '@/lib/timesheet-engine';
 import { normaliseEmployeeIds } from '@/lib/employee-ids';
-import { loadApprovedLock, withoutLocked } from '@/lib/timesheet-approved-lock';
+import { loadApprovedLock, lockKey, withoutLocked, writeGeneratedTimesheets } from '@/lib/timesheet-approved-lock';
+import { isLockedRow, loadRefreshCandidates, planStaleRefresh, removeStaleAbsentRows } from '@/lib/timesheet-autorun';
+import { businessToday } from '@/lib/business-time';
 
 /**
  * POST /api/timesheets/generate
@@ -55,9 +57,20 @@ export async function POST(request: NextRequest) {
             return errorResponse('Please generate at most 92 days at a time.', 400);
         }
 
+        // ROSTER_AUDIT 5.4 — only days that are over, by the BUSINESS's clock.
+        // Today's and future shifts have not happened yet, so generating them
+        // wrote $0 "Absent" rows for people who were simply not due in yet.
+        const today = businessToday(await getBusinessTimezone(authUser.business_id));
+        if (end_date >= today) {
+            return errorResponse(
+                `Timesheets can only be generated for days that have finished. Choose an end date before ${today}.`,
+                400
+            );
+        }
+
         const supabase = await createClient();
 
-        // 1. Find timesheets that are already APPROVED in this window.
+        // 1. Find timesheets that are already APPROVED (or REJECTED) in this window.
         //
         // The upsert below rewrites every column, including `status`, `approved_by`
         // and `approved_at` — which the engine emits as 'pending'/null. So any
@@ -85,31 +98,62 @@ export async function POST(request: NextRequest) {
             targetIds
         );
 
-        const { rows: timesheets, skippedApproved } = withoutLocked(generated, lock.locked);
+        // Paid, approved and rejected rows are locked, and stale system
+        // "Absent" rows — the shift behind them was deleted or moved since the
+        // last run — are removed (ROSTER_AUDIT 5.3). Read before writing; fail
+        // closed like the lock.
+        const existing = await loadRefreshCandidates(supabase, authUser.business_id, start_date, end_date, targetIds);
+        if ('error' in existing) {
+            return errorResponse(
+                `Could not read existing timesheets, so nothing was generated: ${existing.error}`,
+                500
+            );
+        }
+        for (const key of existing.paid) lock.locked.add(key);
+        for (const row of existing.rows) if (isLockedRow(row)) lock.locked.add(lockKey(row));
+
+        const { rows: timesheets, skippedApproved: skippedUpfront } = withoutLocked(generated, lock.locked);
+
+        const staleIds = planStaleRefresh(existing.rows, generated).deletes;
+        const removed = await removeStaleAbsentRows(
+            supabase,
+            authUser.business_id,
+            staleIds,
+            new Map(existing.rows.map(r => [r.timesheet_id, r])),
+            authUser.user_id
+        );
+        if (removed.error) return errorResponse(`Could not remove stale timesheets: ${removed.error}`, 500);
+        const removedStale = removed.removed;
+        const staleNote = removedStale > 0
+            ? ` ${removedStale} "Absent" ${removedStale === 1 ? 'row was' : 'rows were'} removed because the shift no longer exists.`
+            : '';
 
         if (timesheets.length === 0) {
             return successResponse(
                 [],
-                skippedApproved > 0
-                    ? `No timesheets were changed. ${skippedApproved} already-approved ${skippedApproved === 1 ? 'timesheet was' : 'timesheets were'} left untouched.`
-                    : 'No attendance logs or rostered shifts were found for this period to generate timesheets.'
+                skippedUpfront > 0
+                    ? `No timesheets were changed. ${skippedUpfront} already-approved, rejected or paid ${skippedUpfront === 1 ? 'timesheet was' : 'timesheets were'} left untouched.${staleNote}`
+                    : `No attendance logs or rostered shifts were found for this period to generate timesheets.${staleNote}`
             );
         }
 
-        // 3. Upsert the remaining (pending or rejected) timesheets
-        const { data, error } = await supabase
-            .from('TimeSheet')
-            .upsert(timesheets, {
-                onConflict: 'employee_id,date',
-                ignoreDuplicates: false // We want to update existing ones if they changed
-            })
-            .select();
+        // 3. Write the remaining (pending) timesheets. Existing rows go through
+        // a guarded UPDATE that only matches while the row is still unlocked
+        // and unpaid; new rows are inserted with conflict-ignore. A row
+        // approved, rejected or paid while this request ran is left alone.
+        const write = await writeGeneratedTimesheets(
+            supabase,
+            authUser.business_id,
+            timesheets,
+            new Map(existing.rows.map(r => [lockKey(r), r.timesheet_id]))
+        );
+        if (write.error) return errorResponse(write.error, 400);
 
-        if (error) return errorResponse(error.message, 400);
-
+        const data = write.written;
+        const skippedApproved = skippedUpfront + write.skippedLocked;
         const message = skippedApproved > 0
-            ? `Successfully generated/updated ${data.length} timesheets. ${skippedApproved} already-approved ${skippedApproved === 1 ? 'timesheet was' : 'timesheets were'} left untouched.`
-            : `Successfully generated/updated ${data.length} timesheets.`;
+            ? `Successfully generated/updated ${data.length} timesheets. ${skippedApproved} already-approved, rejected or paid ${skippedApproved === 1 ? 'timesheet was' : 'timesheets were'} left untouched.${staleNote}`
+            : `Successfully generated/updated ${data.length} timesheets.${staleNote}`;
 
         return successResponse(data, message);
 

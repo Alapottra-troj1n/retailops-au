@@ -1,10 +1,13 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthUser, requireRole } from '@/lib/auth';
+import { getAuthUser, requireRole, getBusinessTimezone } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { createNotification } from '@/lib/notifications';
-import { getScopedAuthUser } from '@/lib/permissions';
+import { createNotification, formatShiftTimes } from '@/lib/notifications';
+import { getScopedAuthUser, hasAccess } from '@/lib/permissions';
+import { fetchRoleHolders } from '@/lib/permissions/resolve-roles';
+import { addDaysToDate, businessToday, localDateOf } from '@/lib/business-time';
+import { callerEmployeeId } from '@/lib/roster-guards';
 
 /** "Mon, 7 Sept" for an ISO date key, in the business's own language. */
 function humanDate(dateKey: string): string {
@@ -37,15 +40,14 @@ async function notifyUnavailable(args: {
     if (args.dates.length === 0) return;
     const admin = createAdminClient();
 
-    const [{ data: recipients }, { data: employee }] = await Promise.all([
-        admin.from('User').select('user_id').eq('business_id', args.businessId).in('role', ['owner', 'manager']),
+    const [userIds, { data: employee }, rostered] = await Promise.all([
+        rosterBuilderUserIds(admin, args.businessId),
         admin.from('Employee').select('first_name, last_name').eq('employee_id', args.employeeId).maybeSingle(),
+        publishedShiftsOn(admin, args.businessId, args.employeeId, args.dates),
     ]);
 
-    const userIds = (recipients ?? [])
-        .map((r: { user_id: string }) => r.user_id)
-        .filter((id: string) => id !== args.actorUserId);
-    if (userIds.length === 0) return;
+    const recipients = userIds.filter((id: string) => id !== args.actorUserId);
+    if (recipients.length === 0) return;
 
     const name = `${employee?.first_name ?? ''} ${employee?.last_name ?? ''}`.trim() || 'A team member';
     const sorted = [...args.dates].sort();
@@ -54,20 +56,104 @@ async function notifyUnavailable(args: {
     const when = sorted.length === 1 ? humanDate(sorted[0]) : `${sorted.length} days (${shown}${more})`;
     const because = args.reason ? `: "${args.reason}"` : '';
 
+    // ROSTER_AUDIT 9.22 — a day marked unavailable that already has a
+    // PUBLISHED shift is a clash someone has to resolve, not just a note:
+    // "Sam marked Tue 8 Sep unavailable but is rostered 09:00–17:00".
+    const clash = rostered.length > 0;
+    const rosteredText = rostered
+        .slice(0, 5)
+        .map(s => `${humanDate(localDateOf(s.start_time))} ${formatShiftTimes(s.start_time, s.end_time)}`)
+        .join(', ') + (rostered.length > 5 ? ` and ${rostered.length - 5} more` : '');
+
     await createNotification({
         business_id: args.businessId,
-        user_ids: userIds,
+        user_ids: recipients,
         actor_id: args.actorUserId,
         type: 'AVAILABILITY_UNAVAILABLE',
-        title: sorted.length === 1
-            ? `${name} is unavailable on ${when}`
-            : `${name} is unavailable on ${sorted.length} days`,
-        message: `${name} marked ${when} as unavailable${because}. Check the roster for ${sorted.length === 1 ? 'that day' : 'those days'}.`,
+        title: clash
+            ? `${name} is unavailable but rostered`
+            : sorted.length === 1
+                ? `${name} is unavailable on ${when}`
+                : `${name} is unavailable on ${sorted.length} days`,
+        message: clash
+            ? `${name} marked ${when} as unavailable${because} but is rostered ${rosteredText}. Reassign or confirm the shift${rostered.length === 1 ? '' : 's'}.`
+            : `${name} marked ${when} as unavailable${because}. Check the roster for ${sorted.length === 1 ? 'that day' : 'those days'}.`,
         entity_id: args.availabilityId,
         entity_type: 'employee_availability',
         link_url: '/owner/roster',
         supabaseClient: args.supabase,
     });
+}
+
+/**
+ * Everyone who builds the roster: owners, managers, and holders of a custom
+ * role with Roster edit access (9.22). Custom-role holders are looked up
+ * best-effort — if that read fails, owners and managers are still told.
+ */
+async function rosterBuilderUserIds(admin: any, businessId: string): Promise<string[]> {
+    const ids = new Set<string>();
+    const { data: builtIn } = await admin
+        .from('User')
+        .select('user_id')
+        .eq('business_id', businessId)
+        .in('role', ['owner', 'manager']);
+    for (const r of Array.isArray(builtIn) ? builtIn : []) if (r?.user_id) ids.add(r.user_id);
+
+    try {
+        const { data: roles } = await admin
+            .from('CustomRole')
+            .select('role_id, permissions, is_active')
+            .eq('business_id', businessId);
+        const rosterRoles = (Array.isArray(roles) ? roles : [])
+            .filter((r: any) => r.is_active !== false && hasAccess(r.permissions, 'roster', 'write'))
+            .map((r: any) => r.role_id as string);
+        if (rosterRoles.length > 0) {
+            const holders = await fetchRoleHolders(admin, businessId);
+            for (const rid of rosterRoles) for (const h of holders.get(rid) ?? []) ids.add(h.user_id);
+        }
+    } catch (err) {
+        console.error('[availability] Could not resolve custom roster roles:', err);
+    }
+    return [...ids];
+}
+
+/** The employee's PUBLISHED shifts touching any of `dates` (an overnight shift counts on both days). */
+async function publishedShiftsOn(
+    admin: any,
+    businessId: string,
+    employeeId: string,
+    dates: string[]
+): Promise<Array<{ start_time: string; end_time: string }>> {
+    if (dates.length === 0) return [];
+    const sorted = [...dates].sort();
+    const wanted = new Set(dates);
+    const { data, error } = await admin
+        .from('Shift')
+        .select('shift_id, shift_date, start_time, end_time')
+        .eq('business_id', businessId)
+        .eq('employee_id', employeeId)
+        .eq('shift_status', 'published')
+        .gte('shift_date', addDaysToDate(sorted[0], -1))
+        .lte('shift_date', `${sorted[sorted.length - 1]}T23:59:59`);
+    if (error || !Array.isArray(data)) return [];
+    return data
+        .filter((s: any) => s.start_time && s.end_time &&
+            (wanted.has(localDateOf(s.start_time)) || wanted.has(localDateOf(s.end_time))))
+        .sort((a: any, b: any) => String(a.start_time).localeCompare(String(b.start_time)));
+}
+
+/**
+ * May this caller set availability for someone else? Owners, managers and
+ * anyone whose (custom or add-on) role can edit the roster. Supervisors,
+ * staff and other custom roles manage their own only (9.22).
+ */
+function canEditOthersAvailability(authUser: { role: string; permissions?: any }): boolean {
+    return authUser.role === 'owner' || authUser.role === 'manager' || hasAccess(authUser.permissions, 'roster', 'write');
+}
+
+/** May this caller READ someone else's availability? Roster viewers may. */
+function canReadOthersAvailability(authUser: { role: string; permissions?: any }): boolean {
+    return canEditOthersAvailability(authUser) || authUser.role === 'supervisor' || hasAccess(authUser.permissions, 'roster', 'read');
 }
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
@@ -92,12 +178,22 @@ export async function GET(request: NextRequest) {
         const from = searchParams.get('from');
         const to = searchParams.get('to');
 
-        // Employees can only fetch their own availability
-        if (authUser.role === 'employee' && employee_id !== authUser.employee_id) {
-            return errorResponse('Forbidden', 403);
-        }
-
+        // Only roster viewers may read someone else's availability; everyone
+        // else reads their own (was: only the 'employee' role was held to it).
+        const readsOthers = canReadOthersAvailability(authUser);
         const supabase = await createClient();
+
+        // The caller's own Employee id — from the auth metadata, or from the
+        // Employee row when the metadata predates it. Never '' (not a valid
+        // id; the query errors instead of returning nothing).
+        const ownId = readsOthers ? undefined : await callerEmployeeId(authUser, supabase);
+        if (!readsOthers) {
+            if (employee_id && employee_id !== ownId) {
+                return errorResponse('Forbidden', 403);
+            }
+            // No Employee record: there is no availability of one's own.
+            if (!ownId) return successResponse([]);
+        }
 
         let query = supabase
             .from('employee_availability')
@@ -106,8 +202,8 @@ export async function GET(request: NextRequest) {
 
         if (employee_id) {
             query = query.eq('employee_id', employee_id);
-        } else if (authUser.role === 'employee') {
-            query = query.eq('employee_id', authUser.employee_id);
+        } else if (!readsOthers) {
+            query = query.eq('employee_id', ownId as string);
         }
 
         if (from) {
@@ -171,9 +267,31 @@ export async function POST(request: NextRequest) {
             return errorResponse('End time must be after start time', 400);
         }
 
-        // Employees can only update their own availability
-        if (authUser.role === 'employee' && employee_id !== authUser.employee_id) {
+        // Only roster builders may set someone else's availability (9.22). This
+        // was checked for the 'employee' role alone, so a supervisor or any
+        // custom role could rewrite anyone's.
+        const editsOthers = canEditOthersAvailability(authUser);
+        if (employee_id !== authUser.employee_id && !editsOthers) {
             return errorResponse('Forbidden', 403);
+        }
+
+        // The employee must belong to the caller's business: the writes below
+        // stamp the caller's business_id on whatever id was sent.
+        const { data: owner } = await createAdminClient()
+            .from('Employee')
+            .select('employee_id')
+            .eq('employee_id', employee_id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+        if (!owner) return errorResponse('Employee not found', 404);
+
+        // The past is not for changing, except by a roster builder correcting
+        // the record. "Today" is the business's date, not the server's.
+        if (!editsOthers) {
+            const today = businessToday(await getBusinessTimezone(authUser.business_id));
+            if (dates.some((d) => d < today)) {
+                return errorResponse('Availability cannot be changed for past dates.', 400);
+            }
         }
 
         const supabase = await createClient();

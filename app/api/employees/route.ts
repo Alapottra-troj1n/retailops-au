@@ -2,10 +2,13 @@ import { NextRequest } from 'next/server';
 import { authClaimsUpdate } from '@/lib/auth-claims';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole } from '@/lib/auth';
+import { requireRole, getBusinessTimezone } from '@/lib/auth';
+import { businessNow } from '@/lib/business-time';
 import { requirePermission, hasAccess } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { shiftLeaveDays } from '@/lib/swap-rules';
+import { ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { normaliseTaxIds } from '@/lib/utils/tax-id';
 import { validatePassword } from '@/lib/utils/password';
 import { reclaimOrphanAuthUser, describeReclaimFailure, ACCOUNT_IN_USE } from '@/lib/supabase/reclaim-auth-user';
@@ -122,27 +125,52 @@ export async function GET(request: NextRequest) {
 
         // Pre-compute IDs for in-memory filtering (avoids PostgREST 'not.in' issues with custom string IDs)
         let busyEmployeeIds = new Set<string>();
+        // On approved leave across the shift's day(s): excluded for swaps AND
+        // transfers — unlike an overlap, a swap does not free them up.
+        const onLeaveEmployeeIds = new Set<string>();
         let eligibleEmployeeIds: string[] | null = null;
 
         // Available for Swap - Conflict Exclusion (collect IDs, filter in-memory later)
         if (excludeConflictsForShift) {
             const { data: targetShift } = await employeeDb
                 .from('Shift')
-                .select('start_time, end_time')
+                .select('start_time, end_time, shift_date')
                 .eq('shift_id', excludeConflictsForShift)
                 .eq('business_id', authUser.business_id)
                 .single();
 
             if (targetShift) {
+                // The same two rules the swap API applies when the request is
+                // made, accepted and approved (lib/swap-rules receiverProblem),
+                // so nobody is offered who will then be refused:
+                //   - an overlapping PUBLISHED shift (a draft is unannounced;
+                //     hiding a colleague because of one revealed it, 9.12);
+                //   - approved leave on any day the shift touches.
                 const { data: overlappingShifts } = await employeeDb
                     .from('Shift')
                     .select('employee_id')
                     .eq('business_id', authUser.business_id)
+                    .eq('shift_status', 'published')
                     .lt('start_time', targetShift.end_time)
                     .gt('end_time', targetShift.start_time);
 
                 (overlappingShifts || []).forEach((s: any) => {
                     if (s.employee_id) busyEmployeeIds.add(s.employee_id);
+                });
+
+                const { firstDay, lastDay } = shiftLeaveDays(targetShift);
+                const { data: onLeave, error: leaveError } = await employeeDb
+                    .from('LeaveRequest')
+                    .select('employee_id')
+                    .eq('business_id', authUser.business_id)
+                    .eq('status', 'approved')
+                    .lte('start_date', lastDay)
+                    .gte('end_date', firstDay);
+                // Fail closed, like receiverProblem: an unreadable leave table
+                // must not list everyone as free.
+                if (leaveError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+                (onLeave || []).forEach((l: { employee_id: string | null }) => {
+                    if (l.employee_id) onLeaveEmployeeIds.add(l.employee_id);
                 });
             }
         }
@@ -150,8 +178,12 @@ export async function GET(request: NextRequest) {
         // Filter for employees who HAVE upcoming/available shifts (for Swap)
         if (onlyWithShifts) {
             // Only count PUBLISHED future shifts starting at least 2 hours from now
-            const now = new Date();
-            const minStartTime = new Date(now.getTime() + (2 * 60 * 60 * 1000)).toISOString();
+            // start_time is business-local wall-clock, so compare against the
+            // business's clock two hours ahead, not a UTC ISO string.
+            const minStartTime = businessNow(
+                await getBusinessTimezone(authUser.business_id),
+                new Date(Date.now() + 2 * 60 * 60 * 1000)
+            );
 
             const { data: employeesWithShifts } = await employeeDb
                 .from('Shift')
@@ -198,13 +230,15 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        if (busyEmployeeIds.size > 0) {
-           // For Swaps (onlyWithShifts), we allow 'busy' employees to show up 
-           // because they will be giving up the overlapping shift anyway.
-           // We only strictly exclude busy employees for one-way Transfers.
-           if (!onlyWithShifts) {
-               query = query.filter('employee_id', 'not.in', `(${Array.from(busyEmployeeIds).join(',')})`);
-           }
+        // For Swaps (onlyWithShifts), 'busy' employees may show up because
+        // they will be giving up the overlapping shift anyway; busy employees
+        // are strictly excluded only for one-way Transfers. Leave always excludes.
+        const excludedIds = new Set<string>([
+            ...(onlyWithShifts ? [] : Array.from(busyEmployeeIds)),
+            ...Array.from(onLeaveEmployeeIds),
+        ]);
+        if (excludedIds.size > 0) {
+            query = query.filter('employee_id', 'not.in', `(${Array.from(excludedIds).join(',')})`);
         }
 
         // Apply server pagination only if requested
@@ -236,8 +270,8 @@ export async function GET(request: NextRequest) {
             );
         }
 
-        if (busyEmployeeIds.size > 0 && !onlyWithShifts) {
-            filtered = filtered.filter((emp: any) => !busyEmployeeIds.has(emp.employee_id));
+        if (excludedIds.size > 0) {
+            filtered = filtered.filter((emp: any) => !excludedIds.has(emp.employee_id));
         }
 
         if (eligibleEmployeeIds !== null) {

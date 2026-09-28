@@ -8,6 +8,8 @@ import {
     DialogFooter, Button, sheetHeaderClass,
 } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { businessNow, hasShiftStarted } from "@/lib/business-time";
+import { useBusinessTimezone } from "@/lib/timezone-context";
 
 interface SelectedShift {
     shift_id: string;
@@ -20,7 +22,8 @@ interface SelectedShift {
 
 const timeOf = (iso: string) => iso?.split("T")[1]?.substring(0, 5) ?? "";
 const dayOf = (iso: string) => {
-    const d = new Date((iso?.split("T")[0] ?? iso) + "T00:00:00");
+    const [y, m, dd] = String(iso ?? "").slice(0, 10).split("-").map(Number);
+    const d = new Date(y, (m || 1) - 1, dd || 1);
     return isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
 };
 const whoOf = (s: SelectedShift) =>
@@ -31,15 +34,19 @@ interface BulkDeleteDialogProps {
     onOpenChange: (open: boolean) => void;
     shifts: SelectedShift[];
     busy?: boolean;
-    onConfirm: () => void;
+    /** Receives exactly the ids listed in the dialog, so the action matches what was shown. */
+    onConfirm: (shiftIds: string[]) => void;
 }
 
 /** Confirmation for deleting every selected shift at once. */
 export function BulkDeleteDialog({ open, onOpenChange, shifts, busy, onConfirm }: BulkDeleteDialogProps) {
-    const now = new Date();
+    const { businessTimezone } = useBusinessTimezone();
+    // Shift times are the business's wall clock, so "started" is judged on
+    // that clock, not the viewer's (ROSTER_AUDIT.md 9.11).
+    const nowLocal = businessNow(businessTimezone);
     const published = shifts.filter(s => s.shift_status === "published");
     // Mirrors the API guard so the count shown matches what will actually happen.
-    const started = published.filter(s => now >= new Date(s.start_time));
+    const started = published.filter(s => hasShiftStarted(s, nowLocal));
     const deletable = shifts.length - started.length;
 
     return (
@@ -107,7 +114,7 @@ export function BulkDeleteDialog({ open, onOpenChange, shifts, busy, onConfirm }
                         variant="danger"
                         disabled={busy || deletable === 0}
                         loading={busy}
-                        onClick={onConfirm}
+                        onClick={() => onConfirm(shifts.filter(s => !started.includes(s)).map(s => s.shift_id))}
                         className="h-11 sm:h-10 w-full sm:w-auto rounded-xl"
                     >
                         <Trash2 size={14} /> Delete {deletable} shift{deletable === 1 ? "" : "s"}

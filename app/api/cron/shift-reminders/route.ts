@@ -2,8 +2,43 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createNotification } from '@/lib/notifications';
-import { getDateInTimezone, getTimeInTimezone, createBusinessTimestamp } from '@/lib/timezone-utils';
+import { createBusinessTimestamp } from '@/lib/timezone-utils';
+import { businessNow, normalizeLocalTimestamp } from '@/lib/business-time';
 import { assertCronRequest } from '@/lib/cron-auth';
+
+/** A stored business-local timestamp as a UTC ISO instant, using its own date part. */
+function localToUtc(value: string, tz: string): string {
+    const local = normalizeLocalTimestamp(value);
+    return createBusinessTimestamp(local.slice(0, 10), local.slice(11, 16), tz);
+}
+
+/**
+ * Was this reminder already sent for this occurrence of the shift?
+ *
+ * Same type, same shift, same recipient, and sent in the last hour before
+ * the moment it is about (the cron sends it ~5 minutes before). A reminder
+ * for the shift's OLD time, or to its PREVIOUS holder, does not count.
+ */
+async function alreadyReminded(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    supabase: any,
+    type: 'SHIFT_CLOCK_IN_REMINDER' | 'SHIFT_CLOCK_OUT_REMINDER',
+    shiftId: string,
+    userId: string,
+    momentUtc: string
+): Promise<boolean> {
+    const since = new Date(new Date(momentUtc).getTime() - 60 * 60 * 1000).toISOString();
+    const { data } = await supabase
+        .from('notifications')
+        .select('id')
+        .eq('type', type)
+        .eq('entity_id', shiftId)
+        .eq('user_id', userId)
+        .gte('created_at', since)
+        .limit(1)
+        .maybeSingle();
+    return !!data;
+}
 
 async function handleReminders(request: NextRequest) {
     const unauthorized = assertCronRequest(request);
@@ -34,14 +69,9 @@ async function handleReminders(request: NextRequest) {
             const minTime = new Date(now.getTime() + 2 * 60 * 1000);
             const maxTime = new Date(now.getTime() + 8 * 60 * 1000);
 
-            const getLocalTimestampStr = (d: Date) => {
-                const dateStr = getDateInTimezone(d.toISOString(), tz);
-                const timeStr = getTimeInTimezone(d.toISOString(), tz);
-                return `${dateStr}T${timeStr}:00`;
-            };
-
-            const localRangeStart = getLocalTimestampStr(minTime);
-            const localRangeEnd = getLocalTimestampStr(maxTime);
+            // Business wall-clock bounds, compared with the stored local times.
+            const localRangeStart = businessNow(tz, minTime);
+            const localRangeEnd = businessNow(tz, maxTime);
 
             // Fetch shifts starting in this local range
             const { data: startingShifts } = await supabase
@@ -82,22 +112,15 @@ async function handleReminders(request: NextRequest) {
                 for (const shift of startingShifts) {
                     if (!shift.employee_id || !shift.Employee?.user_id) continue;
 
-                    // Check duplicate
-                    const { data: existingNotif } = await supabase
-                        .from('notifications')
-                        .select('id')
-                        .eq('type', 'SHIFT_CLOCK_IN_REMINDER')
-                        .eq('entity_id', shift.shift_id)
-                        .limit(1)
-                        .maybeSingle();
-
-                    if (existingNotif) continue;
-
                     // Parse start time as local time and calculate absolute UTC boundaries
-                    const cleanDateStr = shift.shift_date.split('T')[0];
-                    const timePart = shift.start_time.includes('T') ? shift.start_time.split('T')[1] : shift.start_time.split(' ')[1];
-                    const localStartTimeStr = timePart.substring(0, 5);
-                    const startUtc = createBusinessTimestamp(cleanDateStr, localStartTimeStr, tz);
+                    const startUtc = localToUtc(shift.start_time, tz);
+                    const localStartTimeStr = normalizeLocalTimestamp(shift.start_time).slice(11, 16);
+
+                    // Check duplicate — for THIS occurrence (5.9): same shift,
+                    // same person, sent for this start time. Keyed on the shift
+                    // alone, a shift reassigned to someone else or moved to
+                    // another day never got a reminder again.
+                    if (await alreadyReminded(supabase, 'SHIFT_CLOCK_IN_REMINDER', shift.shift_id, shift.Employee.user_id, startUtc)) continue;
 
                     // Check if already clocked in (4 hours before shift start to 15 minutes after)
                     const checkStart = new Date(new Date(startUtc).getTime() - 4 * 60 * 60 * 1000).toISOString();
@@ -136,27 +159,17 @@ async function handleReminders(request: NextRequest) {
                 for (const shift of endingShifts) {
                     if (!shift.employee_id || !shift.Employee?.user_id) continue;
 
-                    // Check duplicate
-                    const { data: existingNotif } = await supabase
-                        .from('notifications')
-                        .select('id')
-                        .eq('type', 'SHIFT_CLOCK_OUT_REMINDER')
-                        .eq('entity_id', shift.shift_id)
-                        .limit(1)
-                        .maybeSingle();
+                    // Parse start/end as local times and get absolute UTC boundaries.
+                    // Each from its OWN stored date (5.8): building the end from
+                    // `shift_date` put an overnight shift's 06:00 finish on the
+                    // evening it started, before the clock-in, so the "has clocked
+                    // in" window was empty and no clock-out reminder ever fired.
+                    const localEndTimeStr = normalizeLocalTimestamp(shift.end_time).slice(11, 16);
+                    const startUtc = localToUtc(shift.start_time, tz);
+                    const endUtc = localToUtc(shift.end_time, tz);
 
-                    if (existingNotif) continue;
-
-                    // Parse start/end as local times and get absolute UTC boundaries
-                    const cleanDateStr = shift.shift_date.split('T')[0];
-                    const startTimePart = shift.start_time.includes('T') ? shift.start_time.split('T')[1] : shift.start_time.split(' ')[1];
-                    const endTimePart = shift.end_time.includes('T') ? shift.end_time.split('T')[1] : shift.end_time.split(' ')[1];
-                    
-                    const localStartTimeStr = startTimePart.substring(0, 5);
-                    const localEndTimeStr = endTimePart.substring(0, 5);
-                    
-                    const startUtc = createBusinessTimestamp(cleanDateStr, localStartTimeStr, tz);
-                    const endUtc = createBusinessTimestamp(cleanDateStr, localEndTimeStr, tz);
+                    // Check duplicate for this occurrence (5.9).
+                    if (await alreadyReminded(supabase, 'SHIFT_CLOCK_OUT_REMINDER', shift.shift_id, shift.Employee.user_id, endUtc)) continue;
 
                     const checkStart = new Date(new Date(startUtc).getTime() - 4 * 60 * 60 * 1000).toISOString();
 

@@ -1,9 +1,10 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requireAnyPermission } from '@/lib/permissions';
+import { getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { businessNow, hasShiftEnded } from '@/lib/business-time';
+import { rememberRemovedTasks, forgetAttachedTemplate } from '@/lib/checklist-engine';
 
 /*
  * A shift's task list belongs to TASK MANAGEMENT, not to the roster.
@@ -11,8 +12,8 @@ import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
  * Rostering someone and deciding what they must do on that shift are two
  * different jobs, and an owner grants them separately: "Roster: Full access"
  * publishes and staffs the roster, and adding tasks to a shift needs Task
- * Management on top. 'shifts' stays alongside it because this is also how a
- * person works through the checklist on their OWN shift.
+ * Management on top. Removing a template's tasks is management, so 'My
+ * Shifts' is not accepted here (ROSTER_AUDIT.md 1.2).
  */
 /**
  * DELETE /api/shift/[id]/checklist/template/[templateId]
@@ -25,7 +26,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string; templateId: string }> }
 ) {
     try {
-        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'delete', 'owner', 'manager');
+        const authUser = await requirePermission('checklists', 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id, templateId } = await params;
@@ -36,20 +37,14 @@ export async function DELETE(
             .from('Shift')
             .select('shift_status, start_time, end_time, business_id, shift_date')
             .eq('shift_id', id)
+            .eq('business_id', authUser.business_id)
             .single();
 
         if (shiftError || !shift) return errorResponse('Shift not found', 404);
 
         const tz = await getBusinessTimezone(shift.business_id);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        if (shift.shift_status === 'published') {
-            if (nowBusinessTimestamp > shift.end_time) {
-                return errorResponse('Cannot modify checklist after the shift has completed.', 400);
-            }
+        if (shift.shift_status === 'published' && hasShiftEnded(shift, businessNow(tz))) {
+            return errorResponse('Cannot modify checklist after the shift has completed.', 400);
         }
 
         // Fetch template category before deletion
@@ -59,13 +54,19 @@ export async function DELETE(
             .eq('template_id', templateId)
             .maybeSingle();
 
-        const { error } = await supabase
+        const { data: removed, error } = await supabase
             .from('ShiftChecklistItem')
             .delete()
             .eq('source_template_id', templateId)
-            .eq('shift_id', id);
+            .eq('shift_id', id)
+            .select('shift_id, attach_source, source_template_id, source_item_id, order_category_id');
 
         if (error) return errorResponse(error.message, 400);
+
+        // Removed by hand: a later re-sync must neither re-add a default
+        // template's tasks nor keep a hand-attached template attached.
+        await rememberRemovedTasks(supabase, shift.business_id, removed || [], authUser.user_id);
+        await forgetAttachedTemplate(supabase, shift.business_id, id, templateId);
 
         if (template?.category === 'ordering') {
             const cleanDate = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;

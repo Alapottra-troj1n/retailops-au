@@ -748,7 +748,16 @@ export interface ShiftChecklistItem {
    * Null on rows created before the migration — all on shifts that have ended.
    */
   order_category_id?: string | null;
+  /**
+   * Why the task is on the shift (migration 040). Task re-sync only adds and
+   * removes `type_default` tasks, keeps `manual` templates, and never touches
+   * `adhoc` ones. NULL on legacy rows: read as adhoc without a template,
+   * type_default with one.
+   */
+  attach_source?: ShiftTaskAttachSource | null;
 }
+
+export type ShiftTaskAttachSource = 'type_default' | 'manual' | 'adhoc';
 
 // ==================== INSERT TYPES (for creating new records) ====================
 
@@ -903,6 +912,7 @@ export type ShiftChecklistItemInsert = Omit<ShiftChecklistItem, 'checklist_item_
   compliance_template_id?: string | null;
   compliance_submission_id?: string | null;
   order_category_id?: string | null;
+  attach_source?: ShiftTaskAttachSource | null;
 };
 
 // ==================== COMPLIANCE LOG ENGINE TABLES ====================

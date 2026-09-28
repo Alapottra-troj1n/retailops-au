@@ -12,9 +12,15 @@
  *   the two directly is off by the UTC offset — ten hours in Sydney — so every
  *   clock-in is first converted to the business's local wall-clock time, and
  *   both sides are then compared as local minutes.
+ *
+ *   Durations are the one exception. Rostered minutes are wall-clock (the
+ *   same minutesBetweenLocal the rest of the roster uses), but WORKED minutes
+ *   are measured between the two real clock instants: across a daylight-saving
+ *   change a 01:30–03:30 local session is one or three real hours, not two.
  */
 
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { minutesBetweenLocal } from '@/lib/business-time';
 
 /** Minutes after the start before a clock-in counts as late. */
 export const LATE_GRACE_MINUTES = 5;
@@ -140,14 +146,17 @@ export function pairSessions(logs: AttendanceLogRow[], timezone: string): Worked
     const sorted = [...logs].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
     const sessions: WorkedSession[] = [];
     let open: WorkedSession | null = null;
+    let openedAt = '';
 
     for (const log of sorted) {
         if (log.event_type === 'CLOCK_IN') {
             if (open) sessions.push(open); // a missing clock-out: keep it, unfinished
             open = { clock_in: instantToLocal(log.timestamp, timezone), clock_out: null, worked_minutes: null };
+            openedAt = log.timestamp;
         } else if (log.event_type === 'CLOCK_OUT' && open) {
             open.clock_out = instantToLocal(log.timestamp, timezone);
-            open.worked_minutes = Math.max(0, toMinutes(open.clock_out) - toMinutes(open.clock_in));
+            // Real elapsed time between the two instants — DST-safe.
+            open.worked_minutes = Math.max(0, Math.round((Date.parse(log.timestamp) - Date.parse(openedAt)) / 60000));
             sessions.push(open);
             open = null;
         }
@@ -235,7 +244,7 @@ export function buildEmployeeRoster(args: {
                 end,
                 shift_type: row.shift_type,
                 status: published ? 'published' : 'draft',
-                rostered_minutes: Math.max(0, endM - startM),
+                rostered_minutes: Math.max(0, minutesBetweenLocal(start, end)),
                 tasks: { done: items.filter((i) => i.status === 'done').length, total: items.length },
                 attendance: {
                     state,

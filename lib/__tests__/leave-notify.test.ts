@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NextRequest } from 'next/server';
 
 /**
@@ -54,7 +54,21 @@ function makeQuery(table: string) {
 }
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ from: (t: string) => makeQuery(t) }) }));
-vi.mock('@/lib/auth', () => ({ getAuthUser: async () => authUser, requireRole: async () => authUser }));
+vi.mock('@/lib/auth', () => ({ getAuthUser: async () => authUser, requireRole: async () => authUser, getBusinessTimezone: async () => 'Australia/Sydney' }));
+// Real "has it started" rule; the manager notification about released shifts is captured.
+const released = vi.hoisted(() => ({ calls: [] as any[], beingWorked: new Set<string>() }));
+vi.mock('@/lib/roster-release', async (orig) => ({
+    ...(await orig<typeof import('@/lib/roster-release')>()),
+    notifyShiftsReleased: async (_db: unknown, params: any) => { released.calls.push(params); },
+    // Work evidence (clock-ins, ticked tasks) is covered by roster-rules and
+    // roster-modules tests; here every upcoming shift counts as not yet worked
+    // unless a test marks it.
+    screenReleasableShifts: async (_db: unknown, _biz: string, shifts: any[]) => ({
+        releasable: shifts.filter(s => !released.beingWorked.has(s.shift_id)),
+        kept: shifts.filter(s => released.beingWorked.has(s.shift_id)).map(s => ({ ...s, reason: 'being_worked' })),
+    }),
+    cancelPendingSwaps: async () => 0,
+}));
 vi.mock('@/lib/permissions', () => ({ requirePermission: async () => authUser, hasAccess: () => false }));
 vi.mock('@/lib/audit', () => ({ logAudit: async (p: any) => { audits.push(p); } }));
 vi.mock('@/lib/notifications', () => ({
@@ -83,7 +97,17 @@ const opsFor = (table: string, op: string) => ops.filter(o => o.table === table 
 
 beforeEach(() => {
     ops = []; tables = {}; singles = {}; tablesByOp = {}; notifications = []; audits = [];
+    released.calls = [];
+    released.beingWorked = new Set();
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The fixture shifts are 7–8 Sep 2026. Only shifts that have not started
+    // are released on approval, so the clock is pinned before them.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-01T00:00:00Z'));
+});
+
+afterEach(() => {
+    vi.useRealTimers();
 });
 
 // ───────────────────────── POST /api/leave ─────────────────────────
@@ -274,6 +298,35 @@ describe('PUT /api/leave/[id] — approving over rostered shifts is decided with
 
         expect(notifications[0].type).toBe('LEAVE_APPROVED');
         expect(notifications[0].message).toMatch(/2 rostered shifts on 7 Sep\w*, 8 Sep\w* were taken off your roster\./);
+    });
+
+    it('tells the roster builders which shifts are now open', async () => {
+        await call(DECIDE_LEAVE, { status: 'approved', acknowledge_shift_conflicts: true }, 'lr-1');
+
+        expect(released.calls).toHaveLength(1);
+        expect(released.calls[0].shifts.map((s: any) => s.shift_id)).toEqual(['s-mon', 's-tue']);
+        expect(released.calls[0].why).toMatch(/leave approved/);
+    });
+
+    it('policy B: a shift that has already started is kept, only upcoming ones are released', async () => {
+        // 10:00 Sydney on Mon 7 Sep: Monday's 09:00 shift is under way.
+        vi.setSystemTime(new Date('2026-09-07T00:00:00Z'));
+
+        const res = await call(DECIDE_LEAVE, { status: 'approved', acknowledge_shift_conflicts: true }, 'lr-1');
+
+        expect(res.status).toBe(200);
+        const release = opsFor('Shift', 'update')[0];
+        expect(release.filters).toContainEqual(['in', 'shift_id', ['s-tue']]);
+        expect(res.body.data.released_shift_ids).toEqual(['s-tue']);
+    });
+
+    it('keeps a shift the person is already working (clocked in early / tasks ticked)', async () => {
+        released.beingWorked = new Set(['s-mon']);
+
+        const res = await call(DECIDE_LEAVE, { status: 'approved', acknowledge_shift_conflicts: true }, 'lr-1');
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.released_shift_ids).toEqual(['s-tue']);
     });
 
     it('if the shifts cannot be released, the leave is NOT approved', async () => {

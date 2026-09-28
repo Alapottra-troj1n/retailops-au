@@ -4,11 +4,57 @@ import { logAudit } from './audit';
 import { sendEmail } from './email';
 import { sendPushNotification } from './push-notifications';
 import { getSiteUrl } from './utils/url';
+import { resolveNotificationLink } from './notification-links';
+import { getNotificationRoute } from './notification-routes';
+import { normalizeLocalTimestamp, localDateOf } from './business-time';
+
+/**
+ * "Mon 7 Sep" from a stored shift date or local timestamp (ROSTER_AUDIT 5.10).
+ * Messages used to print the raw column — "2026-09-07T00:00:00". Calendar
+ * arithmetic only: the value is already business-local, so no timezone is
+ * applied (one would move it).
+ */
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatShiftDay(value: string | null | undefined): string {
+    const key = localDateOf(value);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return String(value ?? '');
+    const d = new Date(`${key}T00:00:00Z`);
+    // Fixed names, not toLocaleDateString: ICU spells September 'Sept' in
+    // en-AU on some runtimes and 'Sep' on others.
+    return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+
+/** "09:00–17:00" from two stored local timestamps. */
+export function formatShiftTimes(start: string | null | undefined, end: string | null | undefined): string {
+    const hm = (v: string | null | undefined) => (v ? normalizeLocalTimestamp(v).slice(11, 16) : '--:--');
+    return `${hm(start)}–${hm(end)}`;
+}
+
+/**
+ * Did an edit change anything the employee would care about? Start, end
+ * (which carry the date) or shift type. A save that changed none of them —
+ * a no-op save, or a notes-only edit — is not worth a "Shift Updated" ping.
+ */
+export function shiftTimesChanged(
+    before: { start_time?: string | null; end_time?: string | null; shift_type?: string | null; shift_date?: string | null },
+    after: { start_time?: string | null; end_time?: string | null; shift_type?: string | null; shift_date?: string | null }
+): boolean {
+    if (normalizeLocalTimestamp(before.start_time) !== normalizeLocalTimestamp(after.start_time)) return true;
+    if (normalizeLocalTimestamp(before.end_time) !== normalizeLocalTimestamp(after.end_time)) return true;
+    if (before.shift_date !== undefined && after.shift_date !== undefined
+        && localDateOf(before.shift_date) !== localDateOf(after.shift_date)) return true;
+    if (before.shift_type !== undefined && after.shift_type !== undefined
+        && (before.shift_type ?? null) !== (after.shift_type ?? null)) return true;
+    return false;
+}
 
 // --- NEW APP NOTIFICATION TYPES ---
 export type NotificationType =
     | 'ATTENDANCE_CLOCK_EVENT'
-    | 'SHIFT_SWAP_REQUESTED'
+    | 'SHIFT_SWAP_REQUESTED'        // To the colleague asked to take/swap a shift (links to their My Shifts)
+    | 'SHIFT_SWAP_APPROVAL_NEEDED'  // To managers/owners once a swap/transfer awaits approval (links to Approvals)
     | 'SHIFT_SWAP_ACCEPTED'
     | 'SHIFT_SWAP_REJECTED'
     | 'SHIFT_SWAP_APPROVED'
@@ -23,6 +69,7 @@ export type NotificationType =
     | 'SHIFT_UPDATED'
     | 'SHIFT_DELETED'
     | 'SHIFT_POOL_AVAILABLE'
+    | 'SHIFT_RELEASED'         // Sent to owner/managers when shifts are unassigned (deactivation, leave)
     | 'BROADCAST'
     | 'ATTENDANCE_REQUESTED'
     | 'CHECKLIST_REMINDER'
@@ -57,10 +104,19 @@ export interface CreateNotificationParams {
     entity_type?: string | null;
     link_url?: string | null;
     supabaseClient?: any;
+    /**
+     * Recipients who are a PARTY to the event — the requester, the target or
+     * the assignee of a shift. The owner's "notify managers about shifts"
+     * switch silences managers about OTHER people's shifts; it must not
+     * silence a manager about their own swap (ROSTER_AUDIT 9.20). Their own
+     * per-user preferences still apply.
+     */
+    party_user_ids?: Array<string | null | undefined>;
 }
 
 export async function createNotification(params: CreateNotificationParams) {
-    const { business_id, user_ids, actor_id, type, title, message, entity_id, entity_type, link_url, supabaseClient } = params;
+    const { business_id, user_ids, actor_id, type, title, message, entity_id, entity_type, link_url, supabaseClient, party_user_ids } = params;
+    const parties = new Set((party_user_ids ?? []).filter(Boolean) as string[]);
 
     if (!user_ids || user_ids.length === 0) {
         return { success: false, error: 'No recipients provided' };
@@ -79,6 +135,7 @@ export async function createNotification(params: CreateNotificationParams) {
         const MANAGER_TOGGLE_MAP: Partial<Record<NotificationType, string>> = {
             'ATTENDANCE_CLOCK_EVENT':   'notify_managers_attendance',
             'SHIFT_SWAP_REQUESTED':     'notify_managers_shifts',
+            'SHIFT_SWAP_APPROVAL_NEEDED': 'notify_managers_shifts',
             'SHIFT_SWAP_ACCEPTED':      'notify_managers_shifts',
             'SHIFT_SWAP_REJECTED':      'notify_managers_shifts',
             'SHIFT_SWAP_APPROVED':      'notify_managers_shifts',
@@ -121,7 +178,7 @@ export async function createNotification(params: CreateNotificationParams) {
 
                 if (managerRows && managerRows.length > 0) {
                     const managerIdSet = new Set(managerRows.map((m: any) => m.user_id));
-                    filteredUserIds = filteredUserIds.filter(uid => !managerIdSet.has(uid));
+                    filteredUserIds = filteredUserIds.filter(uid => !managerIdSet.has(uid) || parties.has(uid));
                 }
             }
         }
@@ -137,11 +194,15 @@ export async function createNotification(params: CreateNotificationParams) {
         // silently ignored (which would send notifications the user turned off).
         if (type !== 'BROADCAST') {
             const adminClient = createAdminClient();
+            // "Please approve this swap" was split out of SHIFT_SWAP_REQUESTED
+            // only so its link lands on Approvals; the "Shift Requests"
+            // preference still governs it.
+            const prefType = type === 'SHIFT_SWAP_APPROVAL_NEEDED' ? 'SHIFT_SWAP_REQUESTED' : type;
             const { data: disabledPrefs } = await adminClient
                 .from('UserNotificationPreference')
                 .select('user_id')
                 .in('user_id', filteredUserIds)
-                .eq('type', type)
+                .eq('type', prefType)
                 .eq('is_enabled', false);
 
             if (disabledPrefs && disabledPrefs.length > 0) {
@@ -173,7 +234,10 @@ export async function createNotification(params: CreateNotificationParams) {
             return { success: false, error: error.message };
         }
 
-        // Resolve role-specific URL for each recipient
+        // Resolve a page this recipient can actually open (ROSTER_AUDIT 9.21).
+        // Swapping the first path segment for the role produced /owner/shifts
+        // and /supervisor/shifts, neither of which exists; resolveNotificationLink
+        // checks the real pages and falls back to the role's dashboard.
         const resolvePushUrl = async (recipientId: string): Promise<string> => {
             try {
                 const { data: userRecord } = await supabase
@@ -181,24 +245,13 @@ export async function createNotification(params: CreateNotificationParams) {
                     .select('role')
                     .eq('user_id', recipientId)
                     .maybeSingle();
-                
+
                 const role = userRecord?.role || 'employee';
-                
-                if (link_url) {
-                    let targetUrl = link_url;
-                    const roles = ['employee', 'manager', 'owner'];
-                    const matchingRolePrefix = roles.find(r => targetUrl.startsWith(`/${r}/`));
-                    if (matchingRolePrefix && matchingRolePrefix !== role) {
-                        targetUrl = `/${role}${targetUrl.substring(matchingRolePrefix.length + 1)}`;
-                    } else if (targetUrl.startsWith('/') && !targetUrl.startsWith(`/${role}`)) {
-                        targetUrl = `/${role}${targetUrl}`;
-                    }
-                    return targetUrl;
-                }
-                return `/${role}/shifts`;
+                const link = link_url || getNotificationRoute(type, entity_id ?? null, role);
+                return resolveNotificationLink(link, role);
             } catch (err) {
                 console.error('[Notify] Error resolving push url:', err);
-                return '/employee/shifts';
+                return '/employee/dashboard';
             }
         };
 
@@ -357,10 +410,12 @@ export async function notifyRosterPublished(rosterId: string, businessId: string
             const startTime = String(s.start_time);
             const endTime = String(s.end_time);
             const shiftDate = String(s.shift_date);
-            const time = `${new Date(startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })} - ${new Date(endTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+            // Stored business-local: read the wall clock, never through `new Date`,
+            // which moved every time by the server's offset.
+            const time = formatShiftTimes(startTime, endTime);
             const statusLabel = newShifts.includes(s) ? '<span style="color: #059669; font-weight: bold;">(New)</span>' : '<span style="color: #d97706; font-weight: bold;">(Updated)</span>';
             return `<div style="padding: 10px; background: #f9fafb; border-radius: 6px; margin-bottom: 8px; border-left: 4px solid ${newShifts.includes(s) ? '#059669' : '#d97706'};">
-                <p style="margin: 0;"><strong>Date:</strong> ${shiftDate} ${statusLabel}</p>
+                <p style="margin: 0;"><strong>Date:</strong> ${formatShiftDay(shiftDate)} ${statusLabel}</p>
                 <p style="margin: 3px 0 0 0;"><strong>Time:</strong> ${time}</p>
             </div>`;
         }).join('');
@@ -407,7 +462,7 @@ export async function notifyShiftPublished(shiftId: string) {
     if (!shift || !shift.Employee) return;
 
     const { email, first_name, user_id } = shift.Employee;
-    const time = `${shift.start_time.split('T')[1]?.substring(0, 5)} - ${shift.end_time.split('T')[1]?.substring(0, 5)}`;
+    const time = formatShiftTimes(shift.start_time, shift.end_time);
 
     if (user_id) {
         await createNotification({
@@ -415,9 +470,10 @@ export async function notifyShiftPublished(shiftId: string) {
             user_ids: [user_id],
             type: 'SHIFT_PUBLISHED',
             title: 'New Shift Assigned',
-            message: `You have been assigned a new shift on ${shift.shift_date} (${time})`,
+            message: `You have been assigned a new shift on ${formatShiftDay(shift.shift_date)} (${time})`,
             entity_id: shiftId,
-            entity_type: 'shift'
+            entity_type: 'shift',
+            party_user_ids: [user_id],
         }).catch(err => console.error('[Notify] In-app single shift publish failed:', err));
     }
 
@@ -442,8 +498,20 @@ export async function notifyShiftPublished(shiftId: string) {
 
 /**
  * Notify a single employee that a published shift has been updated.
+ *
+ * Only when something they would notice changed — start, end (and so the
+ * date) or, when `previous.shift_type` is given, the type. Callers used to
+ * fire this on every save, so a no-op save pinged the employee (5.10). The
+ * first five parameters are unchanged; `previous` is optional.
  */
-export async function notifyShiftUpdated(shiftId: string, previousStart: string, previousEnd: string, businessId?: string, userId?: string) {
+export async function notifyShiftUpdated(
+    shiftId: string,
+    previousStart: string,
+    previousEnd: string,
+    businessId?: string,
+    userId?: string,
+    previous?: { shift_type?: string | null; shift_date?: string | null }
+) {
     const supabase = await createClient();
 
     const { data: shift } = await supabase
@@ -458,8 +526,21 @@ export async function notifyShiftUpdated(shiftId: string, previousStart: string,
     const finalUserId = userId || shift.Employee.user_id;
     const finalBusId = businessId || shift.business_id;
 
-    const newTime = `${shift.start_time.split('T')[1]?.substring(0, 5)} - ${shift.end_time.split('T')[1]?.substring(0, 5)}`;
-    const oldTime = `${previousStart.split('T')[1]?.substring(0, 5)} - ${previousEnd.split('T')[1]?.substring(0, 5)}`;
+    const changed = shiftTimesChanged(
+        { start_time: previousStart, end_time: previousEnd, shift_type: previous?.shift_type, shift_date: previous?.shift_date },
+        {
+            start_time: shift.start_time,
+            end_time: shift.end_time,
+            shift_type: previous?.shift_type !== undefined ? shift.shift_type : undefined,
+            shift_date: previous?.shift_date !== undefined ? shift.shift_date : undefined,
+        }
+    );
+    if (!changed) return;
+
+    const newTime = formatShiftTimes(shift.start_time, shift.end_time);
+    const oldTime = formatShiftTimes(previousStart, previousEnd);
+    const oldDay = formatShiftDay(previousStart);
+    const newDay = formatShiftDay(shift.shift_date || shift.start_time);
 
     if (finalUserId && finalBusId) {
         await createNotification({
@@ -467,9 +548,12 @@ export async function notifyShiftUpdated(shiftId: string, previousStart: string,
             user_ids: [finalUserId],
             type: 'SHIFT_UPDATED',
             title: 'Shift Updated',
-            message: `Your shift on ${shift.shift_date} was changed to ${newTime}`,
+            message: oldDay !== newDay
+                ? `Your shift on ${oldDay} (${oldTime}) moved to ${newDay} (${newTime})`
+                : `Your shift on ${newDay} was changed from ${oldTime} to ${newTime}`,
             entity_id: shiftId,
-            entity_type: 'shift'
+            entity_type: 'shift',
+            party_user_ids: [finalUserId],
         }).catch(err => console.error('[Notify] In-app shift update failed:', err));
     }
 
@@ -502,9 +586,10 @@ export async function notifyShiftDeleted(employeeEmail: string, employeeName: st
             user_ids: [userId],
             type: 'SHIFT_DELETED',
             title: 'Shift Cancelled',
-            message: `Your shift on ${shiftDate} (${shiftTime}) has been removed.`,
+            message: `Your shift on ${/^\d{4}-\d{2}-\d{2}/.test(shiftDate) ? formatShiftDay(shiftDate) : shiftDate} (${shiftTime}) has been removed.`,
             entity_id: null,
-            entity_type: 'shift'
+            entity_type: 'shift',
+            party_user_ids: [userId],
         }).catch(err => console.error('[Notify] In-app shift delete failed:', err));
     }
 

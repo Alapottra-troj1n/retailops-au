@@ -140,8 +140,9 @@ export function ApproveOverShiftsDialog({
                     </ul>
 
                     <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                        The {one ? "shift stays" : "shifts stay"} on the roster as open {one ? "slot" : "slots"} — reassign{" "}
-                        {one ? "it" : "them"} from the Roster page afterwards. Rejecting leaves the roster as it is.
+                        The {one ? "shift stays" : "shifts stay"} on the roster, unassigned — {one ? "it appears" : "they appear"} in
+                        the roster&rsquo;s &ldquo;Open shifts&rdquo; row, where you can assign someone else. Rejecting leaves the
+                        roster as it is.
                     </p>
                 </DialogBody>
 

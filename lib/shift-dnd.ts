@@ -1,4 +1,5 @@
 import type { DragEvent, MouseEvent } from "react";
+import { hasShiftEnded } from "./business-time";
 
 /**
  * Drag-and-drop of roster shifts between grid cells.
@@ -56,8 +57,9 @@ export function shiftTimeParts(shift: DraggableShift) {
 /**
  * Body for PUT /api/shift/:id that moves a shift to another day and/or
  * employee while keeping its start/end times (and overnight span).
- * roster_start / roster_end let the API expand the roster if the target day
- * falls outside it, the same way the edit dialog does.
+ * roster_start / roster_end are still sent but no longer used: the API moves
+ * the shift into the roster covering the target day, or grows one to that
+ * day's week (ROSTER_AUDIT.md 4.7 / 9.3).
  */
 export function buildMoveShiftPayload(
     shift: DraggableShift,
@@ -80,9 +82,16 @@ export function buildMoveShiftPayload(
 /**
  * A shift can be dragged unless it is published and has already ended — the
  * API refuses that update, so the grid should not offer it.
+ *
+ * `nowLocal` is the BUSINESS's "now" as a local timestamp (businessNow(tz)
+ * from lib/business-time). Pass it: the end time is business wall-clock, and
+ * comparing it with the browser's clock is off by the difference between the
+ * viewer's timezone and the venue's. Without it the browser clock is used, as
+ * before, so existing callers keep working.
  */
-export function isShiftMovable(shift: DraggableShift | null | undefined): boolean {
+export function isShiftMovable(shift: DraggableShift | null | undefined, nowLocal?: string): boolean {
     if (!shift) return false;
     if (!shift.shift_status || shift.shift_status === "draft") return true;
+    if (nowLocal) return !hasShiftEnded(shift, nowLocal);
     return new Date() < new Date(shift.end_time);
 }

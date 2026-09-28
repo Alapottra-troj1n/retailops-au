@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
-import { Toaster } from "sonner";
+import { AppToaster } from "@/components/providers/app-toaster";
 import { QueryProvider } from "@/components/providers/query-provider";
 import { PushNotificationManager } from "@/components/push-notification-manager";
 import "./globals.css";
@@ -84,17 +84,7 @@ export default function RootLayout({
             `,
           }}
         />
-        <Toaster
-          position="top-right"
-          richColors
-          closeButton
-          toastOptions={{
-            duration: 4000,
-            style: {
-              fontFamily: 'var(--font-inter)',
-            },
-          }}
-        />
+        <AppToaster />
       </body>
     </html>
   );

@@ -6,6 +6,8 @@ import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { createNotification } from '@/lib/notifications';
+import { requiresOrderShift } from '@/lib/order-guide-engine';
+import { callerEmployeeId } from '@/lib/roster-guards';
 
 /**
  * GET /api/order-reports
@@ -165,16 +167,17 @@ export async function GET(request: NextRequest) {
  */
 async function resolveShiftForOrder(
     supabase: ReturnType<typeof createAdminClient>,
-    authUser: { business_id: string; employee_id?: string },
+    authUser: { business_id: string },
+    employeeId: string | undefined,
     date: string
 ): Promise<string | null> {
-    if (!authUser.employee_id) return null;
+    if (!employeeId) return null;
 
     const { data: shifts, error } = await supabase
         .from('Shift')
         .select('shift_id, start_time, end_time')
         .eq('business_id', authUser.business_id)
-        .eq('employee_id', authUser.employee_id)
+        .eq('employee_id', employeeId)
         .eq('shift_status', 'published')
         .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
 
@@ -255,10 +258,52 @@ export async function POST(request: NextRequest) {
         // Missing from the URL does NOT mean the person has no shift, so this
         // resolves it rather than refusing. Refusal is reserved for the case
         // where they genuinely have none, which is what the rule is about.
-        let resolvedShiftId: string | null = shiftId || null;
+        //
+        // Every id in the body is checked against the caller's business
+        // before use: this runs on the admin client, which RLS does not
+        // restrict, so an unchecked shiftId / categoryId from another business
+        // would have its checklist ticked and a report pointed at it.
+        const { data: category, error: categoryError } = await supabase
+            .from('OrderCategory')
+            .select('category_id, category_name')
+            .eq('business_id', authUser.business_id)
+            .eq('category_id', categoryId)
+            .maybeSingle();
+        if (categoryError) {
+            console.error('[order-reports POST] Category lookup failed:', categoryError.message);
+            return errorResponse('Could not verify the order category.', 500);
+        }
+        if (!category) return errorResponse('Order category not found', 404);
 
-        if (authUser.role !== 'owner' && !resolvedShiftId) {
-            resolvedShiftId = await resolveShiftForOrder(supabase, authUser, String(date).slice(0, 10));
+        // Same rule the ordering screens apply (requiresOrderShift): custom
+        // roles and supervisors included, so they are never shown an order
+        // they cannot then confirm.
+        const shiftBound = requiresOrderShift(authUser.role);
+        const ownEmployeeId = shiftBound ? await callerEmployeeId(authUser, supabase) : undefined;
+
+        let resolvedShiftId: string | null = null;
+        if (shiftId) {
+            const { data: shift, error: shiftError } = await supabase
+                .from('Shift')
+                .select('shift_id, employee_id')
+                .eq('business_id', authUser.business_id)
+                .eq('shift_id', shiftId)
+                .maybeSingle();
+            if (shiftError) {
+                console.error('[order-reports POST] Shift lookup failed:', shiftError.message);
+                return errorResponse('Could not verify the shift.', 500);
+            }
+            if (!shift) return errorResponse('Shift not found', 404);
+            // Staff confirm orders against their OWN shift. Only the owner
+            // (not shift-bound) may record an order against someone else's.
+            if (shiftBound && (!ownEmployeeId || shift.employee_id !== ownEmployeeId)) {
+                return errorResponse('You can only confirm an order against your own shift.', 403);
+            }
+            resolvedShiftId = shift.shift_id;
+        }
+
+        if (shiftBound && !resolvedShiftId) {
+            resolvedShiftId = await resolveShiftForOrder(supabase, authUser, ownEmployeeId, String(date).slice(0, 10));
 
             if (!resolvedShiftId) {
                 return errorResponse(
@@ -372,22 +417,31 @@ export async function POST(request: NextRequest) {
         //    match to any report, which is the mismatch this whole area is about.
         if (resolvedShiftId) {
             // Resolve by the category foreign key (migration 002); fall back to
-            // the task name only for rows created before it.
+            // the task name only for unlinked rows created before it. Every
+            // read and write is scoped to the caller's business.
             const { data: linkedItem } = await supabase
                 .from('ShiftChecklistItem')
                 .select('checklist_item_id, status, proof_image_required, proof_image_url')
+                .eq('business_id', authUser.business_id)
                 .eq('shift_id', resolvedShiftId)
-                .eq('order_category_id', categoryId)
+                .eq('order_category_id', category.category_id)
+                .limit(1)
                 .maybeSingle();
 
             let checklistItem = linkedItem;
 
             if (!checklistItem) {
+                const legacyTexts = Array.from(new Set(
+                    [category.category_name, categoryName].filter(Boolean).map((n: string) => `Order ${n}`)
+                ));
                 const { data: legacyItem } = await supabase
                     .from('ShiftChecklistItem')
                     .select('checklist_item_id, status, proof_image_required, proof_image_url')
+                    .eq('business_id', authUser.business_id)
                     .eq('shift_id', resolvedShiftId)
-                    .eq('task_text', `Order ${categoryName}`)
+                    .is('order_category_id', null)
+                    .in('task_text', legacyTexts)
+                    .limit(1)
                     .maybeSingle();
                 checklistItem = legacyItem;
             }
@@ -405,6 +459,8 @@ export async function POST(request: NextRequest) {
                         completed_at: new Date().toISOString(),
                         proof_image_url: proofImageUrl || checklistItem.proof_image_url || null
                     })
+                    .eq('business_id', authUser.business_id)
+                    .eq('shift_id', resolvedShiftId)
                     .eq('checklist_item_id', checklistItem.checklist_item_id);
             }
         }
@@ -421,7 +477,11 @@ export async function POST(request: NextRequest) {
                 const ownerUserIds = (owners ?? []).map((o: any) => o.user_id);
                 if (ownerUserIds.length > 0) {
                     const actorName = `${authUser.first_name} ${authUser.last_name}`;
-                    const confirmTime = new Date().toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false });
+                    // The business's clock, not the server's (UTC on Vercel).
+                    const { getBusinessTimezone } = await import('@/lib/auth');
+                    const { getTimeInTimezone } = await import('@/lib/timezone-utils');
+                    const timezone = (await getBusinessTimezone(authUser.business_id)) || 'Australia/Sydney';
+                    const confirmTime = getTimeInTimezone(new Date().toISOString(), timezone);
 
                     await createNotification({
                         business_id: authUser.business_id,

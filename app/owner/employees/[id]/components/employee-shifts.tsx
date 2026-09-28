@@ -8,6 +8,7 @@ import { apiGet } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone } from "@/lib/timezone-utils";
+import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 import { LATE_GRACE_MINUTES, type EmployeeRoster, type RosterShift, type ShiftAttendanceState, type WorkedSession } from "@/lib/employee-roster";
 import {
     AgendaDays, MonthCalendar, PeriodBody, PeriodCard, PeriodControls, PeriodLegend, Stat, StatChip, SummaryBar,
@@ -137,8 +138,13 @@ function UnscheduledRow({ session }: { session: WorkedSession }) {
  * Paged on the server — each period is one request to
  * /api/employees/[id]/roster, and the neighbouring periods are fetched in the
  * background so stepping is instant.
+ *
+ * Shared by the owner profile and the manager / supervisor team profile
+ * (app/manager/team/[id]), so both show the same periods, published / draft
+ * state and attendance (ROSTER_AUDIT 9.8). `rosterHref` is where "open the
+ * roster" points for the viewer.
  */
-export function EmployeeShifts({ employeeId }: { employeeId: string }) {
+export function EmployeeShifts({ employeeId, rosterHref = "/owner/roster" }: { employeeId: string; rosterHref?: string }) {
     const { businessTimezone } = useBusinessTimezone();
     const queryClient = useQueryClient();
 
@@ -160,6 +166,16 @@ export function EmployeeShifts({ employeeId }: { employeeId: string }) {
         // skeleton on every arrow press.
         placeholderData: keepPreviousData,
     });
+
+    // Keep the tab current while it is open: a shift edited, published, moved
+    // or swapped, a clock-in at the kiosk, or a task ticked refetches this
+    // person's periods (debounced by the invalidator).
+    const realtimeConfigs = useMemo(() => [
+        { table: "Shift", queryKeys: [["employee-roster", employeeId]] },
+        { table: "AttendanceLog", queryKeys: [["employee-roster", employeeId]], filter: `employee_id=eq.${employeeId}` },
+        { table: "ShiftChecklistItem", queryKeys: [["employee-roster", employeeId]] },
+    ], [employeeId]);
+    useRealtimeInvalidator(realtimeConfigs);
 
     useEffect(() => {
         for (const n of nav.neighbours) queryClient.prefetchQuery(rosterQuery(n.fromKey, n.toKey));
@@ -212,7 +228,7 @@ export function EmployeeShifts({ employeeId }: { employeeId: string }) {
                 emptyHint={
                     <>
                         Use the arrows to look at another {nav.period}, or{" "}
-                        <Link href="/owner/roster" className="font-semibold text-[hsl(var(--brand))] underline-offset-2 hover:underline">
+                        <Link href={rosterHref} className="font-semibold text-[hsl(var(--brand))] underline-offset-2 hover:underline">
                             open the roster
                         </Link>{" "}
                         to add shifts.

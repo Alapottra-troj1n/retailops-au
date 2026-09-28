@@ -36,7 +36,15 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useBusinessTimezone } from "@/lib/timezone-context";
-import { getDateInTimezone } from "@/lib/timezone-utils";
+import { useClientNow } from "@/hooks/use-client-now";
+import { businessNow, hasShiftStarted, minutesBetweenLocal, normalizeLocalTimestamp } from "@/lib/business-time";
+import { formatShiftDate, shiftClock, swapBlockReason } from "@/lib/shift-utils";
+
+/** Rostered length in hours, from the business-local times (no browser timezone). */
+function shiftHours(start?: string | null, end?: string | null): number {
+    if (!start || !end) return 0;
+    return Math.max(0, minutesBetweenLocal(start, end) / 60);
+}
 
 interface ShiftSwapDialogProps {
     open: boolean;
@@ -52,6 +60,15 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
     const [targetShift, setTargetShift] = useState("");
     const [offerType, setOfferType] = useState<"transfer" | "swap" | "pool">("transfer");
     const [poolType, setPoolType] = useState<"transfer" | "swap">("transfer");
+    // The API's refusal, shown in the dialog (not only as a toast that vanishes).
+    const [submitError, setSubmitError] = useState<string | null>(null);
+
+    // Business clock: "has it started / too close to start" is the business's
+    // answer, not the viewer's timezone (ROSTER_AUDIT 9.11).
+    const clientNow = useClientNow(30_000);
+    const nowLocal = clientNow ? businessNow(businessTimezone, clientNow) : "";
+    const todayStr = nowLocal.slice(0, 10);
+    const blockReason = swapBlockReason(shift, nowLocal);
 
     // Safe shift fields
     const shiftId = shift?.shift_id;
@@ -72,34 +89,38 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
     });
 
     const { data: rawColleagueShifts = [], isLoading: isLoadingShifts } = useQuery({
-        queryKey: ["colleague-shifts", targetEmployee, shiftStartTime, shiftEndTime],
+        queryKey: ["colleague-shifts", targetEmployee, shiftStartTime, shiftEndTime, todayStr],
         queryFn: async () => {
             if (!targetEmployee) return [];
-            const todayStr = getDateInTimezone(new Date().toISOString(), businessTimezone);
             const excludeParams = (shiftStartTime && shiftEndTime)
                 ? `&exclude_start_time=${encodeURIComponent(shiftStartTime)}&exclude_end_time=${encodeURIComponent(shiftEndTime)}`
                 : '';
             const data = await apiGet<any[]>(`/shifts/colleague?employee_id=${targetEmployee}&from=${todayStr}${excludeParams}`);
             return Array.isArray(data) ? data : [];
         },
-        enabled: !!targetEmployee && offerType === "swap",
+        enabled: !!targetEmployee && offerType === "swap" && !!todayStr,
     });
 
     // Filter out any colleague shifts that have identical start & end time to the user's current shift
     const colleagueShifts = useMemo(() => {
         return (rawColleagueShifts || []).filter((s: any) => {
             if (!s?.start_time) return false;
-            if (shiftStartTime && shiftEndTime && s.start_time === shiftStartTime && s.end_time === shiftEndTime) {
+            // A shift that has already started can't be traded.
+            if (nowLocal && hasShiftStarted(s, nowLocal)) return false;
+            if (shiftStartTime && shiftEndTime
+                && normalizeLocalTimestamp(s.start_time) === normalizeLocalTimestamp(shiftStartTime)
+                && normalizeLocalTimestamp(s.end_time) === normalizeLocalTimestamp(shiftEndTime)) {
                 return false;
             }
             return true;
         });
-    }, [rawColleagueShifts, shiftStartTime, shiftEndTime]);
+    }, [rawColleagueShifts, shiftStartTime, shiftEndTime, nowLocal]);
 
     // Reset target selections when switching tabs
     useEffect(() => {
         setTargetEmployee("");
         setTargetShift("");
+        setSubmitError(null);
     }, [offerType]);
 
     // Reset all state when dialog closes
@@ -109,6 +130,7 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
             setTargetShift("");
             setOfferType("transfer");
             setPoolType("transfer");
+            setSubmitError(null);
         }
     }, [open]);
 
@@ -125,13 +147,26 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
             setTargetEmployee("");
             setTargetShift("");
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error) => {
+            const message = describeSwapRefusal(err?.message);
+            setSubmitError(message);
+            toast.error(message);
+            // The shift or request may have changed (expired, taken, moved).
+            queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["my-swap-requests"] });
+        },
     });
 
     const handleSubmit = () => {
         if (!shiftId) {
             return toast.error("Invalid shift selected");
         }
+
+        if (blockReason) {
+            setSubmitError(blockReason);
+            return;
+        }
+        setSubmitError(null);
 
         if (offerType !== "pool" && !targetEmployee) {
             return toast.error("Please select a colleague");
@@ -144,10 +179,10 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
         if (offerType === "swap") {
             const selectedColleagueShift = (colleagueShifts || []).find((s: any) => s?.shift_id === targetShift);
             if (selectedColleagueShift && shiftStartTime && selectedColleagueShift.start_time) {
-                const currentStart = new Date(shiftStartTime).getTime();
-                const currentEnd = shiftEndTime ? new Date(shiftEndTime).getTime() : currentStart;
-                const targetStart = new Date(selectedColleagueShift.start_time).getTime();
-                const targetEnd = selectedColleagueShift.end_time ? new Date(selectedColleagueShift.end_time).getTime() : targetStart;
+                const currentStart = normalizeLocalTimestamp(shiftStartTime);
+                const currentEnd = shiftEndTime ? normalizeLocalTimestamp(shiftEndTime) : currentStart;
+                const targetStart = normalizeLocalTimestamp(selectedColleagueShift.start_time);
+                const targetEnd = selectedColleagueShift.end_time ? normalizeLocalTimestamp(selectedColleagueShift.end_time) : targetStart;
 
                 if (currentStart === targetStart && currentEnd === targetEnd) {
                     return toast.error("Cannot swap with a shift at the exact same time.");
@@ -165,14 +200,11 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
 
     if (!shift) return null;
 
-    const formattedDate = shiftStartTime
-        ? new Date(shiftStartTime).toLocaleDateString("en-AU", { weekday: "long", month: "short", day: "numeric" })
-        : "";
-    const formattedStartTime = shiftStartTime ? shiftStartTime.split('T')[1]?.substring(0, 5) : "";
-    const formattedEndTime = shiftEndTime ? shiftEndTime.split('T')[1]?.substring(0, 5) : "";
-    const currentShiftHours = (shiftStartTime && shiftEndTime)
-        ? Math.max(0, (new Date(shiftEndTime).getTime() - new Date(shiftStartTime).getTime()) / (1000 * 60 * 60))
-        : 0;
+    // Dates and times as rostered (business-local), whatever the viewer's timezone.
+    const formattedDate = formatShiftDate(shiftStartTime, { weekday: "long", month: "short", day: "numeric" });
+    const formattedStartTime = shiftClock(shiftStartTime);
+    const formattedEndTime = shiftClock(shiftEndTime);
+    const currentShiftHours = shiftHours(shiftStartTime, shiftEndTime);
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -195,6 +227,14 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
                 </DialogHeader>
 
                 <DialogBody className="space-y-4 px-4 sm:px-6 py-4">
+                    {/* Why this can't go ahead: started / too close to start, or the API's refusal. */}
+                    {(blockReason || submitError) && (
+                        <div role="alert" className="flex items-start gap-2.5 p-3 rounded-xl border border-[hsl(var(--danger))]/30 bg-[hsl(var(--danger-light))] text-[hsl(var(--danger-fg))]">
+                            <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                            <p className="text-xs font-semibold leading-relaxed wrap-break-word">{blockReason || submitError}</p>
+                        </div>
+                    )}
+
                     {/* Current Shift Highlight Card */}
                     <div className="p-3.5 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 space-y-2">
                         <div className="flex items-center justify-between">
@@ -343,13 +383,10 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
                                                 ) : (
                                                     (colleagueShifts || []).map((s: any) => {
                                                         if (!s?.start_time) return null;
-                                                        const d = new Date(s.start_time);
-                                                        const dateStr = d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
-                                                        const sTime = s.start_time?.split('T')[1]?.substring(0, 5) || "";
-                                                        const eTime = s.end_time?.split('T')[1]?.substring(0, 5) || "";
-                                                        const diffHours = (s.start_time && s.end_time)
-                                                            ? Math.max(0, (new Date(s.end_time).getTime() - new Date(s.start_time).getTime()) / (1000 * 60 * 60))
-                                                            : 0;
+                                                        const dateStr = formatShiftDate(s.start_time);
+                                                        const sTime = shiftClock(s.start_time);
+                                                        const eTime = shiftClock(s.end_time);
+                                                        const diffHours = shiftHours(s.start_time, s.end_time);
                                                         const hoursStr = diffHours > 0 ? `${diffHours % 1 === 0 ? diffHours : diffHours.toFixed(1)}h` : '';
                                                         return (
                                                             <SelectItem key={s.shift_id} value={s.shift_id}>
@@ -396,7 +433,7 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
                                                     </span>
                                                 </div>
                                                 <p className="font-bold text-xs text-[hsl(var(--foreground))]">
-                                                    {shiftStartTime ? new Date(shiftStartTime).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' }) : "—"}
+                                                    {formatShiftDate(shiftStartTime) || "—"}
                                                 </p>
                                                 <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
                                                     {formattedStartTime}–{formattedEndTime}
@@ -412,7 +449,7 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
                                                     {(() => {
                                                         const sel = (colleagueShifts || []).find((s: any) => s?.shift_id === targetShift);
                                                         if (!sel || !sel.start_time || !sel.end_time) return null;
-                                                        const hours = Math.max(0, (new Date(sel.end_time).getTime() - new Date(sel.start_time).getTime()) / (1000 * 60 * 60));
+                                                        const hours = shiftHours(sel.start_time, sel.end_time);
                                                         return (
                                                             <span className="text-[10px] text-[hsl(var(--muted-foreground))] font-semibold">
                                                                 {hours > 0 ? `${hours % 1 === 0 ? hours : hours.toFixed(1)}h` : ""}
@@ -423,12 +460,12 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
                                                 {(() => {
                                                     const sel = (colleagueShifts || []).find((s: any) => s?.shift_id === targetShift);
                                                     if (!sel || !sel.start_time) return <p className="text-xs text-muted-foreground">—</p>;
-                                                    const selStart = sel.start_time?.split('T')[1]?.substring(0, 5) || "";
-                                                    const selEnd = sel.end_time?.split('T')[1]?.substring(0, 5) || "";
+                                                    const selStart = shiftClock(sel.start_time);
+                                                    const selEnd = shiftClock(sel.end_time);
                                                     return (
                                                         <>
                                                             <p className="font-bold text-xs text-[hsl(var(--foreground))]">
-                                                                {new Date(sel.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                {formatShiftDate(sel.start_time)}
                                                             </p>
                                                             <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
                                                                 {selStart}–{selEnd}
@@ -533,7 +570,7 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
                     <Button
                         onClick={handleSubmit}
                         loading={swapMutation.isPending}
-                        disabled={(offerType !== "pool" && !targetEmployee) || (offerType === "swap" && !targetShift)}
+                        disabled={!!blockReason || (offerType !== "pool" && !targetEmployee) || (offerType === "swap" && !targetShift)}
                         className="h-11 sm:h-10 w-full sm:w-auto text-xs sm:text-sm font-bold rounded-xl px-6 shadow-xs"
                     >
                         {offerType === "swap" ? "Request Swap" :
@@ -544,4 +581,18 @@ export function ShiftSwapDialog({ open, onOpenChange, shift, role }: ShiftSwapDi
             </DialogContent>
         </Dialog>
     );
+}
+
+/**
+ * The swap API's refusal in words an employee can act on. Known reasons get a
+ * clearer line; anything else is shown as the API said it.
+ */
+function describeSwapRefusal(message: string | null | undefined): string {
+    const m = (message || "").trim();
+    if (!m) return "The request could not be sent. Please try again.";
+    if (/expired|already started|started or passed|has started/i.test(m)) {
+        return "This shift has already started, so the request has expired and can no longer go ahead.";
+    }
+    if (/at least \d+ hours? before/i.test(m)) return m + " Please speak to your manager.";
+    return m;
 }

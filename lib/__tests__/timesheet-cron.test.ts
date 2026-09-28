@@ -22,12 +22,16 @@ const state = vi.hoisted(() => ({
     admin: null as any,
     tables: {} as Record<string, Result>,
     upserts: [] as unknown[],
+    upsertError: null as { message: string } | null,
     updates: [] as Array<{ table: string; payload: unknown }>,
     generate: vi.fn(),
 }));
 
 function makeQuery(table: string) {
-    const result = () => state.tables[table] ?? { data: [], error: null };
+    let upserted: unknown = null;
+    const result = () => upserted !== null
+        ? { data: state.upsertError ? null : upserted, error: state.upsertError }
+        : state.tables[table] ?? { data: [], error: null };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const q: any = {
         select: () => q,
@@ -35,11 +39,14 @@ function makeQuery(table: string) {
         gte: () => q,
         lte: () => q,
         in: () => q,
+        not: () => q,
+        is: () => q,
         order: () => q,
         maybeSingle: () => Promise.resolve(result()),
         // The approved lock paginates with range(); nothing is approved here.
         range: () => Promise.resolve({ data: [], error: null }),
-        upsert: (rows: unknown) => { state.upserts.push(rows); return Promise.resolve({ error: null }); },
+        // New rows are inserted with conflict-ignore and read back via select().
+        upsert: (rows: unknown) => { state.upserts.push(rows); upserted = rows; return q; },
         update: (payload: unknown) => { state.updates.push({ table, payload }); return q; },
         then: (res: (v: Result) => unknown, rej: (e: unknown) => unknown) =>
             Promise.resolve(result()).then(res, rej),
@@ -102,6 +109,7 @@ beforeEach(() => {
     process.env.CRON_SECRET = SECRET;
     state.admin = { from: (t: string) => makeQuery(t) };
     state.upserts = [];
+    state.upsertError = null;
     state.updates = [];
     state.tables = { Business: { data: [business()], error: null } };
     state.generate.mockReset();
@@ -186,16 +194,10 @@ describe('cron/generate-timesheets — each business runs on its own schedule', 
     });
 
     it('a failed write leaves the marker alone so the next tick retries', async () => {
-        state.admin = {
-            from: (t: string) => {
-                const q = makeQuery(t);
-                if (t === 'TimeSheet') q.upsert = () => Promise.resolve({ error: { message: 'disk full' } });
-                return q;
-            },
-        };
+        state.upsertError = { message: 'disk full' };
         const { data } = await tick(SYDNEY_0300);
         expect(state.updates).toHaveLength(0);
-        expect(data.businesses[0].error).toMatch(/Upsert failed/);
+        expect(data.businesses[0].error).toMatch(/Write failed: disk full/);
     });
 
     it('one business failing does not stop the next', async () => {

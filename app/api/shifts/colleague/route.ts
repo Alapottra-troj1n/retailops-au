@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
-import { getDateInTimezone } from '@/lib/timezone-utils';
+import { businessNow, minutesBetweenLocal, normalizeLocalTimestamp } from '@/lib/business-time';
 
 /**
  * GET /api/shifts/colleague
@@ -25,11 +25,12 @@ export async function GET(request: NextRequest) {
         const exclude_start_time = searchParams.get('exclude_start_time');
         const exclude_end_time = searchParams.get('exclude_end_time');
         let from = searchParams.get('from');
-        
-        if (!from) {
-            const timezone = await getBusinessTimezone(authUser.business_id);
-            from = getDateInTimezone(new Date().toISOString(), timezone);
-        }
+
+        // The business's clock, not the server's (UTC): the times are its
+        // local wall-clock.
+        const timezone = await getBusinessTimezone(authUser.business_id);
+        const nowLocal = businessNow(timezone);
+        if (!from) from = nowLocal.slice(0, 10);
 
         if (!employee_id) {
             return errorResponse('employee_id is required', 400);
@@ -72,18 +73,19 @@ export async function GET(request: NextRequest) {
             return errorResponse(error.message, 400);
         }
 
-        // Filter out shifts that have already started, are ongoing, or start within 2 hours
-        const now = new Date();
-        const twoHoursFromNow = new Date(now.getTime() + (2 * 60 * 60 * 1000));
-
+        // Filter out shifts that have already started, are ongoing, or start
+        // within 2 hours — by the BUSINESS's clock. new Date(naive) read the
+        // local times as UTC on the server, ~10 hours off for AU businesses.
         const upcomingTradeableShifts = (shifts ?? []).filter((s: any) => {
             if (!s.start_time) return false;
-            const start = new Date(s.start_time);
-            if (start.getTime() < twoHoursFromNow.getTime()) return false;
-            
+            if (minutesBetweenLocal(nowLocal, s.start_time) < 120) return false;
+
             // Cannot swap with a shift scheduled at the exact same start and end time
             if (exclude_start_time && exclude_end_time) {
-                if (s.start_time === exclude_start_time && s.end_time === exclude_end_time) {
+                if (
+                    normalizeLocalTimestamp(s.start_time) === normalizeLocalTimestamp(exclude_start_time) &&
+                    normalizeLocalTimestamp(s.end_time) === normalizeLocalTimestamp(exclude_end_time)
+                ) {
                     return false;
                 }
             }

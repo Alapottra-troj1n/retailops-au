@@ -4,6 +4,10 @@ import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { repriceTimesheet } from '@/lib/timesheet-reprice';
+import { summariseRosteredShifts } from '@/lib/timesheet-engine';
+import { getBusinessTimezone } from '@/lib/auth';
+import { isLockedTimesheet, LOCKED_STATUS_FILTER } from '@/lib/timesheet-approved-lock';
+import { fetchAllRows } from '@/lib/supabase-paginate';
 
 /**
  * POST /api/timesheets/bulk/match-roster
@@ -75,6 +79,7 @@ type Row = {
     rostered_hours: number | null;
     gross_pay: number | null;
     notes: string | null;
+    paid_in_payroll_id?: string | null;
 };
 
 export async function POST(request: NextRequest) {
@@ -103,7 +108,7 @@ export async function POST(request: NextRequest) {
             .select(`
                 timesheet_id, business_id, employee_id, date, status,
                 actual_start, actual_end, actual_hours, break_hours,
-                rostered_start, rostered_end, rostered_hours, gross_pay, notes
+                rostered_start, rostered_end, rostered_hours, gross_pay, notes, paid_in_payroll_id
             `)
             .eq('business_id', authUser.business_id)
             .in('timesheet_id', ids);
@@ -116,20 +121,84 @@ export async function POST(request: NextRequest) {
         const skipped: Array<{ timesheet_id: string; reason: string }> = [];
         const eligible: Row[] = [];
 
-        for (const id of ids) {
-            const ts = found.get(id);
+        /*
+          ROSTER_AUDIT 5.3 — pay from the roster as it is NOW, not from the
+          snapshot taken when the timesheet was generated. A shift shortened,
+          split or deleted after generation used to be paid at its old length.
+          Only for rows this route may change (unapproved); approved rows are
+          skipped below without being looked at.
+        */
+        const open = [...found.values()].filter(t => !isLockedTimesheet(t));
+        const currentRoster = new Map<string, ReturnType<typeof summariseRosteredShifts>>();
+        if (open.length > 0) {
+            const dates = open.map(t => String(t.date).slice(0, 10)).sort();
+            const employeeIds = [...new Set(open.map(t => t.employee_id))];
 
-            if (!ts) {
+            // Paged: PostgREST caps a response at 1000 rows, and a truncated
+            // roster would read as "shift removed" for everyone past the cap.
+            type ShiftRow = { employee_id: string; shift_date: string; start_time: string; end_time: string };
+            let shifts: ShiftRow[];
+            try {
+                shifts = await fetchAllRows<ShiftRow>(() => supabase
+                    .from('Shift')
+                    .select('shift_id, employee_id, shift_date, start_time, end_time')
+                    .eq('business_id', authUser.business_id)
+                    .eq('shift_status', 'published')
+                    .in('employee_id', employeeIds)
+                    .gte('shift_date', dates[0])
+                    .lte('shift_date', `${dates[dates.length - 1]}T23:59:59`)
+                    .order('shift_id'),
+                'the current roster');
+            } catch (e) {
+                return errorResponse(`Could not read the current roster: ${e instanceof Error ? e.message : String(e)}`, 500);
+            }
+
+            const timezone = await getBusinessTimezone(authUser.business_id);
+            const byKey = new Map<string, Array<{ start_time: string; end_time: string }>>();
+            for (const s of shifts) {
+                const key = `${s.employee_id}|${String(s.shift_date).slice(0, 10)}`;
+                byKey.set(key, [...(byKey.get(key) ?? []), s]);
+            }
+            for (const t of open) {
+                const key = `${t.employee_id}|${String(t.date).slice(0, 10)}`;
+                currentRoster.set(t.timesheet_id, summariseRosteredShifts(byKey.get(key) ?? [], timezone));
+            }
+        }
+
+        for (const id of ids) {
+            const found_ts = found.get(id);
+
+            if (!found_ts) {
                 skipped.push({ timesheet_id: id, reason: 'Not found' });
                 continue;
             }
 
             // Approval locks the record, exactly as it does for an edit through
             // PUT /api/timesheets/[id]. Reopen it first — that is auditable.
-            if (ts.status === 'approved') {
+            // A row already paid in a payroll run is locked the same way.
+            if (found_ts.status === 'approved' || found_ts.paid_in_payroll_id) {
                 skipped.push({ timesheet_id: id, reason: 'Approved and locked' });
                 continue;
             }
+            // A rejection is a manager's decision too; reopen it first.
+            if (isLockedTimesheet(found_ts)) {
+                skipped.push({ timesheet_id: id, reason: 'Rejected and locked' });
+                continue;
+            }
+
+            // The current roster replaces the stored snapshot. No published
+            // shift that day any more means there is nothing to match.
+            const roster = currentRoster.get(id);
+            if (!roster) {
+                skipped.push({
+                    timesheet_id: id,
+                    reason: found_ts.rostered_start
+                        ? 'The rostered shift was removed after this timesheet was generated'
+                        : 'No rostered shift for this day',
+                });
+                continue;
+            }
+            const ts: Row = { ...found_ts, ...roster };
 
             // Nothing to match against. This is the common one: a day generated
             // from attendance with no rostered shift behind it, where "as
@@ -187,6 +256,10 @@ export async function POST(request: NextRequest) {
             const rosteredHours = Number(ts.rostered_hours ?? 0);
 
             const updates: Record<string, unknown> = {
+                // The current roster, which may differ from the stored snapshot.
+                rostered_start: ts.rostered_start,
+                rostered_end: ts.rostered_end,
+                rostered_hours: ts.rostered_hours,
                 actual_start: ts.rostered_start,
                 actual_end: ts.rostered_end,
                 actual_hours: Number(rosteredHours.toFixed(2)),
@@ -207,15 +280,24 @@ export async function POST(request: NextRequest) {
             }
             Object.assign(updates, repriced.values);
 
-            const { error: updateError } = await supabase
+            const { data: updatedRows, error: updateError } = await supabase
                 .from('TimeSheet')
                 .update(updates)
                 .eq('timesheet_id', ts.timesheet_id)
                 // Scoped on the write itself, not only on the read above.
-                .eq('business_id', authUser.business_id);
+                .eq('business_id', authUser.business_id)
+                // Guarded at write time: a row approved, rejected or paid since
+                // the read above matches nothing and is reported as skipped.
+                .not('status', 'in', LOCKED_STATUS_FILTER)
+                .is('paid_in_payroll_id', null)
+                .select('timesheet_id');
 
             if (updateError) {
                 skipped.push({ timesheet_id: ts.timesheet_id, reason: updateError.message });
+                continue;
+            }
+            if (!updatedRows || updatedRows.length === 0) {
+                skipped.push({ timesheet_id: ts.timesheet_id, reason: 'Approved, rejected or paid while this was running — left unchanged' });
                 continue;
             }
 
