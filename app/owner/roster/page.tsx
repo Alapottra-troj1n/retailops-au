@@ -15,20 +15,33 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
 import { useSearchParams } from "next/navigation";
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from "@/lib/api-client";
-import { getShiftTypeFromTime, calculateShiftDuration, formatDurationHours } from "@/lib/shift-utils";
+import { getShiftTypeFromTime, calculateShiftDuration, formatDurationHours, describeTaskSync } from "@/lib/shift-utils";
+import { TaskCompletedBy } from "@/components/shifts/task-completed-by";
 import { EmployeeSearchPicker } from "@/components/roster/employee-search-picker";
 import { ShiftSelectionBar } from "@/components/roster/shift-selection-bar";
 import { CopySelectedDialog } from "@/components/roster/copy-selected-dialog";
 import { BulkDeleteDialog } from "@/components/roster/bulk-delete-dialog";
 import { BulkPublishDialog } from "@/components/roster/bulk-publish-dialog";
 import { useApprovedLeave, LeaveCellMarker, leaveBlockMessage } from "@/components/roster/leave-marker";
-import { setShiftDragData, getShiftDragId, isCopyDrop, buildMoveShiftPayload, isShiftMovable } from "@/lib/shift-dnd";
+import { ShiftConflictDialog, isConflictResponse, type ShiftConflict } from "@/components/roster/shift-conflict-dialog";
+import { RosterConfirmDialog, type RosterConfirmRequest } from "@/components/roster/roster-confirm-dialog";
+import { usePublicHolidays, HolidayMarker } from "@/components/roster/holiday-marker";
+import { setShiftDragData, getShiftDragId, isCopyDrop } from "@/lib/shift-dnd";
+import { businessNow, businessToday, buildShiftTimes, hasShiftEnded, localDateOf, moveShiftToDate } from "@/lib/business-time";
+import { useBusinessTimezone } from "@/lib/timezone-context";
+import {
+    type RosterPeriod, rosterDateKeys, toLocalDate, dateKeyOfLocalDate, offsetForDate, fortnightAnchor, periodOptions as buildPeriodOptions,
+    weekBounds, copyPeriodPayload, normalizeCopyResult, refusedShifts, describeRefused, shiftHours, isOvernightTimes, isOvernightShift, defaultNewShiftTimes,
+    isOutsideAvailableHours, canMoveShift, rostersOverlapping, singleRosterForRange, timeOfDay,
+    normRole, roleOptionLabel, employeeRoleLabel, employeeName, employeeInitials,
+} from "@/lib/roster-view";
+import { describeSkipReasons } from "@/lib/roster-rules";
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { FormRunner } from "@/components/compliance/form-runner";
 import { OrderReportDetailDialog, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
 import { ShiftOrdersPanel } from "@/components/order-guide/shift-orders-panel";
-import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, ArrowDownAZ, ArrowDownZA, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle } from "lucide-react";
+import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, Send, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, ArrowDownAZ, ArrowDownZA, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle } from "lucide-react";
 import { Reorder, AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -44,8 +57,6 @@ import {
     startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth,
     isSameDay, addDays, differenceInWeeks, differenceInDays
 } from "date-fns";
-
-type RosterPeriod = "weekly" | "fortnightly" | "monthly";
 
 const TIME_OPTIONS = [
     ...Array.from({ length: 24 * 4 }, (_, i) => {
@@ -75,41 +86,36 @@ const getDayName = (dateStr: string) => {
     return days[date.getDay()];
 };
 
-function getRosterDates(offset: number, period: RosterPeriod): Date[] {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const start = new Date(today);
+/** Pseudo-row id for shifts nobody holds (the API returns employee_id null). */
+const OPEN_ROW_ID = "unassigned";
 
-    // Normalize to Monday of current week
-    const day = today.getDay();
-    const diffToMonday = (day === 0 ? -6 : 1 - day);
+/** Lower-case with runs of whitespace collapsed, for search matching. */
+const normText = (v: string) => v.replace(/\s+/g, " ").trim().toLowerCase();
 
-    if (period === "weekly") {
-        start.setDate(today.getDate() + diffToMonday + offset * 7);
-        return Array.from({ length: 7 }, (_, i) => {
-            const d = new Date(start);
-            d.setDate(start.getDate() + i);
-            return d;
-        });
-    } else if (period === "fortnightly") {
-        start.setDate(today.getDate() + diffToMonday + offset * 14);
-        return Array.from({ length: 14 }, (_, i) => {
-            const d = new Date(start);
-            d.setDate(start.getDate() + i);
-            return d;
-        });
-    } else {
-        // Monthly
-        const monthStart = new Date(today.getFullYear(), today.getMonth() + offset, 1);
-        const lastDay = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 0).getDate();
-        return Array.from({ length: lastDay }, (_, i) => {
-            const d = new Date(monthStart);
-            d.setDate(1 + i);
-            return d;
-        });
-    }
+/** The grid row a shift sits in. */
+const rowIdOf = (s: { employee_id?: string | null }) => s.employee_id || OPEN_ROW_ID;
+
+/** A grid row: an employee, or the "Open shifts" / inactive-staff pseudo rows (9.1). */
+interface GridRow {
+    employee_id: string;
+    first_name?: string | null;
+    last_name?: string | null;
+    role?: string | null;
+    role_title?: string | null;
+    __open?: boolean;
+    __inactive?: boolean;
 }
 
+interface RosterLike { roster_id: string; start_date: string; end_date: string; status?: string | null }
+
+type ShiftTimesLike = { start_time?: string | null; end_time?: string | null };
+
+/**
+ * A date key from a stored date/timestamp string, or from a local Date that
+ * was built from a date key (roster days, calendar picks). Every "which day"
+ * question on this page is a date key on the business's calendar; see
+ * lib/roster-view.ts.
+ */
 function formatDate(d: Date | string) {
     if (!d) return "";
     if (typeof d === "string") {
@@ -121,81 +127,8 @@ function formatDate(d: Date | string) {
     return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
 }
 
-/* ── Role filter labels ──────────────────────────────────
-   One place for what a role reads as. The filter used to list the raw
-   'custom' value as an option called "Custom" — every custom role lumped
-   together — and once chosen, the button and each row fell back to "Staff".
-   Custom roles are keyed by their title ("custom:head chef") so each is its
-   own option, and every label comes from here. */
-const normRole = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-const titleCase = (v: string) => v.split(" ").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
-
-/** What a filter option, or the filter button, reads. */
-function roleOptionLabel(key: string): string {
-    if (key === "all") return "All Roles";
-    if (key === "rostered") return "Rostered Only";
-    if (key === "manager") return "Managers";
-    if (key === "employee") return "Staff";
-    if (key === "supervisor") return "Supervisors";
-    if (key.startsWith("custom:")) {
-        const title = key.slice(7);
-        if (!title) return "Custom role";
-        // A custom role titled "Staff" or "Manager" would be indistinguishable
-        // from the built-in option next to it; say which one this is.
-        const clashes = ["staff", "manager", "managers", "supervisor", "supervisors", "employee"].includes(title);
-        return clashes ? `${titleCase(title)} (custom role)` : titleCase(title);
-    }
-    return titleCase(key);
-}
-
-/** What an employee row reads under the name. */
-function employeeRoleLabel(emp: { role?: string | null; role_title?: string | null }): string {
-    if (emp.role === "manager") return "Manager";
-    if (emp.role === "supervisor") return "Supervisor";
-    if (emp.role === "custom") return (emp.role_title ?? "").trim() || "Custom role";
-    return "Staff";
-}
-
-function formatShiftTime(timeStr: string) {
-    if (!timeStr) return "";
-    if (timeStr.includes("T")) {
-        return timeStr.split('T')[1]?.substring(0, 5) || "";
-    }
-    return timeStr.substring(0, 5);
-}
-
-function parseConflictDate(dateStr: string) {
-    if (!dateStr) return null;
-    const parts = dateStr.split('-');
-    if (parts.length === 3) {
-        return new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
-    }
-    return new Date(dateStr);
-}
-
-function getPeriodOptions(period: RosterPeriod, count: number = 12): { label: string, start: string, end: string, offset: number }[] {
-    const options: { label: string, start: string, end: string, offset: number }[] = [];
-
-    for (let i = -Math.floor(count / 3); i <= count - Math.floor(count / 3); i++) {
-        const dates = getRosterDates(i, period);
-        const start = dates[0];
-        const end = dates[dates.length - 1];
-
-        let prefix = "";
-        if (i === 0) prefix = period === "weekly" ? "This week, " : period === "fortnightly" ? "This fortnight, " : "This month, ";
-        else if (i === 1) prefix = period === "weekly" ? "Next week, " : period === "fortnightly" ? "Next fortnight, " : "Next month, ";
-        else if (i === -1) prefix = period === "weekly" ? "Last week, " : period === "fortnightly" ? "Last fortnight, " : "Last month, ";
-
-        const label = `${prefix}${format(start, "MMM d")} - ${format(end, "MMM d")}`;
-        options.push({
-            label,
-            start: formatDate(start),
-            end: formatDate(end),
-            offset: i
-        });
-    }
-    return options;
-}
+/* Role labels (roleOptionLabel, employeeRoleLabel) live in lib/roster-view.ts,
+   shared with the manager roster and the employee picker. */
 
 export default function OwnerRosterPage() {
     const queryClient = useQueryClient();
@@ -236,11 +169,12 @@ export default function OwnerRosterPage() {
         }
     }, [searchParams]);
     const [conflictOpen, setConflictOpen] = useState(false);
-    const [conflictData, setConflictData] = useState<any>(null);
+    const [conflictData, setConflictData] = useState<ShiftConflict | null>(null);
     const [pendingForcePayload, setPendingForcePayload] = useState<any>(null);
     const [isConflictEditing, setIsConflictEditing] = useState(false);
+    // "Are you sure?" for warnings that are not refusals (outside available hours).
+    const [confirmRequest, setConfirmRequest] = useState<RosterConfirmRequest | null>(null);
     const [duplicateOpen, setDuplicateOpen] = useState(false);
-    const [targetDuplicateDate, setTargetDuplicateDate] = useState("");
     const [sourceOffset, setSourceOffset] = useState(0);
     const [targetOffset, setTargetOffset] = useState(1);
     const [isSavingDraft, setIsSavingDraft] = useState(false);
@@ -256,9 +190,28 @@ export default function OwnerRosterPage() {
     const [isEndDropdownOpen, setIsEndDropdownOpen] = useState(false);
     const [timeSearch, setTimeSearch] = useState("");
 
-    const rosterDates = useMemo(() => getRosterDates(offset, rosterPeriod), [offset, rosterPeriod]);
-    const rangeStart = formatDate(rosterDates[0]);
-    const rangeEnd = formatDate(rosterDates[rosterDates.length - 1]);
+    // "Today", "past", "started" and "ended" are all on the BUSINESS's clock:
+    // shift times are its wall-clock time, not the viewer's (ROSTER_AUDIT.md §6).
+    const { businessTimezone } = useBusinessTimezone();
+    const todayStr = businessToday(businessTimezone);
+
+    const { data: rosters = [], isFetching: isFetchingRosters } = useQuery({
+        queryKey: ["rosters"],
+        queryFn: () => apiGet<any[]>("/rosters"),
+    });
+    // Fortnights follow the business's fortnightly roster (or a fixed epoch),
+    // so the fortnight view does not slide a week every Monday (9.9).
+    const anchor = useMemo(() => fortnightAnchor(rosters), [rosters]);
+    const datesFor = useCallback(
+        (off: number) => rosterDateKeys(todayStr, rosterPeriod, off, anchor),
+        [todayStr, rosterPeriod, anchor]
+    );
+
+    const rosterDateKeyList = useMemo(() => datesFor(offset), [datesFor, offset]);
+    // Local Dates built from the date keys, for display only (format, getDate).
+    const rosterDates = useMemo(() => rosterDateKeyList.map(toLocalDate), [rosterDateKeyList]);
+    const rangeStart = rosterDateKeyList[0];
+    const rangeEnd = rosterDateKeyList[rosterDateKeyList.length - 1];
 
     const { data: shifts = [], isLoading, isFetching } = useQuery({
         queryKey: ["shifts", rangeStart, rangeEnd],
@@ -266,17 +219,16 @@ export default function OwnerRosterPage() {
         staleTime: 0,
     });
 
+    // Public holidays on the day headers (9.25).
+    const { holidayOn } = usePublicHolidays(rangeStart, rangeEnd);
+
     // Scroll mobile day picker to selected day on mount
     useEffect(() => {
         if (isMobile) {
-            const index = rosterDates.findIndex(d => formatDate(d) === formatDate(new Date()));
-            if (index !== -1) {
-                setSelectedDayIndex(index);
-            } else {
-                setSelectedDayIndex(0);
-            }
+            const index = rosterDateKeyList.indexOf(todayStr);
+            setSelectedDayIndex(index !== -1 ? index : 0);
         }
-    }, [isMobile, rosterDates]);
+    }, [isMobile, rosterDateKeyList, todayStr]);
 
     useEffect(() => {
         setIsAutoFilterEnabled(true);
@@ -285,7 +237,7 @@ export default function OwnerRosterPage() {
 
     // Shift form
     const [shiftEmployee, setShiftEmployee] = useState("");
-    const [shiftStart, setShiftStart] = useState("08:00");
+    const [shiftStart, setShiftStart] = useState("09:00");
     const [shiftEnd, setShiftEnd] = useState("17:00");
     const [shiftType, setShiftType] = useState("morning");
     const [isShiftTypeOverridden, setIsShiftTypeOverridden] = useState(false);
@@ -306,7 +258,7 @@ export default function OwnerRosterPage() {
     useEffect(() => {
         if (!addShiftOpen) {
             setShiftEmployee("");
-            setShiftStart("08:00");
+            setShiftStart("09:00");
             setShiftEnd("17:00");
             setShiftType("morning");
             setIsShiftTypeOverridden(false);
@@ -326,29 +278,20 @@ export default function OwnerRosterPage() {
     // Expansion confirmation state
     const [expansionOpen, setExpansionOpen] = useState(false);
     const [pendingShiftData, setPendingShiftData] = useState<any>(null);
+    // The roster a new shift's week would stretch, named in the dialog.
+    const [expansionRoster, setExpansionRoster] = useState<RosterLike | null>(null);
 
     // Copy Shifts state
     const [copyOption, setCopyOption] = useState<'next_week' | 'prev_week' | 'specific' | 'advanced'>('next_week');
-    const [selectedSourceRosterId, setSelectedSourceRosterId] = useState<string>("");
     const [isAdvancedCopy, setIsAdvancedCopy] = useState(false);
-    const [advancedCopyConfig, setAdvancedCopyConfig] = useState({
-        source_from: "",
-        source_to: "",
-        target_start: ""
-    });
 
     // Initialize advanced config when dialog opens
     useEffect(() => {
         if (duplicateOpen) {
             setSourceOffset(offset);
             setTargetOffset(offset + 1);
-            setAdvancedCopyConfig({
-                source_from: rangeStart,
-                source_to: rangeEnd,
-                target_start: formatDate(addDays(new Date(rangeEnd + 'T00:00:00Z'), 1))
-            });
         }
-    }, [duplicateOpen, rangeStart, rangeEnd, offset]);
+    }, [duplicateOpen, offset]);
 
     // Copy Review & Undo state
     const [copyResult, setCopyResult] = useState<{
@@ -357,19 +300,35 @@ export default function OwnerRosterPage() {
     const [resultModalOpen, setResultModalOpen] = useState(false);
     const [lastNewShiftIds, setLastNewShiftIds] = useState<string[]>([]);
     // Which copy the result modal's Undo refers to: the period copy jumps the
-    // view a period forward, a selection copy stays put.
+    // view to the target period, a selection copy stays put.
     const [lastCopyKind, setLastCopyKind] = useState<'period' | 'selection'>('period');
+    // Where the view was before a period copy jumped to its target, so Undo
+    // brings the user back to where they started (7.5).
+    const [copyReturnOffset, setCopyReturnOffset] = useState<number | null>(null);
 
     // ── Bulk selection + drag-and-drop ──
     const [selectedShiftIds, setSelectedShiftIds] = useState<string[]>([]);
     const [copySelectedOpen, setCopySelectedOpen] = useState(false);
     const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
     const [bulkPublishOpen, setBulkPublishOpen] = useState(false);
+    // Which shifts the publish dialog is about: null = the selection; a list =
+    // the drafts of the visible range or of one day (7.3, 9.2).
+    const [publishScopeIds, setPublishScopeIds] = useState<string[] | null>(null);
     const [dragShiftId, setDragShiftId] = useState<string | null>(null);
     const [dropTarget, setDropTarget] = useState<{ empId: string; date: string } | null>(null);
     const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
 
-    const periodOptions = useMemo(() => getPeriodOptions(rosterPeriod), [rosterPeriod]);
+    // A selection belongs to the period it was made in. Kept across a week
+    // change it was acted on unseen: select 3, change week, select 1, delete
+    // → 4 deleted (7.4).
+    useEffect(() => {
+        setSelectedShiftIds([]);
+    }, [rangeStart, rangeEnd]);
+
+    const periodOptions = useMemo(
+        () => buildPeriodOptions(todayStr, rosterPeriod, anchor),
+        [todayStr, rosterPeriod, anchor]
+    );
 
     // Search, Filter & Scroll-Pagination State
     const [searchQuery, setSearchQuery] = useState("");
@@ -415,8 +374,36 @@ export default function OwnerRosterPage() {
         }
     }, [employees, orderedEmployeeIds.length]);
 
-    const filteredEmployees = useMemo(() => {
-        const active = employees.filter((e: any) => e.status === "active");
+    /** Does this person pass the search box and the role filter? `dayKey` narrows "Rostered Only" to one day. */
+    const passesFilters = useCallback((e: GridRow, dayKey: string | null) => {
+        // Collapse runs of spaces on both sides: stored names carry stray
+        // double spaces ("JASMIN  ckz"), so "jasmin c" found nobody.
+        const term = normText(searchQuery);
+        const matchesSearch = !term
+            || normText(employeeName(e)).includes(term)
+            || normText(`${e.role_title ?? ""}`).includes(term)
+            || normText(employeeRoleLabel(e)).includes(term);
+        const matchesRole = roleFilter === "all"
+            || (roleFilter === "rostered"
+                ? shifts.some((s) => s.employee_id === e.employee_id && (!dayKey || localDateOf(s.shift_date) === dayKey))
+                : roleFilter.startsWith("custom:")
+                    ? e.role === "custom" && `custom:${normRole(e.role_title)}` === roleFilter
+                    : String(e.role ?? "").toLowerCase() === roleFilter);
+        return matchesSearch && matchesRole;
+    }, [searchQuery, roleFilter, shifts]);
+
+    /**
+     * The grid's rows: an "Open shifts" row for shifts nobody holds, then the
+     * active staff who pass the filters, then inactive staff — only while they
+     * still hold shifts in view, labelled "(inactive)". Before, only active
+     * staff had rows, so unassigned shifts (which leave approval creates) and
+     * shifts of deactivated staff could not be seen, reassigned, published or
+     * deleted from the roster (ROSTER_AUDIT.md 9.1).
+     */
+    const buildRows = useCallback((dayKey: string | null) => {
+        const inView = (s: { shift_date?: string | null }) => !dayKey || localDateOf(s.shift_date) === dayKey;
+        const byName = (a: GridRow, b: GridRow) => employeeName(a).toLowerCase().localeCompare(employeeName(b).toLowerCase());
+        const active = employees.filter((e) => e.status === "active");
 
         // Sort by the local ordered list
         const sorted = [...active].sort((a, b) => {
@@ -427,43 +414,44 @@ export default function OwnerRosterPage() {
             if (indexB === -1) return -1;
             return indexA - indexB;
         });
+        let people: GridRow[] = sorted.filter((e) => passesFilters(e, dayKey));
+        if (roleFilter === "rostered") people = [...people].sort(byName);
 
-        // On the phone the roster is one day at a time, so "Rostered Only"
-        // means rostered on THAT day; the desktop grid shows the whole range.
-        const rosteredDayKey = isMobile && rosterDates[selectedDayIndex] ? formatDate(rosterDates[selectedDayIndex]) : null;
-
-        const filtered = sorted.filter((e: any) => {
-            // Collapse runs of spaces on both sides: stored names carry stray
-            // double spaces ("JASMIN  ckz"), so "jasmin c" found nobody.
-            const norm = (v: string) => v.replace(/\s+/g, " ").trim().toLowerCase();
-            const term = norm(searchQuery);
-            const matchesSearch = !term
-                || norm(`${e.first_name ?? ""} ${e.last_name ?? ""}`).includes(term)
-                || norm(`${e.role_title ?? ""}`).includes(term);
-            const matchesRole = roleFilter === "all"
-                || (roleFilter === "rostered"
-                    ? shifts.some((s: any) => s.employee_id === e.employee_id && (!rosteredDayKey || String(s.shift_date).startsWith(rosteredDayKey)))
-                    : roleFilter.startsWith("custom:")
-                        ? e.role === "custom" && `custom:${normRole(e.role_title)}` === roleFilter
-                        : String(e.role ?? "").toLowerCase() === roleFilter);
-            return matchesSearch && matchesRole;
-        });
-
-        if (roleFilter === "rostered") {
-            return [...filtered].sort((a: any, b: any) => {
-                const nameA = `${a.first_name || ""} ${a.last_name || ""}`.trim().toLowerCase();
-                const nameB = `${b.first_name || ""} ${b.last_name || ""}`.trim().toLowerCase();
-                return nameA.localeCompare(nameB);
-            });
+        const activeIds = new Set(active.map((e) => e.employee_id));
+        const seen = new Set<string>();
+        const inactive: GridRow[] = [];
+        for (const s of shifts) {
+            const id = s.employee_id;
+            if (!id || activeIds.has(id) || seen.has(id) || !inView(s)) continue;
+            seen.add(id);
+            const known = employees.find((e) => e.employee_id === id);
+            const row: GridRow = {
+                ...(known ?? { employee_id: id, first_name: s.Employee?.first_name, last_name: s.Employee?.last_name, role_title: s.Employee?.role_title }),
+                __inactive: true,
+            };
+            if (passesFilters(row, dayKey)) inactive.push(row);
         }
+        inactive.sort(byName);
 
-        return filtered;
-    }, [employees, searchQuery, roleFilter, orderedEmployeeIds, shifts, isMobile, rosterDates, selectedDayIndex]);
+        // Open shifts belong to nobody, so the name search does not apply to them.
+        const hasOpen = !normText(searchQuery) && shifts.some((s) => !s.employee_id && inView(s));
+        const open: GridRow[] = hasOpen ? [{ employee_id: OPEN_ROW_ID, first_name: "Open", last_name: "shifts", __open: true }] : [];
+        const rows: GridRow[] = [...open, ...people, ...inactive];
+        return { people, rows };
+    }, [employees, orderedEmployeeIds, passesFilters, roleFilter, shifts, searchQuery]);
+
+    // On the phone the roster is one day at a time, so "Rostered Only"
+    // means rostered on THAT day; the desktop grid shows the whole range.
+    const mobileDayKey = isMobile ? (rosterDateKeyList[selectedDayIndex] ?? null) : null;
+    const { people: filteredEmployees, rows: gridRows } = useMemo(() => buildRows(mobileDayKey), [buildRows, mobileDayKey]);
+    // What the totals and the Publish button cover: the whole visible period,
+    // never just the phone's selected day, so they do not jump as the day changes (9.9).
+    const summaryRowIds = useMemo(() => new Set(buildRows(null).rows.map((r) => r.employee_id)), [buildRows]);
 
     // Progressive scroll loading slice (20 employees per page on scroll)
     const visibleEmployees = useMemo(() => {
-        return filteredEmployees.slice(0, visibleCount);
-    }, [filteredEmployees, visibleCount]);
+        return gridRows.slice(0, visibleCount);
+    }, [gridRows, visibleCount]);
     const paginatedEmployees = visibleEmployees;
 
     // Reset visible count when search filter or date interval changes
@@ -475,13 +463,13 @@ export default function OwnerRosterPage() {
         const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
         if (scrollHeight - scrollTop - clientHeight < 160) {
             setVisibleCount((prev) => {
-                if (prev < filteredEmployees.length) {
-                    return Math.min(prev + ROSTER_PAGE_SIZE, filteredEmployees.length);
+                if (prev < gridRows.length) {
+                    return Math.min(prev + ROSTER_PAGE_SIZE, gridRows.length);
                 }
                 return prev;
             });
         }
-    }, [filteredEmployees.length]);
+    }, [gridRows.length]);
 
     useEffect(() => {
         const el = sentinelRef.current;
@@ -490,8 +478,8 @@ export default function OwnerRosterPage() {
             (entries) => {
                 if (entries[0]?.isIntersecting) {
                     setVisibleCount((prev) => {
-                        if (prev < filteredEmployees.length) {
-                            return Math.min(prev + ROSTER_PAGE_SIZE, filteredEmployees.length);
+                        if (prev < gridRows.length) {
+                            return Math.min(prev + ROSTER_PAGE_SIZE, gridRows.length);
                         }
                         return prev;
                     });
@@ -501,7 +489,7 @@ export default function OwnerRosterPage() {
         );
         observer.observe(el);
         return () => observer.disconnect();
-    }, [filteredEmployees.length, visibleCount]);
+    }, [gridRows.length, visibleCount]);
     const dynamicRosterShiftTypes = useMemo(() => {
         const baseTypes = ['morning', 'day', 'afternoon', 'evening', 'night', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
         const activeTypes = shifts.map((s: any) => s.shift_type?.toLowerCase()).filter(Boolean);
@@ -514,9 +502,9 @@ export default function OwnerRosterPage() {
         if (!shift) return false;
         // Draft shifts are NEVER locked by time
         if (shift.shift_status === 'draft') return false;
-        // Published shifts are locked if they have already ended
-        return new Date() >= new Date(shift.end_time);
-    }, [editingShiftId, shifts]);
+        // Published shifts are locked once they have ended — on the business's clock.
+        return hasShiftEnded(shift, businessNow(businessTimezone));
+    }, [editingShiftId, shifts, businessTimezone]);
 
     const currentEditingShift = useMemo(() => {
         if (!editingShiftId) return null;
@@ -535,11 +523,6 @@ export default function OwnerRosterPage() {
         }
         return [...keys].sort((a, b) => roleOptionLabel(a).localeCompare(roleOptionLabel(b)));
     }, [employees]);
-
-    const { data: rosters = [], isFetching: isFetchingRosters } = useQuery({
-        queryKey: ["rosters"],
-        queryFn: () => apiGet<any[]>("/rosters"),
-    });
 
     // Approved leave, marked on the grid so a manager sees it before trying
     // to roster over it (the API would refuse anyway — this is the warning).
@@ -858,18 +841,19 @@ export default function OwnerRosterPage() {
         onMutate: async (newShift) => {
             await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
             const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
+            // shift_status is what the grid reads (7.8); the API sets it from `notify`.
             queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) => [
                 ...old,
-                { ...newShift, shift_id: `temp_${Date.now()}`, status: 'draft' }
+                { ...newShift, shift_id: `temp_${Date.now()}`, shift_status: newShift?.notify ? 'published' : 'draft' }
             ]);
             return { previousShifts };
         },
         onSuccess: (data: any, variables: any, context: any) => {
-            if (data && (data as any).status === 'conflict') {
+            if (isConflictResponse(data)) {
                 if (context?.previousShifts) {
                     queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
                 }
-                setConflictData((data as any).conflict);
+                setConflictData(data.conflict ?? null);
                 setPendingForcePayload(variables);
                 setIsConflictEditing(false);
                 setConflictOpen(true);
@@ -904,16 +888,22 @@ export default function OwnerRosterPage() {
             return { previousShifts };
         },
         onSuccess: (data: any, variables: any, context: any) => {
-            if (data && (data as any).status === 'conflict') {
+            if (isConflictResponse(data)) {
                 if (context?.previousShifts) {
                     queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
                 }
-                setConflictData((data as any).conflict);
+                setConflictData(data.conflict ?? null);
                 setPendingForcePayload(variables);
                 setIsConflictEditing(true);
                 setConflictOpen(true);
             } else {
-                toast.success("Shift updated");
+                const refused = refusedShifts(data);
+                if (refused.length > 0) {
+                    toast.error(`Saved, but not published: ${refused[0].reason}`);
+                } else {
+                    toast.success("Shift updated", { description: describeTaskSync(data?.task_sync) ?? undefined });
+                }
+                queryClient.invalidateQueries({ queryKey: ["shift-checklist"] });
                 setAddShiftOpen(false);
             }
         },
@@ -1003,7 +993,7 @@ export default function OwnerRosterPage() {
             await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
             const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
             queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
-                old.map((s: any) => s.shift_id === shiftId ? { ...s, status: 'published' } : s)
+                old.map((s: any) => s.shift_id === shiftId ? { ...s, shift_status: 'published' } : s)
             );
             return { previousShifts };
         },
@@ -1025,22 +1015,28 @@ export default function OwnerRosterPage() {
     const duplicateRosterMutation = useMutation({
         mutationFn: (data: { source_from: string; source_to: string; target_start: string }) =>
             apiPost(`/rosters/copy-shifts`, data),
-        onSuccess: (res: any) => {
+        onSuccess: (res: any, variables) => {
             queryClient.invalidateQueries({ queryKey: ["rosters"] });
             queryClient.invalidateQueries({ queryKey: ["shifts"] });
 
+            // Old and new API replies alike: overlaps plus (newer API) shifts
+            // skipped for approved leave or an inactive employee.
+            const outcome = normalizeCopyResult(res);
             setCopyResult({
-                copiedCount: res.copiedCount,
-                overlapCount: res.overlapCount,
-                overlapDetails: res.overlapDetails
+                copiedCount: outcome.copiedCount,
+                overlapCount: outcome.issueCount,
+                overlapDetails: outcome.issueDetails
             });
-            setLastNewShiftIds(res.newShiftIds || []);
+            setLastNewShiftIds(outcome.newShiftIds);
             setLastCopyKind('period');
             setResultModalOpen(true);
             setDuplicateOpen(false);
 
-            // Auto-jump to the target period
-            setOffset(offset + 1);
+            // Show the period the copies went to — worked out from the target
+            // date, not "one period on", which was wrong for Prev and for
+            // Advanced copies (7.5).
+            setCopyReturnOffset(offset);
+            setOffset(offsetForDate(todayStr, rosterPeriod, variables.target_start, anchor));
         },
         onError: (err: Error) => toast.error(err.message),
     });
@@ -1054,11 +1050,20 @@ export default function OwnerRosterPage() {
             setLastNewShiftIds([]);
             setUndoConfirmOpen(false);
             setResultModalOpen(false);
-            // Optionally jump back?
-            if (lastCopyKind === 'period') setOffset(offset - 1);
+            // Back to where the user was before the copy jumped the view.
+            if (lastCopyKind === 'period' && copyReturnOffset !== null) setOffset(copyReturnOffset);
+            setCopyReturnOffset(null);
         },
         onError: (err: Error) => toast.error(err.message),
     });
+
+    /** "Jo Smith, Mon 6 Oct" — names a shift in a toast. */
+    const shiftLabel = (shiftId: string) => {
+        const s = shifts.find((x) => x.shift_id === shiftId);
+        if (!s) return "A shift";
+        const who = s.employee_id ? employeeName(s.Employee ?? employees.find((e) => e.employee_id === s.employee_id)) : "Open shift";
+        return `${who}, ${format(toLocalDate(localDateOf(s.shift_date)), "EEE d MMM")}`;
+    };
 
     // ── Bulk copy / delete of selected shifts, and drag-and-drop moves ──
     const copyShiftsMutation = useMutation({
@@ -1069,18 +1074,19 @@ export default function OwnerRosterPage() {
             queryClient.invalidateQueries({ queryKey: ["rosters"] });
             setCopySelectedOpen(false);
             setSelectedShiftIds([]);
-            setLastNewShiftIds(res?.newShiftIds || []);
+            const outcome = normalizeCopyResult(res);
+            setLastNewShiftIds(outcome.newShiftIds);
             setLastCopyKind('selection');
             // A clean single copy (a drag with Alt held) only needs a toast; anything
             // bigger, or anything skipped, gets the summary with its Undo button.
-            if ((res?.copiedCount ?? 0) === 1 && (res?.overlapCount ?? 0) === 0) {
+            if (outcome.copiedCount === 1 && outcome.issueCount === 0) {
                 toast.success("Shift copied as a draft");
                 return;
             }
             setCopyResult({
-                copiedCount: res?.copiedCount ?? 0,
-                overlapCount: res?.overlapCount ?? 0,
-                overlapDetails: res?.overlapDetails ?? [],
+                copiedCount: outcome.copiedCount,
+                overlapCount: outcome.issueCount,
+                overlapDetails: outcome.issueDetails,
             });
             setResultModalOpen(true);
         },
@@ -1100,10 +1106,13 @@ export default function OwnerRosterPage() {
         onSuccess: (res: any) => {
             const deleted = res?.deletedCount ?? 0;
             const skipped = res?.skippedCount ?? 0;
+            // Skips have different reasons (started, being worked, locked
+            // roster): say which, grouped, rather than guessing.
+            const why = describeSkipReasons(res?.skipped);
             if (deleted === 0 && skipped > 0) {
-                toast.error("Nothing deleted: every selected shift has already started.");
+                toast.error(`Nothing deleted: ${why || `${skipped} shift${skipped === 1 ? "" : "s"} could not be deleted`}`);
             } else if (skipped > 0) {
-                toast.success(`${deleted} shift${deleted === 1 ? "" : "s"} deleted, ${skipped} skipped (already started)`);
+                toast.success(`${deleted} shift${deleted === 1 ? "" : "s"} deleted, ${skipped} skipped${why ? ` (${why})` : ""}`);
             } else {
                 toast.success(`${deleted} shift${deleted === 1 ? "" : "s"} deleted`);
             }
@@ -1133,11 +1142,23 @@ export default function OwnerRosterPage() {
         onSuccess: (res: any) => {
             const published = res?.publishedCount ?? 0;
             const notified = res?.notifiedCount ?? 0;
-            toast.success(published === 0
-                ? "Those shifts were already published"
-                : `${published} shift${published === 1 ? "" : "s"} published${notified > 0 ? `, ${notified} employee${notified === 1 ? "" : "s"} notified` : ""}`);
+            // Shifts the API would not publish (on approved leave, inactive…) — say which and why.
+            const refused = refusedShifts(res);
+            if (published === 0 && refused.length > 0) {
+                toast.error(`Nothing published. ${describeRefused(refused, shiftLabel)}`);
+            } else {
+                toast.success(published === 0
+                    ? "Those shifts were already published"
+                    : `${published} shift${published === 1 ? "" : "s"} published${notified > 0 ? `, ${notified} employee${notified === 1 ? "" : "s"} notified` : ""}`);
+                if (refused.length > 0) {
+                    toast.error(`${refused.length} not published: ${describeRefused(refused, shiftLabel)}`);
+                }
+            }
             setBulkPublishOpen(false);
-            setSelectedShiftIds([]);
+            // Publishing the selection clears it; publishing the period or a
+            // day leaves a selection the user made alone.
+            if (publishScopeIds === null) setSelectedShiftIds([]);
+            setPublishScopeIds(null);
         },
         onError: (err: Error, _ids, context: any) => {
             toast.error(err.message);
@@ -1162,15 +1183,15 @@ export default function OwnerRosterPage() {
             return { previousShifts };
         },
         onSuccess: (data: any, variables: any, context: any) => {
-            if (data && data.status === 'conflict') {
+            if (isConflictResponse(data)) {
                 if (context?.previousShifts) queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
-                setConflictData(data.conflict);
+                setConflictData(data.conflict ?? null);
                 setPendingForcePayload({ ...variables, __move: true });
                 setIsConflictEditing(false);
                 setConflictOpen(true);
                 return;
             }
-            toast.success("Shift moved");
+            toast.success("Shift moved", { description: describeTaskSync(data?.task_sync) ?? undefined });
         },
         onError: (err: Error, _vars, context: any) => {
             toast.error(err.message);
@@ -1182,30 +1203,11 @@ export default function OwnerRosterPage() {
         },
     });
 
-    const publishRosterMutation = useMutation({
-        mutationFn: (rosterId: string) => apiPost(`/rosters/${rosterId}/publish`, {}),
-        onMutate: async () => {
-            await queryClient.cancelQueries({ queryKey: ["shifts", rangeStart, rangeEnd] });
-            const previousShifts = queryClient.getQueryData(["shifts", rangeStart, rangeEnd]);
-            queryClient.setQueryData(["shifts", rangeStart, rangeEnd], (old: any[] = []) =>
-                old.map((s: any) => (s.status === 'draft' || !s.status) ? { ...s, status: 'published' } : s)
-            );
-            return { previousShifts };
-        },
-        onSuccess: async () => {
-            await Promise.all([
-                queryClient.invalidateQueries({ queryKey: ["rosters"] }),
-                queryClient.invalidateQueries({ queryKey: ["shifts"] })
-            ]);
-            toast.success("Shifts published and employees notified!");
-        },
-        onError: (err: Error, rosterId, context: any) => {
-            toast.error(err.message);
-            if (context?.previousShifts) {
-                queryClient.setQueryData(["shifts", rangeStart, rangeEnd], context.previousShifts);
-            }
-        },
-    });
+    // Roster-level publishing goes through publish-many with the exact drafts
+    // on screen (see openPublish below). POST /rosters/:id/publish acted on
+    // ONE roster — the newest overlapping the view — while the button counted
+    // the whole view, and the phone's "Publish N shifts" for one day
+    // published and notified the entire roster (ROSTER_AUDIT.md 7.3, 9.2).
 
     // Checklist Mutations
     const addTaskMutation = useMutation({
@@ -1325,28 +1327,9 @@ export default function OwnerRosterPage() {
         },
     });
 
-    const handleAddShift = (notify = false, status?: 'draft' | 'published') => {
+    const handleAddShift = (notify = false, status?: 'draft' | 'published', opts: { skipHoursCheck?: boolean } = {}) => {
         if (!shiftEmployee || !selectedDate) {
-            toast.error("Please select an employee and date");
-            return;
-        }
-
-        const now = new Date();
-        const start = new Date(`${selectedDate}T${shiftStart}:00`);
-        if (start < now && !editingShiftId) {
-            toast.error("Cannot create a shift that starts in the past.");
-            return;
-        }
-
-        // Check approved leave, then availability
-        const leaveThatDay = leaveOn(shiftEmployee, selectedDate);
-        if (leaveThatDay) {
-            toast.error(leaveBlockMessage(leaveThatDay));
-            return;
-        }
-        const isAvailable = availability.find((a: any) => a.employee_id === shiftEmployee && a.date === selectedDate)?.is_available !== false;
-        if (!isAvailable) {
-            toast.error("Employee is unavailable on this date");
+            toast.error(shiftEmployee ? "Please pick a date" : "Please select an employee and date");
             return;
         }
 
@@ -1364,29 +1347,74 @@ export default function OwnerRosterPage() {
 
         const formattedStart = formatTimeForPayload(shiftStart);
         const formattedEnd = formatTimeForPayload(shiftEnd);
+        if (formattedStart === formattedEnd) {
+            toast.error("Start and end time can't be the same.");
+            return;
+        }
+        // An end at or before the start runs past midnight into the next day
+        // (22:00 → 06:00). The dialog used to put both on the same date, which
+        // the API rejected, so overnight shifts could not be saved (2.2).
+        const times = buildShiftTimes(selectedDate, formattedStart, formattedEnd);
 
-        const payload = {
+        if (!editingShiftId && times.start_time < businessNow(businessTimezone)) {
+            toast.error("Cannot create a shift that starts in the past.");
+            return;
+        }
+
+        // Check approved leave — on the start day and, for an overnight shift,
+        // the day it ends — then availability.
+        const endDay = localDateOf(times.end_time);
+        const leaveThatDay = leaveOn(shiftEmployee, selectedDate) ?? (endDay !== selectedDate ? leaveOn(shiftEmployee, endDay) : null);
+        if (leaveThatDay) {
+            toast.error(leaveBlockMessage(leaveThatDay));
+            return;
+        }
+        const availRecord = availability.find((a) => a.employee_id === shiftEmployee && a.date === selectedDate);
+        if (availRecord?.is_available === false) {
+            toast.error("Employee is unavailable on this date");
+            return;
+        }
+        // Available, but only for some hours: warn, and let the manager decide (9.22).
+        if (!opts.skipHoursCheck && isOutsideAvailableHours(formattedStart, formattedEnd, availRecord?.available_from, availRecord?.available_to)) {
+            const who = employeeName(employees.find((e) => e.employee_id === shiftEmployee));
+            setConfirmRequest({
+                title: "Outside available hours",
+                message: `${who} is only available ${timeOfDay(availRecord.available_from)}–${timeOfDay(availRecord.available_to)} on this day. Roster ${formattedStart}–${formattedEnd} anyway?`,
+                confirmLabel: "Roster anyway",
+                onConfirm: () => handleAddShift(notify, status, { skipHoursCheck: true }),
+            });
+            return;
+        }
+
+        // Only fields the API reads (7.8). roster_start/roster_end are not
+        // sent: the API grows a roster to the shift's own week (Mon–Sun) —
+        // sending the view's bounds stretched a weekly roster across a whole
+        // fortnight/month view (9.3).
+        const payload: Record<string, unknown> = {
             employee_id: shiftEmployee,
             shift_date: selectedDate,
-            start_time: `${selectedDate}T${formattedStart}:00`,
-            end_time: `${selectedDate}T${formattedEnd}:00`,
+            start_time: times.start_time,
+            end_time: times.end_time,
             shift_type: shiftType,
-            roster_start: rangeStart,
-            roster_end: rangeEnd,
             notify,
-            shift_status: status || (notify ? 'published' : undefined),
         };
+        // Only PUT reads shift_status (draft ⇄ published on an existing shift);
+        // POST derives it from `notify`.
+        if (editingShiftId) {
+            const nextStatus = notify ? 'published' : status;
+            if (nextStatus) payload.shift_status = nextStatus;
+        }
 
-        // Check for expansion
-        if (currentRoster) {
-            const rosterStart = formatDate(currentRoster.start_date);
-            const rosterEnd = formatDate(currentRoster.end_date);
-
-            if (selectedDate < rosterStart || selectedDate > rosterEnd) {
-                setPendingShiftData(payload);
-                setExpansionOpen(true);
-                return;
-            }
+        // Would this stretch an existing roster? Only when no roster holds the
+        // date yet but one already covers part of its week.
+        const week = weekBounds(selectedDate);
+        const holder = rosters.find((r) => formatDate(r.start_date) <= selectedDate && formatDate(r.end_date) >= selectedDate);
+        const stretched = holder ? null : rostersOverlapping(rosters, week.start, week.end)[0] ?? null;
+        if (stretched) {
+            setPendingShiftData(payload);
+            setExpansionRoster(stretched);
+            setExpansionOpen(true);
+            return;
         }
 
         if (status === 'draft') {
@@ -1468,8 +1496,11 @@ export default function OwnerRosterPage() {
             setEditingShiftId(null);
             setInitialFormState(null);
 
-            setShiftStart("08:00");
-            setShiftEnd("17:00");
+            // Same default on the owner and manager rosters: next full hour
+            // today (business clock), otherwise 09:00–17:00 (7.9).
+            const defaults = defaultNewShiftTimes(date, businessNow(businessTimezone));
+            setShiftStart(defaults.start);
+            setShiftEnd(defaults.end);
             setShiftType("morning");
             setIsShiftTypeOverridden(false);
         }
@@ -1490,8 +1521,8 @@ export default function OwnerRosterPage() {
     const shiftGrid = useMemo(() => {
         const grid: Record<string, Record<string, any[]>> = {};
         for (const s of shifts) {
-            const empId = s.employee_id || "unassigned";
-            const date = s.shift_date?.split("T")[0] || s.shift_date;
+            const empId = rowIdOf(s);
+            const date = localDateOf(s.shift_date);
             if (!grid[empId]) grid[empId] = {};
             if (!grid[empId][date]) grid[empId][date] = [];
             grid[empId][date].push(s);
@@ -1504,17 +1535,33 @@ export default function OwnerRosterPage() {
     const conflictEmployee = employees.find(
         (e: any) => e.employee_id === pendingForcePayload?.employee_id
     );
-    const conflictEmployeeName = conflictEmployee
-        ? `${conflictEmployee.first_name || ""} ${conflictEmployee.last_name || ""}`.trim()
-        : "Employee";
+    const conflictEmployeeName = conflictEmployee ? employeeName(conflictEmployee) : "Employee";
 
-    const currentRoster = useMemo(() => {
-        // Find the roster record that encompasses the current view range
-        return rosters.find((r: any) =>
-            formatDate(r.start_date) <= rangeEnd &&
-            formatDate(r.end_date) >= rangeStart
-        );
-    }, [rosters, rangeStart, rangeEnd]);
+    /*
+      The roster the view is about — only when exactly ONE roster touches the
+      visible range. With several (a month over four weekly rosters) there is
+      no single roster to delete, and roster actions are not offered (9.2).
+    */
+    const viewRoster = useMemo(() => singleRosterForRange(rosters, rangeStart, rangeEnd), [rosters, rangeStart, rangeEnd]);
+    const viewRosterStart = viewRoster ? formatDate(viewRoster.start_date) : "";
+    const viewRosterEnd = viewRoster ? formatDate(viewRoster.end_date) : "";
+    // Every shift in the roster's own dates, unfiltered — "empty" must mean the
+    // roster has no shifts at all, not that the filtered view shows none (7.6).
+    const { data: viewRosterRangeShifts, isFetching: isFetchingRosterShifts } = useQuery({
+        queryKey: ["shifts", viewRosterStart, viewRosterEnd],
+        queryFn: () => apiGet<Array<{ shift_id: string; shift_date: string; roster_id?: string | null }>>("/shift", { from: viewRosterStart, to: viewRosterEnd }),
+        enabled: !!viewRoster,
+        staleTime: 0,
+    });
+    const viewRosterShiftCount = useMemo(() => {
+        if (!viewRoster) return 0;
+        const ids = new Set<string>();
+        for (const s of [...(viewRosterRangeShifts ?? []), ...shifts]) {
+            if (s.roster_id === viewRoster.roster_id || (localDateOf(s.shift_date) >= viewRosterStart && localDateOf(s.shift_date) <= viewRosterEnd)) ids.add(s.shift_id);
+        }
+        return ids.size;
+    }, [viewRoster, viewRosterRangeShifts, shifts, viewRosterStart, viewRosterEnd]);
+    const viewRosterIsEmpty = !!viewRoster && viewRosterRangeShifts !== undefined && !isFetchingRosterShifts && viewRosterShiftCount === 0;
 
     // Use explicit shift_status field for published check
     const isShiftPublished = useCallback((shift: any) => {
@@ -1543,17 +1590,31 @@ export default function OwnerRosterPage() {
         setDropTarget(null);
         const shift = shifts.find((s: any) => s.shift_id === shiftId);
         if (!shift) return;
-        const sourceDate = shift.shift_date?.split("T")[0] || shift.shift_date;
+        const sourceDate = localDateOf(shift.shift_date);
         if (shift.employee_id === targetEmpId && sourceDate === targetDate) return;
         if (isCopyDrop(e)) {
             copyShiftsMutation.mutate({ ids: [shift.shift_id], target_start: targetDate, employee_id: targetEmpId });
             return;
         }
-        if (!isShiftMovable(shift)) {
+        if (!canMoveShift(shift, businessNow(businessTimezone))) {
             toast.error("This shift has already ended and can no longer be moved.");
             return;
         }
-        moveShiftMutation.mutate({ shiftId: shift.shift_id, ...buildMoveShiftPayload(shift, targetDate, targetEmpId, rangeStart, rangeEnd) });
+        // Keeps its times and overnight span. No roster_start/roster_end: the
+        // API grows the roster to the target day's week itself (9.3).
+        const move = () => moveShiftMutation.mutate({ shiftId: shift.shift_id, employee_id: targetEmpId, ...moveShiftToDate(shift, targetDate) });
+        const avail = availability.find((a) => a.employee_id === targetEmpId && a.date === targetDate);
+        if (isOutsideAvailableHours(timeOfDay(shift.start_time), timeOfDay(shift.end_time), avail?.available_from, avail?.available_to)) {
+            const who = employeeName(employees.find((x) => x.employee_id === targetEmpId));
+            setConfirmRequest({
+                title: "Outside available hours",
+                message: `${who} is only available ${timeOfDay(avail.available_from)}–${timeOfDay(avail.available_to)} on this day. Move the shift anyway?`,
+                confirmLabel: "Move anyway",
+                onConfirm: move,
+            });
+            return;
+        }
+        move();
     };
 
     const statusSummary = useMemo(() => {
@@ -1564,37 +1625,30 @@ export default function OwnerRosterPage() {
         let totalHours = 0;
         let totalPublishedHours = 0;
         let totalDraftHours = 0;
-
-        // Create a Set of filtered employee IDs for faster lookups
-        const filteredIds = new Set(filteredEmployees.map((e: any) => e.employee_id));
+        // The drafts the Publish button acts on — exactly the ones counted.
+        const draftIds: string[] = [];
 
         for (const s of shifts) {
-            // Only include shifts for employees currently in the filtered list —
-            // but count the ones left out, so an empty summary can say why.
-            if (!filteredIds.has(s.employee_id)) {
-                const dd = s.shift_date?.split('T')[0] || s.shift_date;
-                if (dd >= rangeStart && dd <= rangeEnd) hiddenByFilter++;
+            const d = localDateOf(s.shift_date);
+            if (d < rangeStart || d > rangeEnd) continue;
+            // Count only rows on screen (open shifts and inactive staff
+            // holding shifts have rows now) — but count the ones a filter
+            // leaves out, so an empty summary can say why.
+            if (!summaryRowIds.has(rowIdOf(s))) {
+                hiddenByFilter++;
                 continue;
             }
 
-            const d = s.shift_date?.split('T')[0] || s.shift_date;
-            if (d < rangeStart || d > rangeEnd) continue;
-
             total++;
 
-            // Calculate hours for ALL shifts in range
-            if (s.start_time && s.end_time) {
-                const startTimeStr = s.start_time?.split('T')[1]?.substring(0, 5) || (typeof s.start_time === 'string' && s.start_time.length === 5 ? s.start_time : "00:00");
-                const endTimeStr = s.end_time?.split('T')[1]?.substring(0, 5) || (typeof s.end_time === 'string' && s.end_time.length === 5 ? s.end_time : "00:00");
-
-                const hours = calculateShiftDuration(startTimeStr, endTimeStr);
-                if (hours > 0) {
-                    totalHours += hours;
-                    if (s.shift_status === 'published') {
-                        totalPublishedHours += hours;
-                    } else {
-                        totalDraftHours += hours;
-                    }
+            // Rostered hours from the stored timestamps, overnight included.
+            const hours = shiftHours(s.start_time, s.end_time);
+            if (hours > 0) {
+                totalHours += hours;
+                if (s.shift_status === 'published') {
+                    totalPublishedHours += hours;
+                } else {
+                    totalDraftHours += hours;
                 }
             }
 
@@ -1602,6 +1656,7 @@ export default function OwnerRosterPage() {
                 published++;
             } else {
                 drafts++;
+                draftIds.push(s.shift_id);
             }
         }
         return {
@@ -1609,50 +1664,44 @@ export default function OwnerRosterPage() {
             hiddenByFilter,
             published,
             drafts,
+            draftIds,
             modified: 0,
             allPublished: total > 0 && total === published,
             totalHours,
             totalPublishedHours,
             totalDraftHours
         };
-    }, [shifts, rangeStart, rangeEnd, filteredEmployees]);
+    }, [shifts, rangeStart, rangeEnd, summaryRowIds]);
+
+    /** Open the publish confirmation for exactly these drafts (null = the selection). */
+    const openPublish = useCallback((ids: string[] | null) => {
+        setPublishScopeIds(ids);
+        setBulkPublishOpen(true);
+    }, []);
+    const publishDialogShifts = useMemo(
+        () => publishScopeIds ? shifts.filter((s) => publishScopeIds.includes(s.shift_id)) : selectedShifts,
+        [publishScopeIds, shifts, selectedShifts]
+    );
 
     const [calendarMonth, setCalendarMonth] = useState(new Date());
     const [isCalendarOpen, setIsCalendarOpen] = useState(false);
 
+    // A day picked on the calendar → the period holding it, by date-string
+    // maths on the business calendar (§6, 7.10).
     const handleDateSelect = (date: Date) => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        // Find Monday of today's week
-        const day = today.getDay();
-        const diffToMonday = (day === 0 ? -6 : 1 - day);
-        const todayMonday = new Date(today);
-        todayMonday.setDate(today.getDate() + diffToMonday);
-
-        let newOffset = 0;
-        if (rosterPeriod === "weekly") {
-            const diffDays = Math.floor((date.getTime() - todayMonday.getTime()) / (1000 * 60 * 60 * 24));
-            newOffset = Math.floor(diffDays / 7);
-        } else if (rosterPeriod === "fortnightly") {
-            const diffDays = Math.floor((date.getTime() - todayMonday.getTime()) / (1000 * 60 * 60 * 24));
-            newOffset = Math.floor(diffDays / 14);
-        } else {
-            newOffset = (date.getFullYear() - today.getFullYear()) * 12 + (date.getMonth() - today.getMonth());
-        }
-
-        setOffset(newOffset);
+        setOffset(offsetForDate(todayStr, rosterPeriod, dateKeyOfLocalDate(date), anchor));
         setIsCalendarOpen(false);
     };
 
     const dialogsJSX = (
         <>
+            {/* Every dialog below acts on exactly the shifts it lists (7.4). */}
             <ShiftSelectionBar
-                count={selectedShiftIds.length}
+                count={selectedShifts.length}
                 busy={copyShiftsMutation.isPending || bulkDeleteMutation.isPending || bulkPublishMutation.isPending}
                 onCopy={() => setCopySelectedOpen(true)}
                 draftCount={selectedDraftCount}
-                onPublish={() => setBulkPublishOpen(true)}
+                onPublish={() => openPublish(null)}
                 onDelete={() => setBulkDeleteOpen(true)}
                 onClear={clearShiftSelection}
             />
@@ -1665,22 +1714,23 @@ export default function OwnerRosterPage() {
                 currentOffset={offset}
                 rosterPeriod={rosterPeriod}
                 busy={copyShiftsMutation.isPending}
-                onConfirm={({ target_start, employee_id }) => copyShiftsMutation.mutate({ ids: selectedShiftIds, target_start, employee_id })}
+                onConfirm={({ target_start, employee_id }) => copyShiftsMutation.mutate({ ids: selectedShifts.map((s) => s.shift_id), target_start, employee_id })}
             />
             <BulkPublishDialog
                 open={bulkPublishOpen}
-                onOpenChange={setBulkPublishOpen}
-                shifts={selectedShifts}
+                onOpenChange={(o) => { setBulkPublishOpen(o); if (!o) setPublishScopeIds(null); }}
+                shifts={publishDialogShifts}
                 busy={bulkPublishMutation.isPending}
-                onConfirm={() => bulkPublishMutation.mutate(selectedShifts.filter((s: any) => s.shift_status !== 'published').map((s: any) => s.shift_id))}
+                onConfirm={(draftIds) => bulkPublishMutation.mutate(draftIds)}
             />
             <BulkDeleteDialog
                 open={bulkDeleteOpen}
                 onOpenChange={setBulkDeleteOpen}
                 shifts={selectedShifts}
                 busy={bulkDeleteMutation.isPending}
-                onConfirm={() => bulkDeleteMutation.mutate(selectedShiftIds)}
+                onConfirm={(ids) => bulkDeleteMutation.mutate(ids)}
             />
+            <RosterConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
             <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-xl">
                     <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="flex flex-col flex-1 min-h-0 w-full">
@@ -1804,7 +1854,13 @@ export default function OwnerRosterPage() {
                                                 isEditingShiftLocked && "opacity-50 cursor-not-allowed"
                                             )}
                                         >
-                                            <span>{shiftEnd}</span>
+                                            <span>
+                                                {shiftEnd}
+                                                {/* End at or before start = finishes the next morning (2.2). */}
+                                                {isOvernightTimes(shiftStart, shiftEnd) && shiftStart !== shiftEnd && (
+                                                    <span className="ml-1.5 text-xs font-semibold text-[hsl(var(--brand))]">(+1 day)</span>
+                                                )}
+                                            </span>
                                             <Clock size={14} className="text-[hsl(var(--muted-foreground))]" />
                                         </button>
 
@@ -2146,6 +2202,7 @@ export default function OwnerRosterPage() {
                                                                                     <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{display}</p>
                                                                                 ) : null;
                                                                             })()}
+                                                                            <TaskCompletedBy task={item} className="text-[9px] leading-none" />
                                                                             {item.item_type === 'compliance_log' && (
                                                                                 item.compliance_submission_id ? (
                                                                                     <button
@@ -2332,7 +2389,7 @@ export default function OwnerRosterPage() {
                                 <div className="mt-4 pt-4 border-t border-slate-100 shrink-0">
                                     <p className="text-[10px] text-slate-400 leading-tight">
                                         <Info size={10} className="inline mr-1" />
-                                        This is a shift-specific snapshot. Changes here will not affect the original template, and updating the template later will not affect this shift.
+                                        Changes here apply to this shift only and never change the template. Until the shift starts, edits to its template, type, date or person keep its template tasks up to date — tasks already ticked and tasks you add or remove by hand are kept.
                                     </p>
                                 </div>
                             </div>
@@ -2569,22 +2626,21 @@ export default function OwnerRosterPage() {
             <Dialog open={expansionOpen} onOpenChange={setExpansionOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-md">
                     <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
-                        <DialogTitle>Expand Roster Duration?</DialogTitle>
+                        <DialogTitle>Extend the roster?</DialogTitle>
                         <DialogDescription>
-                            The date you selected falls outside the current roster range ({currentRoster ? `${formatDate(currentRoster.start_date)} to ${formatDate(currentRoster.end_date)}` : ""}).
-                            Adding this shift will automatically switch and expand your current roster to a larger period (Monthly/Fortnightly).
-                            <br /><br />
-                            Do you want to switch the current roster?
+                            {selectedDate ? format(toLocalDate(selectedDate), "EEE d MMM") : "This date"} is outside the roster
+                            {expansionRoster ? ` for ${format(toLocalDate(formatDate(expansionRoster.start_date)), "d MMM")} – ${format(toLocalDate(formatDate(expansionRoster.end_date)), "d MMM")}` : ""}.
+                            Saving this shift extends that roster to cover the shift&apos;s week (Monday to Sunday).
                         </DialogDescription>
                     </DialogHeader>
                     <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 gap-2.5">
-                        <Button className="h-11 sm:h-10 w-full sm:w-auto rounded-xl" variant="outline" onClick={() => setExpansionOpen(false)}>Decline (Cancel Add)</Button>
+                        <Button className="h-11 sm:h-10 w-full sm:w-auto rounded-xl" variant="outline" onClick={() => setExpansionOpen(false)}>Cancel</Button>
                         <Button
                             variant="default"
                             className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                             onClick={confirmExpansion}
                         >
-                            Accept & Expand
+                            Extend &amp; Save
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -2593,9 +2649,16 @@ export default function OwnerRosterPage() {
             <Dialog open={deleteRosterConfirmOpen} onOpenChange={setDeleteRosterConfirmOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-md">
                     <DialogHeader className={cn(sheetHeaderClass, "px-4 sm:px-6 pt-5 sm:pt-6 pb-3")}>
-                        <DialogTitle>Delete Entire Roster?</DialogTitle>
+                        <DialogTitle>{viewRosterIsEmpty ? "Delete empty roster?" : "Delete entire roster?"}</DialogTitle>
                         <DialogDescription>
-                            Are you sure you want to delete this roster and **all its shifts**? This action cannot be undone.
+                            {viewRoster && (
+                                <>
+                                    The roster for {format(toLocalDate(viewRosterStart), "EEE d MMM")} – {format(toLocalDate(viewRosterEnd), "EEE d MMM yyyy")}
+                                    {viewRosterIsEmpty
+                                        ? " has no shifts. Delete it?"
+                                        : <> and <span className="font-semibold">all {viewRosterShiftCount} of its shift{viewRosterShiftCount === 1 ? "" : "s"}</span> will be deleted, including any outside the dates on screen. This cannot be undone.</>}
+                                </>
+                            )}
                         </DialogDescription>
                     </DialogHeader>
                     <DialogFooter className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[hsl(var(--border))]/40 gap-2.5">
@@ -2603,7 +2666,7 @@ export default function OwnerRosterPage() {
                         <Button
                             variant="default"
                             className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-red-600 text-white hover:bg-red-700"
-                            onClick={() => currentRoster && deleteRosterMutation.mutate(currentRoster.roster_id)}
+                            onClick={() => viewRoster && deleteRosterMutation.mutate(viewRoster.roster_id)}
                             loading={deleteRosterMutation.isPending}
                         >
                             Delete Roster
@@ -2634,8 +2697,8 @@ export default function OwnerRosterPage() {
                         {!isAdvancedCopy ? (
                             <div className="grid grid-cols-2 gap-3">
                                 {[
-                                    { id: 'next_week', label: `Next ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronRight },
-                                    { id: 'prev_week', label: `Prev ${rosterPeriod === 'monthly' ? 'Month' : 'Week'}`, icon: ChevronLeft }
+                                    { id: 'next_week', label: `To next ${rosterPeriod === 'monthly' ? 'month' : rosterPeriod === 'fortnightly' ? 'fortnight' : 'week'}`, icon: ChevronRight },
+                                    { id: 'prev_week', label: `From prev ${rosterPeriod === 'monthly' ? 'month' : rosterPeriod === 'fortnightly' ? 'fortnight' : 'week'}`, icon: ChevronLeft }
                                 ].map((opt) => (
                                     <button
                                         key={opt.id}
@@ -2715,64 +2778,23 @@ export default function OwnerRosterPage() {
                                 let payload: any = null;
 
                                 if (isAdvancedCopy) {
-                                    // Calculate source and target dates directly from offsets instead of searching periodOptions
-                                    // This ensures we handle any offset value, not just those in the predefined periodOptions array
-                                    const sourceDates = getRosterDates(sourceOffset, rosterPeriod);
-                                    const targetDates = getRosterDates(targetOffset, rosterPeriod);
+                                    // Source and target periods straight from their offsets. A
+                                    // longer source month is trimmed to the target month's
+                                    // length so no copy spills into the month after (7.10).
+                                    const sourceDates = datesFor(sourceOffset);
+                                    const targetDates = datesFor(targetOffset);
+                                    const span = Math.min(sourceDates.length, targetDates.length);
 
-                                    if (sourceDates.length > 0 && targetDates.length > 0) {
+                                    if (span > 0) {
                                         payload = {
-                                            source_from: formatDate(sourceDates[0]),
-                                            source_to: formatDate(sourceDates[sourceDates.length - 1]),
-                                            target_start: formatDate(targetDates[0])
+                                            source_from: sourceDates[0],
+                                            source_to: sourceDates[span - 1],
+                                            target_start: targetDates[0]
                                         };
                                     }
-                                } else if (copyOption === 'next_week') {
-                                    let daysToAdd = 7;
-                                    if (rosterPeriod === 'fortnightly') daysToAdd = 14;
-
-                                    if (rosterPeriod === 'monthly') {
-                                        const dSource = new Date(rangeStart + 'T00:00:00Z');
-                                        const dTarget = new Date(dSource);
-                                        dTarget.setMonth(dTarget.getUTCMonth() + 1);
-
-                                        payload = {
-                                            source_from: rangeStart,
-                                            source_to: rangeEnd,
-                                            target_start: formatDate(dTarget)
-                                        };
-                                    } else {
-                                        payload = {
-                                            source_from: rangeStart,
-                                            source_to: rangeEnd,
-                                            target_start: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), daysToAdd))
-                                        };
-                                    }
-                                } else if (copyOption === 'prev_week') {
-                                    let daysToSub = 7;
-                                    if (rosterPeriod === 'fortnightly') daysToSub = 14;
-
-                                    if (rosterPeriod === 'monthly') {
-                                        const dSource = new Date(rangeStart + 'T00:00:00Z');
-                                        const dTarget = new Date(dSource);
-                                        dTarget.setMonth(dTarget.getUTCMonth() - 1);
-
-                                        // Source is prev month, target is current
-                                        const dPrevEnd = new Date(dSource);
-                                        dPrevEnd.setUTCDate(dPrevEnd.getUTCDate() - 1);
-
-                                        payload = {
-                                            source_from: formatDate(dTarget),
-                                            source_to: formatDate(dPrevEnd),
-                                            target_start: rangeStart
-                                        };
-                                    } else {
-                                        payload = {
-                                            source_from: formatDate(addDays(new Date(rangeStart + 'T00:00:00Z'), -daysToSub)),
-                                            source_to: formatDate(addDays(new Date(rangeEnd + 'T00:00:00Z'), -daysToSub)),
-                                            target_start: rangeStart
-                                        };
-                                    }
+                                } else if (copyOption === 'next_week' || copyOption === 'prev_week') {
+                                    // Date-string maths only — no UTC/local Date mixing (7.10).
+                                    payload = copyPeriodPayload(rosterPeriod, rangeStart, rangeEnd, copyOption === 'next_week' ? 'next' : 'prev');
                                 }
 
                                 if (payload && !duplicateRosterMutation.isPending) {
@@ -2812,7 +2834,7 @@ export default function OwnerRosterPage() {
                                     : "bg-gray-50 border-gray-100 text-gray-400"
                             )}>
                                 <p className="text-2xl font-bold">{copyResult?.overlapCount}</p>
-                                <p className="text-[10px] uppercase tracking-wider font-bold">Issues / Overlaps</p>
+                                <p className="text-[10px] uppercase tracking-wider font-bold">Not copied</p>
                             </div>
                         </div>
 
@@ -2891,69 +2913,13 @@ export default function OwnerRosterPage() {
             </Dialog>
 
             {/* Overlapping Shift Conflict Warning Modal */}
-            <Dialog open={conflictOpen} onOpenChange={setConflictOpen}>
-                <DialogContent variant="sheet" className="sm:max-w-md">
-                    <DialogBody className="space-y-4 px-4 sm:px-6 py-5 sm:py-6">
-                        <div className="w-12 h-12 rounded-2xl bg-amber-100 flex items-center justify-center mx-auto animate-bounce">
-                            <AlertTriangle className="w-6 h-6 text-amber-600" />
-                        </div>
-
-                        <DialogHeader className="text-center space-y-2 pr-0">
-                            <DialogTitle className="text-lg font-bold text-gray-900">Overlapping Shift Conflict</DialogTitle>
-                            <DialogDescription className="text-sm text-gray-500 leading-relaxed px-2">
-                                <span className="font-semibold text-gray-800">{conflictEmployeeName}</span> already has an overlapping shift on this day.
-                            </DialogDescription>
-                        </DialogHeader>
-
-                        {conflictData && (
-                            <div className="bg-slate-50 border border-slate-100 rounded-xl p-4 space-y-2 text-sm text-left">
-                                <div className="flex justify-between text-slate-500">
-                                    <span>Date:</span>
-                                    <span className="font-medium text-slate-800">
-                                        {(() => {
-                                            const d = parseConflictDate(conflictData.shift_date);
-                                            return d ? format(d, "EEEE, d MMMM yyyy") : conflictData.shift_date;
-                                        })()}
-                                    </span>
-                                </div>
-                                <div className="flex justify-between text-slate-500">
-                                    <span>Shift Time:</span>
-                                    <span className="font-medium text-slate-800">
-                                        {formatShiftTime(conflictData.start_time)} - {formatShiftTime(conflictData.end_time)}
-                                    </span>
-                                </div>
-                                <div className="flex justify-between text-slate-500">
-                                    <span>Type:</span>
-                                    <span className="capitalize font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-100 text-xs">
-                                        {conflictData.shift_type || "Standard"}
-                                    </span>
-                                </div>
-                            </div>
-                        )}
-
-                        <div className="text-xs text-amber-600 bg-amber-50 border border-amber-100 rounded-lg p-3 text-center font-medium">
-                            Scheduling this shift will create overlapping roster hours for this employee.
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3 pt-2">
-                            <Button
-                                variant="outline"
-                                className="rounded-xl h-11 font-bold border-gray-200"
-                                onClick={() => setConflictOpen(false)}
-                            >
-                                Cancel
-                            </Button>
-                            <Button
-                                variant="default"
-                                className="rounded-xl h-11 font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-lg shadow-amber-100"
-                                onClick={handleForceSchedule}
-                            >
-                                Continue Anyway
-                            </Button>
-                        </div>
-                    </DialogBody>
-                </DialogContent>
-            </Dialog>
+            <ShiftConflictDialog
+                open={conflictOpen}
+                onOpenChange={setConflictOpen}
+                employeeName={conflictEmployeeName}
+                conflict={conflictData}
+                onContinue={handleForceSchedule}
+            />
             {/* Read-only: the runner locks every input when given a submission. */}
             {viewingLog && viewingLogTemplate && (
                 <FormRunner
@@ -2972,18 +2938,58 @@ export default function OwnerRosterPage() {
         </>
     );
 
-    if (isMobile) {
-        const selectedDateStr = formatDate(rosterDates[selectedDayIndex]);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const selectedDateObj = new Date(rosterDates[selectedDayIndex]);
-        selectedDateObj.setHours(0, 0, 0, 0);
-        const isPastDay = selectedDateObj < today;
+    // ── Row & cell helpers shared by the desktop grid and the phone's day view ──
+    const nowLocal = businessNow(businessTimezone);
+    const rowName = (row: GridRow) => row.__open ? "Open shifts" : `${employeeName(row)}${row.__inactive ? " (inactive)" : ""}`;
+    const rowRoleLabel = (row: GridRow) => row.__open ? "Unassigned" : row.__inactive ? "Inactive" : employeeRoleLabel(row);
+    const rowInitials = (row: GridRow) => row.__open ? "?" : employeeInitials(row);
+    const availabilityFor = (empId: string, dateStr: string) =>
+        availability.find((a) => a.employee_id === empId && a.date === dateStr);
+    /**
+     * Why a shift sits badly with the person's availability, if it does: on a
+     * day they have since marked unavailable, or outside the hours they gave (9.22).
+     */
+    const shiftAvailabilityWarning = (s: ShiftTimesLike, empId: string, dateStr: string): string | null => {
+        if (!empId || empId === OPEN_ROW_ID) return null;
+        const avail = availabilityFor(empId, dateStr);
+        if (avail?.is_available === false) return "Marked unavailable";
+        if (avail?.available_from && isOutsideAvailableHours(timeOfDay(s.start_time), timeOfDay(s.end_time), avail.available_from, avail.available_to)) {
+            return `Outside avail. ${timeOfDay(avail.available_from)}–${timeOfDay(avail.available_to)}`;
+        }
+        return null;
+    };
+    /** Leave and availability for one person's day — the phone's day view had none (9.9). */
+    const renderDayMarkers = (row: GridRow, dateStr: string) => {
+        if (row.__open) return null;
+        const onLeave = leaveOn(row.employee_id, dateStr);
+        const avail = availabilityFor(row.employee_id, dateStr);
+        if (!onLeave && avail?.is_available !== false && !avail?.available_from) return null;
+        return (
+            <div className="flex flex-wrap items-center gap-1.5">
+                {onLeave && <LeaveCellMarker leave={onLeave} compact />}
+                {avail?.is_available === false && (
+                    <span className="rounded-md border border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger))]/5 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[hsl(var(--danger))]">Unavailable</span>
+                )}
+                {avail?.is_available !== false && avail?.available_from && (
+                    <span className="rounded-md border border-[hsl(var(--brand))]/25 bg-[hsl(var(--brand-light))]/50 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[hsl(var(--brand))]">
+                        Avail. {timeOfDay(avail.available_from)}–{timeOfDay(avail.available_to)}
+                    </span>
+                )}
+            </div>
+        );
+    };
 
-        const dayDrafts = employees.reduce((acc: any, emp: any) => {
-            const shifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
-            return acc + shifts.filter((s: any) => !isShiftPublished(s)).length;
-        }, 0);
+    if (isMobile) {
+        const selectedDateStr = rosterDateKeyList[selectedDayIndex] ?? rangeStart;
+        const isPastDay = selectedDateStr < todayStr;
+        const selectedDayHoliday = holidayOn(selectedDateStr);
+
+        // "Publish N shifts" for the day publishes exactly those N drafts —
+        // it used to publish, and notify, the whole roster (7.3).
+        const dayDraftIds = gridRows.flatMap((row) =>
+            (shiftGrid[row.employee_id]?.[selectedDateStr] || []).filter((s) => !isShiftPublished(s)).map((s) => s.shift_id as string)
+        );
+        const dayDrafts = dayDraftIds.length;
 
         return (
             <DashboardLayout
@@ -3062,7 +3068,7 @@ export default function OwnerRosterPage() {
                                                     return days.map((day) => {
                                                         const isSelected = rosterDates.some(d => isSameDay(d, day));
                                                         const inMonth = isSameMonth(day, calendarMonth);
-                                                        const isToday = isSameDay(day, new Date());
+                                                        const isToday = dateKeyOfLocalDate(day) === todayStr;
 
                                                         return (
                                                             <button
@@ -3116,8 +3122,9 @@ export default function OwnerRosterPage() {
                             >
                                 <CalendarDays size={22} className="text-[hsl(var(--brand))] mb-1" />
                                 <span className="text-base font-black text-slate-800 tracking-tight">
-                                    {format(rosterDates[selectedDayIndex], "EEEE d MMM")}
+                                    {format(toLocalDate(selectedDateStr), "EEEE d MMM")}
                                 </span>
+                                {selectedDayHoliday && <HolidayMarker holiday={selectedDayHoliday} className="mt-1" />}
                             </button>
 
                             <Button
@@ -3162,55 +3169,49 @@ export default function OwnerRosterPage() {
                                                     <FileText size={14} />
                                                 </div>
                                             )}
-                                            {currentRoster && (
-                                                <div className="flex items-center gap-1">
+                                            <div className="flex items-center gap-1">
+                                                {/* Copies the shifts of the period on screen — not tied to one roster. */}
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    onClick={() => setDuplicateOpen(true)}
+                                                    className="h-8 w-8 p-0 rounded-lg shadow-sm"
+                                                    title="Copy shifts"
+                                                >
+                                                    <Copy size={12} />
+                                                </Button>
+                                                {statusSummary.drafts > 0 && (
                                                     <Button
                                                         size="sm"
                                                         variant="outline"
-                                                        onClick={() => {
-                                                            const nextDate = new Date(currentRoster.end_date);
-                                                            nextDate.setDate(nextDate.getDate() + 1);
-                                                            setTargetDuplicateDate(formatDate(nextDate));
-                                                            setDuplicateOpen(true);
-                                                        }}
-                                                        className="h-8 w-8 p-0 rounded-lg shadow-sm"
-                                                        title="Duplicate Roster"
+                                                        onClick={() => openPublish(statusSummary.draftIds)}
+                                                        className="h-8 w-8 p-0 text-emerald-600 border-emerald-200 hover:bg-emerald-50 rounded-lg shadow-sm"
+                                                        title={`Publish ${statusSummary.drafts} draft shift${statusSummary.drafts === 1 ? "" : "s"} in view`}
                                                     >
-                                                        <Copy size={12} />
+                                                        <Bell size={12} />
                                                     </Button>
-                                                    {statusSummary.drafts > 0 && (
-                                                        <Button
-                                                            size="sm"
-                                                            variant="outline"
-                                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                                            className="h-8 w-8 p-0 text-emerald-600 border-emerald-200 hover:bg-emerald-50 rounded-lg shadow-sm"
-                                                            title="Publish Roster"
-                                                        >
-                                                            <Bell size={12} />
-                                                        </Button>
-                                                    )}
-                                                    {currentRoster.status === 'draft' && (
-                                                        <Button
-                                                            size="sm"
-                                                            variant="outline"
-                                                            onClick={() => setDeleteRosterConfirmOpen(true)}
-                                                            className="h-8 w-8 p-0 text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300 rounded-lg shadow-sm"
-                                                            title="Delete Roster"
-                                                        >
-                                                            <Trash2 size={12} />
-                                                        </Button>
-                                                    )}
-                                                </div>
-                                            )}
+                                                )}
+                                                {viewRoster?.status === 'draft' && (
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        onClick={() => setDeleteRosterConfirmOpen(true)}
+                                                        className="h-8 w-8 p-0 text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300 rounded-lg shadow-sm"
+                                                        title="Delete roster"
+                                                    >
+                                                        <Trash2 size={12} />
+                                                    </Button>
+                                                )}
+                                            </div>
                                         </div>
                                     ) : (
-                                        currentRoster && (
+                                        viewRosterIsEmpty && (
                                             <Button
                                                 size="sm"
                                                 variant="outline"
                                                 onClick={() => setDeleteRosterConfirmOpen(true)}
                                                 className="h-8 w-8 p-0 text-red-600 border-red-200 hover:bg-red-50 rounded-lg shadow-sm"
-                                                title="Delete Roster"
+                                                title="Delete empty roster"
                                             >
                                                 <Trash2 size={12} />
                                             </Button>
@@ -3272,7 +3273,7 @@ export default function OwnerRosterPage() {
                                             return days.map((day, i) => {
                                                 const isSelected = isSameDay(day, rosterDates[selectedDayIndex]);
                                                 const isCurrentMonth = isSameMonth(day, monthStart);
-                                                const isToday = isSameDay(day, new Date());
+                                                const isToday = dateKeyOfLocalDate(day) === todayStr;
 
                                                 // Find if this day exists in current roster range
                                                 const rosterIndex = rosterDates.findIndex(rd => isSameDay(rd, day));
@@ -3333,11 +3334,13 @@ export default function OwnerRosterPage() {
                                             size="icon"
                                             variant="outline"
                                             className="h-10 w-10 border-green-600 text-green-600 hover:bg-green-50 rounded-xl relative flex items-center justify-center shrink-0"
-                                            onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                            title={`Publish ${dayDrafts} Shift${dayDrafts > 1 ? 's' : ''}`}
+                                            onClick={() => openPublish(dayDraftIds)}
+                                            title={`Publish ${dayDrafts} shift${dayDrafts > 1 ? 's' : ''} on ${format(toLocalDate(selectedDateStr), "EEE d MMM")}`}
+                                            aria-label={`Publish ${dayDrafts} draft shift${dayDrafts > 1 ? 's' : ''} on ${format(toLocalDate(selectedDateStr), "EEEE d MMMM")}`}
                                         >
-                                            <Bell size={16} />
-                                            <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[8px] font-black h-4.5 w-4.5 rounded-full flex items-center justify-center border border-white">
+                                            {/* A send icon, not a bell: the bell next to it in the top bar is notifications. */}
+                                            <Send size={16} aria-hidden="true" />
+                                            <span aria-hidden="true" className="absolute -top-1 -right-1 bg-green-600 text-white text-[10px] font-bold h-4.5 min-w-4.5 px-1 rounded-full flex items-center justify-center border border-white">
                                                 {dayDrafts}
                                             </span>
                                         </Button>
@@ -3396,23 +3399,9 @@ export default function OwnerRosterPage() {
                 {/* 3. Shifts List (Scrollable) */}
                 <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-6 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
                     {(() => {
-                        const selectedDateStr = formatDate(rosterDates[selectedDayIndex]);
-                        const today = new Date();
-                        today.setHours(0, 0, 0, 0);
-                        const selectedDateObj = new Date(rosterDates[selectedDayIndex]);
-                        selectedDateObj.setHours(0, 0, 0, 0);
-                        const isPastDay = selectedDateObj < today;
-
-                        // Filter employees based on search/role (already handled by paginatedEmployees)
-                        // The whole filtered roster. This was `paginatedEmployees` — the
-                        // desktop's page-of-10 slice — but the phone has no pager, so any
-                        // business with more than ten staff could never scroll to the rest.
-                        const activeEmployees = filteredEmployees;
-
-                        const dayDrafts = employees.reduce((acc: any, emp: any) => {
-                            const shifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
-                            return acc + shifts.filter((s: any) => !isShiftPublished(s)).length;
-                        }, 0);
+                        // The whole filtered roster (the phone has no pager), plus the
+                        // "Open shifts" row and inactive staff holding shifts today (9.1).
+                        const activeEmployees = gridRows;
 
                         return (
                             <>
@@ -3426,49 +3415,67 @@ export default function OwnerRosterPage() {
                                 ) : (
                                     activeEmployees.map((emp: any) => {
                                         const dayShifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
+                                        // Open shifts are edited to assign them; inactive staff get no new shifts.
+                                        const canAddHere = !emp.__inactive;
+                                        const assignTo = emp.__open ? "" : emp.employee_id;
 
                                         return (
-                                            <div key={emp.employee_id} className="space-y-3 p-4 rounded-2xl border border-[hsl(var(--border))] bg-white shadow-sm">
+                                            <div key={emp.employee_id} className={cn(
+                                                "space-y-3 p-4 rounded-2xl border bg-white shadow-sm",
+                                                emp.__open ? "border-amber-200" : "border-[hsl(var(--border))]"
+                                            )}>
                                                 <div className="flex items-center justify-between">
                                                     <div className="flex items-center gap-3">
-                                                        <div className="h-9 w-9 rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-black flex items-center justify-center text-xs shadow-sm shadow-[hsl(var(--brand))]/10 border border-[hsl(var(--brand))]/10">
-                                                            {emp.first_name?.[0]}{emp.last_name?.[0]}
+                                                        <div className={cn(
+                                                            "h-9 w-9 rounded-full font-black flex items-center justify-center text-xs shadow-sm border",
+                                                            emp.__open
+                                                                ? "bg-amber-50 text-amber-700 border-amber-200"
+                                                                : "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] shadow-[hsl(var(--brand))]/10 border-[hsl(var(--brand))]/10"
+                                                        )}>
+                                                            {rowInitials(emp)}
                                                         </div>
                                                         <div className="flex flex-col gap-0.5">
-                                                            <span className="text-sm font-black text-[hsl(var(--foreground))]">{emp.first_name} {emp.last_name}</span>
+                                                            <span className={cn("text-sm font-black", emp.__inactive ? "text-[hsl(var(--muted-foreground))]" : "text-[hsl(var(--foreground))]")}>{rowName(emp)}</span>
                                                             <Badge
                                                                 variant="secondary"
                                                                 className={cn(
                                                                     "w-fit text-[8px] uppercase font-black tracking-widest h-4 px-1.5",
-                                                                    emp.role === 'manager'
-                                                                        ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
-                                                                        : emp.role === 'supervisor'
-                                                                            ? "bg-blue-100 text-blue-900"
-                                                                            : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+                                                                    emp.__open
+                                                                        ? "bg-amber-100 text-amber-800"
+                                                                        : emp.role === 'manager'
+                                                                            ? "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
+                                                                            : emp.role === 'supervisor'
+                                                                                ? "bg-blue-100 text-blue-900"
+                                                                                : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
                                                                 )}
                                                             >
-                                                                {employeeRoleLabel(emp)}
+                                                                {rowRoleLabel(emp)}
                                                             </Badge>
                                                         </div>
                                                     </div>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="h-8 w-8 rounded-full text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                        onClick={() => openAddShift(selectedDateStr, emp.employee_id)}
-                                                    >
-                                                        <Plus size={18} />
-                                                    </Button>
+                                                    {canAddHere && (
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            className="h-8 w-8 rounded-full text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
+                                                            onClick={() => openAddShift(selectedDateStr, assignTo)}
+                                                            aria-label="Add shift"
+                                                        >
+                                                            <Plus size={18} />
+                                                        </Button>
+                                                    )}
                                                 </div>
+                                                {renderDayMarkers(emp, selectedDateStr)}
 
                                                 <div className="grid grid-cols-1 gap-3">
                                                     {dayShifts.length > 0 ? (
                                                         dayShifts.map((s: any) => {
                                                             const isPublished = isShiftPublished(s);
+                                                            const warning = shiftAvailabilityWarning(s, emp.employee_id, selectedDateStr);
                                                             return (
                                                                 <div
                                                                     key={s.shift_id}
-                                                                    onClick={() => openAddShift(selectedDateStr, emp.employee_id, s)}
+                                                                    onClick={() => openAddShift(selectedDateStr, assignTo, s)}
                                                                     className={cn(
                                                                         "p-3 rounded-xl border transition-all active:scale-[0.98] relative overflow-hidden flex items-center justify-between shadow-sm",
                                                                         selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))]",
@@ -3482,12 +3489,13 @@ export default function OwnerRosterPage() {
                                                                         <div className="flex items-center gap-2">
                                                                             <Clock size={12} className={cn("opacity-60", isPublished ? "text-green-700" : "text-[hsl(var(--brand))]")} />
                                                                             <span className="text-sm font-black tracking-tight tabular-nums flex items-center gap-1">
-                                                                                {s.start_time?.split('T')[1]?.substring(0, 5)}
+                                                                                {timeOfDay(s.start_time)}
                                                                                 {" – "}
-                                                                                {s.end_time?.split('T')[1]?.substring(0, 5)}
+                                                                                {timeOfDay(s.end_time)}
+                                                                                {isOvernightShift(s) && <span className="text-[10px] font-bold opacity-70">+1</span>}
                                                                                 {s.start_time && s.end_time && (
                                                                                     <span className="text-xs opacity-60 ml-0.5 font-bold">
-                                                                                        ({formatDurationHours(calculateShiftDuration(s.start_time.split('T')[1]?.substring(0, 5) || "00:00", s.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
+                                                                                        ({formatDurationHours(shiftHours(s.start_time, s.end_time))})
                                                                                     </span>
                                                                                 )}
                                                                             </span>
@@ -3499,6 +3507,11 @@ export default function OwnerRosterPage() {
                                                                             )}>
                                                                                 {s.shift_type}
                                                                             </Badge>
+                                                                            {warning && (
+                                                                                <span className="inline-flex items-center gap-0.5 rounded border border-red-200 bg-red-50 px-1 text-[10px] font-bold text-red-700">
+                                                                                    <AlertTriangle size={10} /> {warning}
+                                                                                </span>
+                                                                            )}
                                                                             {s.ShiftChecklistItem && s.ShiftChecklistItem.length > 0 && (
                                                                                 <Badge variant="secondary" className="text-[8px] uppercase font-black tracking-widest h-4 w-min whitespace-nowrap bg-emerald-100 text-emerald-955 border border-emerald-200 flex items-center gap-0.5">
                                                                                     <ClipboardList size={8} />
@@ -3528,9 +3541,9 @@ export default function OwnerRosterPage() {
                                                                 </div>
                                                             );
                                                         })
-                                                    ) : (
+                                                    ) : canAddHere && (
                                                         <div
-                                                            onClick={() => openAddShift(selectedDateStr, emp.employee_id)}
+                                                            onClick={() => openAddShift(selectedDateStr, assignTo)}
                                                             className="p-3 rounded-xl border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] text-[10px] font-bold italic flex items-center justify-center gap-2 hover:bg-[hsl(var(--brand))]/5 transition-colors cursor-pointer bg-white/50"
                                                         >
                                                             <Plus size={12} />
@@ -3549,7 +3562,7 @@ export default function OwnerRosterPage() {
 
                 {/* Floating Add Shift Button */}
                 <Button
-                    onClick={() => openAddShift(formatDate(rosterDates[selectedDayIndex]), "")}
+                    onClick={() => openAddShift(selectedDateStr, "")}
                     className="fixed bottom-24 right-6 size-10 p-0 shadow-2xl shadow-[hsl(var(--brand))]/40 rounded-full z-50 flex items-center justify-center bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                 >
                     <Plus size={24} />
@@ -3588,7 +3601,7 @@ export default function OwnerRosterPage() {
                         ))}
                     </div>
                     <Button
-                        onClick={() => openAddShift(formatDate(new Date()))}
+                        onClick={() => openAddShift(todayStr)}
                         disabled={isFetching || isFetchingRosters}
                         className="hidden lg:flex shadow-lg shadow-[hsl(var(--brand))]/10"
                     >
@@ -3729,7 +3742,7 @@ export default function OwnerRosterPage() {
                                         return days.map((day) => {
                                             const isSelected = rosterDates.some(d => isSameDay(d, day));
                                             const inMonth = isSameMonth(day, calendarMonth);
-                                            const isToday = isSameDay(day, new Date());
+                                            const isToday = dateKeyOfLocalDate(day) === todayStr;
 
                                             return (
                                                 <button
@@ -3789,42 +3802,38 @@ export default function OwnerRosterPage() {
                                                 </div>
                                             )}
                                         </Badge>
-                                        {currentRoster && (
-                                            <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-2">
+                                            {/* Copies the shifts of the period on screen (a date range, not a roster). */}
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => setDuplicateOpen(true)}
+                                                className="h-7 px-3 text-xs"
+                                            >
+                                                <Copy size={12} className="mr-1" /> Copy shifts
+                                            </Button>
+                                            {/* Only when the view is exactly one roster (9.2). */}
+                                            {viewRoster?.status === 'draft' && (
                                                 <Button
                                                     size="sm"
                                                     variant="outline"
-                                                    onClick={() => {
-                                                        const nextDate = new Date(currentRoster.end_date);
-                                                        nextDate.setDate(nextDate.getDate() + 1);
-                                                        setTargetDuplicateDate(formatDate(nextDate));
-                                                        setDuplicateOpen(true);
-                                                    }}
-                                                    className="h-7 px-3 text-xs"
+                                                    onClick={() => setDeleteRosterConfirmOpen(true)}
+                                                    className="h-7 px-3 text-xs text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
                                                 >
-                                                    <Copy size={12} className="mr-1" /> Duplicate
+                                                    <Trash2 size={12} className="mr-1" /> Delete roster
                                                 </Button>
-                                                {currentRoster.status === 'draft' && (
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() => setDeleteRosterConfirmOpen(true)}
-                                                        className="h-7 px-3 text-xs text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
-                                                    >
-                                                        <Trash2 size={12} className="mr-1" /> Delete
-                                                    </Button>
-                                                )}
-                                                {statusSummary.drafts > 0 && (
-                                                    <Button
-                                                        size="sm"
-                                                        onClick={() => publishRosterMutation.mutate(currentRoster.roster_id)}
-                                                        className="h-7 px-3 text-xs bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))]"
-                                                    >
-                                                        <Bell size={12} className="mr-1" /> Publish {statusSummary.drafts} Shift{statusSummary.drafts > 1 ? 's' : ''}
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        )}
+                                            )}
+                                            {/* Publishes exactly the drafts counted here, across every roster in view (9.2). */}
+                                            {statusSummary.drafts > 0 && (
+                                                <Button
+                                                    size="sm"
+                                                    onClick={() => openPublish(statusSummary.draftIds)}
+                                                    className="h-7 px-3 text-xs bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))]"
+                                                >
+                                                    <Bell size={12} className="mr-1" /> Publish {statusSummary.drafts} Shift{statusSummary.drafts > 1 ? 's' : ''}
+                                                </Button>
+                                            )}
+                                        </div>
                                     </div>
                                     <span className="text-[10px] text-[hsl(var(--muted-foreground))] uppercase tracking-wider font-medium mt-1">
                                         {statusSummary.published} published ({formatDurationHours(statusSummary.totalPublishedHours)}) • {statusSummary.drafts} drafts ({formatDurationHours(statusSummary.totalDraftHours)})
@@ -3843,6 +3852,18 @@ export default function OwnerRosterPage() {
                                         ? `${statusSummary.hiddenByFilter} shift${statusSummary.hiddenByFilter === 1 ? "" : "s"} hidden by the search or role filter`
                                         : "Add a shift to start rostering"}
                                 </span>
+                                {/* Only a roster with no shifts at all — checked on the
+                                    roster's own dates, unfiltered (7.6). */}
+                                {viewRosterIsEmpty && (
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => setDeleteRosterConfirmOpen(true)}
+                                        className="h-7 px-3 text-xs text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 hover:border-red-300"
+                                    >
+                                        <Trash2 size={12} className="mr-1" /> Delete empty roster
+                                    </Button>
+                                )}
                             </div>
                         )
                     )}
@@ -3853,359 +3874,9 @@ export default function OwnerRosterPage() {
                 "w-full max-w-full relative overflow-hidden",
                 !isMobile && "rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-md"
             )}>
-                {isMobile ? (
-                    /* MOBILE DAY VIEW */
-                    <div className="flex flex-col min-h-screen relative">
-                        {/* Integrated Mobile Calendar Header */}
-                        <div className="bg-white px-3 pt-4 flex flex-col items-center justify-center">
-                            <Button
-                                variant="ghost"
-                                size="icon"
-                                className={cn("h-10 w-10 text-[hsl(var(--muted-foreground))]", isCalendarExpanded && "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/30")}
-                                onClick={() => setIsCalendarExpanded(!isCalendarExpanded)}
-                            >
-                                <CalendarDays size={24} />
-                            </Button>
-                            <div className="pb-2 text-center">
-                                <span className="text-[10px] font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))] opacity-60">
-                                    {format(rosterDates[selectedDayIndex], "EEE d MMM")}
-                                </span>
-                            </div>
-                        </div>
-
-                        {/* Expandable Month Calendar */}
-                        <AnimatePresence>
-                            {isCalendarExpanded && (
-                                <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
-                                    animate={{ height: "auto", opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
-                                    transition={{ type: "spring", damping: 25, stiffness: 200 }}
-                                    className="overflow-hidden bg-white"
-                                    drag="y"
-                                    dragConstraints={{ top: 0, bottom: 0 }}
-                                    onDragEnd={(_e, info) => {
-                                        if (info.offset.y < -50) setIsCalendarExpanded(false);
-                                    }}
-                                >
-                                    <div className="p-4 pt-2">
-                                        <div className="flex items-center justify-between mb-4">
-                                            <span className="text-sm font-black uppercase tracking-widest text-[hsl(var(--muted-foreground))]">
-                                                {format(viewDate, "MMMM yyyy")}
-                                            </span>
-                                            <div className="flex items-center gap-2">
-                                                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewDate(subMonths(viewDate, 1))}>
-                                                    <ChevronLeft size={16} />
-                                                </Button>
-                                                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewDate(addMonths(viewDate, 1))}>
-                                                    <ChevronRight size={16} />
-                                                </Button>
-                                            </div>
-                                        </div>
-
-                                        {/* Day Names Grid */}
-                                        <div className="grid grid-cols-7 mb-2">
-                                            {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => (
-                                                <div key={i} className="text-center text-[10px] font-black text-[hsl(var(--muted-foreground))]/60">
-                                                    {d}
-                                                </div>
-                                            ))}
-                                        </div>
-
-                                        {/* Days Grid */}
-                                        <div className="grid grid-cols-7 gap-1">
-                                            {(() => {
-                                                const monthStart = startOfMonth(viewDate);
-                                                const monthEnd = endOfMonth(monthStart);
-                                                const startDate = startOfWeek(monthStart);
-                                                const endDate = endOfWeek(monthEnd);
-                                                const days = eachDayOfInterval({ start: startDate, end: endDate });
-
-                                                return days.map((day, i) => {
-                                                    const isSelected = isSameDay(day, rosterDates[selectedDayIndex]);
-                                                    const isCurrentMonth = isSameMonth(day, monthStart);
-                                                    const isToday = isSameDay(day, new Date());
-
-                                                    // Find if this day exists in current roster range
-                                                    const rosterIndex = rosterDates.findIndex(rd => isSameDay(rd, day));
-
-                                                    return (
-                                                        <button
-                                                            key={i}
-                                                            onClick={() => {
-                                                                if (rosterIndex !== -1) {
-                                                                    setSelectedDayIndex(rosterIndex);
-                                                                    setIsCalendarExpanded(false);
-                                                                    // Scroll day picker
-                                                                    setTimeout(() => {
-                                                                        document.getElementById(`day-btn-${rosterIndex}`)?.scrollIntoView({ behavior: 'smooth', inline: 'center' });
-                                                                    }, 100);
-                                                                } else {
-                                                                    // If not in range, we could update offset, but for now just show toast
-                                                                    toast.info(`Selection jumps to ${format(day, "MMM d")}. Update roster period to view.`);
-                                                                }
-                                                            }}
-                                                            className={cn(
-                                                                "h-10 w-full flex items-center justify-center rounded-lg text-sm transition-all",
-                                                                isSelected
-                                                                    ? "bg-[hsl(var(--brand))] text-white font-bold shadow-sm"
-                                                                    : isToday
-                                                                        ? "text-[hsl(var(--brand))] font-bold bg-[hsl(var(--brand-light))]/20"
-                                                                        : isCurrentMonth ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]/40",
-                                                                rosterIndex === -1 && isCurrentMonth && "opacity-40"
-                                                            )}
-                                                        >
-                                                            {day.getDate()}
-                                                        </button>
-                                                    );
-                                                });
-                                            })()}
-                                        </div>
-
-                                        {/* Drag Handle */}
-                                        <div className="flex justify-center mt-4">
-                                            <div className="w-12 h-1 rounded-full bg-[hsl(var(--muted))]" />
-                                        </div>
-                                    </div>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
-
-                        {/* Day Selector (Horizontal) */}
-                        {!isCalendarExpanded && (
-                            <div className="flex flex-col sticky top-0 z-10 bg-white">
-                                <div className="flex overflow-x-auto p-3 no-scrollbar gap-2">
-                                    {rosterDates.map((d, i) => {
-                                        const isSelected = selectedDayIndex === i;
-                                        const isToday = formatDate(d) === formatDate(new Date());
-                                        const dayName = d.toLocaleDateString("en-AU", { weekday: "short" });
-                                        const dayNum = d.getDate();
-
-                                        const todayMidnight = new Date();
-                                        todayMidnight.setHours(0, 0, 0, 0);
-                                        const dMidnight = new Date(d);
-                                        dMidnight.setHours(0, 0, 0, 0);
-                                        const isPastDay = dMidnight < todayMidnight;
-
-                                        return (
-                                            <button
-                                                key={i}
-                                                id={`day-btn-${i}`}
-                                                onClick={() => setSelectedDayIndex(i)}
-                                                className={cn(
-                                                    "flex flex-col items-center justify-center min-w-14 h-14 rounded-xl transition-all shrink-0",
-                                                    isSelected
-                                                        ? "bg-[hsl(var(--brand))] text-white shadow-md shadow-[hsl(var(--brand))]/20 scale-105"
-                                                        : "bg-[hsl(var(--muted))]/10 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]/20",
-                                                    isToday && !isSelected && "ring-2 ring-[hsl(var(--brand))]/30",
-                                                    isPastDay && !isSelected && "opacity-75 bg-[hsl(var(--muted))]/15"
-                                                )}
-                                            >
-                                                <span className="text-[9px] uppercase font-black tracking-tighter opacity-70">{dayName}</span>
-                                                <span className="text-base font-black leading-tight">{dayNum}</span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Shifts List for selected day */}
-                        <div className="flex-1 p-4 space-y-4 pb-24">
-                            {(() => {
-                                const selectedDateStr = formatDate(rosterDates[selectedDayIndex]);
-                                const today = new Date();
-                                today.setHours(0, 0, 0, 0);
-                                const selectedDateObj = new Date(rosterDates[selectedDayIndex]);
-                                selectedDateObj.setHours(0, 0, 0, 0);
-                                const isPastDay = selectedDateObj < today;
-
-                                // Filter employees based on search/role (using filteredEmployees directly to bypass page limit on mobile)
-                                const activeEmployees = filteredEmployees;
-
-                                const dayDrafts = employees.reduce((acc: any, emp: any) => {
-                                    const shifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
-                                    return acc + shifts.filter((s: any) => s.shift_status === 'draft').length;
-                                }, 0);
-
-                                return (
-                                    <>
-                                        {/* Mobile Search/Filter (Centered, above employee list header) */}
-                                        <div className="sm:hidden flex flex-col items-center justify-center gap-3 mt-2 mb-6">
-                                            {!isSearchExpanded ? (
-                                                <div className="flex items-center justify-end gap-2 w-full pr-2">
-                                                    <Button variant="outline" size="icon" className="h-10 w-10 rounded-xl bg-white shadow-sm border-[hsl(var(--border))]" onClick={() => setIsSearchExpanded(true)}>
-                                                        <Search size={16} className="text-[hsl(var(--muted-foreground))]" />
-                                                    </Button>
-                                                    <DropdownMenu modal={false}>
-                                                        <DropdownMenuTrigger asChild>
-                                                            <Button variant="outline" className="h-10 rounded-xl gap-2 px-4 bg-white border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]/30 text-xs shadow-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/10">
-                                                                <Filter size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                                <span className="font-semibold">{roleOptionLabel(roleFilter)}</span>
-                                                                <ChevronDown size={14} className="opacity-50" />
-                                                            </Button>
-                                                        </DropdownMenuTrigger>
-                                                        <DropdownMenuContent align="center" className="w-48 rounded-2xl shadow-xl p-1.5 border-[hsl(var(--border))] animate-in fade-in zoom-in-95 duration-200">
-                                                            <DropdownMenuItem onClick={() => { setRoleFilter("all"); setCurrentPage(1); }} className={cn("cursor-pointer font-medium text-xs rounded-lg py-2 transition-all", roleFilter === "all" && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]")}>All Roles</DropdownMenuItem>
-                                                            <DropdownMenuSeparator className="my-1" />
-                                                            {roles.map(r => (
-                                                                <DropdownMenuItem
-                                                                    key={r}
-                                                                    onClick={() => { setRoleFilter(r.toLowerCase()); setCurrentPage(1); }}
-                                                                    className={cn(
-                                                                        "cursor-pointer font-medium text-xs rounded-lg py-2 transition-all",
-                                                                        roleFilter === r.toLowerCase() && "bg-[hsl(var(--brand-light))]/50 text-[hsl(var(--brand))]"
-                                                                    )}
-                                                                >
-                                                                    {roleOptionLabel(r)}
-                                                                </DropdownMenuItem>
-                                                            ))}
-                                                        </DropdownMenuContent>
-                                                    </DropdownMenu>
-                                                </div>
-                                            ) : (
-                                                <div className="flex items-center w-full gap-2 relative flex-1">
-                                                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] z-10" />
-                                                    <Input
-                                                        placeholder="Search employee..."
-                                                        className="pl-9 h-10 w-full bg-white border-[hsl(var(--border))] rounded-xl focus:ring-2 focus:ring-[hsl(var(--brand))]/10 pr-10 shadow-sm"
-                                                        value={searchQuery}
-                                                        autoFocus
-                                                        onChange={(e) => {
-                                                            setSearchQuery(e.target.value);
-                                                            setCurrentPage(1);
-                                                        }}
-                                                    />
-                                                    <Button variant="ghost" size="icon" className="absolute right-1 top-1/2 -translate-y-1/2 h-8 w-8 hover:bg-transparent" onClick={() => { setIsSearchExpanded(false); setSearchQuery(""); }}>
-                                                        <X size={14} className="text-[hsl(var(--muted-foreground))]" />
-                                                    </Button>
-                                                </div>
-                                            )}
-                                        </div>
-
-
-
-                                        {activeEmployees.length === 0 ? (
-                                            <div className="flex flex-col items-center justify-center py-12 text-center">
-                                                <CalendarDays size={48} className="text-[hsl(var(--muted-foreground))]/20 mb-4" />
-                                                <p className="text-[hsl(var(--muted-foreground))] font-medium">No employees found</p>
-                                            </div>
-                                        ) : (
-                                            activeEmployees.map((emp: any) => {
-                                                const dayShifts = shiftGrid[emp.employee_id]?.[selectedDateStr] || [];
-
-                                                return (
-                                                    <div key={emp.employee_id} className="space-y-3 p-4 rounded-2xl border border-[hsl(var(--border))] bg-white shadow-sm">
-                                                        <div className="flex items-center justify-between">
-                                                            <div className="flex items-center gap-3">
-                                                                <div className="h-9 w-9 rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-black flex items-center justify-center text-xs shadow-sm shadow-[hsl(var(--brand))]/10 border border-[hsl(var(--brand))]/10">
-                                                                    {emp.first_name?.[0]}{emp.last_name?.[0]}
-                                                                </div>
-                                                                <div className="flex flex-col">
-                                                                    <span className="text-sm font-black text-[hsl(var(--foreground))]">{emp.first_name} {emp.last_name}</span>
-                                                                    <span className="text-[10px] uppercase font-bold tracking-widest text-[hsl(var(--muted-foreground))]">{employeeRoleLabel(emp)}</span>
-                                                                </div>
-                                                            </div>
-                                                            <Button
-                                                                variant="ghost"
-                                                                size="icon"
-                                                                className="h-8 w-8 rounded-full text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                                onClick={() => openAddShift(selectedDateStr, emp.employee_id)}
-                                                            >
-                                                                <Plus size={18} />
-                                                            </Button>
-                                                        </div>
-
-                                                        <div className="grid grid-cols-1 gap-3">
-                                                            {dayShifts.length > 0 ? (
-                                                                dayShifts.map((s: any) => {
-                                                                    const isPublished = s.shift_status === 'published';
-                                                                    return (
-                                                                        <div
-                                                                            key={s.shift_id}
-                                                                            onClick={() => openAddShift(selectedDateStr, emp.employee_id, s)}
-                                                                            className={cn(
-                                                                                "p-3 rounded-xl border transition-all active:scale-[0.98] relative overflow-hidden flex items-center justify-between shadow-sm",
-                                                                                selectedShiftIds.includes(s.shift_id) && "ring-2 ring-[hsl(var(--brand))]",
-                                                                                isPublished
-                                                                                    ? isPastDay ? "bg-[#C8E6C9]/60 border-[#A5D6A7] text-green-900 opacity-90" : "bg-[#F1F8E9] border-[#C5E1A5] text-green-900"
-                                                                                    : isPastDay ? "bg-[#EEEEEE] border-[#BDBDBD] text-gray-800 opacity-90" : "bg-white border-[hsl(var(--border))] text-[hsl(var(--foreground))]"
-                                                                            )}
-                                                                        >
-                                                                            <div className="flex flex-col gap-0.5">
-                                                                                <div className="flex items-center gap-2">
-                                                                                    <Clock size={12} className={cn("opacity-60", isPublished ? "text-green-700" : "text-[hsl(var(--brand))]")} />
-                                                                                    <span className="text-sm font-black tracking-tight tabular-nums flex items-center gap-1">
-                                                                                        {s.start_time?.split('T')[1]?.substring(0, 5)}
-                                                                                        {" – "}
-                                                                                        {s.end_time?.split('T')[1]?.substring(0, 5)}
-                                                                                        {s.start_time && s.end_time && (
-                                                                                            <span className="text-xs opacity-60 ml-0.5 font-bold">
-                                                                                                ({formatDurationHours(calculateShiftDuration(s.start_time.split('T')[1]?.substring(0, 5) || "00:00", s.end_time.split('T')[1]?.substring(0, 5) || "00:00"))})
-                                                                                            </span>
-                                                                                        )}
-                                                                                    </span>
-                                                                                </div>
-                                                                                <Badge variant="secondary" className={cn(
-                                                                                    "text-[8px] uppercase font-black tracking-widest h-4 w-min whitespace-nowrap",
-                                                                                    isPastDay ? "bg-gray-300 text-gray-800" : isPublished ? "bg-green-200 text-green-900" : "bg-orange-100 text-orange-900"
-                                                                                )}>
-                                                                                    {s.shift_type}
-                                                                                </Badge>
-                                                                            </div>
-                                                                            <div className={cn(
-                                                                                "flex h-7 w-7 items-center justify-center rounded-lg transition-colors shadow-sm",
-                                                                                isPastDay
-                                                                                    ? "bg-slate-100 text-slate-400 border border-slate-200"
-                                                                                    : isPublished
-                                                                                        ? "bg-green-50 text-green-600 border border-green-200"
-                                                                                        : "bg-amber-50 text-amber-600 border border-amber-200"
-                                                                            )}>
-                                                                                <button
-                                                                                    type="button"
-                                                                                    aria-label={selectedShiftIds.includes(s.shift_id) ? "Deselect shift" : "Select shift"}
-                                                                                    aria-pressed={selectedShiftIds.includes(s.shift_id)}
-                                                                                    onClick={(e) => { e.stopPropagation(); toggleShiftSelected(s.shift_id); }}
-                                                                                    className="flex h-full w-full items-center justify-center rounded-lg"
-                                                                                >
-                                                                                    {selectedShiftIds.includes(s.shift_id)
-                                                                                        ? <Check size={14} strokeWidth={4} className="text-[hsl(var(--brand))]" />
-                                                                                        : <span className="h-3.5 w-3.5 rounded border border-slate-300 bg-white" />}
-                                                                                </button>
-                                                                            </div>
-                                                                        </div>
-                                                                    );
-                                                                })
-                                                            ) : (
-                                                                <div
-                                                                    onClick={() => openAddShift(selectedDateStr, emp.employee_id)}
-                                                                    className="p-3 rounded-xl border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] text-[10px] font-bold italic flex items-center justify-center gap-2 hover:bg-[hsl(var(--brand))]/5 transition-colors cursor-pointer bg-white/50"
-                                                                >
-                                                                    <Plus size={12} />
-                                                                    Assign shift
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })
-                                        )}
-                                    </>
-                                );
-                            })()}
-                        </div>
-
-                        {/* Floating Action Button (FAB) for adding shifts */}
-                        <Button
-                            onClick={() => openAddShift(formatDate(rosterDates[selectedDayIndex]), "")}
-                            className="fixed bottom-24 right-6 size-10 lg:h-9 lg:w-auto p-0 lg:px-4 lg:py-2 gap-2 shadow-2xl shadow-[hsl(var(--brand))]/40 lg:shadow-md hover:shadow-lg transition-all lg:ml-2 rounded-full lg:rounded-lg z-50 lg:static"
-                        >
-                            <Plus size={24} className="lg:w-4 lg:h-4" />
-                            <span className="hidden lg:inline">Add Shift</span>
-                        </Button>
-                    </div>
-                ) : (
-                    /* DESKTOP GRID VIEW */
+                {/* DESKTOP GRID VIEW — the phone returned its own day view above,
+                    so the old in-place mobile branch here could never render. */}
+                {(
                     <div
                         onScroll={handleRosterScroll}
                         className={cn(
@@ -4226,13 +3897,12 @@ export default function OwnerRosterPage() {
                                         <Users size={16} className="mx-auto opacity-70" />
                                     </th>
                                     {rosterDates.map((d, i) => {
-                                        const isToday = formatDate(d) === formatDate(new Date());
-                                        const today = new Date();
-                                        today.setHours(0, 0, 0, 0);
-                                        const dMidnight = new Date(d);
-                                        dMidnight.setHours(0, 0, 0, 0);
-                                        const isPast = dMidnight < today;
+                                        // Today / past on the business's calendar (§6).
+                                        const dateKey = rosterDateKeyList[i];
+                                        const isToday = dateKey === todayStr;
+                                        const isPast = dateKey < todayStr;
                                         const dayName = d.toLocaleDateString("en-AU", { weekday: "short" });
+                                        const holiday = holidayOn(dateKey);
 
                                         return (
                                             <th
@@ -4251,11 +3921,13 @@ export default function OwnerRosterPage() {
                                                     <div className="flex flex-col items-center">
                                                         <div className="text-[9px] uppercase tracking-tighter opacity-50 font-black">{dayName}</div>
                                                         <div className="text-[11px] font-black">{d.getDate()}</div>
+                                                        {holiday && <HolidayMarker holiday={holiday} compact />}
                                                     </div>
                                                 ) : (
                                                     <>
                                                         <div className="text-[10px] uppercase tracking-wider opacity-60 mb-0.5">{dayName}</div>
                                                         <div className="text-sm font-black">{d.getDate()}</div>
+                                                        {holiday && <HolidayMarker holiday={holiday} className="mt-1" />}
                                                     </>
                                                 )}
                                             </th>
@@ -4268,12 +3940,15 @@ export default function OwnerRosterPage() {
                                 axis="y"
                                 values={visibleEmployees.map(e => e.employee_id)}
                                 onReorder={(newOrder) => {
-                                    // Update visible slice order in the main list
+                                    // Update visible slice order in the main list. Only real,
+                                    // active staff have a saved position — the Open shifts row
+                                    // and inactive rows are not part of it.
                                     const updated = [...orderedEmployeeIds];
-                                    const pageIds = visibleEmployees.map(e => e.employee_id);
+                                    const pageIds = visibleEmployees.map(e => e.employee_id).filter((id: string) => updated.includes(id));
+                                    const reordered = newOrder.filter((id: string) => updated.includes(id));
                                     const firstIndex = updated.indexOf(pageIds[0]);
                                     if (firstIndex !== -1) {
-                                        updated.splice(firstIndex, pageIds.length, ...newOrder);
+                                        updated.splice(firstIndex, pageIds.length, ...reordered);
                                         setOrderedEmployeeIds(updated);
                                         try {
                                             localStorage.setItem("roster_employee_order", JSON.stringify(updated));
@@ -4296,8 +3971,11 @@ export default function OwnerRosterPage() {
                                             as="tr"
                                             key={emp.employee_id}
                                             value={emp.employee_id}
-                                            dragListener={true}
-                                            className="border-b border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]/30 transition-colors bg-white group"
+                                            dragListener={!emp.__open && !emp.__inactive}
+                                            className={cn(
+                                                "border-b border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]/30 transition-colors group",
+                                                emp.__open ? "bg-amber-50/40" : "bg-white"
+                                            )}
                                         >
                                             <td className={cn(
                                                 "sticky left-0 z-30 bg-white group-hover:bg-[hsl(var(--muted))]/30 py-3 border-r border-[hsl(var(--border))] shadow-[inset_-1px_0_0_hsl(var(--border))]",
@@ -4307,19 +3985,23 @@ export default function OwnerRosterPage() {
                                                     "flex items-center group/profile gap-2",
                                                     rosterPeriod === "monthly" ? "justify-center relative" : ""
                                                 )}>
-                                                    {/* Grip Icon (Only for non-monthly) */}
+                                                    {/* Grip Icon (Only for non-monthly, and only for rows with a saved position) */}
                                                     {rosterPeriod !== "monthly" && (
-                                                        <div className="cursor-grab active:cursor-grabbing text-[hsl(var(--muted-foreground))] opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                                                        <div className={cn(
+                                                            "cursor-grab active:cursor-grabbing text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity shrink-0",
+                                                            !emp.__open && !emp.__inactive && "group-hover:opacity-100"
+                                                        )}>
                                                             <GripVertical size={14} />
                                                         </div>
                                                     )}
 
                                                     {/* Profile Avatar */}
                                                     <div className={cn(
-                                                        "shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold shadow-sm flex transition-all",
+                                                        "shrink-0 items-center justify-center rounded-full font-bold shadow-sm flex transition-all",
+                                                        emp.__open ? "bg-amber-100 text-amber-800" : emp.__inactive ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]" : "bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]",
                                                         rosterPeriod === "monthly" ? "h-9 w-9 text-xs" : "h-8 w-8 text-xs"
                                                     )}>
-                                                        {emp.first_name?.[0]}{emp.last_name?.[0]}
+                                                        {rowInitials(emp)}
                                                     </div>
 
                                                     {/* Name and Role (Identification Message Bubble - Reveals strictly on profile hover) */}
@@ -4337,15 +4019,15 @@ export default function OwnerRosterPage() {
                                                         <span className={cn(
                                                             "font-bold truncate text-[hsl(var(--foreground))] relative z-10",
                                                             rosterPeriod === "monthly" ? "text-xs mb-0.5" : "text-sm"
-                                                        )}>{emp.first_name} {emp.last_name}</span>
+                                                        )}>{rowName(emp)}</span>
                                                         <span className={cn(
                                                             "font-black uppercase tracking-widest relative z-10",
                                                             rosterPeriod === "monthly" ? "text-[8px] text-[hsl(var(--brand))]" : "text-[10px] text-[hsl(var(--muted-foreground))]"
-                                                        )}>{employeeRoleLabel(emp)}</span>
+                                                        )}>{rowRoleLabel(emp)}</span>
                                                     </div>
 
                                                     {/* Actions Menu - Always on hover, kept compact within column */}
-                                                    <div className={cn(
+                                                    {!emp.__open && <div className={cn(
                                                         "shrink-0",
                                                         rosterPeriod === "monthly" ? "absolute right-0 z-10" : ""
                                                     )}>
@@ -4381,20 +4063,20 @@ export default function OwnerRosterPage() {
                                                                 </DropdownMenuItem>
                                                             </DropdownMenuContent>
                                                         </DropdownMenu>
-                                                    </div>
+                                                    </div>}
                                                 </div>
                                             </td>
-                                            {rosterDates.map((d, i) => {
-                                                const dateStr = formatDate(d);
+                                            {rosterDateKeyList.map((dateStr) => {
                                                 const dayShifts = shiftGrid[emp.employee_id]?.[dateStr] || [];
-                                                const today = new Date();
-                                                today.setHours(0, 0, 0, 0);
-                                                const dMidnight = new Date(d);
-                                                dMidnight.setHours(0, 0, 0, 0);
-                                                const isPast = dMidnight < today;
-                                                const isAvailable = availability.find((a: any) => a.employee_id === emp.employee_id && a.date === dateStr)?.is_available !== false;
-                                                const availRecord = availability.find((a: any) => a.employee_id === emp.employee_id && a.date === dateStr);
-                                                const onLeave = leaveOn(emp.employee_id, dateStr);
+                                                // Past on the business's calendar (§6).
+                                                const isPast = dateStr < todayStr;
+                                                // The Open shifts row has no leave or availability; inactive
+                                                // staff take no new shifts (click/drop), only edits of their own.
+                                                const isPseudo = !!emp.__open || !!emp.__inactive;
+                                                const availRecord = emp.__open ? undefined : availabilityFor(emp.employee_id, dateStr);
+                                                const isAvailable = availRecord?.is_available !== false;
+                                                const onLeave = emp.__open ? null : leaveOn(emp.employee_id, dateStr);
+                                                const canDropHere = !isPseudo && !isPast && isAvailable && !onLeave;
 
                                                 return (
                                                     <td
@@ -4403,13 +4085,15 @@ export default function OwnerRosterPage() {
                                                             "border-b border-l border-[hsl(var(--border))] align-top transition-colors relative group/cell",
                                                             dropTarget?.empId === emp.employee_id && dropTarget?.date === dateStr && "ring-2 ring-inset ring-[hsl(var(--brand))] bg-[hsl(var(--brand))]/10",
                                                             rosterPeriod === "monthly" ? "p-1 min-w-0" : "p-2 min-w-35",
-                                                            formatDate(d) === formatDate(new Date()) ? "bg-[hsl(var(--brand-light))]/5" : "",
+                                                            dateStr === todayStr ? "bg-[hsl(var(--brand-light))]/5" : "",
                                                             isPast ? "bg-[hsl(var(--muted))]/15 opacity-85 pointer-events-auto" : (onLeave ? "bg-[hsl(var(--info-light))]/50" : !isAvailable ? "bg-[hsl(var(--danger))]/5" : "hover:bg-[hsl(var(--brand))]/5"),
                                                             "transition-opacity"
                                                         )}
                                                         title={onLeave ? `On approved ${onLeave.name}` : !isAvailable ? "Not Available" : undefined}
                                                         onDragOver={(e) => {
-                                                            if (!dragShiftId || isPast || !isAvailable || onLeave) return;
+                                                            // No drops onto the Open shifts row (unassigning goes through
+                                                            // the dialog) or onto inactive staff.
+                                                            if (!dragShiftId || !canDropHere) return;
                                                             e.preventDefault();
                                                             e.dataTransfer.dropEffect = isCopyDrop(e) ? "copy" : "move";
                                                             if (dropTarget?.empId !== emp.employee_id || dropTarget?.date !== dateStr) {
@@ -4420,9 +4104,14 @@ export default function OwnerRosterPage() {
                                                             if (e.currentTarget.contains(e.relatedTarget as Node)) return;
                                                             setDropTarget(null);
                                                         }}
-                                                        onDrop={(e) => handleShiftDrop(e, emp.employee_id, dateStr)}
+                                                        onDrop={(e) => { if (canDropHere) handleShiftDrop(e, emp.employee_id, dateStr); else { e.preventDefault(); setDragShiftId(null); setDropTarget(null); } }}
                                                         onClick={() => {
-                                                            if (isPast || rosterPeriod === "monthly") return;
+                                                            if (isPast || rosterPeriod === "monthly" || emp.__inactive) return;
+                                                            if (emp.__open) {
+                                                                // A new shift from the Open shifts row: pick who in the dialog.
+                                                                openAddShift(dateStr, "");
+                                                                return;
+                                                            }
                                                             if (onLeave) {
                                                                 toast.error(leaveBlockMessage(onLeave));
                                                                 return;
@@ -4461,12 +4150,13 @@ export default function OwnerRosterPage() {
                                                             "All Day" badge here that no other available day had. */}
 
                                                         {/* Hover Plus Icon for Quick Add - Only for empty cells */}
-                                                        {!isPast && isAvailable && !onLeave && dayShifts.length === 0 && (
+                                                        {!isPast && !emp.__inactive && isAvailable && !onLeave && dayShifts.length === 0 && (
                                                             <button
                                                                 className="absolute top-1 right-1 z-10 p-0.5 rounded-md bg-[hsl(var(--brand))] text-white opacity-0 group-hover/cell:opacity-100 transition-opacity shadow-sm hover:scale-110 active:scale-95"
+                                                                aria-label="Add shift"
                                                                 onClick={(e) => {
                                                                     e.stopPropagation();
-                                                                    openAddShift(dateStr, emp.employee_id);
+                                                                    openAddShift(dateStr, emp.__open ? "" : emp.employee_id);
                                                                 }}
                                                             >
                                                                 <Plus size={10} strokeWidth={4} />
@@ -4480,14 +4170,15 @@ export default function OwnerRosterPage() {
                                                             )}>
                                                                 {dayShifts.map((s: any) => {
                                                                     const isPublished = s.shift_status === 'published';
-                                                                    // Extract time directly from ISO string to avoid timezone conversion
-                                                                    const startTimeStr = s.start_time?.split('T')[1]?.substring(0, 5) || "00:00";
-                                                                    const endTimeStr = s.end_time?.split('T')[1]?.substring(0, 5) || "00:00";
+                                                                    // Wall-clock times straight from the stored timestamp, no timezone conversion
+                                                                    const startTimeStr = timeOfDay(s.start_time) || "00:00";
+                                                                    const endTimeStr = timeOfDay(s.end_time) || "00:00";
+                                                                    const warning = shiftAvailabilityWarning(s, emp.employee_id, dateStr);
 
                                                                     return (
                                                                         <div
                                                                             key={s.shift_id}
-                                                                            draggable={!isPast && isShiftMovable(s)}
+                                                                            draggable={!isPast && canMoveShift(s, nowLocal)}
                                                                             onDragStart={(e) => { setShiftDragData(e, s.shift_id); setDragShiftId(s.shift_id); }}
                                                                             onDragEnd={() => { setDragShiftId(null); setDropTarget(null); }}
                                                                             title={isPast ? undefined : "Drag to move · hold Alt to copy"}
@@ -4502,7 +4193,7 @@ export default function OwnerRosterPage() {
                                                                             )}
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
-                                                                                openAddShift(dateStr, emp.employee_id, s);
+                                                                                openAddShift(dateStr, emp.__open ? "" : emp.employee_id, s);
                                                                             }}
                                                                         >
                                                                             <button
@@ -4528,10 +4219,20 @@ export default function OwnerRosterPage() {
                                                                                 </span>
                                                                                 <span className="text-[10px] leading-none uppercase tabular-nums">
                                                                                     {endTimeStr}
+                                                                                    {isOvernightShift(s) && <span className="ml-0.5 opacity-70">+1</span>}
                                                                                 </span>
                                                                                 <span className="text-[9px] font-black mt-1 text-[hsl(var(--muted-foreground))]">
-                                                                                    ({formatDurationHours(calculateShiftDuration(startTimeStr, endTimeStr))})
+                                                                                    ({formatDurationHours(shiftHours(s.start_time, s.end_time))})
                                                                                 </span>
+                                                                                {warning && (
+                                                                                    <span
+                                                                                        className="mt-1 inline-flex w-fit max-w-full items-center gap-0.5 rounded border border-red-200 bg-red-50 px-1 text-[10px] font-bold leading-tight text-red-700"
+                                                                                        title={warning}
+                                                                                    >
+                                                                                        <AlertTriangle size={10} className="shrink-0" />
+                                                                                        {rosterPeriod === "weekly" && <span className="truncate">{warning}</span>}
+                                                                                    </span>
+                                                                                )}
                                                                             </div>
 
                                                                             <div className="mt-auto flex items-end justify-between gap-1">
@@ -4585,7 +4286,7 @@ export default function OwnerRosterPage() {
                                 )}
                             </Reorder.Group>
                         </table>
-                        {visibleCount < filteredEmployees.length && (
+                        {visibleCount < gridRows.length && (
                             <div ref={sentinelRef} className="h-9 w-full flex items-center justify-center text-xs text-[hsl(var(--muted-foreground))] py-2 border-t border-[hsl(var(--border))]/40">
                                 <span className="animate-pulse font-medium">Loading more employees...</span>
                             </div>
@@ -4594,13 +4295,13 @@ export default function OwnerRosterPage() {
                 )}
 
                 {/* Scroll-Based Employee Counter Footer */}
-                {filteredEmployees.length > 0 && (
+                {gridRows.length > 0 && (
                     <div className="flex items-center justify-between px-6 py-3 bg-[hsl(var(--muted))]/20 border-t border-[hsl(var(--border))] text-xs text-[hsl(var(--muted-foreground))]">
                         <div className="font-medium">
-                            Showing <span className="text-[hsl(var(--foreground))] font-bold">{Math.min(visibleCount, filteredEmployees.length)}</span> of{" "}
-                            <span className="text-[hsl(var(--foreground))] font-bold">{filteredEmployees.length}</span> employees
+                            Showing <span className="text-[hsl(var(--foreground))] font-bold">{Math.min(visibleCount, gridRows.length)}</span> of{" "}
+                            <span className="text-[hsl(var(--foreground))] font-bold">{gridRows.length}</span> rows
                         </div>
-                        {visibleCount < filteredEmployees.length ? (
+                        {visibleCount < gridRows.length ? (
                             <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))] font-medium animate-pulse">
                                 <span>Scroll down to load more</span>
                                 <ChevronDown size={14} />

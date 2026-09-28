@@ -4,13 +4,14 @@ import React, { useState, useMemo } from "react";
 import { Search, ChevronDown, Check, User } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { employeeRoleLabel, employeeName, employeeInitials } from "@/lib/roster-view";
 
 interface Employee {
     employee_id: string;
-    first_name: string;
-    last_name: string;
-    role?: string;
-    role_title?: string;
+    first_name?: string | null;
+    last_name?: string | null;
+    role?: string | null;
+    role_title?: string | null;
 }
 
 interface EmployeeSearchPickerProps {
@@ -31,12 +32,15 @@ export function EmployeeSearchPicker({ employees, value, onChange, disabled, err
     );
 
     const filteredEmployees = useMemo(() => {
-        if (!search) return employees;
-        const s = search.toLowerCase();
-        return employees.filter(e => 
-            e.first_name.toLowerCase().includes(s) || 
-            e.last_name.toLowerCase().includes(s) ||
-            (e.role && e.role.toLowerCase().includes(s))
+        // Same label the roster grid shows under each name, so "head chef"
+        // finds the Head Chef custom role and "staff" finds plain staff.
+        const norm = (v: string) => v.replace(/\s+/g, " ").trim().toLowerCase();
+        const s = norm(search);
+        if (!s) return employees;
+        return employees.filter(e =>
+            norm(employeeName(e)).includes(s) ||
+            norm(employeeRoleLabel(e)).includes(s) ||
+            norm(e.role_title ?? "").includes(s)
         );
     }, [employees, search]);
 
@@ -59,9 +63,9 @@ export function EmployeeSearchPicker({ employees, value, onChange, disabled, err
                         {selectedEmployee ? (
                             <div className="flex items-center gap-2 truncate">
                                 <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-[10px] font-bold">
-                                    {selectedEmployee.first_name[0]}{selectedEmployee.last_name[0]}
+                                    {employeeInitials(selectedEmployee)}
                                 </div>
-                                <span className="font-medium truncate">{selectedEmployee.first_name} {selectedEmployee.last_name}</span>
+                                <span className="font-medium truncate">{employeeName(selectedEmployee)}</span>
                             </div>
                         ) : (
                             <span className="text-[hsl(var(--muted-foreground))]">Select employee...</span>
@@ -101,15 +105,13 @@ export function EmployeeSearchPicker({ employees, value, onChange, disabled, err
                                         )}
                                     >
                                         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] text-[10px] font-bold">
-                                            {emp.first_name[0]}{emp.last_name[0]}
+                                            {employeeInitials(emp)}
                                         </div>
                                         <div className="flex flex-col flex-1 min-w-0">
-                                            <span className="font-medium truncate">{emp.first_name} {emp.last_name}</span>
-                                            {emp.role && (
-                                                <span className="text-[10px] text-[hsl(var(--muted-foreground))] uppercase font-bold tracking-tight truncate">
-                                                    {emp.role === 'manager' ? 'Manager' : emp.role === 'supervisor' ? 'Supervisor' : 'Staff'}
-                                                </span>
-                                            )}
+                                            <span className="font-medium truncate">{employeeName(emp)}</span>
+                                            <span className="text-[10px] text-[hsl(var(--muted-foreground))] uppercase font-bold tracking-tight truncate">
+                                                {employeeRoleLabel(emp)}
+                                            </span>
                                         </div>
                                         {value === emp.employee_id && <Check className="h-4 w-4 shrink-0" />}
                                     </button>

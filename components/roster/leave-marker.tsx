@@ -44,7 +44,9 @@ interface ApprovedLeaveRow {
 export function useApprovedLeave() {
     const { data = [] } = useQuery({
         queryKey: ["approved-leave"],
-        queryFn: () => apiGet<ApprovedLeaveRow[]>("/leave", { status: "approved" }),
+        // scope=roster: a supervisor (or any roster reader) sees colleagues'
+        // approved leave as names and dates only, not just their own.
+        queryFn: () => apiGet<ApprovedLeaveRow[]>("/leave", { status: "approved", scope: "roster" }),
         // Decided on someone else's screen; never serve it from the 2-minute cache.
         staleTime: 0,
     });

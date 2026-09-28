@@ -57,20 +57,42 @@ export function getNotificationRoute(
     return '/employee/attendance';
   }
 
-  // Shift swap notifications
-  if (type === 'SHIFT_SWAP_REQUESTED' || type === 'SHIFT_SWAP_ACCEPTED' || 
-      type === 'SHIFT_SWAP_REJECTED' || type === 'SHIFT_SWAP_APPROVED') {
+  // A swap/transfer waiting for a manager's decision: Approvals is the only
+  // page that can act on pending_approval.
+  if (type === 'SHIFT_SWAP_APPROVAL_NEEDED') {
     if (userRole === 'manager' || userRole === 'owner') {
       return '/manager/approvals?tab=swaps';
+    }
+    return null;
+  }
+
+  // Someone offered this person a shift (a swap or a direct transfer), or a
+  // request of theirs moved on: their own My Shifts, where the Accept /
+  // Decline buttons live. Approvals only acts on pending_approval, so sending
+  // a manager or custom role there for an offer made TO them left them with
+  // nothing to click. Owners and custom roles use /manager/shifts too (the
+  // link resolver sends supervisors to their roster).
+  if (type === 'SHIFT_SWAP_REQUESTED' || type === 'SHIFT_SWAP_ACCEPTED' ||
+      type === 'SHIFT_SWAP_REJECTED' || type === 'SHIFT_SWAP_APPROVED') {
+    if (userRole === 'manager' || userRole === 'owner') {
+      return '/manager/shifts?tab=swaps';
     }
     return '/employee/shifts?tab=swaps';
   }
 
+  // A shift left without anyone (leave, deactivation): the roster's Open
+  // shifts row is where it gets reassigned.
+  if (type === 'SHIFT_RELEASED') {
+    if (userRole === 'owner') return '/owner/roster';
+    if (userRole === 'manager') return '/manager/roster';
+    return null;
+  }
+
   // Shift transfer notifications
-  if (type === 'SHIFT_TRANSFER_OFFERED' || type === 'SHIFT_TRANSFER_ACCEPTED' || 
+  if (type === 'SHIFT_TRANSFER_OFFERED' || type === 'SHIFT_TRANSFER_ACCEPTED' ||
       type === 'SHIFT_TRANSFER_APPROVED') {
     if (userRole === 'manager' || userRole === 'owner') {
-      return '/manager/approvals?tab=swaps';
+      return '/manager/shifts?tab=transfers';
     }
     return '/employee/shifts?tab=transfers';
   }
@@ -121,6 +143,7 @@ export function getNotificationRoute(
   }
 
   if (type === 'SHIFT_POOL_AVAILABLE') {
+    if (userRole === 'manager' || userRole === 'owner') return '/manager/shifts?tab=pool';
     return '/employee/shifts?tab=pool';
   }
 

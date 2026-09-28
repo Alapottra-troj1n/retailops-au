@@ -1,11 +1,14 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requireAnyPermission } from '@/lib/permissions';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { getBusinessTimezone } from '@/lib/auth';
+import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { assertBelongsToBusiness } from '@/lib/tenant';
-import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
-import { generateDailyOrderTasks } from '@/lib/order-guide-engine';
+import { businessNow, hasShiftEnded, localDateOf } from '@/lib/business-time';
+import { buildTemplateTasks, rememberAttachedTemplates, shiftTaskKey } from '@/lib/checklist-engine';
+import { categoryOrdersOnDate } from '@/lib/order-guide-engine';
+import { callerEmployeeId, canManageShiftTasks } from '@/lib/roster-guards';
 
 /*
  * A shift's task list belongs to TASK MANAGEMENT, not to the roster.
@@ -13,8 +16,10 @@ import { generateDailyOrderTasks } from '@/lib/order-guide-engine';
  * Rostering someone and deciding what they must do on that shift are two
  * different jobs, and an owner grants them separately: "Roster: Full access"
  * publishes and staffs the roster, and adding tasks to a shift needs Task
- * Management on top. 'shifts' stays alongside it because this is also how a
- * person works through the checklist on their OWN shift.
+ * Management on top. 'shifts' is accepted on the READ only, because this is
+ * also how a person works through the checklist on their OWN shift — and then
+ * only for a shift assigned to them. Adding or attaching tasks needs Task
+ * Management (ROSTER_AUDIT.md 1.2).
  */
 /**
  * GET /api/shift/[id]/checklist
@@ -33,17 +38,23 @@ export async function GET(
         const { id } = await params;
         const supabase = await createClient();
 
-        // Security: If employee, verify they are assigned to this shift
-        if (authUser.role === 'employee') {
-            const { data: shift } = await supabase
-                .from('Shift')
-                .select('employee_id')
-                .eq('shift_id', id)
-                .single();
+        // The shift must be in the caller's business. Anyone without Task
+        // Management (staff, and 'My Shifts' roles) may only read the list
+        // of a PUBLISHED shift assigned to THEM (1.3). The check used to be an
+        // empty `if`, and it compared the shift's employee_id to the caller's
+        // user_id — two different ids — so any colleague's list was readable.
+        const { data: shift } = await supabase
+            .from('Shift')
+            .select('employee_id, shift_status')
+            .eq('shift_id', id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+        if (!shift) return errorResponse('Shift not found', 404);
 
-            if (!shift || shift.employee_id !== authUser.user_id) {
-                // Note: authUser.user_id should match employee_id if linked correctly
-                // We'll trust the RLS or explicit check here
+        if (!canManageShiftTasks(authUser, 'read')) {
+            const ownId = await callerEmployeeId(authUser, supabase);
+            if (!ownId || shift.employee_id !== ownId || shift.shift_status !== 'published') {
+                return errorResponse('Shift not found', 404);
             }
         }
 
@@ -55,7 +66,42 @@ export async function GET(
 
         if (error) return errorResponse(error.message, 400);
 
-        return successResponse(items, `Found ${items.length} task(s)`);
+        // Who ticked each task. A shift can change hands after tasks were done,
+        // so the list shows "Done by <name>" rather than implying the current
+        // assignee did it. Names only, and only for this business's people.
+        // Staff are found in Employee (most completers have no User row);
+        // owners without an Employee row fall back to User. Read with the admin
+        // client because Employee rows are hidden from staff sessions by RLS.
+        const completerIds = Array.from(new Set(items.map((i: { completed_by: string | null }) => i.completed_by).filter(Boolean))) as string[];
+        const nameById = new Map<string, string>();
+        if (completerIds.length > 0) {
+            const admin = createAdminClient();
+            const { data: employees } = await admin
+                .from('Employee')
+                .select('user_id, first_name, last_name')
+                .eq('business_id', authUser.business_id)
+                .in('user_id', completerIds);
+            for (const e of employees || []) {
+                if (e.user_id) nameById.set(e.user_id, [e.first_name, e.last_name].filter(Boolean).join(' '));
+            }
+            const missing = completerIds.filter(uid => !nameById.has(uid));
+            if (missing.length > 0) {
+                const { data: users } = await admin
+                    .from('User')
+                    .select('user_id, first_name, last_name')
+                    .eq('business_id', authUser.business_id)
+                    .in('user_id', missing);
+                for (const u of users || []) {
+                    nameById.set(u.user_id, [u.first_name, u.last_name].filter(Boolean).join(' '));
+                }
+            }
+        }
+        const withNames = items.map((i: { completed_by: string | null }) => ({
+            ...i,
+            completed_by_name: i.completed_by ? nameById.get(i.completed_by) || null : null,
+        }));
+
+        return successResponse(withNames, `Found ${items.length} task(s)`);
     } catch (err) {
         console.error('Fetch shift checklist error:', err);
         return errorResponse('Internal server error', 500);
@@ -73,7 +119,7 @@ export async function POST(
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
-        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'write', 'owner', 'manager');
+        const authUser = await requirePermission('checklists', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -88,20 +134,14 @@ export async function POST(
             .from('Shift')
             .select('shift_status, start_time, end_time, business_id')
             .eq('shift_id', id)
+            .eq('business_id', authUser.business_id)
             .single();
 
         if (shiftError || !shift) return errorResponse('Shift not found', 404);
 
         const tz = await getBusinessTimezone(shift.business_id);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        if (shift.shift_status === 'published') {
-            if (nowBusinessTimestamp > shift.end_time) {
-                return errorResponse('Cannot modify checklist after the shift has completed.', 400);
-            }
+        if (shift.shift_status === 'published' && hasShiftEnded(shift, businessNow(tz))) {
+            return errorResponse('Cannot modify checklist after the shift has completed.', 400);
         }
 
         // Get max sort_order
@@ -158,7 +198,9 @@ export async function POST(
                 sort_order: body.sort_order ?? newSortOrder,
                 status: 'pending',
                 item_type: isComplianceLog ? 'compliance_log' : 'task',
-                compliance_template_id: isComplianceLog ? body.compliance_template_id : null
+                compliance_template_id: isComplianceLog ? body.compliance_template_id : null,
+                // Typed in by hand: task re-sync never touches it.
+                attach_source: 'adhoc'
             })
             .select()
             .single();
@@ -184,7 +226,7 @@ export async function PUT(
 ) {
     try {
         console.log('[API Shift Checklist PUT] Request received to attach templates');
-        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'write', 'owner', 'manager');
+        const authUser = await requirePermission('checklists', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -208,6 +250,7 @@ export async function PUT(
                 )
             `)
             .eq('shift_id', id)
+            .eq('business_id', authUser.business_id)
             .single();
 
         if (shiftError || !shift) return errorResponse('Shift not found', 404);
@@ -226,15 +269,8 @@ export async function PUT(
         }
 
         const tz = await getBusinessTimezone(shift.business_id);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        if (shift.shift_status === 'published') {
-            if (nowBusinessTimestamp > shift.end_time) {
-                return errorResponse('Cannot modify checklist after the shift has completed.', 400);
-            }
+        if (shift.shift_status === 'published' && hasShiftEnded(shift, businessNow(tz))) {
+            return errorResponse('Cannot modify checklist after the shift has completed.', 400);
         }
 
         // Check if any of these templates have already been attached to this shift
@@ -264,21 +300,92 @@ export async function PUT(
             }
         }
 
-        // Fetch templates
+        // Fetch templates (this business's only)
         const { data: templates, error: templatesError } = await supabase
             .from('ChecklistTemplate')
-            .select('template_id, name, category, selected_categories')
+            .select('template_id, name, category, description, selected_categories, is_active')
+            .eq('business_id', authUser.business_id)
             .in('template_id', template_ids);
 
-        if (templatesError || !templates) {
+        if (templatesError || !templates || templates.length === 0) {
             return errorResponse(templatesError?.message || 'Templates not found', 400);
         }
 
-        const orderingTemplates = templates.filter((t: any) => t.category === 'ordering');
-        const generalTemplates = templates.filter((t: any) => t.category !== 'ordering');
-        const generalTemplateIds = generalTemplates.map((t: any) => t.template_id);
+        // A switched-off template gives no tasks anywhere else; attaching it
+        // here would add tasks the next re-sync takes away again.
+        const inactive = templates.filter((t: any) => t.is_active === false);
+        if (inactive.length > 0) {
+            return errorResponse(`${inactive.map((t: any) => `"${t.name}"`).join(', ')} is switched off. Turn it on in Task Management first.`, 400);
+        }
 
-        // Get current max sort_order
+        const shiftDate = localDateOf(shift.shift_date);
+        const employee = (shift as any)?.Employee;
+        const empRole = userRole || employee?.role || 'employee';
+        const orderingTemplates = templates.filter((t: any) => t.category === 'ordering');
+
+        const [itemsRes, categoriesRes] = await Promise.all([
+            supabase
+                .from('ChecklistTemplateItem')
+                .select('*')
+                .in('template_id', templates.map((t: any) => t.template_id))
+                .eq('is_active', true),
+            orderingTemplates.length > 0
+                ? supabase
+                    .from('OrderCategory')
+                    .select('category_id, category_name, responsible_role, order_days')
+                    .eq('business_id', shift.business_id)
+                    .eq('is_active', true)
+                    .eq('is_archived', false)
+                : Promise.resolve({ data: [], error: null }),
+        ]);
+        if (itemsRes.error) return errorResponse(itemsRes.error.message, 400);
+        if (categoriesRes.error) return errorResponse(categoriesRes.error.message, 400);
+        const categories = (categoriesRes.data || []) as any[];
+
+        // An ordering template naming a category this person may not order
+        // (on a day that category is ordered) is refused with the reason,
+        // rather than silently attaching fewer tasks than the manager chose.
+        for (const t of orderingTemplates as any[]) {
+            const selectedCats: string[] = t.selected_categories || [];
+            const catsToUse = selectedCats.length > 0 ? categories.filter((c: any) => selectedCats.includes(c.category_id)) : categories;
+            for (const cat of catsToUse) {
+                if (!categoryOrdersOnDate(cat, shiftDate)) continue;
+                const respRole = cat.responsible_role ?? 'employee';
+                const empName = employee ? `${employee.first_name} ${employee.last_name}` : 'assigned employee';
+                if (respRole === 'owner' && empRole !== 'owner') {
+                    return errorResponse(`Cannot assign checklist: Category "${cat.category_name}" is restricted to "owner" role, but the employee assigned to this shift (${empName}) is a "${empRole}".`, 400);
+                }
+                if (respRole === 'manager' && empRole !== 'owner' && empRole !== 'manager') {
+                    return errorResponse(`Cannot assign checklist: Category "${cat.category_name}" is restricted to "manager" role, but the employee assigned to this shift (${empName}) is an "employee".`, 400);
+                }
+            }
+        }
+
+        // The tasks themselves come from the same builder as the automatic
+        // path and task re-sync (lib/checklist-engine.ts buildTemplateTasks),
+        // as 'manual' attachments: order tasks only on each category's order
+        // days and always linked by order_category_id, so a later re-sync
+        // keeps exactly what was attached here.
+        const templateOrder = new Map<string, number>(template_ids.map((tid: string, i: number) => [tid, i]));
+        const built = buildTemplateTasks({
+            shiftId: id,
+            businessId: authUser.business_id,
+            shiftDate,
+            empRole,
+            templates: [...templates]
+                .sort((a: any, b: any) => (templateOrder.get(a.template_id) ?? 0) - (templateOrder.get(b.template_id) ?? 0))
+                .map((t: any) => ({
+                    template_id: t.template_id,
+                    category: t.category,
+                    description: t.description,
+                    selected_categories: t.selected_categories,
+                    source: 'manual' as const,
+                })),
+            templateItems: (itemsRes.data || []) as any[],
+            categories,
+        });
+
+        // Get current max sort_order, and append after it
         const { data: lastItem } = await supabase
             .from('ShiftChecklistItem')
             .select('sort_order')
@@ -288,126 +395,15 @@ export async function PUT(
             .maybeSingle();
 
         let currentSortOrder = (lastItem?.sort_order ?? -1) + 1;
-        const newItems: any[] = [];
-
-        // Fetch template items ONLY for non-ordering (general) templates
-        // Ordering templates generate their tasks dynamically per-category below
-        if (generalTemplateIds.length > 0) {
-            const { data: templateItems, error: itemsError } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .in('template_id', generalTemplateIds)
-                .eq('is_active', true);
-
-            if (itemsError) return errorResponse(itemsError.message, 400);
-
-            if (templateItems) {
-                templateItems.sort((a: any, b: any) => {
-                    const indexA = template_ids.indexOf(a.template_id);
-                    const indexB = template_ids.indexOf(b.template_id);
-                    if (indexA !== indexB) {
-                        return indexA - indexB;
-                    }
-                    return (a.sort_order ?? 0) - (b.sort_order ?? 0);
-                });
-
-                newItems.push(...templateItems.map((item: any) => ({
-                    shift_id: id,
-                    business_id: authUser.business_id,
-                    task_text: item.task_text,
-                    instructions: item.instructions,
-                    is_required: item.is_required,
-                    proof_image_required: item.proof_image_required || false,
-                    sort_order: currentSortOrder++,
-                    status: 'pending',
-                    source_template_id: item.template_id,
-                    source_item_id: item.item_id,
-                    // What KIND of task this is travels with it, exactly as it
-                    // does in copyTemplateTasksToShift and the sync paths.
-                    // Without these two, a template's compliance task arrived on
-                    // the shift as an ordinary tick-box: same wording, no form
-                    // behind it and no way to open one.
-                    item_type: item.item_type || 'task',
-                    compliance_template_id: item.compliance_template_id || null
-                })));
-            }
-        }
-
-        // Dynamically generate items for ordering templates based on selected categories
-        if (orderingTemplates.length > 0) {
-            const { data: categories, error: categoriesError } = await supabase
-                .from('OrderCategory')
-                .select('category_id, category_name, responsible_role')
-                .eq('business_id', shift.business_id)
-                .eq('is_active', true)
-                .eq('is_archived', false);
-
-            if (categoriesError) return errorResponse(categoriesError.message, 400);
-
-            orderingTemplates.sort((a: any, b: any) => template_ids.indexOf(a.template_id) - template_ids.indexOf(b.template_id));
-
-            const orderingTemplateIds = orderingTemplates.map((t: any) => t.template_id);
-            const { data: templateItems } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .in('template_id', orderingTemplateIds)
-                .eq('is_active', true);
-
-            const employee = (shift as any)?.Employee;
-            const empRole = userRole || employee?.role || 'employee';
-
-            for (const t of orderingTemplates) {
-                const selectedCats = t.selected_categories || [];
-                const catsToUse = selectedCats.length > 0
-                    ? categories?.filter((c: any) => selectedCats.includes(c.category_id))
-                    : categories;
-
-                if (catsToUse && catsToUse.length > 0) {
-                    for (const cat of catsToUse) {
-                        const respRole = cat.responsible_role ?? 'employee';
-                        // Validate employee role against category responsible role
-                        if (respRole === 'owner' && empRole !== 'owner') {
-                            const empName = employee ? `${employee.first_name} ${employee.last_name}` : 'assigned employee';
-                            return errorResponse(`Cannot assign checklist: Category "${cat.category_name}" is restricted to "owner" role, but the employee assigned to this shift (${empName}) is a "${empRole}".`, 400);
-                        }
-                        if (respRole === 'manager' && empRole !== 'owner' && empRole !== 'manager') {
-                            const empName = employee ? `${employee.first_name} ${employee.last_name}` : 'assigned employee';
-                            return errorResponse(`Cannot assign checklist: Category "${cat.category_name}" is restricted to "manager" role, but the employee assigned to this shift (${empName}) is an "employee".`, 400);
-                        }
-
-                        // Check if a template item exists for this category
-                        const customItem = templateItems?.find((item: any) => 
-                            item.template_id === t.template_id && 
-                            item.instructions?.includes(`[category_id:${cat.category_id}]`)
-                        );
-
-                        const taskText = customItem ? customItem.task_text : `Order ${cat.category_name}`;
-                        // Strip any existing [category_id:...] marker from custom instructions,
-                        // then append a clean internal marker for future look-ups
-                        const baseInstructions = customItem
-                            ? (customItem.instructions || '').replace(/\s*\[category_id:[^\]]+\]\s*/g, '').trim()
-                            : `Complete product order checklist tasks for ${cat.category_name}.`;
-                        const itemInstructions = `${baseInstructions} [category_id:${cat.category_id}]`;
-
-                        newItems.push({
-                            shift_id: id,
-                            business_id: authUser.business_id,
-                            task_text: taskText,
-                            instructions: itemInstructions,
-                            is_required: customItem ? customItem.is_required : true,
-                            proof_image_required: customItem ? customItem.proof_image_required : false,
-                            sort_order: currentSortOrder++,
-                            status: 'pending',
-                            source_template_id: t.template_id,
-                            source_item_id: customItem ? customItem.item_id : null
-                        });
-                    }
-                }
-            }
-        }
+        const newItems = built.map(item => ({ ...item, sort_order: currentSortOrder++, attach_source: 'manual' as const }));
 
         if (newItems.length === 0) {
-            return errorResponse('The selected templates have no active tasks. Please configure them first.', 400);
+            return errorResponse(
+                orderingTemplates.length > 0
+                    ? 'The selected templates have no tasks for this shift — none of their order categories is ordered on this day, or they have no active tasks.'
+                    : 'The selected templates have no active tasks. Please configure them first.',
+                400
+            );
         }
 
         const { data: insertedItems, error: insertError } = await supabase
@@ -417,7 +413,19 @@ export async function PUT(
 
         if (insertError) return errorResponse(insertError.message, 400);
 
-
+        // Remember the attachment itself, so re-syncs keep the template even
+        // when role rules leave it with no tasks for a while, and bring back
+        // any of its tasks that were removed from this shift earlier.
+        await rememberAttachedTemplates(
+            supabase,
+            authUser.business_id,
+            id,
+            template_ids,
+            ((insertedItems || []) as { order_category_id?: string | null; source_item_id?: string | null }[])
+                .map(item => shiftTaskKey(item))
+                .filter((k): k is string => Boolean(k)),
+            authUser.user_id
+        );
 
         return successResponse(insertedItems, `Successfully attached ${insertedItems.length} task(s)`);
     } catch (err) {

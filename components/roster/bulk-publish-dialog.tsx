@@ -23,7 +23,8 @@ interface BulkPublishDialogProps {
     onOpenChange: (open: boolean) => void;
     shifts: SelectedShift[];
     busy?: boolean;
-    onConfirm: () => void;
+    /** Receives exactly the draft ids listed in the dialog, so the action matches what was shown. */
+    onConfirm: (draftIds: string[]) => void;
 }
 
 const timeOf = (iso: string) => iso?.split("T")[1]?.substring(0, 5) ?? "";
@@ -89,7 +90,7 @@ export function BulkPublishDialog({ open, onOpenChange, shifts, busy, onConfirm 
                         type="button"
                         disabled={busy || drafts.length === 0}
                         loading={busy}
-                        onClick={onConfirm}
+                        onClick={() => onConfirm(drafts.map(s => s.shift_id))}
                         className="h-11 sm:h-10 w-full sm:w-auto rounded-xl bg-[hsl(var(--brand))] text-white hover:bg-[hsl(var(--brand-hover))]"
                     >
                         <Bell size={14} /> Publish {drafts.length} shift{drafts.length === 1 ? "" : "s"}

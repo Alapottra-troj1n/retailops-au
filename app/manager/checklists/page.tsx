@@ -380,8 +380,10 @@ export default function ChecklistsPage() {
 
     const updateTemplateMutation = useMutation({
         mutationFn: ({ id, data }: { id: string, data: any }) => apiPut(`/checklist-templates/${id}`, data),
-        onSuccess: () => {
+        onSuccess: (res: unknown) => {
             toast.success("Template updated successfully");
+            const syncWarning = (res as { sync_warning?: string | null } | null)?.sync_warning;
+            if (syncWarning) toast.warning(syncWarning);
             queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
             queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
             setIsEditDialogOpen(false);
@@ -414,7 +416,7 @@ export default function ChecklistsPage() {
             }
             toast.error(err.message || "Failed to update item");
         },
-        onSuccess: (res: any) => {
+        onSuccess: (res) => {
             // The template row saved but the open shifts did not pick it up.
             // Silently swallowing this is how a compliance form linked to a task
             // could go missing from the shift it was meant for.
@@ -455,8 +457,10 @@ export default function ChecklistsPage() {
     const removeItemMutation = useMutation({
         mutationFn: ({ id, itemId }: { id: string, itemId: string }) =>
             apiDelete(`/checklist-templates/${id}/items/${itemId}`),
-        onSuccess: () => {
+        onSuccess: (res: unknown) => {
             toast.success("Task removed successfully");
+            const syncWarning = (res as { sync_warning?: string | null } | null)?.sync_warning;
+            if (syncWarning) toast.warning(syncWarning);
             queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
             queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
         },
@@ -478,6 +482,17 @@ export default function ChecklistsPage() {
         onError: (err: any) => toast.error(err.message || "Failed to delete selected tasks"),
     });
 
+    const applyMappingMutation = useMutation({
+        mutationFn: (shiftType: string) =>
+            apiPost<{ shifts: number; added: number; removed: number }>("/shift-type-templates/apply", { shift_type: shiftType }),
+        onSuccess: (res: any) => {
+            toast.success(`Updated ${res?.shifts ?? 0} shift(s): ${res?.added ?? 0} task(s) added, ${res?.removed ?? 0} removed`);
+            queryClient.invalidateQueries({ queryKey: ["shifts"] });
+            queryClient.invalidateQueries({ queryKey: ["shift-checklist"] });
+        },
+        onError: (err: Error) => toast.error(err.message || "Could not update upcoming shifts"),
+    });
+
     const updateMappingMutation = useMutation({
         mutationFn: ({ shiftType, templateId, action }: { shiftType: string, templateId: string, action: 'add' | 'remove' }) => {
             if (action === 'add') {
@@ -486,8 +501,19 @@ export default function ChecklistsPage() {
                 return apiDelete(`/shift-type-templates?shift_type=${shiftType}&template_id=${templateId}`);
             }
         },
-        onSuccess: () => {
+        onSuccess: (data: unknown, { shiftType, action }) => {
             queryClient.invalidateQueries({ queryKey: ["shift-type-templates"] });
+            // Changing the mapping does not touch existing shifts. Offer to
+            // bring the upcoming ones in line; nothing changes unless asked.
+            const count = (data as { upcoming_shift_count?: number | null } | null)?.upcoming_shift_count ?? 0;
+            if (count > 0) {
+                const label = shiftType.charAt(0).toUpperCase() + shiftType.slice(1);
+                toast(`${label} template ${action === "add" ? "added" : "removed"}`, {
+                    description: `Update ${count} upcoming ${label} shift${count === 1 ? "" : "s"} now? Tasks already ticked are kept.`,
+                    duration: 15000,
+                    action: { label: "Update", onClick: () => applyMappingMutation.mutate(shiftType) },
+                });
+            }
         },
         onError: (err: any) => toast.error(err.message),
     });

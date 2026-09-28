@@ -82,7 +82,9 @@ describe('checkLeaveConflicts — shifts inside the leave range', () => {
         expect(calls[0].filters).toEqual(expect.arrayContaining([
             ['eq', 'business_id', 'biz-1'],
             ['eq', 'employee_id', 'BVL0002'],
-            ['gte', 'shift_date', '2026-09-07'],
+            // From the day before: an overnight shift starting that evening
+            // ends on the first day of leave.
+            ['gte', 'shift_date', '2026-09-06'],
             ['lte', 'shift_date', '2026-09-09'],
         ]));
         // No status filter — a draft is exactly what the reviewer should see.
@@ -207,5 +209,27 @@ describe('checkLeaveConflicts — output shape', () => {
         tables.Shift = { data: [shift({ shift_date: '2026-09-07T00:00:00' })], error: null };
         const out = await checkLeaveConflicts('biz-1', 'BVL0002', '2026-09-07', '2026-09-09');
         expect(out[0].shift_date).toBe('2026-09-07');
+    });
+});
+
+describe('overnight shifts that END on a leave day (ROSTER_AUDIT.md §6)', () => {
+    it('checkShiftConflictWithLeave looks at every day the shift touches', async () => {
+        tables.LeaveRequest = { data: [], error: null };
+        await checkShiftConflictWithLeave('biz-1', 'BVL0002', '2026-09-07', '2026-09-08');
+        expect(calls[0].filters).toEqual(expect.arrayContaining([
+            ['lte', 'start_date', '2026-09-08'],
+            ['gte', 'end_date', '2026-09-07'],
+        ]));
+    });
+
+    it('attachShiftConflicts counts a 22:00–06:00 shift the night before the leave', () => {
+        const out = attachShiftConflicts(
+            [{ request_id: 'lr-a', employee_id: 'BVL0002', start_date: '2026-09-08', end_date: '2026-09-09' }],
+            [
+                shift({ shift_id: 's-overnight', shift_date: '2026-09-07', start_time: '2026-09-07T22:00:00', end_time: '2026-09-08T06:00:00' }),
+                shift({ shift_id: 's-to-midnight', shift_date: '2026-09-07', start_time: '2026-09-07T16:00:00', end_time: '2026-09-08T00:00:00' }),
+            ]
+        );
+        expect(out[0].conflicting_shifts.map(s => s.shift_id)).toEqual(['s-overnight']);
     });
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NextRequest } from 'next/server';
 
 /**
@@ -34,7 +34,7 @@ const fromTable = (t: string) => makeQuery(t, tables[t] ?? { data: null, error: 
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ from: fromTable }) }));
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => ({ from: fromTable }) }));
-vi.mock('@/lib/auth', () => ({ getAuthUser: async () => authUser, requireRole: async () => authUser }));
+vi.mock('@/lib/auth', () => ({ getAuthUser: async () => authUser, requireRole: async () => authUser, getBusinessTimezone: async () => 'Australia/Sydney' }));
 vi.mock('@/lib/notifications', () => ({
     createNotification: async (params: any) => { notifications.push(params); return { success: true }; },
 }));
@@ -51,6 +51,10 @@ async function call(body: unknown) {
 }
 
 beforeEach(() => {
+    // The fixtures are September 2026 dates; staff may not edit past days,
+    // so the clock is pinned before them.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-01T00:00:00Z'));
     tables = {};
     tablesByOp = {};
     notifications = [];
@@ -62,6 +66,8 @@ beforeEach(() => {
         update: { data: { availability_id: 'av-1', is_available: false }, error: null },
     };
 });
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe('POST /api/availability — owners and managers hear about a new unavailability', () => {
     it('notifies owners and managers when a day is first marked unavailable', async () => {

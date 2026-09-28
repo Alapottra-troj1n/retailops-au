@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { syncTemplateItemUpdate, syncTemplateItemDelete } from '@/lib/checklist-engine';
+import { syncTemplateItemUpdate, syncTemplateItemDelete, resyncTemplateShifts } from '@/lib/checklist-engine';
 
 /**
  * PUT /api/checklist-templates/[id]/items/[itemId]
@@ -81,10 +81,11 @@ export async function DELETE(
         const authUser = await requirePermission('checklists', 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
-        const { itemId } = await params;
+        const { id, itemId } = await params;
         const supabase = await createClient();
 
-        // Sync to active/modifiable shifts (deletes from active shifts, nullifies history to satisfy FK)
+        // Pending copies on shifts that have not started go; every other copy
+        // stays as history, unlinked from the item (the FK requires it).
         await syncTemplateItemDelete(itemId, authUser.business_id, supabase);
 
         const { error } = await supabase
@@ -95,7 +96,17 @@ export async function DELETE(
 
         if (error) return errorResponse(error.message, 400);
 
-        return successResponse(null, 'Item deleted successfully');
+        // An ordering template's category task falls back to its default
+        // wording once its custom item is gone; re-sync puts that back.
+        let syncWarning: string | null = null;
+        try {
+            await resyncTemplateShifts([id], authUser.business_id, supabase);
+        } catch (syncErr: any) {
+            console.error('[checklist-templates] Re-sync after item delete failed:', syncErr?.message ?? syncErr);
+            syncWarning = 'Item deleted, but upcoming shifts could not be updated. Their checklists may be out of date.';
+        }
+
+        return successResponse({ sync_warning: syncWarning }, syncWarning ?? 'Item deleted successfully');
     } catch (err) {
         console.error('Delete item error:', err);
         return errorResponse('Internal server error', 500);

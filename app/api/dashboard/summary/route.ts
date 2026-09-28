@@ -5,6 +5,7 @@ import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getDateInTimezone } from '@/lib/timezone-utils';
+import { businessNow } from '@/lib/business-time';
 
 /**
  * GET /api/dashboard/summary
@@ -29,7 +30,9 @@ export async function GET(request: NextRequest) {
         const supabase = await createClient();
         const timezone = await getBusinessTimezone(authUser.business_id);
         const today = getDateInTimezone(new Date().toISOString(), timezone);
-        const now = new Date().toISOString();
+        // Business wall-clock time: Shift.start_time is stored business-local,
+        // so comparing it with a UTC ISO string was ~10 hours off (9.23).
+        const now = businessNow(timezone);
 
         // --- Base queries (shared by manager + owner) ---
         const baseQueries = [
@@ -54,11 +57,14 @@ export async function GET(request: NextRequest) {
                 .eq('business_id', authUser.business_id)
                 .eq('status', 'pending'),
 
-            // 4. Shifts today count
+            // 4. Shifts today count — published and assigned only (9.23): drafts
+            // were never announced and unassigned shifts are on nobody's roster.
             supabase
                 .from('Shift')
                 .select('*', { count: 'exact', head: true })
                 .eq('business_id', authUser.business_id)
+                .eq('shift_status', 'published')
+                .not('employee_id', 'is', null)
                 .eq('shift_date', today),
 
             // 5. Labour cost today
@@ -100,6 +106,7 @@ export async function GET(request: NextRequest) {
                 .select('shift_id, start_time, end_time, ShiftChecklistItem(count)')
                 .eq('business_id', authUser.business_id)
                 .eq('employee_id', authUser.employee_id ?? 'none')
+                .eq('shift_status', 'published')
                 .gt('start_time', now)
                 .order('start_time', { ascending: true })
                 .limit(1),

@@ -92,6 +92,9 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         icon: 'LayoutDashboard',
         paths: ['/manager/dashboard', '/owner/dashboard'],
         api: ['/api/dashboard'],
+        // 'shifts' read is the caller's OWN published shifts only (see
+        // authoriseShiftRead in lib/roster-guards.ts) — it no longer opens
+        // the whole roster, drafts included.
         requires: ['shifts'],
     },
     employees: {
@@ -104,10 +107,12 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     },
     roster: {
         label: 'Roster',
-        description: 'The schedule. Full access can create, edit and publish shifts.',
+        description: 'The schedule. Add & edit can create, edit, copy and publish shifts; Full access can also delete them.',
         icon: 'CalendarDays',
         paths: ['/manager/roster', '/owner/roster'],
-        api: ['/api/rosters', '/api/shift-type-templates'],
+        // /api/shift is the roster's shift surface: every create, edit, copy,
+        // publish and delete there needs 'roster' (ROSTER_AUDIT.md 1.2).
+        api: ['/api/rosters', '/api/shift-type-templates', '/api/shift'],
         aliases: ['schedule', 'rota', 'shifts', 'rostering'],
         // Rostering IS assigning shifts to people on given days, so the staff
         // list, the shifts and their availability are the roster itself, not
@@ -129,10 +134,13 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
     },
     shifts: {
         label: 'My Shifts',
-        description: 'Their own shifts and swap requests.',
+        description: 'Their own shifts, their tasks and swap requests. Does not manage the roster.',
         icon: 'CalendarClock',
         paths: ['/manager/shifts', '/employee/shifts'],
-        api: ['/api/shifts', '/api/shift'],
+        // Their OWN shifts only. /api/shift answers a 'shifts'-only caller
+        // with the caller's own published shifts, and refuses every write:
+        // this grant used to create, reassign and publish anyone's shift.
+        api: ['/api/shifts'],
         requires: ['attendance', 'orders'],
     },
     availability: {
@@ -149,7 +157,10 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         paths: ['/manager/attendance', '/owner/attendance'],
         api: ['/api/attendance'],
         aliases: ['clock in', 'clock out', 'timeclock', 'time clock', 'sign in'],
-        requires: ['employees', 'shifts', 'checklists'],
+        // Not 'shifts': the page compares clock-ins with the PUBLISHED
+        // roster, which /api/shift serves to a direct Attendance grant itself.
+        // Implying 'shifts' used to hand it every shift, drafts included.
+        requires: ['employees', 'checklists'],
     },
     timesheets: {
         label: 'Timesheets',

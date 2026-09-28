@@ -131,7 +131,7 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
 
     const { data: shiftSwaps = [], isLoading: loadingSwaps } = useQuery({
         queryKey: ["shift-swaps", "all"],
-        queryFn: () => apiGet<SwapRow[]>("/shifts/swaps"),
+        queryFn: () => apiGet<SwapRow[]>("/shifts/swaps?scope=approvals"),
     });
 
     const { data: attendanceEdits = [], isLoading: loadingEdits } = useQuery({

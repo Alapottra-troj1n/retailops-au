@@ -352,7 +352,15 @@ export async function notifyOrderStatus(
     userId: string,
     businessId: string,
     type: 'clock_in' | 'clock_out' | 'cutoff',
-    context?: { pendingCount?: number; categories?: string[]; shiftId?: string }
+    context?: {
+        pendingCount?: number;
+        categories?: string[];
+        shiftId?: string;
+        /** Stored as entity_id, so a cron can tell it already reminded about it. */
+        categoryId?: string;
+        /** Callers without a user session (cron) must pass the admin client. */
+        supabaseClient?: SupabaseClient;
+    }
 ) {
     const pending = context?.pendingCount ?? 0;
     const cats    = context?.categories?.join(', ') ?? '';
@@ -416,9 +424,10 @@ export async function notifyOrderStatus(
         type:         notifType,
         title,
         message,
-        entity_type:  'order',
-        entity_id:    null,
+        entity_type:  context?.categoryId ? 'order_category' : 'order',
+        entity_id:    context?.categoryId ?? null,
         link_url:     linkUrl,
+        supabaseClient: context?.supabaseClient,
     });
 }
 
@@ -427,7 +436,7 @@ export async function notifyOrderStatus(
 // ─────────────────────────────────────────────────────────────
 
 /** Returns 3-letter day abbreviation: Mon, Tue, Wed, Thu, Fri, Sat, Sun */
-function getDayAbbreviation(date: Date): string {
+export function getDayAbbreviation(date: Date): string {
     return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getUTCDay()];
 }
 
@@ -435,12 +444,59 @@ function getDayAbbreviation(date: Date): string {
  * Determines if a category should be ordered today based on its scheduled order days.
  * If no specific order days are set, it defaults to true (meaning order daily).
  */
-function shouldOrderToday(
-    category: { order_days: string[] | null },
+export function shouldOrderToday(
+    category: { order_days?: string[] | null },
     todayAbbr: string
 ): boolean {
     const days = category.order_days ?? [];
     return days.length === 0 || days.includes(todayAbbr);
+}
+
+/**
+ * Is a category ordered on this calendar date ('YYYY-MM-DD' or a stored shift
+ * date/timestamp)? The one rule for the order guide, shift order tasks
+ * (checklist-engine buildTemplateTasks) and the cut-off reminder. The date is
+ * a business-local calendar date, read as such — never through local time.
+ */
+export function categoryOrdersOnDate(
+    category: { order_days?: string[] | null },
+    date: string
+): boolean {
+    const day = String(date).slice(0, 10);
+    return shouldOrderToday(category, getDayAbbreviation(new Date(`${day}T00:00:00Z`)));
+}
+
+/**
+ * Must this person place orders against one of their own published shifts?
+ *
+ * Everyone except the owner. The order-report confirmation refuses a
+ * non-owner without a shift, so the ordering screens have to apply the same
+ * gate — otherwise a custom-role or supervisor user was shown every category,
+ * filled in an order and was then refused at Confirm (ROSTER_AUDIT.md 9.24).
+ */
+export function requiresOrderShift(role: string | null | undefined): boolean {
+    return role !== 'owner';
+}
+
+/**
+ * Is a category's supplier cut-off coming up and still worth a reminder?
+ * Due today (order_days), with a cut-off inside [now, now + windowMinutes]
+ * by the business clock. A window that would cross midnight is not due.
+ */
+export function isCutoffReminderDue(
+    category: { order_days?: string[] | null; cutoff_time?: string | null },
+    today: string,
+    nowHHMM: string,
+    windowMinutes = 30
+): boolean {
+    if (!category.cutoff_time) return false;
+    if (!categoryOrdersOnDate(category, today)) return false;
+    const [h, m] = nowHHMM.split(':').map(Number);
+    const end = h * 60 + m + windowMinutes;
+    if (end >= 24 * 60) return false;
+    const endHHMM = `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+    const cutoff = String(category.cutoff_time).slice(0, 5);
+    return cutoff >= nowHHMM && cutoff <= endHHMM;
 }
 
 /**

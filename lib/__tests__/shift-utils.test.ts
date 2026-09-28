@@ -5,6 +5,16 @@ import {
     formatDurationHours,
     resolveActiveOrClosestShift,
     pickActiveShift,
+    MAX_EARLY_START_MS,
+    activeShiftWindow,
+    classifyShiftsByTime,
+    detectRosterPeriod,
+    formatShiftDate,
+    rosterPeriodDates,
+    shiftClock,
+    shiftProgressPercent,
+    shiftTimeStatus,
+    swapBlockReason,
 } from '@/lib/shift-utils';
 import { ShiftType } from '@/types/database';
 
@@ -179,5 +189,150 @@ describe('pickActiveShift — which shift the checklist unlocks', () => {
         // 13:30Z is 30m after A ends and 90m before B starts → A; 14:00Z is 60m/60m → B.
         expect(pickActiveShift(shifts, at('2026-09-25T13:30:00Z'), true, parse)?.shift_id).toBe('A');
         expect(pickActiveShift(shifts, at('2026-09-25T14:00:00Z'), true, parse)?.shift_id).toBe('B');
+    });
+});
+
+describe('pickActiveShift — only the genuinely active shift (9.6)', () => {
+    const parse = (iso: string) => new Date(iso);
+    const tomorrow = { shift_id: 'T', start_time: '2026-09-29T23:00:00Z', end_time: '2026-09-30T07:00:00Z' };
+    const soon = { shift_id: 'S', start_time: '2026-09-29T02:00:00Z', end_time: '2026-09-29T06:00:00Z' };
+
+    it('a shift starting a day later is not active, even clocked in, when capped', () => {
+        const now = new Date('2026-09-29T00:00:00Z');
+        expect(pickActiveShift([tomorrow], now, true, parse, { maxLeadMs: MAX_EARLY_START_MS })).toBeUndefined();
+        expect(pickActiveShift([tomorrow], now, false, parse, { maxLeadMs: MAX_EARLY_START_MS })).toBeUndefined();
+    });
+
+    it('a shift starting within the early-start window still counts', () => {
+        const now = new Date('2026-09-29T00:00:00Z'); // 2h before S
+        expect(pickActiveShift([soon, tomorrow], now, true, parse, { maxLeadMs: MAX_EARLY_START_MS })?.shift_id).toBe('S');
+    });
+
+    it('without the cap, behaviour is unchanged (next shift wins)', () => {
+        const now = new Date('2026-09-29T00:00:00Z');
+        expect(pickActiveShift([tomorrow], now, true, parse)?.shift_id).toBe('T');
+    });
+});
+
+describe('activeShiftWindow', () => {
+    it('is yesterday to tomorrow, across a month end', () => {
+        expect(activeShiftWindow('2026-10-01')).toEqual({ from: '2026-09-30', to: '2026-10-02' });
+    });
+});
+
+describe('rosterPeriodDates — business dates, Monday weeks', () => {
+    it('weekly: the Monday-to-Sunday week holding today', () => {
+        const days = rosterPeriodDates('2026-09-28', 'weekly', 0); // a Monday
+        expect(days).toHaveLength(7);
+        expect(days[0]).toBe('2026-09-28');
+        expect(days[6]).toBe('2026-10-04');
+        expect(rosterPeriodDates('2026-10-04', 'weekly', 0)[0]).toBe('2026-09-28'); // Sunday belongs to the same week
+    });
+
+    it('weekly offset steps whole weeks', () => {
+        expect(rosterPeriodDates('2026-09-30', 'weekly', 1)[0]).toBe('2026-10-05');
+        expect(rosterPeriodDates('2026-09-30', 'weekly', -1)[0]).toBe('2026-09-21');
+    });
+
+    it('fortnightly: 14 days from this Monday, stepping two weeks', () => {
+        const days = rosterPeriodDates('2026-09-30', 'fortnightly', 1);
+        expect(days).toHaveLength(14);
+        expect(days[0]).toBe('2026-10-12');
+    });
+
+    it('monthly: the whole calendar month, stepping months across a year end', () => {
+        const oct = rosterPeriodDates('2026-10-15', 'monthly', 0);
+        expect(oct).toHaveLength(31);
+        expect(oct[0]).toBe('2026-10-01');
+        expect(oct[30]).toBe('2026-10-31');
+        const feb = rosterPeriodDates('2026-12-15', 'monthly', 2);
+        expect(feb[0]).toBe('2027-02-01');
+        expect(feb).toHaveLength(28);
+    });
+
+    it('empty until today is known', () => {
+        expect(rosterPeriodDates('', 'weekly', 0)).toEqual([]);
+    });
+});
+
+describe('shiftTimeStatus / classifyShiftsByTime — business clock', () => {
+    const a = { shift_id: 'a', start_time: '2026-09-28T06:00:00', end_time: '2026-09-28T10:00:00' };
+    const b = { shift_id: 'b', start_time: '2026-09-28T09:00:00', end_time: '2026-09-28T17:00:00' };
+    const c = { shift_id: 'c', start_time: '2026-09-29T09:00:00', end_time: '2026-09-29T17:00:00' };
+    const d = { shift_id: 'd', start_time: '2026-09-28 18:00:00', end_time: '2026-09-29 02:00:00' }; // space separator, overnight
+
+    it('status by string comparison of business-local times', () => {
+        expect(shiftTimeStatus(a, '2026-09-28T12:00:00')).toBe('completed');
+        expect(shiftTimeStatus(b, '2026-09-28T12:00:00')).toBe('ongoing');
+        expect(shiftTimeStatus(c, '2026-09-28T12:00:00')).toBe('upcoming');
+        expect(shiftTimeStatus(d, '2026-09-29T01:00:00')).toBe('ongoing');
+    });
+
+    it('sorts ongoing and upcoming by start, history newest first', () => {
+        const out = classifyShiftsByTime([c, a, d, b], '2026-09-28T09:30:00');
+        expect(out.ongoing.map(s => s.shift_id)).toEqual(['a', 'b']);
+        expect(out.upcoming.map(s => s.shift_id)).toEqual(['d', 'c']);
+        expect(out.past).toEqual([]);
+        const later = classifyShiftsByTime([c, a, d, b], '2026-09-29T08:00:00');
+        expect(later.past.map(s => s.shift_id)).toEqual(['d', 'b', 'a']);
+    });
+
+    it('nothing is classified before the clock is known', () => {
+        expect(classifyShiftsByTime([a], '')).toEqual({ ongoing: [], upcoming: [], past: [] });
+    });
+});
+
+describe('shiftProgressPercent', () => {
+    const s = { start_time: '2026-09-28T09:00:00', end_time: '2026-09-28T17:00:00' };
+    it('is the elapsed share of the shift, clamped to 0–100', () => {
+        expect(shiftProgressPercent(s, '2026-09-28T13:00:00')).toBe(50);
+        expect(shiftProgressPercent(s, '2026-09-28T08:00:00')).toBe(0);
+        expect(shiftProgressPercent(s, '2026-09-28T18:00:00')).toBe(100);
+    });
+});
+
+describe('detectRosterPeriod', () => {
+    it.each([
+        ['2026-09-28', '2026-10-04', 'weekly'],
+        ['2026-09-28', '2026-10-11', 'fortnightly'],
+        ['2026-10-01', '2026-10-31', 'monthly'],
+    ])('%s → %s is %s', (start, end, expected) => {
+        expect(detectRosterPeriod({ start_date: start, end_date: end })).toBe(expected);
+    });
+
+    it('null without both dates', () => {
+        expect(detectRosterPeriod(null)).toBeNull();
+        expect(detectRosterPeriod({ start_date: '2026-09-28' })).toBeNull();
+    });
+});
+
+describe('formatShiftDate / shiftClock — no browser timezone', () => {
+    it('formats the date part as written', () => {
+        expect(formatShiftDate('2026-10-05T23:30:00', { day: 'numeric', month: 'short' })).toBe('5 Oct');
+        expect(formatShiftDate('2026-10-05', { day: 'numeric', month: 'short' })).toBe('5 Oct');
+        expect(formatShiftDate('', { day: 'numeric' })).toBe('');
+    });
+
+    it('reads HH:mm straight from the stored time', () => {
+        expect(shiftClock('2026-10-05T07:05:00')).toBe('07:05');
+        expect(shiftClock('2026-10-05 22:00')).toBe('22:00');
+        expect(shiftClock(null)).toBe('');
+    });
+});
+
+describe('swapBlockReason — mirrors the swap API', () => {
+    const shift = { start_time: '2026-09-28T12:00:00', end_time: '2026-09-28T18:00:00' };
+    it('null well before the start', () => {
+        expect(swapBlockReason(shift, '2026-09-28T09:00:00')).toBeNull();
+    });
+    it('too close to the start (under 2 hours)', () => {
+        expect(swapBlockReason(shift, '2026-09-28T10:30:00')).toMatch(/less than 2 hours/);
+    });
+    it('started and finished shifts can no longer be swapped', () => {
+        expect(swapBlockReason(shift, '2026-09-28T12:00:00')).toMatch(/already started/);
+        expect(swapBlockReason(shift, '2026-09-28T19:00:00')).toMatch(/already finished/);
+    });
+    it('no answer before the clock is known', () => {
+        expect(swapBlockReason(shift, '')).toBeNull();
     });
 });

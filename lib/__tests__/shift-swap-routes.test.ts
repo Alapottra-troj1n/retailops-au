@@ -392,6 +392,9 @@ describe('Shift Transfer & Swap Workflows', () => {
                 error: null,
             };
 
+            // The guarded status write matched the row (PostgREST returns the updated rows).
+            tablesByOp['ShiftSwapRequest'] = { update: { data: [{ request_id: 'swap-req-1' }], error: null } };
+
             const req = new Request('http://localhost/api/shifts/swaps/swap-req-1', {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
@@ -435,6 +438,9 @@ describe('Shift Transfer & Swap Workflows', () => {
                 data: { employee_id: 'EMP-SARAH', user_id: 'user-sarah' },
                 error: null,
             };
+
+            // The guarded status write matched the row (PostgREST returns the updated rows).
+            tablesByOp['ShiftSwapRequest'] = { update: { data: [{ request_id: 'swap-req-1' }], error: null } };
 
             const req = new Request('http://localhost/api/shifts/swaps/swap-req-1', {
                 method: 'PUT',

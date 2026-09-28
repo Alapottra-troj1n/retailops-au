@@ -1,37 +1,47 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requireAnyPermission } from '@/lib/permissions';
+import { getBusinessTimezone } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
-import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { businessNow, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
 import { checkShiftConflictWithLeave, describeLeaveBlock, LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { notifyShiftPublished } from '@/lib/notifications';
 import { copyTemplateTasksToShift } from '@/lib/checklist-engine';
+import { isValidShiftSpan, shiftCalendarDays, shiftsOverlap } from '@/lib/roster-rules';
+import {
+    authoriseShiftRead,
+    callerEmployeeId,
+    deleteRostersQuietly,
+    loadBusinessEmployee,
+    loadBusinessRoster,
+    resolveRostersForDates,
+    ROSTER_LOCKED_MESSAGE,
+    syncRosterStatus,
+} from '@/lib/roster-guards';
 
 /*
- * These endpoints serve TWO modules.
+ * The roster's shift surface. Creating, editing, deleting, copying and
+ * publishing shifts is ROSTER work and needs 'roster' (ROSTER_AUDIT.md 1.2):
+ * "My Shifts" used to be accepted here too, which let a role meant for a
+ * person's own shifts create, reassign and publish anyone's.
  *
- * They are the roster's shift surface — creating, editing, deleting and
- * notifying the shifts a roster is made of — and also how the "My Shifts"
- * screens read and act on a person's own shift. Guarded on 'shifts' alone,
- * "Roster: Full access" opened the roster and then refused every operation the
- * roster exists to perform.
- *
- * requireAnyPermission widens, never narrows: everyone authorised under
- * 'shifts' still is.
+ * Reads are scoped by what the caller holds — see authoriseShiftRead: the
+ * roster sees every shift, Attendance sees published ones, and My Shifts sees
+ * only the caller's own published shifts.
  */
 
 /**
  * GET /api/shift
- * 
+ *
  * List shifts based on filters
- * Access: Owner, Manager
+ * Access: Owner, Manager, Supervisor (read-only), Roster read; Attendance
+ * (published only); My Shifts (own published only)
  */
 export async function GET(request: NextRequest) {
     try {
-        // Supervisors may VIEW shifts (read-only); creating/editing remains owner/manager.
-        const authUser = await requireAnyPermission(['roster', 'shifts'], 'read', 'owner', 'manager', 'supervisor');
-        if (!authUser) return errorResponse('Unauthorized', 401);
+        const auth = await authoriseShiftRead();
+        if (!auth) return errorResponse('Unauthorized', 401);
+        const { authUser, scope } = auth;
 
         const { searchParams } = new URL(request.url);
         const employee_id = searchParams.get('employee_id');
@@ -46,6 +56,13 @@ export async function GET(request: NextRequest) {
             .select('*, Employee:employee_id(employee_id, first_name, last_name, role_title), Roster:roster_id(*), ShiftChecklistItem(status)')
             .eq('business_id', authUser.business_id)
             .order('shift_date', { ascending: false });
+
+        if (scope !== 'all') query = query.eq('shift_status', 'published');
+        if (scope === 'own') {
+            const ownId = await callerEmployeeId(authUser, supabase);
+            if (!ownId) return successResponse([], 'Found 0 shift(s)');
+            query = query.eq('employee_id', ownId);
+        }
 
         if (employee_id) query = query.eq('employee_id', employee_id);
         if (roster_id) query = query.eq('roster_id', roster_id);
@@ -65,10 +82,10 @@ export async function GET(request: NextRequest) {
 
 /**
  * POST /api/shift
- * 
+ *
  * Create a new shift
- * Access: Owner, Manager
- * 
+ * Access: Owner, Manager, Roster write
+ *
  * Body:
  * {
  *   "employee_id": "uuid" (optional),
@@ -76,12 +93,17 @@ export async function GET(request: NextRequest) {
  *   "shift_date": "2026-03-10",
  *   "start_time": "ISO_TIMESTAMP",
  *   "end_time": "ISO_TIMESTAMP",
- *   "shift_type": "morning" | "afternoon" | etc
+ *   "shift_type": "morning" | "afternoon" | etc,
+ *   "force": true  // optional: create despite an OVERLAP. Never overrides approved leave.
  * }
+ *
+ * `roster_start` / `roster_end` are accepted and ignored: the roster a shift
+ * belongs to is decided from its own date (9.3 — the screen's period used to
+ * stretch a roster to the whole view).
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireAnyPermission(['roster', 'shifts'], 'write', 'owner', 'manager');
+        const authUser = await requirePermission('roster', 'write', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();
@@ -93,71 +115,47 @@ export async function POST(request: NextRequest) {
         ]);
         if (validationError) return errorResponse(validationError, 400);
 
-        const { employee_id, roster_id, shift_date, start_time, end_time, shift_type, notify, force } = body;
+        const { employee_id, roster_id, shift_type, notify, force } = body;
+        const shift_date = localDateOf(body.shift_date);
+        const start_time = normalizeLocalTimestamp(body.start_time);
+        const end_time = normalizeLocalTimestamp(body.end_time);
 
-        // Validate time order and prevent past shifts
-        const start = new Date(start_time);
-        const end = new Date(end_time);
+        if (!isValidShiftSpan({ start_time, end_time })) {
+            return errorResponse('start_time must be before end_time', 400);
+        }
 
-        // Local-safe today string (YYYY-MM-DD)
-        const today = new Date();
-        const todayLocalStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-
-        if (shift_date < todayLocalStr) {
+        // "Today" and "now" are the BUSINESS's, not the server's (UTC on
+        // Vercel). The past-start guard applies to every create — it used to
+        // be skipped when the body carried any `id`.
+        const tz = await getBusinessTimezone(authUser.business_id);
+        const nowLocal = businessNow(tz);
+        if (shift_date < nowLocal.slice(0, 10)) {
             return errorResponse('Cannot create shifts or rosters for past dates', 400);
         }
-
-        // New shifts cannot start in the past (using business timezone for exact match)
-        const tz = await getBusinessTimezone(authUser.business_id);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        if (start_time < nowBusinessTimestamp && !body.id) {
+        if (start_time < nowLocal) {
             return errorResponse('Cannot create a shift that starts in the past.', 400);
-        }
-
-        if (start >= end) {
-            return errorResponse('start_time must be before end_time', 400);
         }
 
         const supabase = await createClient();
 
-        // If an employee is assigned, check for overlapping shifts for that employee
-        if (employee_id && !force) {
-            // 1. Check for overlapping shifts
-            const { data: overlapping } = await supabase
-                .from('Shift')
-                .select('shift_id, shift_date, start_time, end_time, shift_type')
-                .eq('employee_id', employee_id)
-                .eq('business_id', authUser.business_id)
-                .lte('start_time', end_time)
-                .gte('end_time', start_time)
-                .limit(1)
-                .maybeSingle();
-
-            if (overlapping) {
-                return successResponse({
-                    status: 'conflict',
-                    message: 'This employee already has an overlapping shift.',
-                    conflict: {
-                        shift_id: overlapping.shift_id,
-                        shift_date: overlapping.shift_date,
-                        start_time: overlapping.start_time,
-                        end_time: overlapping.end_time,
-                        shift_type: overlapping.shift_type
-                    }
-                }, 'Conflict detected');
+        if (employee_id) {
+            // The employee must be in this business (the FK alone runs past
+            // RLS) and still active.
+            const employee = await loadBusinessEmployee(supabase, authUser.business_id, employee_id);
+            if (!employee) return errorResponse('Employee not found in this business.', 404);
+            if (employee.status !== 'active') {
+                return errorResponse('This employee is no longer active and cannot be rostered.', 409);
             }
 
-            // 2. Check for approved leave. The check now throws rather than
-            //    answering "no leave" when the read fails — rostering someone
-            //    who is on leave because the database blinked is the wrong
-            //    default.
+            // 1. Approved leave is a HARD block — `force` (the owner's
+            //    "Continue anyway" for an overlap) never overrides it. Every
+            //    day the shift touches counts, so an overnight shift ending
+            //    on a leave day is caught. The check throws rather than
+            //    answering "no leave" when the read fails.
+            const days = shiftCalendarDays({ start_time, end_time });
             let leaveConflicts;
             try {
-                leaveConflicts = await checkShiftConflictWithLeave(authUser.business_id, employee_id, shift_date);
+                leaveConflicts = await checkShiftConflictWithLeave(authUser.business_id, employee_id, days.first, days.last);
             } catch (checkErr) {
                 if (checkErr instanceof LeaveConflictCheckError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
                 throw checkErr;
@@ -165,82 +163,63 @@ export async function POST(request: NextRequest) {
             if (leaveConflicts.length > 0) {
                 return errorResponse(describeLeaveBlock(leaveConflicts[0], shift_date), 409);
             }
+
+            // 2. Overlap — strict, so back-to-back shifts are allowed. This
+            //    is the one check `force` may skip.
+            if (!force) {
+                const { data: candidates, error: overlapError } = await supabase
+                    .from('Shift')
+                    .select('shift_id, shift_date, start_time, end_time, shift_type')
+                    .eq('employee_id', employee_id)
+                    .eq('business_id', authUser.business_id)
+                    .lt('start_time', end_time)
+                    .gt('end_time', start_time)
+                    .limit(5);
+                if (overlapError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+                const overlapping = (candidates ?? []).find((c: { shift_id: string; shift_date: string; start_time: string; end_time: string; shift_type: string }) => shiftsOverlap({ start_time, end_time }, c));
+
+                if (overlapping) {
+                    return successResponse({
+                        status: 'conflict',
+                        message: 'This employee already has an overlapping shift.',
+                        conflict: {
+                            shift_id: overlapping.shift_id,
+                            shift_date: overlapping.shift_date,
+                            start_time: overlapping.start_time,
+                            end_time: overlapping.end_time,
+                            shift_type: overlapping.shift_type
+                        }
+                    }, 'Conflict detected');
+                }
+            }
         }
 
-        // ====== ROSTER LINKAGE (Flexible) ======
-        // Use provided roster dates or calculate week block (Monday to Sunday)
-        let start_date_str = body.roster_start;
-        let end_date_str = body.roster_end;
-
-        if (!start_date_str || !end_date_str) {
-            const dateObj = new Date(shift_date);
-            const day = dateObj.getDay();
-            const diffToMonday = dateObj.getDate() - day + (day === 0 ? -6 : 1);
-            const monday = new Date(dateObj);
-            monday.setDate(diffToMonday);
-            const sunday = new Date(monday);
-            sunday.setDate(monday.getDate() + 6);
-
-            start_date_str = start_date_str || monday.toISOString().split('T')[0];
-            end_date_str = end_date_str || sunday.toISOString().split('T')[0];
-        }
-
-        let target_roster_id = roster_id;
-
-        if (!target_roster_id) {
-            // Find ANY overlapping roster for this business in the same view range
-            const { data: existingRoster, error: lookupError } = await supabase
-                .from('Roster')
-                .select('*')
-                .eq('business_id', authUser.business_id)
-                .lte('start_date', end_date_str)
-                .gte('end_date', start_date_str)
-                .limit(1)
-                .maybeSingle();
-
-            if (lookupError) {
-                console.error('Roster lookup error:', lookupError);
+        // ====== ROSTER LINKAGE ======
+        // An explicit roster_id must be this business's, cover the date and not
+        // be locked. Otherwise the roster that covers the date is used (picked
+        // deterministically), or a roster is grown / created for the shift's
+        // own week — never an overlapping one.
+        let target_roster_id: string;
+        let createdRosterIds: string[] = [];
+        if (roster_id) {
+            const roster = await loadBusinessRoster(supabase, authUser.business_id, roster_id);
+            if (!roster) return errorResponse('Roster not found in this business.', 404);
+            if (roster.status === 'locked') return errorResponse(ROSTER_LOCKED_MESSAGE, 409);
+            if (shift_date < localDateOf(roster.start_date) || shift_date > localDateOf(roster.end_date)) {
+                return errorResponse('The shift date is outside the selected roster.', 400);
             }
-
-            if (existingRoster) {
-                target_roster_id = existingRoster.roster_id;
-                
-                // FIXED Logic: Only expand if the SHIFT DATE is outside existing bounds.
-                // Do NOT expand just because the manager's UI view (roster_start/end) is wider.
-                const new_start = shift_date < existingRoster.start_date ? start_date_str : existingRoster.start_date;
-                const new_end = shift_date > existingRoster.end_date ? end_date_str : existingRoster.end_date;
-
-                const needsUpdate = new_start !== existingRoster.start_date || new_end !== existingRoster.end_date;
-
-                if (needsUpdate) {
-                    await supabase
-                        .from('Roster')
-                        .update({ 
-                            start_date: new_start, 
-                            end_date: new_end,
-                            updated_at: new Date().toISOString() 
-                        })
-                        .eq('roster_id', target_roster_id);
-                }
-            } else {
-                const { data: newRoster, error: rosterError } = await supabase
-                    .from('Roster')
-                    .insert({
-                        business_id: authUser.business_id,
-                        start_date: start_date_str,
-                        end_date: end_date_str,
-                        status: 'draft',
-                        created_by: authUser.user_id,
-                    })
-                    .select('roster_id')
-                    .single();
-
-                if (rosterError) {
-                    console.error('New roster error:', rosterError);
-                    return errorResponse('Failed to create roster grouping', 400);
-                }
-                target_roster_id = newRoster.roster_id;
+            target_roster_id = roster.roster_id;
+        } else {
+            let resolved;
+            try {
+                resolved = await resolveRostersForDates(supabase, authUser.business_id, authUser.user_id, [shift_date]);
+            } catch (rosterErr) {
+                console.error('Roster linkage error:', rosterErr);
+                return errorResponse('Failed to create roster grouping', 400);
             }
+            if (resolved.lockedDates.has(shift_date)) return errorResponse(ROSTER_LOCKED_MESSAGE, 409);
+            target_roster_id = resolved.rosterIdByDate.get(shift_date)!;
+            createdRosterIds = resolved.createdRosterIds;
         }
 
         const { data: shift, error } = await supabase
@@ -258,8 +237,12 @@ export async function POST(request: NextRequest) {
             .select()
             .single();
 
-        if (error) return errorResponse(error.message, 400);
-        
+        if (error) {
+            // A roster made just for this shift must not be left behind empty.
+            await deleteRostersQuietly(supabase, authUser.business_id, createdRosterIds);
+            return errorResponse(error.message, 400);
+        }
+
         // AUTO-ATTACH CHECKLIST TASKS
         if (shift) {
             try {
@@ -270,29 +253,15 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // If the shift is published and the roster is still draft, publish the roster too
+        // A roster holding a published shift is published (whatever its old
+        // published_at said — 4.2).
         if (shift && shift.shift_status === 'published') {
-            const { data: roster } = await supabase
-                .from('Roster')
-                .select('status, published_at')
-                .eq('roster_id', target_roster_id)
-                .single();
-
-            if (roster && roster.status === 'draft' && !roster.published_at) {
-                await supabase
-                    .from('Roster')
-                    .update({ 
-                        status: 'published',
-                        published_at: new Date().toISOString(),
-                        updated_at: new Date().toISOString()
-                    })
-                    .eq('roster_id', target_roster_id);
-            }
+            await syncRosterStatus(supabase, authUser.business_id, [target_roster_id], { publishedNow: true });
         }
 
         // If notify is requested, trigger the single shift notification
-        if (notify && shift) {
-            await notifyShiftPublished(shift.shift_id).catch(err => 
+        if (notify && shift && shift.employee_id) {
+            await notifyShiftPublished(shift.shift_id).catch(err =>
                 console.error(`[Notify] Single shift publish failed for ${shift.shift_id}:`, err)
             );
         }

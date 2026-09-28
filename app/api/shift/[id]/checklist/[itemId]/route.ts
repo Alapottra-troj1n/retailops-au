@@ -1,10 +1,12 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole, getBusinessTimezone } from '@/lib/auth';
-import { requireAnyPermission } from '@/lib/permissions';
+import { getBusinessTimezone } from '@/lib/auth';
+import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { verifyOrderingTaskCompleteness } from '@/lib/checklist-engine';
-import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { verifyOrderingTaskCompleteness, rememberRemovedTasks } from '@/lib/checklist-engine';
+import { businessNow, hasShiftEnded, hasShiftStarted } from '@/lib/business-time';
+import { isTaskWindowOpen } from '@/lib/roster-rules';
+import { callerEmployeeId, canManageShiftTasks } from '@/lib/roster-guards';
 
 /*
  * A shift's task list belongs to TASK MANAGEMENT, not to the roster.
@@ -12,8 +14,10 @@ import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
  * Rostering someone and deciding what they must do on that shift are two
  * different jobs, and an owner grants them separately: "Roster: Full access"
  * publishes and staffs the roster, and adding tasks to a shift needs Task
- * Management on top. 'shifts' stays alongside it because this is also how a
- * person works through the checklist on their OWN shift.
+ * Management on top. 'shifts' stays alongside it on the PATCH only, because
+ * this is also how a person works through the checklist on their OWN shift —
+ * and only their own, while it is on (ROSTER_AUDIT.md 1.3, 9.6). Removing a
+ * task needs Task Management.
  */
 /**
  * PATCH /api/shift/[id]/checklist/[itemId]
@@ -39,6 +43,7 @@ export async function PATCH(
             .select('*')
             .eq('checklist_item_id', itemId)
             .eq('shift_id', id)
+            .eq('business_id', authUser.business_id)
             .single();
 
         if (fetchError || !currentItem) return errorResponse('Item not found', 404);
@@ -46,20 +51,38 @@ export async function PATCH(
         // Check shift status and times
         const { data: shift, error: shiftError } = await supabase
             .from('Shift')
-            .select('shift_status, start_time, end_time, business_id')
+            .select('shift_status, start_time, end_time, business_id, employee_id')
             .eq('shift_id', id)
+            .eq('business_id', authUser.business_id)
             .single();
 
         if (shiftError || !shift) return errorResponse('Shift not found', 404);
 
         const tz = await getBusinessTimezone(shift.business_id);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
+        const nowLocal = businessNow(tz);
+
+        // Staff (and 'My Shifts' roles) tick only THEIR OWN published shift
+        // (1.3), and only while it is on: from four hours before the start to
+        // sixteen hours after the end, by the business's clock — the same
+        // window the My Shifts screen offers (9.6). Anyone
+        // could tick a colleague's tasks, or next week's, before.
+        if (!canManageShiftTasks(authUser, 'write')) {
+            const ownId = await callerEmployeeId(authUser, supabase);
+            if (!ownId || shift.employee_id !== ownId || shift.shift_status !== 'published') {
+                return errorResponse('Item not found', 404);
+            }
+            if (!isTaskWindowOpen(shift, nowLocal)) {
+                return errorResponse(
+                    hasShiftStarted(shift, nowLocal)
+                        ? 'This shift has finished — its tasks can no longer be updated.'
+                        : 'Tasks can be ticked from four hours before the shift starts.',
+                    403
+                );
+            }
+        }
 
         if (shift.shift_status === 'published') {
-            if (nowBusinessTimestamp >= shift.end_time) {
+            if (hasShiftEnded(shift, nowLocal)) {
                 // Check if attempting structural edits (only status/reason are allowed after shift ends)
                 if (
                     body.task_text !== undefined ||
@@ -122,7 +145,8 @@ export async function PATCH(
                                 business_id: currentItem.business_id,
                                 shift_id: currentItem.shift_id,
                                 current_status: currentItem.status,
-                                order_category_id: currentItem.order_category_id ?? null
+                                order_category_id: currentItem.order_category_id ?? null,
+                                instructions: currentItem.instructions ?? null
                             },
                             supabase
                         );
@@ -151,7 +175,8 @@ export async function PATCH(
                             business_id: currentItem.business_id,
                             shift_id: currentItem.shift_id,
                             current_status: currentItem.status,
-                            order_category_id: currentItem.order_category_id ?? null
+                            order_category_id: currentItem.order_category_id ?? null,
+                            instructions: currentItem.instructions ?? null
                         },
                         supabase
                     );
@@ -182,7 +207,9 @@ export async function PATCH(
 
         if (error) return errorResponse(error.message, 400);
 
-        if (item.status === 'not_done' || item.status === 'na') {
+        // The status enum says 'not_applicable'; this compared 'na', so the
+        // N/A alert never fired (5.12).
+        if (item.status === 'not_done' || item.status === 'not_applicable') {
             (async () => {
                 try {
                     const { data: shiftWithEmployee } = await supabase
@@ -206,7 +233,7 @@ export async function PATCH(
 
                     if (ownerUserIds.length > 0) {
                         const { createNotification } = await import('@/lib/notifications');
-                        const isNa = item.status === 'na';
+                        const isNa = item.status === 'not_applicable';
                         await createNotification({
                             business_id: shift.business_id,
                             user_ids: ownerUserIds,
@@ -244,7 +271,7 @@ export async function DELETE(
     { params }: { params: Promise<{ id: string; itemId: string }> }
 ) {
     try {
-        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'delete', 'owner', 'manager');
+        const authUser = await requirePermission('checklists', 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id, itemId } = await params;
@@ -255,29 +282,28 @@ export async function DELETE(
             .from('Shift')
             .select('shift_status, start_time, end_time, business_id')
             .eq('shift_id', id)
+            .eq('business_id', authUser.business_id)
             .single();
 
         if (shiftError || !shift) return errorResponse('Shift not found', 404);
 
         const tz = await getBusinessTimezone(shift.business_id);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        if (shift.shift_status === 'published') {
-            if (nowBusinessTimestamp > shift.end_time) {
-                return errorResponse('Cannot modify checklist after the shift has completed.', 400);
-            }
+        if (shift.shift_status === 'published' && hasShiftEnded(shift, businessNow(tz))) {
+            return errorResponse('Cannot modify checklist after the shift has completed.', 400);
         }
 
-        const { error } = await supabase
+        const { data: removed, error } = await supabase
             .from('ShiftChecklistItem')
             .delete()
             .eq('checklist_item_id', itemId)
-            .eq('shift_id', id);
+            .eq('shift_id', id)
+            .select('shift_id, attach_source, source_template_id, source_item_id, order_category_id');
 
         if (error) return errorResponse(error.message, 400);
+
+        // A template task removed by hand must stay removed when the shift is
+        // re-synced later (new day, new person, "Update upcoming shifts").
+        await rememberRemovedTasks(supabase, shift.business_id, removed || [], authUser.user_id);
 
         return successResponse(null, 'Task removed successfully');
     } catch (err) {

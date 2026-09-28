@@ -3,6 +3,12 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
+import {
+    orderTaskScopeChanged,
+    removePendingOrderCategoryTasks,
+    renameOrderCategoryTasks,
+    resyncOrderCategoryShifts,
+} from '@/lib/checklist-engine';
 
 /**
  * GET /api/order-categories/[id]
@@ -130,46 +136,36 @@ export async function PATCH(
         if (error) return errorResponse(error.message, 400);
         if (!data)  return errorResponse('Category not found', 404);
 
-        // Sync category name change with ChecklistTemplateItem and ShiftChecklistItem
+        const warnings: string[] = [];
+
+        // Rename: default-worded template items and PENDING tasks on upcoming
+        // shifts take the new name. Custom wording and ticked tasks are kept
+        // (ROSTER_AUDIT.md 9.16).
         if (body.category_name && body.category_name !== existingCat.category_name) {
-            // Update ChecklistTemplateItem task_text and instructions
-            const { data: templateItems } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .like('instructions', `%[category_id:${id}]%`);
-
-            if (templateItems && templateItems.length > 0) {
-                for (const item of templateItems) {
-                    await supabase
-                        .from('ChecklistTemplateItem')
-                        .update({
-                            task_text: `Order ${body.category_name}`,
-                            instructions: `Complete product order checklist tasks for ${body.category_name}. [category_id:${id}]`
-                        })
-                        .eq('item_id', item.item_id);
-                }
-            }
-
-            // Update ShiftChecklistItem task_text and instructions
-            const { data: shiftItems } = await supabase
-                .from('ShiftChecklistItem')
-                .select('*')
-                .like('instructions', `%[category_id:${id}]%`);
-
-            if (shiftItems && shiftItems.length > 0) {
-                for (const item of shiftItems) {
-                    await supabase
-                        .from('ShiftChecklistItem')
-                        .update({
-                            task_text: `Order ${body.category_name}`,
-                            instructions: `Complete product order checklist tasks for ${body.category_name}. [category_id:${id}]`
-                        })
-                        .eq('item_id', item.item_id);
-                }
+            try {
+                await renameOrderCategoryTasks(id, existingCat.category_name, body.category_name, authUser.business_id, supabase);
+            } catch (renameErr: any) {
+                console.error('[order-categories/:id PATCH] Renaming shift tasks failed:', renameErr?.message ?? renameErr);
+                warnings.push('Upcoming shift tasks could not be renamed.');
             }
         }
 
-        return successResponse(data, 'Category updated successfully');
+        // Who gets the task, on which days, and whether it exists at all
+        // decide upcoming shifts' order tasks: bring them in line now.
+        if (orderTaskScopeChanged(existingCat, data)) {
+            try {
+                if (data.is_active === false || data.is_archived === true) {
+                    await removePendingOrderCategoryTasks(id, authUser.business_id, supabase);
+                }
+                await resyncOrderCategoryShifts(id, authUser.business_id, supabase);
+            } catch (syncErr: any) {
+                console.error('[order-categories/:id PATCH] Re-sync of upcoming shifts failed:', syncErr?.message ?? syncErr);
+                warnings.push('Upcoming shifts could not be updated; their order tasks may be out of date.');
+            }
+        }
+
+        const syncWarning = warnings.length > 0 ? `Category updated, but: ${warnings.join(' ')}` : null;
+        return successResponse({ ...data, sync_warning: syncWarning }, syncWarning ?? 'Category updated successfully');
     } catch (err) {
         console.error('[order-categories/:id PATCH]', err);
         return errorResponse('Internal server error', 500);
@@ -178,7 +174,17 @@ export async function PATCH(
 
 /**
  * DELETE /api/order-categories/[id]
- * Soft delete — sets is_active = false.
+ *
+ * A category with history is SOFT deleted: archived and switched off
+ * (is_archived = true, is_active = false). Its order reports, placed orders
+ * and ticked "Order X" tasks are kept (ROSTER_AUDIT.md 9.14); only PENDING,
+ * untouched order tasks for it on shifts that have not started are removed,
+ * since nobody can order it any more.
+ *
+ * A category that was never used — no order report, no placed order, no task
+ * for it ever ticked or photographed — is deleted for real, so its name can be
+ * reused straight away.
+ *
  * Access: Owner only (to prevent accidental category removal by managers)
  */
 export async function DELETE(
@@ -191,75 +197,123 @@ export async function DELETE(
 
         const { id } = await params;
         const supabase = await createClient();
+        const businessId = authUser.business_id;
 
-        // 1. Fetch category name before deletion to clean up shift tasks
         const { data: categoryData, error: catFetchError } = await supabase
             .from('OrderCategory')
-            .select('category_name')
+            .select('category_id, category_name')
             .eq('category_id', id)
-            .eq('business_id', authUser.business_id)
+            .eq('business_id', businessId)
             .maybeSingle();
 
         if (catFetchError) return errorResponse(catFetchError.message, 400);
         if (!categoryData) return errorResponse('Category not found', 404);
 
-        const categoryName = categoryData.category_name;
+        // Has it any history? Each check fails closed: an error counts as "used".
+        const [reports, actedTasks, placedOrders] = await Promise.all([
+            supabase.from('OrderReport')
+                .select('report_id', { count: 'exact', head: true })
+                .eq('business_id', businessId)
+                .eq('category_id', id),
+            supabase.from('ShiftChecklistItem')
+                .select('checklist_item_id', { count: 'exact', head: true })
+                .eq('business_id', businessId)
+                .eq('order_category_id', id)
+                .or('status.neq.pending,proof_image_url.not.is.null'),
+            supabase.from('DailyOrderTask')
+                .select('order_task_id', { count: 'exact', head: true })
+                .eq('business_id', businessId)
+                .eq('category_id', id)
+                .neq('order_status', 'pending'),
+        ]);
+        const hasHistory = [reports, actedTasks, placedOrders].some(r => r.error || (r.count ?? 0) > 0);
 
-        // 2. Remove this category from all ordering checklist templates
+        if (hasHistory) {
+            const { data, error } = await supabase
+                .from('OrderCategory')
+                .update({ is_active: false, is_archived: true })
+                .eq('category_id', id)
+                .eq('business_id', businessId)
+                .select()
+                .single();
+
+            if (error) return errorResponse(error.message, 400);
+            if (!data)  return errorResponse('Category not found', 404);
+
+            let syncWarning: string | null = null;
+            try {
+                await removePendingOrderCategoryTasks(id, businessId, supabase);
+            } catch (syncErr: any) {
+                console.error('[order-categories/:id DELETE] Removing pending tasks failed:', syncErr?.message ?? syncErr);
+                syncWarning = 'Pending order tasks on upcoming shifts could not be removed.';
+            }
+
+            return successResponse(
+                { archived: true, deleted: false, sync_warning: syncWarning },
+                `"${categoryData.category_name}" has order history, so it was archived instead of deleted. Its past orders are kept.`
+            );
+        }
+
+        // ── Never used: delete for real ──
+
+        // Pending tasks for it (none were ever acted on — checked above).
+        const { error: tasksError } = await supabase
+            .from('ShiftChecklistItem')
+            .delete()
+            .eq('business_id', businessId)
+            .eq('order_category_id', id)
+            .eq('status', 'pending')
+            .is('proof_image_url', null);
+        if (tasksError) return errorResponse(tasksError.message, 400);
+
+        // Take it out of ordering templates' selections. An EMPTY selection
+        // means "every category", so a template whose only selection was this
+        // category keeps the now-dangling id, which selects nothing.
         const { data: templates } = await supabase
             .from('ChecklistTemplate')
             .select('template_id, selected_categories')
-            .eq('business_id', authUser.business_id)
+            .eq('business_id', businessId)
             .eq('category', 'ordering');
 
-        if (templates && templates.length > 0) {
-            for (const t of templates) {
-                const selected = t.selected_categories || [];
-                if (selected.includes(id)) {
-                    const nextSelected = selected.filter((cid: string) => cid !== id);
-                    await supabase
-                        .from('ChecklistTemplate')
-                        .update({ selected_categories: nextSelected.length > 0 ? nextSelected : [] })
-                        .eq('template_id', t.template_id)
-                        .eq('business_id', authUser.business_id);
-                }
-            }
+        for (const t of templates || []) {
+            const selected: string[] = t.selected_categories || [];
+            if (!selected.includes(id)) continue;
+            const nextSelected = selected.filter((cid: string) => cid !== id);
+            if (nextSelected.length === 0) continue;
+            await supabase
+                .from('ChecklistTemplate')
+                .update({ selected_categories: nextSelected })
+                .eq('template_id', t.template_id)
+                .eq('business_id', businessId);
         }
 
-        // 3. Delete generated ShiftChecklistItem tasks matching "Order <CategoryName>"
-        await supabase
-            .from('ShiftChecklistItem')
-            .delete()
-            .eq('business_id', authUser.business_id)
-            .eq('task_text', `Order ${categoryName}`);
-
-        // 4. Delete dependent DailyOrderTask records
-        await supabase
+        // Unconfirmed drafts (their FK has no cascade), then its products.
+        const { error: draftsError } = await supabase
             .from('DailyOrderTask')
             .delete()
             .eq('category_id', id)
-            .eq('business_id', authUser.business_id);
+            .eq('business_id', businessId);
+        if (draftsError) return errorResponse(draftsError.message, 400);
 
-        // 5. Delete dependent OrderGuideItem records
-        await supabase
+        const { error: productsError } = await supabase
             .from('OrderGuideItem')
             .delete()
             .eq('category_id', id)
-            .eq('business_id', authUser.business_id);
+            .eq('business_id', businessId);
+        if (productsError) return errorResponse(productsError.message, 400);
 
-        // 6. Delete the category itself
         const { data, error } = await supabase
             .from('OrderCategory')
             .delete()
             .eq('category_id', id)
-            .eq('business_id', authUser.business_id)
+            .eq('business_id', businessId)
             .select()
             .single();
 
         if (error) return errorResponse(error.message, 400);
         if (!data)  return errorResponse('Category not found', 404);
 
-        return successResponse(null, 'Category deleted successfully');
+        return successResponse({ archived: false, deleted: true }, 'Category deleted successfully');
     } catch (err) {
         console.error('[order-categories/:id DELETE]', err);
         return errorResponse('Internal server error', 500);

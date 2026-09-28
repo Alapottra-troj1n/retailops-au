@@ -130,8 +130,10 @@ export default function CategoryManagement() {
     const updateMutation = useMutation({
         mutationFn: ({ id, updates }: { id: string; updates: any }) =>
             apiPatch(`/order-categories/${id}`, updates),
-        onSuccess: () => {
+        onSuccess: (res: unknown) => {
             toast.success("Category updated successfully!");
+            const syncWarning = (res as { sync_warning?: string | null } | null)?.sync_warning;
+            if (syncWarning) toast.warning(syncWarning);
             queryClient.invalidateQueries({ queryKey: ["order-categories"] });
             setEditingCategory(null);
         },
@@ -158,9 +160,15 @@ export default function CategoryManagement() {
     });
 
     const deleteMutation = useMutation({
-        mutationFn: (id: string) => apiDelete(`/order-categories/${id}`),
-        onSuccess: () => {
-            toast.success("Category deleted successfully");
+        mutationFn: (id: string) =>
+            apiDelete<{ archived?: boolean; sync_warning?: string | null } | null>(`/order-categories/${id}`),
+        onSuccess: (res) => {
+            // A category with order history is archived, not deleted, so its
+            // past orders and ticked tasks are kept.
+            toast.success(res?.archived
+                ? "Category archived — it has order history, so its past orders are kept"
+                : "Category deleted");
+            if (res?.sync_warning) toast.warning(res.sync_warning);
             queryClient.invalidateQueries({ queryKey: ["order-categories"] });
             setIsDeletingId(null);
             setCategoryToDelete(null);
@@ -778,7 +786,7 @@ export default function CategoryManagement() {
                     title="Delete Category?"
                     description={
                         categoryToDelete
-                            ? `Are you sure you want to permanently delete the category "${categoryToDelete.name}"? This will permanently delete all associated products in the Order Guide, remove the category from checklist templates, and remove ordering tasks from active shift checklists. This action cannot be undone.`
+                            ? `Delete the category "${categoryToDelete.name}"? Its pending ordering tasks are removed from upcoming shifts. If it has any order history, it is archived instead, so past orders and completed tasks are kept; a category that was never used is deleted with its products.`
                             : ""
                     }
                     confirmLabel="Delete"

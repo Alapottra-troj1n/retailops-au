@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthUser } from '@/lib/auth';
+import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
+import { addDaysToDate, businessToday } from '@/lib/business-time';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -9,13 +10,13 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
  * Get assigned shifts for the authenticated employee
  * Access: Employee, Manager, Owner
  * 
- * VISIBILITY REQUIREMENTS:
- * Shifts are only visible to employees when BOTH conditions are met:
- * 1. The Roster has been published (published_at timestamp exists)
- * 2. The individual Shift has been published (shift_status = 'published')
- * 
- * This ensures managers can create draft shifts without employees seeing them,
- * then publish rosters/shifts when they're ready.
+ * VISIBILITY: a shift is visible to its employee once THE SHIFT is published
+ * (shift_status = 'published'). The roster's own status is not consulted:
+ * every publish path publishes shifts, and a roster's status now simply
+ * follows its shifts (ROSTER_AUDIT.md 4.2 / 9.12). This comment used to also
+ * demand a roster published_at, which the code never checked.
+ *
+ * Managers can therefore keep shifts as drafts, unseen, until they publish.
  *
  * PAGINATION (optional query params):
  *   tab=ongoing|upcoming|history   – which time-category to fetch
@@ -23,8 +24,14 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
  *   limit=N                        – page size (default 10, only for upcoming/history)
  *   offset=N                       – number of rows to skip (default 0)
  *
- * When `tab` is omitted the endpoint returns ALL published shifts (legacy behaviour).
+ * When `tab` is omitted the endpoint returns published shifts in [from, to].
+ * With no `from`, it starts SIXTY DAYS before today (business date), so a
+ * long-serving employee's whole history is no longer read on every load —
+ * the dashboard and My Shifts only ever show recent and upcoming shifts.
  */
+/** How far back the un-ranged (legacy) listing reaches. */
+const DEFAULT_HISTORY_DAYS = 60;
+
 export async function GET(request: NextRequest) {
     try {
         const authUser = await getAuthUser();
@@ -96,7 +103,13 @@ export async function GET(request: NextRequest) {
             }
         } else {
             // ── Legacy behaviour (no tab) ────────────────────────
-            if (from) query = query.gte('shift_date', from);
+            // A single shift by id needs no range.
+            let fromDate = from;
+            if (!fromDate && !shiftId) {
+                const timezone = await getBusinessTimezone(authUser.business_id);
+                fromDate = addDaysToDate(businessToday(timezone), -DEFAULT_HISTORY_DAYS);
+            }
+            if (fromDate) query = query.gte('shift_date', fromDate);
             if (to) query = query.lte('shift_date', to);
             query = query.order('shift_date', { ascending: true });
         }

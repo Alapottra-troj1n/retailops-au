@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getBusinessTimezone } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { businessNow } from '@/lib/business-time';
 import { buildEmployeeRoster, validateRange } from '@/lib/employee-roster';
 
 interface RouteParams {
@@ -29,11 +29,12 @@ function shiftDate(date: string, days: number): string {
  *   PostgREST's 1000 rows. A range is the pagination: one period per request,
  *   at most MAX_RANGE_DAYS, and only the columns the tab draws.
  *
- * Access: Owner, Manager, or a custom role with Roster read.
+ * Access: Owner, Manager, Supervisor (read-only, as on GET /api/shift), or a
+ * custom role with Roster read.
  */
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
-        const authUser = await requirePermission('roster', 'read', 'owner', 'manager');
+        const authUser = await requirePermission('roster', 'read', 'owner', 'manager', 'supervisor');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id } = await params;
@@ -90,14 +91,13 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         if (shiftsRes.error) return errorResponse(shiftsRes.error.message, 400);
         if (logsRes.error) return errorResponse(logsRes.error.message, 400);
 
-        const nowIso = new Date().toISOString();
         const roster = buildEmployeeRoster({
             from: from!,
             to: to!,
             shifts: shiftsRes.data ?? [],
             logs: logsRes.data ?? [],
             timezone,
-            nowLocal: `${getDateInTimezone(nowIso, timezone)}T${getTimeInTimezone(nowIso, timezone).slice(0, 5)}`,
+            nowLocal: businessNow(timezone).slice(0, 16),
         });
 
         return successResponse({ ...roster, timezone });

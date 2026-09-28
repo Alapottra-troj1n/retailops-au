@@ -1,7 +1,9 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
+import { requiresOrderShift } from '@/lib/order-guide-engine';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -58,8 +60,8 @@ export async function POST(request: NextRequest) {
             return errorResponse('No ordering tasks found for this category and date', 404);
         }
 
-        // 3. For standard employee role, check clock-in status
-        if (authUser.role === 'employee') {
+        // 3. Everyone but the owner must be clocked in (requiresOrderShift)
+        if (requiresOrderShift(authUser.role)) {
             if (!authUser.employee_id) {
                 return errorResponse('Valid employee profile required', 401);
             }
@@ -137,7 +139,7 @@ export async function POST(request: NextRequest) {
                 .eq('business_id', authUser.business_id)
                 .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
 
-            if (authUser.role === 'employee' && authUser.employee_id) {
+            if (requiresOrderShift(authUser.role) && authUser.employee_id) {
                 shiftQuery = shiftQuery.eq('employee_id', authUser.employee_id);
             }
 
@@ -148,16 +150,31 @@ export async function POST(request: NextRequest) {
         }
 
         if (targetShiftId) {
-            // Check if there is an active matching checklist task on this shift
-            const { data: checklistItem, error: checklistErr } = await supabase
+            // The target may be a colleague's shift, which RLS (migration 044)
+            // hides from a staff session; read and tick it with the admin
+            // client, always scoped to this business. Match by the category
+            // link first, then the legacy "Order <name>" text.
+            const admin = createAdminClient();
+            const { data: byCategory } = await admin
                 .from('ShiftChecklistItem')
                 .select('checklist_item_id, status')
+                .eq('business_id', authUser.business_id)
                 .eq('shift_id', targetShiftId)
-                .eq('task_text', targetTaskText)
+                .eq('order_category_id', category_id)
                 .maybeSingle();
+            const { data: byText, error: checklistErr } = byCategory
+                ? { data: byCategory, error: null }
+                : await admin
+                    .from('ShiftChecklistItem')
+                    .select('checklist_item_id, status')
+                    .eq('business_id', authUser.business_id)
+                    .eq('shift_id', targetShiftId)
+                    .eq('task_text', targetTaskText)
+                    .maybeSingle();
+            const checklistItem = byText;
 
             if (!checklistErr && checklistItem) {
-                const { error: clUpdateErr } = await supabase
+                const { error: clUpdateErr } = await admin
                     .from('ShiftChecklistItem')
                     .update({
                         status: 'done',

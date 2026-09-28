@@ -1,7 +1,13 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+// Order-task sync ticks the task on every shift of that day, including
+// colleagues' — which RLS (migration 044) hides from a staff session.
+// It runs after this route's own authorisation, scoped by shift ids read
+// for the caller's business.
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
+import { requiresOrderShift } from '@/lib/order-guide-engine';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -36,7 +42,7 @@ export async function POST(request: NextRequest) {
         const supabase = await createClient();
 
         // Employee checks
-        if (authUser.role === 'employee' || authUser.role === 'manager') {
+        if (requiresOrderShift(authUser.role)) {
             if (!authUser.employee_id) {
                 return errorResponse('Valid employee profile required.', 401);
             }
@@ -174,8 +180,18 @@ export async function POST(request: NextRequest) {
 
         let syncWarning: string | null = null;
         if (shift_id) {
+            const admin = createAdminClient();
+            // shift_id comes from the request body: confirm it is this
+            // business's shift before touching its tasks with the admin client.
+            const { data: ownShift } = await admin
+                .from('Shift')
+                .select('shift_id')
+                .eq('shift_id', shift_id)
+                .eq('business_id', authUser.business_id)
+                .maybeSingle();
+            if (!ownShift) return errorResponse('Shift not found', 404);
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
-            const sync = await autoUpdateChecklistStatus(shift_id, category_id, supabase);
+            const sync = await autoUpdateChecklistStatus(shift_id, category_id, admin);
             if (!sync.ok) {
                 syncWarning = 'Draft saved, but the shift checklist could not be updated. Refresh before clocking out.';
             }

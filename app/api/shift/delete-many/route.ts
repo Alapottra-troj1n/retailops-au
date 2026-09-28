@@ -1,32 +1,29 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getBusinessTimezone } from '@/lib/auth';
-import { requireAnyPermission } from '@/lib/permissions';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
-import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { businessNow, localDateOf } from '@/lib/business-time';
+import { ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { notifyShiftDeleted } from '@/lib/notifications';
+import { releaseSwapTargets, screenShiftsForDelete, shiftTimeLabel, syncRosterStatus } from '@/lib/roster-guards';
 
 interface DeletableShift {
     shift_id: string;
+    employee_id: string | null;
     roster_id: string | null;
     shift_status: string;
     shift_date: string;
     start_time: string;
     end_time: string;
     Employee: { email: string; first_name: string; user_id: string | null; business_id: string } | null;
+    Roster: { status: string | null } | null;
 }
 
 /*
- * These endpoints serve TWO modules.
- *
- * They are the roster's shift surface — creating, editing, deleting and
- * notifying the shifts a roster is made of — and also how the "My Shifts"
- * screens read and act on a person's own shift. Guarded on 'shifts' alone,
- * "Roster: Full access" opened the roster and then refused every operation the
- * roster exists to perform.
- *
- * requireAnyPermission widens, never narrows: everyone authorised under
- * 'shifts' still is.
+ * Roster work: needs 'roster' at the DELETE level, the same as deleting one
+ * shift (ROSTER_AUDIT.md 1.2, 1.4). It used to accept 'shifts' ("My Shifts")
+ * and only 'write', so an add-and-edit role could bulk-delete.
  */
 
 /**
@@ -35,15 +32,19 @@ interface DeletableShift {
  * Batch deletes shifts by their IDs. Used by "Undo Copy" and by the roster's
  * bulk selection.
  *
- * Applies the same guard as DELETE /api/shift/[id]: a published shift that has
- * already started is never deleted — it is reported back as skipped instead of
- * silently erasing worked time. Drafts can always be deleted.
+ * Applies the same guard as DELETE /api/shift/[id] (screenShiftsForDelete): a
+ * published shift that has already started, and any shift — draft included —
+ * that is being worked (clock-in or acted-on tasks), is never deleted; it is
+ * reported back as skipped with the reason instead of silently erasing worked
+ * time and ticked tasks. A shift in a locked roster is skipped too. Swap requests that offered a deleted shift as
+ * their target are cancelled first, so one of them can no longer fail the
+ * whole batch through its foreign key (4.3).
  *
  * Response: { deletedCount, skippedCount, skipped: [{ shift_id, reason }] }
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await requireAnyPermission(['roster', 'shifts'], 'write', 'owner', 'manager');
+        const authUser = await requirePermission('roster', 'delete', 'owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const body = await request.json();
@@ -60,22 +61,29 @@ export async function POST(request: NextRequest) {
         // 1. Load the targets (scoped to this business) with the employee for notifications
         const { data: targets, error: loadError } = await supabase
             .from('Shift')
-            .select('*, Employee:employee_id(email, first_name, user_id, business_id)')
+            .select('*, Employee:employee_id(email, first_name, user_id, business_id), Roster:roster_id(status)')
             .in('shift_id', ids)
             .eq('business_id', authUser.business_id);
 
         if (loadError) return errorResponse('Failed to load shifts', 500);
 
-        // 2. Split into deletable vs. already-started published shifts
+        // 2. Split into deletable vs. already-started published shifts (business clock)
         const tz = await getBusinessTimezone(authUser.business_id);
-        const nowIso = new Date().toISOString();
-        const nowBusinessStr = `${getDateInTimezone(nowIso, tz)}T${getTimeInTimezone(nowIso, tz)}:00`;
+        const nowLocal = businessNow(tz);
+
+        let screened;
+        try {
+            screened = await screenShiftsForDelete(supabase, authUser.business_id, (targets ?? []) as unknown as DeletableShift[], nowLocal, tz);
+        } catch (checkErr) {
+            console.error('Batch delete check error:', checkErr);
+            return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
+        }
 
         const deletable: DeletableShift[] = [];
-        const skipped: { shift_id: string; reason: string }[] = [];
-        for (const shift of (targets ?? []) as unknown as DeletableShift[]) {
-            if (shift.shift_status !== 'draft' && nowBusinessStr >= shift.start_time) {
-                skipped.push({ shift_id: shift.shift_id, reason: 'Published shift has already started' });
+        const skipped: { shift_id: string; reason: string }[] = screened.refused.map(r => ({ shift_id: r.shift.shift_id, reason: r.reason }));
+        for (const shift of screened.deletable) {
+            if (shift.Roster?.status === 'locked') {
+                skipped.push({ shift_id: shift.shift_id, reason: 'The roster is locked' });
             } else {
                 deletable.push(shift);
             }
@@ -84,12 +92,15 @@ export async function POST(request: NextRequest) {
         if (deletable.length === 0) {
             return successResponse(
                 { deletedCount: 0, skippedCount: skipped.length, skipped },
-                skipped.length > 0 ? 'No shifts deleted: every selected shift has already started.' : 'Nothing to delete'
+                skipped.length > 0 ? 'No shifts deleted: none of the selected shifts can be deleted.' : 'Nothing to delete'
             );
         }
 
-        // 3. Delete
+        // 3. Release swap requests that target these shifts, then delete
         const deletableIds = deletable.map(s => s.shift_id);
+        const released = await releaseSwapTargets(supabase, authUser.business_id, deletableIds);
+        if (released.error) return errorResponse('Could not clear swap requests for these shifts', 500);
+
         const { error: deleteError } = await supabase
             .from('Shift')
             .delete()
@@ -98,43 +109,30 @@ export async function POST(request: NextRequest) {
 
         if (deleteError) return errorResponse('Failed to delete shifts', 500);
 
-        // 4. A published roster left with no shifts reverts to draft (same rule as single delete)
-        const rosterIds = Array.from(new Set(deletable.map(s => s.roster_id).filter(Boolean))) as string[];
-        for (const rosterId of rosterIds) {
-            const { count, error: countError } = await supabase
-                .from('Shift')
-                .select('shift_id', { count: 'exact', head: true })
-                .eq('roster_id', rosterId);
-            if (!countError && count === 0) {
-                await supabase
-                    .from('Roster')
-                    .update({ status: 'draft', updated_at: new Date().toISOString() })
-                    .eq('roster_id', rosterId);
-            }
-        }
+        // 4. Roster status follows what is left in it (same rule as single delete)
+        await syncRosterStatus(supabase, authUser.business_id, deletable.map(s => s.roster_id));
 
         // 5. Notify employees whose published shifts were removed (non-blocking, in parallel)
         const notifications = deletable
             .filter((shift) => shift.shift_status === 'published' && shift.Employee)
-            .map((shift) => {
-                const shiftTime = `${shift.start_time.split('T')[1]?.substring(0, 5)} - ${shift.end_time.split('T')[1]?.substring(0, 5)}`;
-                return notifyShiftDeleted(
+            .map((shift) =>
+                notifyShiftDeleted(
                     shift.Employee!.email,
                     shift.Employee!.first_name,
-                    shift.shift_date,
-                    shiftTime,
+                    localDateOf(shift.shift_date),
+                    shiftTimeLabel(shift),
                     shift.Employee!.business_id,
                     shift.Employee!.user_id ?? undefined
                 ).catch((err: Error) =>
                     console.error(`[Notify] Batch shift delete notification failed for ${shift.shift_id}:`, err)
-                );
-            });
+                )
+            );
         if (notifications.length > 0) await Promise.allSettled(notifications);
 
         return successResponse(
             { deletedCount: deletable.length, skippedCount: skipped.length, skipped },
             skipped.length > 0
-                ? `${deletable.length} shift(s) deleted, ${skipped.length} skipped because they had already started`
+                ? `${deletable.length} shift(s) deleted, ${skipped.length} skipped`
                 : `${deletable.length} shift(s) deleted successfully`
         );
     } catch (err) {

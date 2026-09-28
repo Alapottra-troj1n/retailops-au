@@ -1,34 +1,72 @@
 "use client";
 
 import React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { MetricCard } from "@/components/ui/card";
 import { Card, CardContent } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/badge";
 import { apiGet } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
-import { createBusinessTimestamp } from "@/lib/timezone-utils";
 import { CalendarDays, Clock, Umbrella, DollarSign, ClipboardList } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { formatDecimalHours } from "@/lib/utils";
+import { useClientNow } from "@/hooks/use-client-now";
+import { businessNow } from "@/lib/business-time";
+import { classifyShiftsByTime, formatShiftDate, shiftClock, shiftTimeStatus } from "@/lib/shift-utils";
+
+/** How many upcoming shifts the dashboard counts before showing "10+". */
+const UPCOMING_LIMIT = 10;
 
 export default function EmployeeDashboardPage() {
     const queryClient = useQueryClient();
     const { user } = useAuth();
     const { businessTimezone } = useBusinessTimezone();
 
-    const { data: shifts = [] } = useQuery({
-        queryKey: ["my-shifts"],
-        queryFn: () => apiGet<any[]>("/shifts/me"),
+    // Business clock (not the browser's): what "now" and "upcoming" mean for
+    // this business. Null until the page runs in the browser.
+    const clientNow = useClientNow(30_000);
+    const nowLocal = clientNow ? businessNow(businessTimezone, clientNow) : "";
+    const today = nowLocal.slice(0, 10);
+
+    // /shifts/me only ever returns this person's PUBLISHED shifts, so a draft
+    // never shows here. "Now" is read at request time and kept out of the key,
+    // so the card doesn't reload every tick (ROSTER_AUDIT 9.23 / 9.4).
+    const { data: ongoingShifts = [] } = useQuery({
+        queryKey: ["my-shifts", "dashboard-ongoing", today],
+        queryFn: () => {
+            const n = businessNow(businessTimezone);
+            return apiGet<any[]>("/shifts/me", { tab: "ongoing", today: n.slice(0, 10), nowLocal: n });
+        },
+        enabled: !!today,
+        refetchInterval: 60_000,
+        placeholderData: keepPreviousData,
+    });
+    const { data: upcomingData } = useQuery({
+        queryKey: ["my-shifts", "dashboard-upcoming", today],
+        queryFn: () => {
+            const n = businessNow(businessTimezone);
+            return apiGet<{ shifts: any[]; hasMore: boolean }>("/shifts/me", {
+                tab: "upcoming", today: n.slice(0, 10), nowLocal: n, limit: UPCOMING_LIMIT, offset: 0,
+            });
+        },
+        enabled: !!today,
+        placeholderData: keepPreviousData,
     });
 
     // Real-time listener for shifts
     useEffect(() => {
         const supabase = createClient();
+        // Shift and task changes arrive for the whole business (so a shift moved
+        // AWAY from this person is seen too). Coalesce bursts into one refetch.
+        let shiftsTimer: ReturnType<typeof setTimeout> | undefined;
+        const refreshShifts = () => {
+            if (shiftsTimer) clearTimeout(shiftsTimer);
+            shiftsTimer = setTimeout(() => queryClient.invalidateQueries({ queryKey: ["my-shifts"] }), 500);
+        };
         const channel = supabase
             .channel('employee-dashboard-realtime')
             .on(
@@ -39,17 +77,19 @@ export default function EmployeeDashboardPage() {
                     table: 'Shift',
                     filter: user?.employee_id ? `employee_id=eq.${user.employee_id}` : undefined
                 },
-                () => queryClient.invalidateQueries({ queryKey: ["my-shifts"] })
+                refreshShifts
             )
+            // Unfiltered on purpose: realtime matches a filter against the NEW
+            // row, so a shift reassigned or swapped AWAY from this person never
+            // matched `employee_id=eq.<me>` and stayed on their dashboard.
             .on(
                 'postgres_changes',
                 {
                     event: 'UPDATE',
                     schema: 'public',
-                    table: 'Shift',
-                    filter: user?.employee_id ? `employee_id=eq.${user.employee_id}` : undefined
+                    table: 'Shift'
                 },
-                () => queryClient.invalidateQueries({ queryKey: ["my-shifts"] })
+                refreshShifts
             )
             .on(
                 'postgres_changes',
@@ -58,7 +98,18 @@ export default function EmployeeDashboardPage() {
                     schema: 'public',
                     table: 'Shift'
                 },
-                () => queryClient.invalidateQueries({ queryKey: ["my-shifts"] })
+                refreshShifts
+            )
+            // The next-shift card shows a task count; keep it current when a
+            // manager adds, removes or re-syncs tasks.
+            .on(
+                'postgres_changes',
+                {
+                    event: '*',
+                    schema: 'public',
+                    table: 'ShiftChecklistItem'
+                },
+                refreshShifts
             )
             .on(
                 'postgres_changes',
@@ -93,6 +144,7 @@ export default function EmployeeDashboardPage() {
             .subscribe();
 
         return () => {
+            if (shiftsTimer) clearTimeout(shiftsTimer);
             supabase.removeChannel(channel);
         };
     }, [user?.employee_id, queryClient]);
@@ -112,28 +164,19 @@ export default function EmployeeDashboardPage() {
         queryFn: () => apiGet<any[]>("/shifts/swaps"),
     });
 
-    const parseShiftTime = useMemo(() => {
-        return (isoStr: string): Date => {
-            if (!isoStr) return new Date(0);
-            if (isoStr.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(isoStr)) {
-                return new Date(isoStr);
-            }
-            const [datePart, timePart] = isoStr.split('T');
-            const hhmm = (timePart || '00:00').substring(0, 5);
-            const utcIso = createBusinessTimestamp(datePart, hhmm, businessTimezone);
-            return new Date(utcIso);
-        };
-    }, [businessTimezone]);
-
-    // Find next upcoming shift
-    const now = new Date();
+    // Re-sorted on each clock tick: a shift that has just started moves from
+    // "upcoming" to "on now" without a refetch.
     const upcomingShifts = useMemo(() => {
-        return shifts
-            .filter((s: any) => parseShiftTime(s.start_time) > now)
-            .sort((a: any, b: any) => parseShiftTime(a.start_time).getTime() - parseShiftTime(b.start_time).getTime());
-    }, [shifts, parseShiftTime, now]);
+        const all = [...ongoingShifts, ...(upcomingData?.shifts ?? [])];
+        const unique = Array.from(new Map(all.map((s: any) => [String(s.shift_id), s])).values());
+        return classifyShiftsByTime(unique, nowLocal);
+    }, [ongoingShifts, upcomingData, nowLocal]);
 
-    const nextShift = upcomingShifts[0];
+    // The shift on now, else the next one to start.
+    const currentShift = upcomingShifts.ongoing[0];
+    const nextShift = currentShift ?? upcomingShifts.upcoming[0];
+    const upcomingCount = upcomingShifts.upcoming.length;
+    const upcomingCountLabel = upcomingData?.hasMore && upcomingCount >= UPCOMING_LIMIT ? `${UPCOMING_LIMIT}+` : upcomingCount;
 
     // Total leave balance
     const totalLeaveHours = leaveBalances.reduce((sum: number, lb: any) => sum + (lb.balance_hours || 0), 0);
@@ -143,12 +186,12 @@ export default function EmployeeDashboardPage() {
 
     const getShiftStatus = (shift: any) => {
         if (!shift) return "upcoming";
-        const start = parseShiftTime(shift.start_time);
-        const end = parseShiftTime(shift.end_time);
+        const timeStatus = shiftTimeStatus(shift, nowLocal);
+        if (timeStatus !== "upcoming") return timeStatus;
 
         // Check for active swap/transfer requests for THIS shift
-        const activeRequest = (swapRequests || []).find((sr: any) => 
-            sr.shift_id === shift.shift_id && 
+        const activeRequest = (swapRequests || []).find((sr: any) =>
+            sr.shift_id === shift.shift_id &&
             ['pending_acceptance', 'pending_approval'].includes(sr.status)
         );
 
@@ -159,9 +202,7 @@ export default function EmployeeDashboardPage() {
             return activeRequest.target_shift_id ? "swap_pending" : "transfer_pending";
         }
 
-        if (end < now) return "completed";
-        if (start <= now && end >= now) return "ongoing";
-        return "upcoming";
+        return timeStatus;
     };
 
     return (
@@ -175,7 +216,7 @@ export default function EmployeeDashboardPage() {
                 <MetricCard
                     compact
                     title="Upcoming Shifts"
-                    value={upcomingShifts.length}
+                    value={upcomingCountLabel}
                     icon={<CalendarDays size={24} />}
                 />
                 <MetricCard
@@ -201,7 +242,7 @@ export default function EmployeeDashboardPage() {
             {/* Next Shift Card */}
             <Card className="mb-4 sm:mb-6">
                 <CardContent className="p-4 sm:p-6">
-                    <h2 className="text-base sm:text-lg font-semibold mb-3 sm:mb-4">Next Shift</h2>
+                    <h2 className="text-base sm:text-lg font-semibold mb-3 sm:mb-4">{currentShift ? "Current Shift" : "Next Shift"}</h2>
                     {nextShift ? (
                         <div className="flex items-center gap-3 sm:gap-4">
                             <div className="flex h-10 w-10 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--brand-light))]">
@@ -209,12 +250,12 @@ export default function EmployeeDashboardPage() {
                             </div>
                             <div className="min-w-0 flex-1">
                                 <p className="font-semibold text-sm sm:text-lg truncate">
-                                    {new Date(nextShift.start_time).toLocaleDateString("en-AU", { weekday: "long", month: "short", day: "numeric" })}
+                                    {formatShiftDate(nextShift.start_time, { weekday: "long", month: "short", day: "numeric" })}
                                 </p>
                                 <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
-                                    {new Date(nextShift.start_time).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hour12: false })}
+                                    {shiftClock(nextShift.start_time)}
                                     {" – "}
-                                    {new Date(nextShift.end_time).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hour12: false })}
+                                    {shiftClock(nextShift.end_time)}
                                 </p>
                                 {nextShift.ShiftChecklistItem && nextShift.ShiftChecklistItem.length > 0 && (
                                     <div className="mt-1.5 sm:mt-2 flex items-center gap-1.5">
@@ -230,7 +271,7 @@ export default function EmployeeDashboardPage() {
                             </div>
                         </div>
                     ) : (
-                        <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">No upcoming shifts scheduled.</p>
+                        <p className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">No upcoming published shifts.</p>
                     )}
                 </CardContent>
             </Card>

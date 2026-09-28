@@ -1,9 +1,15 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+// Order-task sync ticks the task on every shift of that day, including
+// colleagues' — which RLS (migration 044) hides from a staff session.
+// It runs after this route's own authorisation, scoped by shift ids read
+// for the caller's business.
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { format } from 'date-fns';
+import { requiresOrderShift } from '@/lib/order-guide-engine';
 
 /**
  * GET /api/daily-orders
@@ -80,7 +86,12 @@ export async function GET(request: NextRequest) {
         // 3. Resolve shift checklist assigned ordering categories for employee check
         const assignedCategoriesMap = new Map<string, { proof_image_required: boolean, proof_image_url: string | null }>();
         const assignedCategoryNames = new Set<string>();
-        if (authUser.role === 'employee' || authUser.role === 'manager') {
+        // Everyone but the owner orders against their own published shift —
+        // the same rule the confirmation (POST /api/order-reports) enforces, so
+        // a custom-role or supervisor user is not shown an order they could
+        // not confirm (ROSTER_AUDIT.md 9.24).
+        const shiftGated = requiresOrderShift(authUser.role);
+        if (shiftGated) {
             let employeeShift: any = null;
 
             if (shiftIdParam) {
@@ -110,7 +121,7 @@ export async function GET(request: NextRequest) {
             if (employeeShift) {
                 const { data: shiftChecklist } = await supabase
                     .from('ShiftChecklistItem')
-                    .select('task_text, source_item_id, proof_image_required, proof_image_url')
+                    .select('task_text, source_item_id, order_category_id, proof_image_required, proof_image_url')
                     .eq('shift_id', employeeShift.shift_id);
 
                 if (shiftChecklist) {
@@ -145,8 +156,20 @@ export async function GET(request: NextRequest) {
 
                     shiftChecklist.forEach((item: any) => {
                         const text = item.task_text.trim();
-                        let targetCatId: string | null = null;
-                        
+                        // The durable link first (migration 002): it survives a
+                        // rename and custom task wording.
+                        let targetCatId: string | null =
+                            item.order_category_id && categoriesMap.has(item.order_category_id) ? item.order_category_id : null;
+
+                        if (targetCatId) {
+                            assignedCategoriesMap.set(targetCatId, {
+                                proof_image_required: !!item.proof_image_required,
+                                proof_image_url: item.proof_image_url || null
+                            });
+                            assignedCategoryNames.add(categoriesMap.get(targetCatId)!);
+                            return;
+                        }
+
                         if (item.source_item_id) {
                             const catId = itemCategoryMap.get(item.source_item_id);
                             if (catId) {
@@ -380,8 +403,8 @@ export async function GET(request: NextRequest) {
         for (const cat of categories ?? []) {
             const catNameLower = cat.category_name.toLowerCase().trim();
 
-            // Employee filter check
-            if ((authUser.role === 'employee' || authUser.role === 'manager') && !assignedCategoryNames.has(catNameLower)) {
+            // Shift filter: only the categories on the person's shift
+            if (shiftGated && !assignedCategoryNames.has(catNameLower)) {
                 continue;
             }
 
@@ -615,7 +638,7 @@ export async function DELETE(request: NextRequest) {
         // Delete associated ShiftChecklistItem tasks of category "ordering" on the target date/shifts
         let categoryQuery = supabase
             .from('OrderCategory')
-            .select('category_name')
+            .select('category_id, category_name')
             .eq('business_id', authUser.business_id);
 
         if (categoryIds && categoryIds.length > 0) {
@@ -625,35 +648,33 @@ export async function DELETE(request: NextRequest) {
         const { data: categories } = await categoryQuery;
 
         if (categories && categories.length > 0) {
-            const taskTexts = categories.map((c: any) => `Order ${c.category_name}`);
-            if (date && date !== 'all') {
-                const { data: shifts } = await supabase
-                    .from('Shift')
-                    .select('shift_id')
-                    .eq('business_id', authUser.business_id)
-                    .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
-
-                if (shifts && shifts.length > 0) {
-                    const shiftIds = shifts.map((s: any) => s.shift_id);
-                    await supabase
-                        .from('ShiftChecklistItem')
-                        .delete()
-                        .in('shift_id', shiftIds)
-                        .in('task_text', taskTexts);
-                }
-            } else {
-                await supabase
-                    .from('ShiftChecklistItem')
-                    .delete()
-                    .eq('business_id', authUser.business_id)
-                    .in('task_text', taskTexts);
+            // Pending, untouched tasks on shifts that have not started only
+            // (by the business clock): a ticked, photographed or form-backed
+            // order task is history and stays. Matched on order_category_id
+            // first, legacy "Order <name>" text second. With date=all, every
+            // upcoming shift of the business.
+            const { removePendingOrderTasksOnDay } = await import('@/lib/checklist-engine');
+            try {
+                await removePendingOrderTasksOnDay(
+                    categories as { category_id: string; category_name: string }[],
+                    date && date !== 'all' ? date : null,
+                    authUser.business_id,
+                    supabase
+                );
+            } catch (removeErr) {
+                console.error('[daily-orders DELETE] Failed to remove pending order tasks:', removeErr);
             }
         }
 
+        // Draft rows only. A row whose order_status moved past 'pending'
+        // (ordered / not_required / issue, set by finalize or by hand) records
+        // an order that was placed and is kept as history. NULL is an
+        // untouched legacy draft.
         let query = supabase
             .from('DailyOrderTask')
             .delete()
-            .eq('business_id', authUser.business_id);
+            .eq('business_id', authUser.business_id)
+            .or('order_status.eq.pending,order_status.is.null');
 
         if (date && date !== 'all') {
             query = query.eq('order_date', date);
@@ -716,7 +737,7 @@ export async function PUT(request: NextRequest) {
         if (shifts && shifts.length > 0) {
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
             for (const s of shifts) {
-                const sync = await autoUpdateChecklistStatus(s.shift_id, categoryId, supabase);
+                const sync = await autoUpdateChecklistStatus(s.shift_id, categoryId, createAdminClient());
                 if (!sync.ok) {
                     console.error(`[daily-orders PUT] Checklist sync failed for shift ${s.shift_id}:`, sync.error);
                 }

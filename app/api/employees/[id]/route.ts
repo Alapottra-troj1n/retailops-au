@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { authClaimsUpdate } from '@/lib/auth-claims';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
-import { requireRole, syncUserMetadata } from '@/lib/auth';
+import { requireRole, syncUserMetadata, getBusinessTimezone } from '@/lib/auth';
 import { requirePermission, hasAccess } from '@/lib/permissions';
 import { fetchHeldCustomRoles } from '@/lib/permissions/resolve-roles';
 import {
@@ -15,6 +15,9 @@ import {
 } from '@/lib/permissions/assign-roles';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
+import { resyncShiftTasksSafely } from '@/lib/checklist-engine';
+import { businessNow } from '@/lib/business-time';
+import { releaseFutureShifts, notifyShiftsReleased } from '@/lib/roster-release';
 import { EMPLOYEE_SELECT, EMPLOYEE_SELECT_REDACTED, EMPLOYEE_UPDATABLE_FIELDS, EMPLOYEE_BANK_FIELDS } from '@/lib/employee-columns';
 import { validateTaxIds } from '@/lib/utils/tax-id';
 import { validatePassword } from '@/lib/utils/password';
@@ -71,6 +74,46 @@ async function readUserRoleRow(supabase: any, userId: string): Promise<any | nul
         columns = columns.filter((col) => col !== missing);
     }
     return null;
+}
+
+/**
+ * On deactivation (ROSTER_AUDIT 5.2): unassign the person's shifts that have
+ * not started, cancel their in-flight swap requests, re-sync the tasks of the
+ * released shifts, and tell the owner/managers which shifts are now open.
+ * Worked and in-progress shifts keep their employee — they are payroll input.
+ *
+ * Never fails the deactivation itself: the person is already inactive, and
+ * access revocation must still run. A failure is reported in the message.
+ */
+async function offboardShifts(
+    authUser: { business_id: string; user_id: string },
+    employeeId: string,
+    employee: { first_name?: string | null; last_name?: string | null },
+    nowLocal: string
+): Promise<{ releasedIds: string[]; note: string }> {
+    try {
+        const adminClient = createAdminClient();
+        const result = await releaseFutureShifts(adminClient, authUser.business_id, employeeId, nowLocal);
+        if (result.error) {
+            console.error(`[employees/${employeeId}] Could not release upcoming shifts on deactivation: ${result.error}`);
+            return { releasedIds: [], note: ' Their upcoming shifts could not be released — please unassign them on the roster.' };
+        }
+        await notifyShiftsReleased(adminClient, {
+            businessId: authUser.business_id,
+            shifts: result.released,
+            employeeName: [employee.first_name, employee.last_name].filter(Boolean).join(' ') || 'A deactivated employee',
+            why: 'employee deactivated',
+            actorUserId: authUser.user_id,
+        });
+        const n = result.released.length;
+        return {
+            releasedIds: result.released.map(s => s.shift_id),
+            note: n > 0 ? ` ${n} upcoming shift${n === 1 ? ' was' : 's were'} unassigned and need${n === 1 ? 's' : ''} covering.` : '',
+        };
+    } catch (err) {
+        console.error(`[employees/${employeeId}] Offboarding shifts failed:`, err);
+        return { releasedIds: [], note: ' Their upcoming shifts could not be released — please unassign them on the roster.' };
+    }
 }
 
 /**
@@ -303,6 +346,15 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
         if (!beforeValue) {
             return errorResponse('Employee not found', 404);
+        }
+
+        // Deactivating through an edit gets the same end date the soft-delete
+        // route stamps (business today), unless the caller set one: timesheets
+        // for an inactive employee are generated up to it (ROSTER_AUDIT 5.2).
+        const deactivating = updateData.status === 'inactive' && beforeValue.status !== 'inactive';
+        const deactivationNow = deactivating ? businessNow(await getBusinessTimezone(authUser.business_id)) : '';
+        if (deactivating && updateData.end_date === undefined) {
+            updateData.end_date = deactivationNow.slice(0, 10);
         }
 
         let targetUserId = beforeValue.user_id;
@@ -732,6 +784,36 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             reason: 'Employee details updated'
         });
 
+        // Order tasks depend on the assignee's role (manager-only categories).
+        // After a promotion or demotion, bring their upcoming shifts in line.
+        if (baseChanging) {
+            const { data: upcoming } = await adminClient
+                .from('Shift')
+                .select('shift_id')
+                .eq('business_id', authUser.business_id)
+                .eq('employee_id', updatedEmployee.employee_id)
+                .gte('shift_date', new Date().toISOString().slice(0, 10));
+            await resyncShiftTasksSafely(
+                (upcoming || []).map((s: { shift_id: string }) => s.shift_id),
+                authUser.business_id,
+                adminClient
+            );
+        }
+
+        // Deactivated through an edit: same shift offboarding as the
+        // soft-delete route (release upcoming shifts, cancel swaps, notify).
+        if (deactivating) {
+            const offboard = await offboardShifts(authUser, updatedEmployee.employee_id, beforeValue, deactivationNow);
+            if (offboard.note) {
+                return successResponse(
+                    { ...updatedEmployee, released_shift_ids: offboard.releasedIds },
+                    (privilegeSyncFailed
+                        ? 'Employee updated, but their cached access level could not be refreshed. They may retain their previous permissions until they sign in again.'
+                        : 'Employee updated successfully') + offboard.note
+                );
+            }
+        }
+
         return successResponse(
             updatedEmployee,
             privilegeSyncFailed
@@ -781,6 +863,56 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
         if (hardDelete) {
             const adminClient = createAdminClient();
 
+            // ROSTER_AUDIT 5.13 — a hard delete erases payroll history: it
+            // deleted the person's timesheets outright, and `Shift.employee_id`
+            // cascades, so any other delete path would wipe their worked shifts.
+            // Someone who has ever worked (a shift that has started, a
+            // timesheet, an attendance event or a payroll line) is deactivated
+            // instead — that keeps the record and still revokes access.
+            const nowLocal = businessNow(await getBusinessTimezone(authUser.business_id));
+            const historyChecks = await Promise.all([
+                adminClient.from('Shift').select('shift_id', { count: 'exact', head: true })
+                    .eq('business_id', authUser.business_id).eq('employee_id', id).lte('start_time', nowLocal),
+                adminClient.from('TimeSheet').select('timesheet_id', { count: 'exact', head: true })
+                    .eq('business_id', authUser.business_id).eq('employee_id', id),
+                adminClient.from('AttendanceLog').select('log_id', { count: 'exact', head: true })
+                    .eq('business_id', authUser.business_id).eq('employee_id', id),
+                adminClient.from('PayrollLine').select('employee_id', { count: 'exact', head: true })
+                    .eq('employee_id', id),
+            ]);
+            const historyReadFailed = historyChecks.find(r => r.error);
+            if (historyReadFailed) {
+                return errorResponse('Could not check this employee\'s work history, so nothing was deleted. Please try again.', 500);
+            }
+            const [pastShifts, timesheets, attendance, payrollLines] = historyChecks.map(r => r.count ?? 0);
+            if (pastShifts + timesheets + attendance + payrollLines > 0) {
+                const parts = [
+                    pastShifts ? `${pastShifts} worked shift${pastShifts === 1 ? '' : 's'}` : '',
+                    timesheets ? `${timesheets} timesheet${timesheets === 1 ? '' : 's'}` : '',
+                    attendance ? `${attendance} attendance record${attendance === 1 ? '' : 's'}` : '',
+                    payrollLines ? `${payrollLines} payroll line${payrollLines === 1 ? '' : 's'}` : '',
+                ].filter(Boolean).join(', ');
+                return errorResponse(
+                    `This employee has work history (${parts}) that payroll records depend on, so they cannot be permanently deleted. Deactivate them instead.`,
+                    409,
+                    { has_history: true }
+                );
+            }
+
+            // Nothing worked yet: release their upcoming shifts properly (and
+            // tell the roster builders) before the rows below are removed.
+            const released = await releaseFutureShifts(adminClient, authUser.business_id, id, nowLocal);
+            if (released.error) {
+                return errorResponse('Could not release this employee\'s upcoming shifts, so nothing was deleted. Please try again.', 500);
+            }
+            await notifyShiftsReleased(adminClient, {
+                businessId: authUser.business_id,
+                shifts: released.released,
+                employeeName: [employee.first_name, employee.last_name].filter(Boolean).join(' ') || 'A deleted employee',
+                why: 'employee deleted',
+                actorUserId: authUser.user_id,
+            });
+
             // 1. Delete/nullify dependent records first to avoid foreign key violations
             // ShiftSwapRequest (requester or target)
             await supabase.from('ShiftSwapRequest').delete().eq('requester_id', id);
@@ -808,7 +940,17 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
             await supabase.from('TimeSheet').delete().eq('employee_id', id);
 
             // Shift (nullable, set to null)
-            await supabase.from('Shift').update({ employee_id: null }).eq('employee_id', id);
+            const { data: releasedShifts } = await supabase
+                .from('Shift')
+                .update({ employee_id: null })
+                .eq('employee_id', id)
+                .select('shift_id');
+            // Now unassigned: drop role-restricted pending tasks, as for any reassignment.
+            await resyncShiftTasksSafely(
+                (releasedShifts || []).map((s: { shift_id: string }) => s.shift_id),
+                authUser.business_id,
+                supabase
+            );
 
             // AttendanceLog (nullable, set to null)
             await supabase.from('AttendanceLog').update({ employee_id: null }).eq('employee_id', id);
@@ -851,12 +993,16 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
 
             return successResponse(null, 'Employee permanently deleted');
         } else {
-            // Soft delete: set status to inactive + set end_date
+            // Soft delete: set status to inactive + set end_date.
+            // The end date is the BUSINESS's today (was the server's UTC date,
+            // a day early for an Australian morning). Timesheets are generated
+            // up to and including it (ROSTER_AUDIT 5.2).
+            const nowLocal = businessNow(await getBusinessTimezone(authUser.business_id));
             const { data: updatedEmployee, error: updateError } = await supabase
                 .from('Employee')
                 .update({
                     status: 'inactive',
-                    end_date: new Date().toISOString().split('T')[0],
+                    end_date: nowLocal.slice(0, 10),
                     updated_at: new Date().toISOString(),
                 })
                 .eq('employee_id', id)
@@ -866,6 +1012,8 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
             if (updateError) {
                 return errorResponse('Failed to deactivate employee. Please try again.', 400);
             }
+
+            const offboard = await offboardShifts(authUser, id, employee, nowLocal);
 
             // Deactivating wrote a row and stopped. The person stayed signed in:
             // their token was still valid, getAuthUser() served their cached
@@ -917,10 +1065,10 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
             });
 
             return successResponse(
-                updatedEmployee,
-                revocationFailed
+                { ...updatedEmployee, released_shift_ids: offboard.releasedIds },
+                (revocationFailed
                     ? 'Employee deactivated, but their existing session could not be revoked. They may stay signed in until it expires.'
-                    : 'Employee deactivated'
+                    : 'Employee deactivated') + offboard.note
             );
         }
     } catch (error) {

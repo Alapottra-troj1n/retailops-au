@@ -27,7 +27,22 @@ type LockClient = {
 };
 
 /**
- * Every `employee|date` in the window that is already APPROVED.
+ * Statuses a generator may never rewrite. A rejection is a manager's decision
+ * exactly as an approval is: regenerating over it reset the row to pending
+ * (or, with auto-approve on, approved it) and erased the decision silently.
+ */
+export const LOCKED_STATUSES = ['approved', 'rejected'] as const;
+
+/** The PostgREST `in` list for LOCKED_STATUSES, for `.not('status', 'in', …)`. */
+export const LOCKED_STATUS_FILTER = `(${LOCKED_STATUSES.map(s => `"${s}"`).join(',')})`;
+
+/** Approved, rejected or paid: a record no generator may rewrite or remove. */
+export function isLockedTimesheet(row: { status?: string | null; paid_in_payroll_id?: string | null }): boolean {
+    return (LOCKED_STATUSES as readonly string[]).includes(String(row.status ?? '')) || !!row.paid_in_payroll_id;
+}
+
+/**
+ * Every `employee|date` in the window that is already APPROVED or REJECTED.
  *
  * Paginated: PostgREST caps a response at 1000 rows, and 92 days across a
  * full roster exceeds that. A truncated list would leave the approvals it
@@ -49,7 +64,7 @@ export async function loadApprovedLock(
             .from('TimeSheet')
             .select('employee_id, date')
             .eq('business_id', businessId)
-            .eq('status', 'approved')
+            .in('status', [...LOCKED_STATUSES])
             .gte('date', startDate)
             .lte('date', endDate);
 
@@ -72,6 +87,74 @@ export async function loadApprovedLock(
 export function withoutLocked<T extends DatedRow>(rows: T[], locked: Set<string>): { rows: T[]; skippedApproved: number } {
     const kept = rows.filter(row => !locked.has(lockKey(row)));
     return { rows: kept, skippedApproved: rows.length - kept.length };
+}
+
+/**
+ * Write generated rows without ever overwriting a locked one — including one
+ * approved, rejected or paid AFTER the lock above was read.
+ *
+ * The old write was an unconditional `upsert(onConflict: employee_id,date)`:
+ * a manager approving a row between the lock read and the upsert lost that
+ * approval. Now:
+ *  - a row that already exists (its id is in `existingIds`) is written by a
+ *    guarded UPDATE that only matches while it is still unlocked and unpaid;
+ *    zero rows back means it was locked meanwhile, and it is counted skipped;
+ *  - a row that does not exist is INSERTED with conflict-ignore, so a row
+ *    created concurrently (and possibly approved) is never replaced.
+ *
+ * Updates run in small concurrent batches; the first write error stops the
+ * run and is returned.
+ */
+export async function writeGeneratedTimesheets<T extends DatedRow>(
+    supabase: LockClient,
+    businessId: string,
+    rows: T[],
+    existingIds: Map<string, string>,
+    batchSize = 10
+): Promise<{ written: Array<Record<string, unknown>>; skippedLocked: number; error?: string }> {
+    const written: Array<Record<string, unknown>> = [];
+    let skippedLocked = 0;
+
+    const updates: Array<{ id: string; row: T }> = [];
+    const inserts: T[] = [];
+    for (const row of rows) {
+        const id = existingIds.get(lockKey(row));
+        if (id) updates.push({ id, row });
+        else inserts.push(row);
+    }
+
+    for (let i = 0; i < updates.length; i += batchSize) {
+        const results = await Promise.all(updates.slice(i, i + batchSize).map(({ id, row }) =>
+            supabase
+                .from('TimeSheet')
+                .update(row)
+                .eq('timesheet_id', id)
+                .eq('business_id', businessId)
+                .not('status', 'in', LOCKED_STATUS_FILTER)
+                .is('paid_in_payroll_id', null)
+                .select()
+        ));
+        for (const { data, error } of results as Array<{ data: Array<Record<string, unknown>> | null; error: { message: string } | null }>) {
+            if (error) return { written, skippedLocked, error: error.message };
+            if (!data || data.length === 0) skippedLocked += 1;
+            else written.push(...data);
+        }
+    }
+
+    if (inserts.length > 0) {
+        const { data, error } = await supabase
+            .from('TimeSheet')
+            .upsert(inserts, { onConflict: 'employee_id,date', ignoreDuplicates: true })
+            .select();
+        if (error) return { written, skippedLocked, error: error.message };
+        const inserted = (data ?? []) as Array<Record<string, unknown>>;
+        written.push(...inserted);
+        // A row someone else created between our read and this insert is left
+        // as they wrote it.
+        skippedLocked += inserts.length - inserted.length;
+    }
+
+    return { written, skippedLocked };
 }
 
 /**

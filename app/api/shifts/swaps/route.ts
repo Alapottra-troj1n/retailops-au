@@ -1,9 +1,12 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { getAuthUser } from '@/lib/auth';
+import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { createNotification } from '@/lib/notifications';
+import { businessNow } from '@/lib/business-time';
+import { ACTIVE_SWAP_STATUSES, isSwapStale, offerTimingError, receiverProblem } from '@/lib/swap-rules';
+import { LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 
 /**
  * GET /api/shifts/swaps
@@ -82,25 +85,49 @@ export async function GET(request: NextRequest) {
             (fetchedEmps || []).forEach((e: any) => employees.set(e.employee_id, e));
         }
 
+        // 5.7 — a pending request whose shift has already started can never be
+        // acted on. Expire it here, lazily, so it stops showing as claimable or
+        // awaiting approval; nothing else ever moved these on.
+        const nowLocal = businessNow(await getBusinessTimezone(authUser.business_id));
+        const staleIds = filteredSwaps
+            .filter((swap: any) => isSwapStale(swap, [shifts.get(swap.shift_id), shifts.get(swap.target_shift_id)], nowLocal))
+            .map((swap: any) => swap.request_id as string);
+
+        if (staleIds.length > 0) {
+            const { error: expireError } = await adminDb
+                .from('ShiftSwapRequest')
+                .update({ status: 'expired', updated_at: new Date().toISOString() })
+                .eq('business_id', authUser.business_id)
+                .in('status', [...ACTIVE_SWAP_STATUSES])
+                .in('request_id', staleIds);
+            if (expireError) console.error('[swaps] Could not expire stale requests:', expireError.message);
+        }
+        const staleSet = new Set(staleIds);
+
         // Enrich swap data with related objects
         const enrichedSwaps = filteredSwaps.map((swap: any) => ({
             ...swap,
+            // Shown as expired even if the write above failed.
+            status: staleSet.has(swap.request_id) ? 'expired' : swap.status,
             Shift: shifts.get(swap.shift_id) || null,
             TargetShift: shifts.get(swap.target_shift_id) || null,
             Requester: employees.get(swap.requester_id) || null,
             TargetEmployee: employees.get(swap.target_employee_id) || null,
         }));
 
-        // Unified visibility logic: Show personal requests OR pooled shifts OR pending approvals for management
+        // Unified visibility logic: Show personal requests OR pooled shifts OR pending approvals for management.
+        // The Approvals page asks for ?scope=approvals: managers and owners then get the
+        // business's full history, so its Approved / Rejected filters are not always empty.
+        const isManagerOrOwner = authUser.role === 'manager' || authUser.role === 'owner';
+        const approvalsHistory = isManagerOrOwner && new URL(request.url).searchParams.get('scope') === 'approvals';
         const finalSwaps = enrichedSwaps.filter((swap: any) => {
             const employeeId = authUser.employee_id;
-            const isManagerOrOwner = authUser.role === 'manager' || authUser.role === 'owner';
-            
+
             const isPersonal = employeeId && (swap.requester_id === employeeId || swap.target_employee_id === employeeId);
             const isPool = !swap.target_employee_id && swap.status === 'pending_acceptance';
             const isPendingApprovalForManagement = isManagerOrOwner && swap.status === 'pending_approval';
-            
-            return isPersonal || isPool || isPendingApprovalForManagement;
+
+            return approvalsHistory || isPersonal || isPool || isPendingApprovalForManagement;
         });
 
         return successResponse(finalSwaps);
@@ -128,7 +155,14 @@ export async function POST(request: NextRequest) {
         const { shift_id, target_employee_id, target_shift_id, pool_type } = body;
         const employeeId = authUser.employee_id;
 
-        if (!employeeId && authUser.role === 'employee') {
+        // Only the person rostered on a shift may offer it — for EVERY role.
+        // This used to be enforced for role === 'employee' only, so a custom
+        // role or supervisor (or a manager) could pool a colleague's shift or
+        // hand it to someone else, with the request filed under the
+        // colleague's name. Nothing in the app offers a shift on someone
+        // else's behalf (the swap dialog lives on My Shifts only), so owners
+        // and managers follow the same rule; reassigning is done on the roster.
+        if (!employeeId) {
             return errorResponse('You do not have an employee profile linked to your account.', 403);
         }
 
@@ -148,35 +182,22 @@ export async function POST(request: NextRequest) {
         }
 
         // --- TIME VALIDATION ---
-        const startTime = new Date(shift.start_time);
-        const now = new Date();
-        const twoHoursFromNow = new Date(now.getTime() + (2 * 60 * 60 * 1000));
+        // Business wall-clock time (ROSTER_AUDIT §6). `new Date(start_time)`
+        // read the stored local time as UTC on the server — ten hours off for
+        // an Australian business, so a shift could be offered after it began.
+        const nowLocal = businessNow(await getBusinessTimezone(authUser.business_id));
+        const timingError = offerTimingError(shift, nowLocal);
+        if (timingError) return errorResponse(timingError, 400);
 
-        if (startTime <= now) {
-            return errorResponse('Cannot swap a shift that has already started or passed.', 400);
-        }
-
-        if (startTime < twoHoursFromNow) {
-            return errorResponse('Swap requests must be made at least 2 hours before the shift starts.', 400);
+        // Only a published shift can change hands: a draft is still being
+        // planned, and nobody has been told about it.
+        if (shift.shift_status && shift.shift_status !== 'published') {
+            return errorResponse('Only published shifts can be swapped or transferred.', 400);
         }
         // -----------------------
 
-        if (shift.employee_id !== employeeId && authUser.role === 'employee') {
+        if (shift.employee_id !== employeeId) {
             return errorResponse('You can only offer your own shifts.', 403);
-        }
-
-        // 1b. Prevent duplicate active requests for the same shift
-        const { data: existingRequest } = await adminDb
-            .from('ShiftSwapRequest')
-            .select('request_id')
-            .eq('shift_id', shift_id)
-            .eq('business_id', authUser.business_id)
-            .in('status', ['pending_acceptance', 'pending_approval'])
-            .limit(1)
-            .maybeSingle();
-
-        if (existingRequest) {
-            return errorResponse('This shift already has an active swap or transfer request.', 409);
         }
 
         let targetEmployeeUser: { user_id: string | null; first_name: string | null } | null = null;
@@ -184,13 +205,38 @@ export async function POST(request: NextRequest) {
         if (target_employee_id) {
             const { data: targetEmployee } = await adminDb
                 .from('Employee')
-                .select('user_id, employee_id, first_name, last_name')
+                .select('user_id, employee_id, first_name, last_name, status')
                 .eq('employee_id', target_employee_id)
                 .eq('business_id', authUser.business_id)
                 .single();
 
             if (!targetEmployee) return errorResponse('Target employee not found.', 404);
+            // 5.7 — an inactive colleague can never accept.
+            if (targetEmployee.status && targetEmployee.status !== 'active') {
+                return errorResponse('That colleague is no longer active.', 400);
+            }
+            if (target_employee_id === employeeId) {
+                return errorResponse('You cannot offer a shift to yourself.', 400);
+            }
             targetEmployeeUser = { user_id: targetEmployee.user_id, first_name: targetEmployee.first_name };
+        }
+
+        // 1b. Prevent duplicate active requests. Either shift may already be
+        // part of another request, as the offered shift OR as a swap target
+        // (5.7) — approving both would move the same shift twice.
+        const involved = [shift_id, target_shift_id].filter(Boolean) as string[];
+        const idList = involved.map(id => String(id).replace(/[^A-Za-z0-9-]/g, '')).join(',');
+        const { data: existingRequest } = await adminDb
+            .from('ShiftSwapRequest')
+            .select('request_id')
+            .eq('business_id', authUser.business_id)
+            .in('status', [...ACTIVE_SWAP_STATUSES])
+            .or(`shift_id.in.(${idList}),target_shift_id.in.(${idList})`)
+            .limit(1)
+            .maybeSingle();
+
+        if (existingRequest) {
+            return errorResponse('This shift already has an active swap or transfer request.', 409);
         }
 
         // --- SWAP-SPECIFIC VALIDATIONS ---
@@ -212,38 +258,42 @@ export async function POST(request: NextRequest) {
                 return errorResponse('The shift you are trying to swap with was not found for this colleague.', 400);
             }
 
+            // 5.7 — the shift being taken must itself be published and still
+            // far enough ahead.
+            if (targetShift.shift_status && targetShift.shift_status !== 'published') {
+                return errorResponse('Only published shifts can be swapped.', 400);
+            }
+            const targetTimingError = offerTimingError(targetShift, nowLocal);
+            if (targetTimingError) {
+                return errorResponse(`Your colleague's shift: ${targetTimingError.charAt(0).toLowerCase()}${targetTimingError.slice(1)}`, 400);
+            }
+
             // Prevent identical shift swap
             if (shift.start_time === targetShift.start_time && shift.end_time === targetShift.end_time) {
                 return errorResponse('These shifts have identical times. Swapping is redundant.', 400);
             }
 
-            // Check if requester has a conflict with the new shift
-            const { data: requesterConflictingShifts } = await adminDb
-                .from('Shift')
-                .select('shift_id')
-                .eq('business_id', authUser.business_id)
-                .eq('employee_id', employeeId || shift.employee_id)
-                .neq('shift_id', shift_id) // Exclude the shift being given away
-                .lt('start_time', targetShift.end_time)
-                .gt('end_time', targetShift.start_time);
-
-            if (requesterConflictingShifts && requesterConflictingShifts.length > 0) {
-                return errorResponse('The shift you are taking conflicts with your other existing shifts.', 400);
+            // The requester takes the colleague's shift: overlap (excluding the
+            // shift they give away) and approved leave (5.7).
+            const requesterProblem = await receiverProblem(
+                adminDb, authUser.business_id, employeeId, targetShift,
+                { exclude: [shift_id], who: 'You' }
+            );
+            if (requesterProblem) {
+                return errorResponse(
+                    requesterProblem.startsWith('You already') ? 'The shift you are taking conflicts with your other existing shifts.' : requesterProblem,
+                    400
+                );
             }
+        }
 
-            // Check if target employee has a conflict with the offered shift
-            const { data: targetConflictingShifts } = await adminDb
-                .from('Shift')
-                .select('shift_id')
-                .eq('business_id', authUser.business_id)
-                .eq('employee_id', target_employee_id)
-                .neq('shift_id', target_shift_id) // Exclude the shift they are giving away
-                .lt('start_time', shift.end_time)
-                .gt('end_time', shift.start_time);
-
-            if (targetConflictingShifts && targetConflictingShifts.length > 0) {
-                return errorResponse('The shift your colleague is taking conflicts with their other existing shifts.', 400);
-            }
+        // The colleague takes the offered shift (a swap or a direct transfer).
+        if (target_employee_id) {
+            const colleagueProblem = await receiverProblem(
+                adminDb, authUser.business_id, target_employee_id, shift,
+                { exclude: [target_shift_id], who: targetEmployeeUser?.first_name || 'Your colleague' }
+            );
+            if (colleagueProblem) return errorResponse(colleagueProblem, 400);
         }
         // ---------------------------------
 
@@ -252,7 +302,7 @@ export async function POST(request: NextRequest) {
             .from('ShiftSwapRequest')
             .insert({
                 business_id: authUser.business_id,
-                requester_id: employeeId || shift.employee_id,
+                requester_id: employeeId,
                 shift_id,
                 target_employee_id: target_employee_id || null,
                 target_shift_id: target_shift_id || null,
@@ -289,6 +339,9 @@ export async function POST(request: NextRequest) {
                     .from('Shift')
                     .select('employee_id')
                     .eq('business_id', authUser.business_id)
+                    // Published only — the same rule receiverProblem applies
+                    // when someone claims it.
+                    .eq('shift_status', 'published')
                     .lt('start_time', shift.end_time)
                     .gt('end_time', shift.start_time);
                 
@@ -301,12 +354,12 @@ export async function POST(request: NextRequest) {
                     .select('user_id, employee_id')
                     .eq('business_id', authUser.business_id)
                     .eq('status', 'active')
-                    .neq('employee_id', employeeId || shift.employee_id);
+                    .neq('employee_id', employeeId);
                 
                 const allList = Array.isArray(allEmps) ? allEmps : [];
                 const eligibleUserIds = allList
-                    .filter((e: any) => !busyIds.has(e.employee_id) && e.user_id)
-                    .map((e: any) => e.user_id as string);
+                    .filter((e: { employee_id: string; user_id: string | null }) => !busyIds.has(e.employee_id) && e.user_id)
+                    .map((e: { user_id: string | null }) => e.user_id as string);
                 
                 if (eligibleUserIds.length > 0) {
                     await createNotification({
@@ -327,6 +380,7 @@ export async function POST(request: NextRequest) {
 
         return successResponse(swapRequest, 'Swap request created successfully', 201);
     } catch (err) {
+        if (err instanceof LeaveConflictCheckError) return errorResponse(ROSTER_CHECK_FAILED_MESSAGE, 503);
         console.error('Create swap error:', err);
         return errorResponse('Internal server error', 500);
     }

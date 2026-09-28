@@ -1,6 +1,8 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getAuthUser } from '@/lib/auth';
+import { hasAccess } from '@/lib/permissions';
+import { addDaysToDate, localDateOf } from '@/lib/business-time';
 import {
     successResponse,
     errorResponse,
@@ -35,8 +37,34 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url);
         const employeeId = searchParams.get('employee_id');
         const status = searchParams.get('status');
+        const scope = searchParams.get('scope');
 
         const supabase = await createClient();
+
+        // Roster leave markers (ROSTER_AUDIT.md 7.7). Anyone who may read the
+        // roster — a supervisor, or a custom/add-on role granted Roster — sees
+        // colleagues' APPROVED leave on the grid, as who/which type/which days
+        // only: no reason, no document, no hours, nothing pending or rejected.
+        // Owners and managers fall through to the full list below as before.
+        const isRosterReader =
+            authUser.role === 'supervisor' || hasAccess(authUser.permissions, 'roster', 'read');
+        if (
+            scope === 'roster' &&
+            status === 'approved' &&
+            authUser.role !== 'owner' &&
+            authUser.role !== 'manager' &&
+            isRosterReader
+        ) {
+            let rosterQuery = supabase
+                .from('LeaveRequest')
+                .select('request_id, employee_id, start_date, end_date, status, LeaveType(name), Employee(first_name, last_name)')
+                .eq('business_id', authUser.business_id)
+                .eq('status', 'approved');
+            if (employeeId) rosterQuery = rosterQuery.eq('employee_id', employeeId);
+            const { data: rosterLeave, error: rosterErr } = await rosterQuery.order('start_date', { ascending: true });
+            if (rosterErr) return errorResponse(rosterErr.message);
+            return successResponse(rosterLeave ?? []);
+        }
         let query = supabase
             .from('LeaveRequest')
             .select('*, LeaveType(*), Employee(first_name, last_name)')
@@ -67,12 +95,16 @@ export async function GET(request: NextRequest) {
             const pending = rows.filter(r => r.status === 'pending');
             const bounds = conflictLookupBounds(pending);
             if (bounds) {
+                // One day earlier than the leave: an overnight shift that
+                // STARTS the evening before and ends on a leave day overlaps
+                // it too (ROSTER_AUDIT.md §6), and filtering on shift_date
+                // alone missed it.
                 const { data: shifts, error: shiftErr } = await supabase
                     .from('Shift')
                     .select('shift_id, employee_id, shift_date, start_time, end_time, shift_status')
                     .eq('business_id', authUser.business_id)
                     .in('employee_id', bounds.employeeIds)
-                    .gte('shift_date', bounds.start)
+                    .gte('shift_date', addDaysToDate(localDateOf(bounds.start), -1))
                     .lte('shift_date', bounds.end);
 
                 if (shiftErr) {

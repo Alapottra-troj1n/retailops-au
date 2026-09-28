@@ -2,8 +2,8 @@
 
 
 //vercel check deployemnt 1
-import React, { useState, useMemo, useEffect, useRef } from "react";
-import { useSearchParams, useRouter } from "next/navigation";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent } from "@/components/ui/card";
@@ -15,17 +15,17 @@ import {
 import { apiGet, apiPost, apiPut, apiPatch, apiUpload } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
 import { PhotoCapture } from "@/components/ui/photo-capture";
-import { useBusinessTimezone } from "@/lib/timezone-context";
-import { createBusinessTimestamp, getDateInTimezone, getTimeInTimezone } from "@/lib/timezone-utils";
 import { toast } from "sonner";
 import { CalendarDays, Clock, ArrowLeftRight, Check, X, Users, LayoutGrid, List, ChevronLeft, ChevronRight, ClipboardList, Info, CheckCircle2, XCircle, MinusCircle, Lock, Play, Trash2, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
-import { useClientNow } from "@/hooks/use-client-now";
 import { cn } from "@/lib/utils";
 import { isOrderTask, orderLinkForTask } from "@/lib/orders/shift-link";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
+import { TaskCompletedBy } from "@/components/shifts/task-completed-by";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { calculateShiftDuration, formatDurationHours, pickActiveShift } from "@/lib/shift-utils";
+import { calculateShiftDuration, formatDurationHours, formatShiftDate, shiftClock, shiftProgressPercent, shiftTimeStatus } from "@/lib/shift-utils";
+import { useMyShifts, useShiftDeepLink } from "@/components/shifts/use-my-shifts";
+import { hasShiftStarted } from "@/lib/business-time";
 
 import { ShiftSwapDialog } from "@/components/shifts/swap-dialog";
 import { FormRunner } from "@/components/compliance/form-runner";
@@ -42,16 +42,12 @@ import {
 
 export default function EmployeeShiftsPage() {
     const queryClient = useQueryClient();
-    const searchParams = useSearchParams();
     const router = useRouter();
     const isMobile = useIsMobile();
     const [swapDialogOpen, setSwapDialogOpen] = useState(false);
     const [selectedShift, setSelectedShift] = useState<any>(null);
     const [selectedShiftDetails, setSelectedShiftDetails] = useState<any>(null);
     const [viewMode, setViewMode] = useState<"list" | "grid">("list");
-    const [rosterPeriod, setRosterPeriod] = useState<"weekly" | "fortnightly" | "monthly">("weekly");
-    const [weekOffset, setWeekOffset] = useState(0);
-    const [selectedDayIndex, setSelectedDayIndex] = useState(0);
     const [activeTab, setActiveTab] = useState("ongoing");
     const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
     const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
@@ -90,152 +86,6 @@ export default function EmployeeShiftsPage() {
     const swapsRef = useRef<HTMLDivElement>(null);
     const poolRef = useRef<HTMLDivElement>(null);
     const { user } = useAuth();
-    const { businessTimezone } = useBusinessTimezone();
-
-    // null until the browser is running the page. Everything below that puts
-    // "today" into the markup — the week strip, the today highlight, the
-    // query dates — derives from this, so the server render and the first
-    // client render agree. See hooks/use-client-now.ts.
-    const now = useClientNow(10_000);
-
-    const nowLocalStr = useMemo(() => {
-        if (!now) return "";
-        const iso = now.toISOString();
-        const datePart = getDateInTimezone(iso, businessTimezone);
-        const timePart = getTimeInTimezone(iso, businessTimezone);
-        return `${datePart}T${timePart}:00`;
-    }, [now, businessTimezone]);
-
-    // Timezone-safe date component formatter (YYYY-MM-DD)
-    const formatToDateString = (date: Date) => {
-        const y = date.getFullYear();
-        const m = String(date.getMonth() + 1).padStart(2, '0');
-        const d = String(date.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-    };
-
-    /** Today's key for the strip; null until the browser clock is known. */
-    const todayKey = now ? formatToDateString(now) : null;
-
-    // Flexible Roster Range calculation
-    const currentRosterDates = useMemo(() => {
-        if (!now) return [];
-        const d = new Date(now);
-        const day = d.getDay();
-        const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Monday start
-        const monday = new Date(d.setDate(diff));
-        monday.setHours(0, 0, 0, 0);
-
-        const days = [];
-        let count = 7;
-        if (rosterPeriod === "fortnightly") count = 14;
-        if (rosterPeriod === "monthly") count = 31; // Simplification for grid size
-
-        // Adjust based on offset
-        let startDiff = 0;
-        if (rosterPeriod === "weekly") startDiff = weekOffset * 7;
-        if (rosterPeriod === "fortnightly") startDiff = weekOffset * 14;
-        if (rosterPeriod === "monthly") {
-            // For monthly, align to the first of the month for better UX
-            const currentMonth = new Date(now);
-            currentMonth.setMonth(currentMonth.getMonth() + weekOffset);
-            currentMonth.setDate(1);
-            currentMonth.setHours(0, 0, 0, 0);
-
-            const daysInMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0).getDate();
-            for (let i = 0; i < daysInMonth; i++) {
-                const next = new Date(currentMonth);
-                next.setDate(i + 1);
-                days.push(next);
-            }
-            return days;
-        }
-
-        const start = new Date(monday);
-        start.setDate(monday.getDate() + startDiff);
-
-        for (let i = 0; i < count; i++) {
-            const next = new Date(start);
-            next.setDate(start.getDate() + i);
-            days.push(next);
-        }
-        return days;
-    }, [now, weekOffset, rosterPeriod]);
-
-    const todayStr = useMemo(() => {
-        if (!now) return "";
-        return getDateInTimezone(now.toISOString(), businessTimezone);
-    }, [now, businessTimezone]);
-
-    const fromDate = useMemo(() => {
-        if (currentRosterDates.length === 0) return "";
-        return formatToDateString(currentRosterDates[0]);
-    }, [currentRosterDates]);
-
-    const toDate = useMemo(() => {
-        if (currentRosterDates.length === 0) return "";
-        return formatToDateString(currentRosterDates[currentRosterDates.length - 1]);
-    }, [currentRosterDates]);
-
-    const { data: ongoingShiftsRaw = [], isFetching: isOngoingFetching } = useQuery({
-        queryKey: ["my-shifts", "ongoing", todayStr, nowLocalStr],
-        queryFn: () => apiGet<any[]>("/shifts/me", { tab: "ongoing", today: todayStr, nowLocal: nowLocalStr }),
-        refetchInterval: 60_000,
-        staleTime: 0,
-        enabled: now !== null,
-    });
-
-    const [upcomingLimit, setUpcomingLimit] = useState(10);
-    const { data: upcomingShiftsData, isFetching: isFetchingUpcoming } = useQuery({
-        queryKey: ["my-shifts", "upcoming", todayStr, upcomingLimit, nowLocalStr],
-        queryFn: () => apiGet<{ shifts: any[]; hasMore: boolean }>("/shifts/me", {
-            tab: "upcoming",
-            today: todayStr,
-            limit: upcomingLimit,
-            offset: 0,
-            nowLocal: nowLocalStr
-        }),
-        enabled: now !== null,
-    });
-    const upcomingShiftsRaw = upcomingShiftsData?.shifts || [];
-    const upcomingHasMore = upcomingShiftsData?.hasMore || false;
-
-    const [historyLimit, setHistoryLimit] = useState(10);
-    const { data: historyShiftsData, isFetching: isFetchingHistory } = useQuery({
-        queryKey: ["my-shifts", "history", todayStr, historyLimit, nowLocalStr],
-        queryFn: () => apiGet<{ shifts: any[]; hasMore: boolean }>("/shifts/me", {
-            tab: "history",
-            today: todayStr,
-            limit: historyLimit,
-            offset: 0,
-            nowLocal: nowLocalStr
-        }),
-        enabled: now !== null,
-    });
-    const historyShiftsRaw = historyShiftsData?.shifts || [];
-    const historyHasMore = historyShiftsData?.hasMore || false;
-
-    const { data: gridShifts = [], isLoading: isGridLoading } = useQuery({
-        queryKey: ["my-shifts", "grid", fromDate, toDate],
-        queryFn: () => apiGet<any[]>("/shifts/me", { from: fromDate, to: toDate }),
-        enabled: viewMode === "grid" && !!fromDate && !!toDate,
-    });
-
-    const shifts = useMemo(() => {
-        if (viewMode === "grid") {
-            return gridShifts;
-        }
-        const allShifts = [...ongoingShiftsRaw, ...upcomingShiftsRaw, ...historyShiftsRaw];
-        const unique = new Map();
-        for (const s of allShifts) {
-            if (s && s.shift_id) {
-                unique.set(s.shift_id, s);
-            }
-        }
-        return Array.from(unique.values());
-    }, [viewMode, gridShifts, ongoingShiftsRaw, upcomingShiftsRaw, historyShiftsRaw]);
-
-    const isLoading = viewMode === "grid" ? isGridLoading : false;
 
     // Whether the checklist is unlocked hangs on this one answer, and the
     // clock-in that changes it happens on the kiosk, not on this phone. With
@@ -254,6 +104,37 @@ export default function EmployeeShiftsPage() {
     });
 
     const isClockedIn = ["CLOCK_IN", "BREAK_START", "BREAK_END"].includes(attendanceData?.current_status);
+
+    // Shifts, business clock, grid period and the active shift — shared with
+    // the manager's My Shifts page. See components/shifts/use-my-shifts.ts
+    // (ROSTER_AUDIT 9.4 / 9.6 / 9.7 / 9.11).
+    const {
+        nowLocal,
+        today: todayKey,
+        rosterPeriod,
+        choosePeriod,
+        weekOffset,
+        setWeekOffset,
+        rosterDates: currentRosterDates,
+        isGridLoading,
+        shifts,
+        ongoing,
+        upcoming,
+        past,
+        ongoingInitialLoading,
+        upcomingInitialLoading,
+        historyInitialLoading,
+        upcomingHasMore,
+        historyHasMore,
+        isFetchingUpcoming,
+        isFetchingHistory,
+        loadMoreUpcoming,
+        loadMoreHistory,
+        activeShift,
+        isActiveShiftLoading,
+    } = useMyShifts({ viewMode, isClockedIn });
+
+    const isLoading = viewMode === "grid" ? isGridLoading : false;
 
     // Opening a shift's checklist is the moment the lock is read, so re-ask
     // whether they are clocked in right then rather than trusting whatever
@@ -278,51 +159,26 @@ export default function EmployeeShiftsPage() {
     // Real-time invalidation
     useRealtimeInvalidator(realtimeConfigs);
 
-    const shiftIdParam = searchParams.get("shiftId") || searchParams.get("shift_id");
+    // Notification deep links: ?shiftId opens that shift once, ?tab picks a
+    // tab or scrolls to the swap / pool section once (9.5).
+    const openFromLink = useCallback((shift: any) => setSelectedShiftDetails(shift), []);
+    // ?tab=swaps / transfers / pool scroll to that section. "transfers" is
+    // what transfer notifications link to; a direct transfer offer is listed
+    // with the swap offers. The sections render only once the requests have
+    // loaded, which is usually after the link is read, so the scroll waits.
+    const [pendingSection, setPendingSection] = useState<"swaps" | "pool" | null>(null);
+    const applyTabFromLink = useCallback((tab: string) => {
+        if (tab === "swaps" || tab === "transfers") setPendingSection("swaps");
+        else if (tab === "pool") setPendingSection("pool");
+        else if (tab === "ongoing" || tab === "upcoming" || tab === "history") setActiveTab(tab);
+    }, []);
+    const { clearShiftParam } = useShiftDeepLink({ candidates: shifts, open: openFromLink, onTab: applyTabFromLink });
 
-    const { data: deepLinkedShiftData } = useQuery({
-        queryKey: ["my-shifts", "detail", shiftIdParam],
-        queryFn: () => apiGet<any[]>("/shifts/me", { shiftId: shiftIdParam }),
-        enabled: !!shiftIdParam,
-    });
-
-    // Handle deep linking from notifications
-    useEffect(() => {
-        const tab = searchParams.get("tab");
-        if (tab === "swaps" && swapsRef.current) {
-            swapsRef.current.scrollIntoView({ behavior: 'smooth' });
-        } else if (tab === "pool" && poolRef.current) {
-            poolRef.current.scrollIntoView({ behavior: 'smooth' });
-        } else if (tab && (tab === "ongoing" || tab === "upcoming" || tab === "history")) {
-            setActiveTab(tab);
-        }
-
-        if (shiftIdParam) {
-            const found = shifts.find((s: any) => String(s.shift_id) === String(shiftIdParam));
-            if (found) {
-                setSelectedShiftDetails(found);
-            } else if (deepLinkedShiftData && deepLinkedShiftData.length > 0) {
-                setSelectedShiftDetails(deepLinkedShiftData[0]);
-            }
-        }
-    }, [searchParams, shifts, shiftIdParam, deepLinkedShiftData]);
-
-    // Detect default roster period based on data
-    useEffect(() => {
-        if (shifts.length > 0) {
-            // Find a shift with a roster attached
-            const shiftWithRoster = shifts.find(s => s.Roster);
-            if (shiftWithRoster?.Roster) {
-                const start = new Date(shiftWithRoster.Roster.start_date);
-                const end = new Date(shiftWithRoster.Roster.end_date);
-                const diffDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-
-                if (diffDays > 20) setRosterPeriod("monthly");
-                else if (diffDays > 10) setRosterPeriod("fortnightly");
-                else setRosterPeriod("weekly");
-            }
-        }
-    }, [shifts]);
+    /** Close the shift dialog for good — including a notification's ?shiftId. */
+    const closeShiftDetails = () => {
+        setSelectedShiftDetails(null);
+        clearShiftParam();
+    };
 
     const { data: swapRequests = [] } = useQuery({
         queryKey: ["my-swap-requests"],
@@ -343,7 +199,13 @@ export default function EmployeeShiftsPage() {
             queryClient.invalidateQueries({ queryKey: ["my-swap-requests"] });
             queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error) => {
+            // Expired, already taken or refused: say why, and refresh so a
+            // request that can't go ahead any more disappears.
+            toast.error(err.message);
+            queryClient.invalidateQueries({ queryKey: ["my-swap-requests"] });
+            queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
+        },
     });
 
     const claimShiftMutation = useMutation({
@@ -353,68 +215,45 @@ export default function EmployeeShiftsPage() {
             queryClient.invalidateQueries({ queryKey: ["my-swap-requests"] });
             queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
         },
-        onError: (err: Error) => toast.error(err.message),
+        onError: (err: Error) => {
+            // Expired, already taken or refused: say why, and refresh so a
+            // request that can't go ahead any more disappears.
+            toast.error(err.message);
+            queryClient.invalidateQueries({ queryKey: ["my-swap-requests"] });
+            queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
+        },
     });
 
-    // Parse a shift's naive datetime string (stored as business-local time, no timezone suffix)
-    // into a proper UTC Date using the business timezone. Without this, the browser interprets
-    // e.g. "17:30" as 17:30 in the USER's local timezone (Bangladesh UTC+6 = 11:30 UTC) instead
-    // of the BUSINESS timezone (Australia/Sydney UTC+10 = 07:30 UTC), breaking the comparison.
-    const parseShiftTime = useMemo(() => {
-        return (isoStr: string): Date => {
-            if (!isoStr) return new Date(0);
-            // If already has timezone offset (Z or +/-), parse directly — no re-interpretation needed.
-            if (isoStr.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(isoStr)) {
-                return new Date(isoStr);
-            }
-            // Naive string: extract date (YYYY-MM-DD) and time (HH:mm) then re-interpret
-            // the time as business-local and convert to UTC.
-            const [datePart, timePart] = isoStr.split('T');
-            const hhmm = (timePart || '00:00').substring(0, 5);
-            const utcIso = createBusinessTimestamp(datePart, hhmm, businessTimezone);
-            return new Date(utcIso);
-        };
-    }, [businessTimezone]);
-
-    // Re-evaluate now every time shifts data, timezone, or local time ticker changes
-    // so a shift is immediately moved between "upcoming", "ongoing", and "past" sections.
-    const { ongoing, upcoming, past } = useMemo(() => {
-        // No clock yet (server render / first client render): nothing can be
-        // sorted, and the queries that fill `shifts` have not run either.
-        if (!now) return { ongoing: [] as any[], upcoming: [] as any[], past: [] as any[] };
-
-        const ongoing = shifts.filter((s: any) => {
-            const start = parseShiftTime(s.start_time);
-            const end = parseShiftTime(s.end_time);
-            return start <= now && end >= now;
-        });
-
-        const upcoming = shifts
-            .filter((s: any) => parseShiftTime(s.start_time) > now)
-            .sort((a: any, b: any) => parseShiftTime(a.start_time).getTime() - parseShiftTime(b.start_time).getTime());
-
-        const past = shifts
-            .filter((s: any) => parseShiftTime(s.end_time) < now)
-            .sort((a: any, b: any) => parseShiftTime(b.end_time).getTime() - parseShiftTime(a.end_time).getTime());
-
-        return { ongoing, upcoming, past };
-    }, [shifts, parseShiftTime, now]);
+    // A request whose shift has already started (business clock) can no longer
+    // go through — the swap API expires it — so it is not offered here.
+    const isRequestLive = (sr: any) => !sr?.Shift?.start_time || !hasShiftStarted(sr.Shift, nowLocal);
 
     const pendingIncomingSwaps = swapRequests.filter((sr: any) =>
-        sr.target_employee_id === user?.employee_id && sr.status === 'pending_acceptance'
+        sr.target_employee_id === user?.employee_id && sr.status === 'pending_acceptance' && isRequestLive(sr)
     );
 
     const openPoolShifts = swapRequests.filter((sr: any) =>
-        !sr.target_employee_id && sr.status === 'pending_acceptance' && sr.requester_id !== user?.employee_id
+        !sr.target_employee_id && sr.status === 'pending_acceptance' && sr.requester_id !== user?.employee_id && isRequestLive(sr)
     );
 
-    // The shift whose tasks are unlocked. One rule shared with the manager
-    // page — see pickActiveShift for why "last shift ended under 16h ago"
-    // on its own locked out anyone who clocked in early for the next one.
-    const activeShift = useMemo(
-        () => (now ? pickActiveShift(shifts, now, isClockedIn, parseShiftTime) : undefined),
-        [shifts, now, isClockedIn, parseShiftTime]
+    useEffect(() => {
+        if (!pendingSection) return;
+        const el = pendingSection === "swaps" ? swapsRef.current : poolRef.current;
+        if (!el) return; // not rendered yet (or nothing to show) — try again when the lists change
+        el.scrollIntoView({ behavior: 'smooth' });
+        setPendingSection(null);
+    }, [pendingSection, pendingIncomingSwaps.length, openPoolShifts.length]);
+
+    /**
+     * The in-flight request a shift is part of — as the shift offered, OR as
+     * the colleague's shift asked for in a two-way swap. The API refuses a
+     * second request on either, so both must disable Shift Actions.
+     */
+    const activeSwapFor = (shiftId: any) => (swapRequests || []).find((sr: any) =>
+        ['pending_acceptance', 'pending_approval'].includes(sr.status) &&
+        (String(sr.shift_id) === String(shiftId) || (!!sr.target_shift_id && String(sr.target_shift_id) === String(shiftId)))
     );
+
     const { data: detailsChecklist = [], isLoading: isLoadingDetailsChecklist } = useQuery({
         queryKey: ["shift-checklist", selectedShiftDetails?.shift_id],
         queryFn: () => apiGet<any[]>(`/shift/${selectedShiftDetails.shift_id}/checklist`),
@@ -501,10 +340,33 @@ export default function EmployeeShiftsPage() {
 
 
 
+    // Tasks can be ticked only on the genuinely active shift — picked from the
+    // shifts around now, not from the period on screen (9.6) — while clocked
+    // in. The API applies the same rule; this keeps the buttons honest.
+    const canTickTasks = (shift: any) =>
+        !!shift && isClockedIn && !isActiveShiftLoading && String(shift.shift_id) === String(activeShift?.shift_id ?? "");
+
+    const taskLockMessage = (shift: any): string | null => {
+        if (!shift || canTickTasks(shift)) return null;
+        if (isActiveShiftLoading) return "Checking which shift is active…";
+        if (String(shift.shift_id) !== String(activeShift?.shift_id ?? "")) {
+            const status = shiftTimeStatus(shift, nowLocal);
+            if (status === "completed") return "Tasks are locked because this shift has finished.";
+            if (status === "upcoming") return "Tasks unlock when this shift is about to start and you are clocked in.";
+            return "Tasks are locked because this is not your active shift.";
+        }
+        return "Tasks are locked because you are not actively clocked in.";
+    };
+
+
+
+
+    // Status by the BUSINESS clock (nowLocal), never the browser's. A pending
+    // swap / transfer only labels a shift that has not started: once it starts
+    // the request can no longer go through and the swap API expires it.
     const getShiftStatus = (shift: any) => {
-        const now = new Date();
-        const start = parseShiftTime(shift.start_time);
-        const end = parseShiftTime(shift.end_time);
+        const timeStatus = shiftTimeStatus(shift, nowLocal);
+        if (timeStatus !== "upcoming") return timeStatus;
 
         // Check for active swap/transfer requests for THIS shift
         const activeRequest = (swapRequests || []).find((sr: any) =>
@@ -519,9 +381,10 @@ export default function EmployeeShiftsPage() {
             return activeRequest.target_shift_id ? "swap_pending" : "transfer_pending";
         }
 
-        if (end < now) return "completed";
-        if (start <= now && end >= now) return "ongoing";
-        return "upcoming";
+        // A colleague has asked to swap their shift for this one.
+        if (activeSwapFor(shift.shift_id)) return "swap_pending";
+
+        return timeStatus;
     };
 
     return (
@@ -576,18 +439,13 @@ export default function EmployeeShiftsPage() {
                                 )}
                                 onClick={() => {
                                     setWeekOffset(0);
-                                    const todayStr = formatToDateString(new Date());
-                                    const todayIdx = currentRosterDates.findIndex(day => formatToDateString(day) === todayStr);
-                                    if (todayIdx !== -1) {
-                                        setSelectedDayIndex(todayIdx);
-                                    }
                                 }}
                             >
                                 <CalendarDays size={14} className="shrink-0" />
                                 <span>
-                                    {currentRosterDates[0]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                    {formatShiftDate(currentRosterDates[0], { day: 'numeric', month: 'short' })}
                                     {" – "}
-                                    {currentRosterDates[currentRosterDates.length - 1]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                    {formatShiftDate(currentRosterDates[currentRosterDates.length - 1], { day: 'numeric', month: 'short' })}
                                 </span>
                             </Button>
                             <Button variant="ghost" size="icon" className="h-9 w-9 bg-transparent hover:bg-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))] shrink-0" onClick={() => setWeekOffset(prev => prev + 1)}>
@@ -643,7 +501,7 @@ export default function EmployeeShiftsPage() {
                                                         ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/30"
                                                         : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--brand-light))]/10"
                                                 )}
-                                                onClick={() => { setRosterPeriod(p); setWeekOffset(0); }}
+                                                onClick={() => { choosePeriod(p); }}
                                             >
                                                 {mobileLabelMap[p]}
                                             </Button>
@@ -690,7 +548,7 @@ export default function EmployeeShiftsPage() {
                                             <span className="font-bold">{sr.Requester?.first_name} {sr.Requester?.last_name}</span> wants to {sr.target_shift_id ? "swap" : "transfer"} their shift:
                                         </p>
                                         <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                                            {new Date(sr.Shift?.start_time).toLocaleDateString("en-AU", { weekday: "short", month: "short", day: "numeric" })}
+                                            {formatShiftDate(sr.Shift?.start_time, { weekday: "short", month: "short", day: "numeric" })}
                                             {" · "}
                                             {sr.Shift?.start_time?.split('T')[1]?.substring(0, 5)}
                                             {" – "}
@@ -735,7 +593,7 @@ export default function EmployeeShiftsPage() {
                                         <div className="space-y-2 mb-4">
                                             <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
                                                 <CalendarDays size={14} />
-                                                {new Date(pool.Shift?.start_time).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" })}
+                                                {formatShiftDate(pool.Shift?.start_time, { weekday: "short", day: "numeric", month: "short" })}
                                             </div>
                                             <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
                                                 <Clock size={14} />
@@ -776,7 +634,7 @@ export default function EmployeeShiftsPage() {
                                                 ? "text-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/30"
                                                 : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--brand-light))]/10"
                                         )}
-                                        onClick={() => { setRosterPeriod(p); setWeekOffset(0); }}
+                                        onClick={() => { choosePeriod(p); }}
                                     >
                                         {p}
                                     </Button>
@@ -798,18 +656,13 @@ export default function EmployeeShiftsPage() {
                                     )}
                                     onClick={() => {
                                         setWeekOffset(0);
-                                        const todayStr = formatToDateString(new Date());
-                                        const todayIdx = currentRosterDates.findIndex(day => formatToDateString(day) === todayStr);
-                                        if (todayIdx !== -1) {
-                                            setSelectedDayIndex(todayIdx);
-                                        }
                                     }}
                                 >
                                     <CalendarDays size={14} className="shrink-0" />
                                     <span>
-                                        {currentRosterDates[0]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                        {formatShiftDate(currentRosterDates[0], { day: 'numeric', month: 'short' })}
                                         {" – "}
-                                        {currentRosterDates[currentRosterDates.length - 1]?.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                        {formatShiftDate(currentRosterDates[currentRosterDates.length - 1], { day: 'numeric', month: 'short' })}
                                     </span>
                                 </Button>
                                 <Button variant="ghost" size="icon" className="h-9 w-9 bg-transparent hover:bg-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--brand))]" onClick={() => setWeekOffset(prev => prev + 1)}>
@@ -826,8 +679,7 @@ export default function EmployeeShiftsPage() {
                                 "flex flex-col gap-2 w-full",
                                 !isMobile && "overflow-y-auto max-h-[calc(100vh-280px)] pr-1.5 scrollbar-thin"
                             )}>
-                                {currentRosterDates.map((day: Date) => {
-                                    const dateStr = formatToDateString(day);
+                                {currentRosterDates.map((dateStr: string) => {
                                     const dayShifts = shifts.filter((s: any) => (s.shift_date?.split('T')[0] || s.shift_date) === dateStr);
                                     const isToday = todayKey === dateStr;
 
@@ -846,13 +698,13 @@ export default function EmployeeShiftsPage() {
                                                         "text-[10px] font-black uppercase tracking-wider",
                                                         isToday ? "text-[hsl(var(--brand))]" : "text-[hsl(var(--muted-foreground))]/70"
                                                     )}>
-                                                        {day.toLocaleDateString("en-AU", { weekday: 'short' })}
+                                                        {formatShiftDate(dateStr, { weekday: 'short' })}
                                                     </span>
                                                     <span className={cn(
                                                         "text-sm font-black leading-none md:mt-0.5",
                                                         isToday ? "text-[hsl(var(--brand))]" : "text-[hsl(var(--foreground))]/80"
                                                     )}>
-                                                        {day.toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                        {formatShiftDate(dateStr, { day: 'numeric', month: 'short' })}
                                                     </span>
                                                 </div>
                                                 {isToday && (
@@ -921,12 +773,8 @@ export default function EmployeeShiftsPage() {
 
                                                                         {/* Progress bar for ongoing shift */}
                                                                         {isOngoing && (() => {
-                                                                            const now = new Date();
-                                                                            const start = new Date(s.start_time);
-                                                                            const end = new Date(s.end_time);
-                                                                            const total = end.getTime() - start.getTime();
-                                                                            const elapsed = now.getTime() - start.getTime();
-                                                                            const progressPercent = Math.min(100, Math.max(0, (elapsed / total) * 100));
+                                                                            // Business clock, not the browser's (the naive times are business-local).
+                                                                            const progressPercent = shiftProgressPercent(s, nowLocal);
                                                                             return (
                                                                                 <div className="w-full bg-slate-100 h-1 mt-1.5 rounded-full overflow-hidden">
                                                                                     <div className="bg-[hsl(var(--brand))] h-full rounded-full transition-all duration-300" style={{ width: `${progressPercent}%` }} />
@@ -970,9 +818,10 @@ export default function EmployeeShiftsPage() {
                                     <TabsContent key={tabKey} value={tabKey}>
                                         {(() => {
                                             const isInitialLoading =
-                                                tabKey === 'ongoing' ? (ongoingShiftsRaw.length === 0 && isOngoingFetching) :
-                                                    tabKey === 'upcoming' ? (upcomingShiftsRaw.length === 0 && isFetchingUpcoming) :
-                                                        tabKey === 'history' ? (historyShiftsRaw.length === 0 && isFetchingHistory) : false;
+                                                // Only before the first answer — a background refetch keeps the list on screen.
+                                                    tabKey === 'ongoing' ? ongoingInitialLoading :
+                                                    tabKey === 'upcoming' ? upcomingInitialLoading :
+                                                        historyInitialLoading;
 
                                             if (isInitialLoading) {
                                                 return (
@@ -1028,7 +877,7 @@ export default function EmployeeShiftsPage() {
                                                                             <div className="flex items-start justify-between">
                                                                                 <div>
                                                                                     <p className="font-bold text-sm text-[hsl(var(--foreground))]">
-                                                                                        {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                                        {formatShiftDate(shift.start_time, { weekday: 'short', day: 'numeric', month: 'short' })}
                                                                                     </p>
                                                                                     <div className="flex items-center gap-1.5 mt-1">
                                                                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase">
@@ -1064,9 +913,9 @@ export default function EmployeeShiftsPage() {
                                                                                     <p className="text-[hsl(var(--muted-foreground))] text-[11px] font-medium flex items-center gap-1.5">
                                                                                         <CalendarDays size={13} className="opacity-60 shrink-0" />
                                                                                         <span>
-                                                                                            Roster: {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                            Roster: {formatShiftDate(shift.Roster.start_date, { day: 'numeric', month: 'short' })}
                                                                                             {" – "}
-                                                                                            {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                            {formatShiftDate(shift.Roster.end_date, { day: 'numeric', month: 'short' })}
                                                                                         </span>
                                                                                     </p>
                                                                                 )}
@@ -1080,10 +929,7 @@ export default function EmployeeShiftsPage() {
                                                                                             size="sm"
                                                                                             className="h-9 w-full text-xs gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
                                                                                             onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
-                                                                                            disabled={!!(swapRequests || []).find((sr: any) =>
-                                                                                                String(sr.shift_id) === String(shift.shift_id) &&
-                                                                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                                            )}
+                                                                                            disabled={!!activeSwapFor(shift.shift_id)}
                                                                                         >
                                                                                             <ArrowLeftRight size={13} /> Shift Actions
                                                                                         </Button>
@@ -1142,7 +988,7 @@ export default function EmployeeShiftsPage() {
                                                                             >
                                                                                 <td className="px-4 py-4">
                                                                                     <p className="font-semibold text-sm">
-                                                                                        {new Date(shift.start_time).toLocaleDateString("en-AU", { weekday: 'short', day: 'numeric', month: 'short' })}
+                                                                                        {formatShiftDate(shift.start_time, { weekday: 'short', day: 'numeric', month: 'short' })}
                                                                                     </p>
                                                                                     <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                                                                                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase">
@@ -1159,9 +1005,9 @@ export default function EmployeeShiftsPage() {
                                                                                 <td className="px-4 py-4 hidden md:table-cell">
                                                                                     {shift.Roster ? (
                                                                                         <p className="text-[hsl(var(--muted-foreground))] font-medium">
-                                                                                            {new Date(shift.Roster.start_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                            {formatShiftDate(shift.Roster.start_date, { day: 'numeric', month: 'short' })}
                                                                                             {" – "}
-                                                                                            {new Date(shift.Roster.end_date).toLocaleDateString("en-AU", { day: 'numeric', month: 'short' })}
+                                                                                            {formatShiftDate(shift.Roster.end_date, { day: 'numeric', month: 'short' })}
                                                                                         </p>
                                                                                     ) : "-"}
                                                                                 </td>
@@ -1184,10 +1030,7 @@ export default function EmployeeShiftsPage() {
                                                                                                 size="sm"
                                                                                                 className="h-8 text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
                                                                                                 onClick={(e) => { e.stopPropagation(); setSelectedShift(shift); setSwapDialogOpen(true); }}
-                                                                                                disabled={!!(swapRequests || []).find((sr: any) =>
-                                                                                                    String(sr.shift_id) === String(shift.shift_id) &&
-                                                                                                    ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                                                                                )}
+                                                                                                disabled={!!activeSwapFor(shift.shift_id)}
                                                                                             >
                                                                                                 <ArrowLeftRight size={12} /> Shift Actions
                                                                                             </Button>
@@ -1229,8 +1072,8 @@ export default function EmployeeShiftsPage() {
                                                                 variant="outline"
                                                                 size="sm"
                                                                 onClick={() => {
-                                                                    if (tabKey === "upcoming") setUpcomingLimit(prev => prev + 10);
-                                                                    else if (tabKey === "history") setHistoryLimit(prev => prev + 10);
+                                                                    if (tabKey === "upcoming") loadMoreUpcoming();
+                                                                    else if (tabKey === "history") loadMoreHistory();
                                                                 }}
                                                                 disabled={tabKey === "upcoming" ? isFetchingUpcoming : isFetchingHistory}
                                                                 className="w-full sm:w-auto min-w-50 h-10 border-[hsl(var(--brand))]/20 hover:bg-[hsl(var(--brand-light))]/10 hover:border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] font-bold shadow-sm transition-all duration-200"
@@ -1256,7 +1099,7 @@ export default function EmployeeShiftsPage() {
                     )}
                 </div>
 
-                <Dialog open={!!selectedShiftDetails} onOpenChange={(open) => { if (!open) setSelectedShiftDetails(null); }}>
+                <Dialog open={!!selectedShiftDetails} onOpenChange={(open) => { if (!open) closeShiftDetails(); }}>
                     <DialogContent variant="sheet" className="sm:max-w-2xl">
                         <DialogHeader className={cn(sheetHeaderClass, "px-5 sm:px-6 pt-5 sm:pt-6 pb-2")}>
                             <DialogTitle className="text-lg sm:text-xl font-bold flex items-center gap-2 text-slate-800">
@@ -1279,7 +1122,7 @@ export default function EmployeeShiftsPage() {
                                         <div>
                                             <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shift Date & Type</p>
                                             <p className="text-sm font-bold text-slate-800 mt-1">
-                                                {new Date(selectedShiftDetails.start_time).toLocaleDateString("en-AU", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                                                {formatShiftDate(selectedShiftDetails.start_time, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
                                             </p>
                                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] font-bold text-[10px] uppercase mt-2">
                                                 {selectedShiftDetails.shift_type}
@@ -1310,14 +1153,11 @@ export default function EmployeeShiftsPage() {
                                             className="text-[10px] gap-1 px-3 border-[hsl(var(--brand))]/20 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-light))]"
                                             onClick={() => {
                                                 const shift = selectedShiftDetails;
-                                                setSelectedShiftDetails(null);
+                                                closeShiftDetails();
                                                 setSelectedShift(shift);
                                                 setSwapDialogOpen(true);
                                             }}
-                                            disabled={!!(swapRequests || []).find((sr: any) =>
-                                                String(sr.shift_id) === String(selectedShiftDetails.shift_id) &&
-                                                ['pending_acceptance', 'pending_approval'].includes(sr.status)
-                                            )}
+                                            disabled={!!activeSwapFor(selectedShiftDetails.shift_id)}
                                         >
                                             <ArrowLeftRight size={12} /> Shift Actions / Swap Request
                                         </Button>
@@ -1357,20 +1197,18 @@ export default function EmployeeShiftsPage() {
                                     ) : (
                                         <div className="space-y-3">
                                             {/* Alert lock warning */}
-                                            {(!isClockedIn || selectedShiftDetails.shift_id !== activeShift?.shift_id) && (
+                                            {taskLockMessage(selectedShiftDetails) && (
                                                 <div className="p-3 bg-amber-50/80 border border-amber-200/60 rounded-xl flex items-start gap-2.5 text-amber-800 shadow-sm animate-in fade-in duration-300">
                                                     <Lock size={16} className="shrink-0 mt-0.5 text-amber-500" />
                                                     <div className="text-[11px] font-semibold leading-relaxed">
-                                                        {selectedShiftDetails.shift_id !== activeShift?.shift_id
-                                                            ? "Tasks are locked because this is not your active shift."
-                                                            : "Tasks are locked because you are not actively clocked in."}
+                                                        {taskLockMessage(selectedShiftDetails)}
                                                     </div>
                                                 </div>
                                             )}
 
                                             <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100 bg-white">
                                                 {detailsChecklist.map((task: any) => {
-                                                    const isEditable = isClockedIn && selectedShiftDetails.shift_id === activeShift?.shift_id;
+                                                    const isEditable = canTickTasks(selectedShiftDetails);
                                                     return (
                                                         <div
                                                             key={task.checklist_item_id}
@@ -1411,6 +1249,7 @@ export default function EmployeeShiftsPage() {
                                                                             {task.instructions.replace(/\[category_id:[a-f0-9\-]+\]/i, "").trim()}
                                                                         </p>
                                                                     )}
+                                                                    <TaskCompletedBy task={task} />
 
                                                                     {/* Proof Image UI */}
                                                                     <div className="mt-2.5 flex flex-wrap items-center gap-3">
@@ -1595,7 +1434,7 @@ export default function EmployeeShiftsPage() {
                         )}
                         </DialogBody>
                         <DialogFooter className="px-5 sm:px-6 py-3.5 sm:py-4 border-t border-slate-100 flex justify-end">
-                            <Button className="h-10 w-full sm:w-auto rounded-xl animate-in fade-in" onClick={() => setSelectedShiftDetails(null)}>Close</Button>
+                            <Button className="h-10 w-full sm:w-auto rounded-xl animate-in fade-in" onClick={closeShiftDetails}>Close</Button>
                         </DialogFooter>
                     </DialogContent>
                 </Dialog>

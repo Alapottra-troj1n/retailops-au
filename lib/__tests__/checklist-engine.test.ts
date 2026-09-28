@@ -266,6 +266,26 @@ describe('3.3 — verifyOrderingTaskCompleteness resolves by foreign key', () =>
         expect(res.allowed).toBe(false);
     });
 
+    it('falls back to the [category_id:] tag, so a renamed category does not lock anyone out', async () => {
+        // Manually attached order tasks were saved without the foreign key
+        // (ROSTER_AUDIT.md 8.5). Their name no longer matches after a rename,
+        // but the tag the "Go to Orders" link already uses still resolves.
+        const tagged = (report: Result) => verifyOrderingTaskCompleteness(
+            item({
+                task_text: 'Order Bega',
+                order_category_id: null,
+                instructions: 'Order dairy before 2pm [category_id:11111111-2222-3333-4444-555555555555]',
+            }),
+            client({
+                OrderCategory: { data: null, error: null }, // the old name finds nothing
+                Shift: { data: SHIFT, error: null },
+                OrderReport: report,
+            })
+        );
+        expect((await tagged(REPORT)).allowed).toBe(true);
+        expect((await tagged(NO_REPORT)).message).not.toMatch(/not linked to an order category/i);
+    });
+
     it('FAILS CLOSED for an ordering task with no resolvable category', async () => {
         // Previously `return { allowed: true }` — the silent bypass.
         const res = await verifyOrderingTaskCompleteness(

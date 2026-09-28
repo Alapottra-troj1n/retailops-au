@@ -1,18 +1,16 @@
 import { SupabaseClient } from '@supabase/supabase-js';
-import { ChecklistTemplateItem, ShiftChecklistItemInsert, ShiftChecklistItemStatus } from '@/types/database';
+import { ChecklistTemplateItem, ShiftChecklistItem, ShiftChecklistItemInsert, ShiftChecklistItemStatus, ShiftTaskAttachSource } from '@/types/database';
 import { createNotification } from '@/lib/notifications';
-import { validateOrderCompletion, fetchOrderReports } from './order-guide-engine';
+import { validateOrderCompletion, fetchOrderReports, categoryOrdersOnDate } from './order-guide-engine';
 import { getBusinessTimezone } from '@/lib/auth';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { businessNow, hasShiftStarted } from '@/lib/business-time';
 
 /**
  * Core engine for the Shift Checklist System
  */
 
-/**
- * Copies all active tasks from default templates assigned to a shift type into a specific shift.
- * This is a "snapshot" — editing these tasks later only affects this shift.
- */
 function getWeekNumber(d: Date) {
     const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
     const dayNum = date.getUTCDay() || 7;
@@ -55,6 +53,217 @@ export function extractScheduleDay(template: { selected_categories?: string[] | 
     return "1";
 }
 
+// ============================================================================
+// Which template tasks a shift should have
+// ============================================================================
+//
+// One set of rules, used by shift creation (copyTemplateTasksToShift) and by
+// re-sync after the shift changes (resyncShiftTasks), so the two can never
+// disagree. A shift's template tasks depend on three things:
+//   - its TYPE      -> the templates mapped to it in ShiftTypeTemplateDefault
+//   - its DATE      -> weekly / fortnightly / monthly templates run on set days
+//   - its EMPLOYEE  -> order categories restricted to manager / owner roles
+
+/** Does a template's schedule include this date? Daily-style categories always do. */
+export function templateRunsOnDate(
+    template: { category?: string | null; selected_categories?: string[] | null; description?: string | null },
+    shiftDate: string
+): boolean {
+    const dateStr = shiftDate.includes('T') ? shiftDate.split('T')[0] : shiftDate;
+    const date = new Date(dateStr);
+    const dayOfWeek = date.getUTCDay(); // 0 = Sunday
+    const scheduleDay = extractScheduleDay(template);
+
+    if (template.category === 'weekly') {
+        return dayOfWeek === parseInt(scheduleDay, 10);
+    }
+    if (template.category === 'fortnightly') {
+        const targetDayOfWeek = parseInt(scheduleDay, 10);
+        const weekNo = (targetDayOfWeek === 0) ? getWeekNumberSundayStart(date) : getWeekNumber(date);
+        return dayOfWeek === targetDayOfWeek && weekNo % 2 === 1;
+    }
+    if (template.category === 'monthly') {
+        return isTargetDayOfMonth(date, scheduleDay);
+    }
+    return true;
+}
+
+/** May someone with this role do an order category's task? */
+export function roleMayOrderCategory(empRole: string | null | undefined, responsibleRole: string | null | undefined): boolean {
+    const role = empRole || 'employee';
+    const needed = responsibleRole ?? 'employee';
+    if (needed === 'owner') return role === 'owner';
+    if (needed === 'manager') return role === 'owner' || role === 'manager';
+    return true;
+}
+
+/**
+ * How re-sync reads a task's origin. NULL is a legacy row (see migration 040).
+ *
+ * A NULL row with a template is read as 'manual' — the same value migration
+ * 040's backfill gave such rows — and never as 'type_default'. Code that
+ * predates attach_source keeps writing NULL until it is replaced, and those
+ * rows include templates applied by hand; reading them as type defaults would
+ * let re-sync delete them the moment the shift's type no longer maps to that
+ * template. 'manual' tasks are never removed by re-sync, so this errs on the
+ * side of keeping work.
+ */
+export function effectiveAttachSource(item: { attach_source?: ShiftTaskAttachSource | null; source_template_id?: string | null }): ShiftTaskAttachSource {
+    if (item.attach_source) return item.attach_source;
+    return item.source_template_id ? 'manual' : 'adhoc';
+}
+
+/**
+ * Identity of a template task on a shift, so "already there" and "no longer
+ * wanted" can be decided without comparing text. Order tasks are one per
+ * category; other template tasks are one per template item.
+ */
+export function shiftTaskKey(item: { order_category_id?: string | null; source_item_id?: string | null }): string | null {
+    if (item.order_category_id) return `cat:${item.order_category_id}`;
+    if (item.source_item_id) return `item:${item.source_item_id}`;
+    return null;
+}
+
+/** The ChecklistTemplateItem fields the task rules read. */
+export type TemplateItemRow = Pick<ChecklistTemplateItem, 'item_id' | 'template_id' | 'task_text' | 'instructions' | 'is_required' | 'sort_order'>
+    & Partial<Pick<ChecklistTemplateItem, 'is_active' | 'proof_image_required' | 'item_type' | 'compliance_template_id'>>;
+
+type TemplateRow = { template_id: string; category?: string | null; description?: string | null; selected_categories?: string[] | null; is_active?: boolean | null };
+type CategoryRow = { category_id: string; category_name: string; responsible_role?: string | null; order_days?: string[] | null };
+
+/** Switched-off templates (ChecklistTemplate.is_active = false) give no tasks. */
+function isTemplateActive(t: { is_active?: boolean | null } | null | undefined): boolean {
+    return !!t && t.is_active !== false;
+}
+
+/** The default wording of an order category's task (the ordering templates' own default). */
+export function defaultOrderTaskText(categoryName: string): string {
+    return `Order ${categoryName}`;
+}
+export function defaultOrderTaskInstructions(categoryName: string, categoryId: string): string {
+    return `Complete product order checklist tasks for ${categoryName}. [category_id:${categoryId}]`;
+}
+type ExistingTaskRow = Pick<ShiftChecklistItem, 'checklist_item_id' | 'shift_id' | 'status' | 'task_text' | 'sort_order' | 'source_template_id' | 'source_item_id' | 'proof_image_url'>
+    & Pick<ShiftChecklistItem, 'order_category_id' | 'attach_source' | 'compliance_submission_id'>;
+type ShiftRow = {
+    shift_id: string;
+    shift_type: string | null;
+    shift_date: string;
+    start_time: string | null;
+    employee_id: string | null;
+    Employee: { role?: string | null; user_id?: string | null } | null;
+};
+
+export interface TaskTemplateInput {
+    template_id: string;
+    category?: string | null;
+    description?: string | null;
+    selected_categories?: string[] | null;
+    /** type_default templates obey their schedule; manual ones were chosen for this shift. */
+    source: 'type_default' | 'manual';
+}
+
+/**
+ * The template tasks a shift should carry, in display order. Pure: callers load
+ * the rows. `sort_order` starts at 0 and is re-based by the caller.
+ */
+export function buildTemplateTasks(input: {
+    shiftId: string;
+    businessId: string;
+    shiftDate: string;
+    empRole: string | null;
+    templates: TaskTemplateInput[];
+    templateItems: TemplateItemRow[];
+    categories: CategoryRow[];
+}): ShiftChecklistItemInsert[] {
+    const { shiftId, businessId, shiftDate, empRole, templates, templateItems, categories } = input;
+    const order = templates.map(t => t.template_id);
+    const out: ShiftChecklistItemInsert[] = [];
+    let sort = 0;
+
+    // 1. General templates: copy their active items.
+    const general = templates.filter(t => t.category !== 'ordering')
+        .filter(t => t.source === 'manual' || templateRunsOnDate(t, shiftDate));
+    const generalSource = new Map(general.map(t => [t.template_id, t.source]));
+    const items = templateItems
+        .filter(i => generalSource.has(i.template_id) && i.is_active !== false)
+        .sort((a, b) => {
+            const byTemplate = order.indexOf(a.template_id) - order.indexOf(b.template_id);
+            return byTemplate !== 0 ? byTemplate : (a.sort_order ?? 0) - (b.sort_order ?? 0);
+        });
+    for (const item of items) {
+        out.push({
+            shift_id: shiftId,
+            business_id: businessId,
+            task_text: item.task_text,
+            instructions: item.instructions,
+            is_required: item.is_required,
+            proof_image_required: item.proof_image_required || false,
+            sort_order: sort++,
+            status: 'pending',
+            reason: null,
+            completed_by: null,
+            completed_at: null,
+            source_template_id: item.template_id,
+            source_item_id: item.item_id,
+            item_type: item.item_type || 'task',
+            compliance_template_id: item.compliance_template_id || null,
+            attach_source: generalSource.get(item.template_id)!,
+        });
+    }
+
+    // 2. Ordering templates: one task per order category the employee may do,
+    //    on the category's order days only (the order guide's own rule).
+    const seenCategories = new Set<string>();
+    for (const t of templates.filter(t => t.category === 'ordering')) {
+        const selected = t.selected_categories || [];
+        const cats = selected.length > 0 ? categories.filter(c => selected.includes(c.category_id)) : categories;
+        for (const cat of cats) {
+            if (seenCategories.has(cat.category_id)) continue;
+            if (!roleMayOrderCategory(empRole, cat.responsible_role)) continue;
+            if (!categoryOrdersOnDate(cat, shiftDate)) continue;
+            seenCategories.add(cat.category_id);
+
+            const customItem = templateItems.find(i =>
+                i.template_id === t.template_id &&
+                i.is_active !== false &&
+                i.instructions?.includes(`[category_id:${cat.category_id}]`)
+            );
+            // Keep exactly one clean category tag: it is what the "Go to Orders"
+            // link and migration backfills read.
+            const baseInstructions = customItem
+                ? String(customItem.instructions || '').replace(/\s*\[category_id:[^\]]+\]\s*/g, ' ').trim()
+                : `Complete product order checklist tasks for ${cat.category_name}.`;
+
+            out.push({
+                shift_id: shiftId,
+                business_id: businessId,
+                task_text: customItem ? customItem.task_text : `Order ${cat.category_name}`,
+                instructions: `${baseInstructions} [category_id:${cat.category_id}]`,
+                is_required: customItem ? customItem.is_required : true,
+                proof_image_required: customItem ? !!customItem.proof_image_required : false,
+                sort_order: sort++,
+                status: 'pending',
+                reason: null,
+                completed_by: null,
+                completed_at: null,
+                source_template_id: t.template_id,
+                source_item_id: customItem ? customItem.item_id : null,
+                // The durable task -> category link (migration 002).
+                order_category_id: cat.category_id,
+                attach_source: t.source,
+            });
+        }
+    }
+
+    return out;
+}
+
+/**
+ * Copies the default template tasks for a shift's type onto a new shift.
+ * The tasks are a snapshot; resyncShiftTasks brings them back in line when the
+ * shift or the type's templates change later.
+ */
 export async function copyTemplateTasksToShift(
     shiftId: string,
     shiftType: string,
@@ -62,9 +271,6 @@ export async function copyTemplateTasksToShift(
     supabase: SupabaseClient
 ) {
     try {
-        console.log(`[ChecklistEngine] Copying templates for shift ${shiftId} (${shiftType})`);
-
-        // 1. Find default templates for this shift type
         const { data: mappings, error: mapError } = await supabase
             .from('ShiftTypeTemplateDefault')
             .select('template_id')
@@ -72,31 +278,22 @@ export async function copyTemplateTasksToShift(
             .eq('shift_type', shiftType.toLowerCase());
 
         if (mapError) throw mapError;
-        if (!mappings || mappings.length === 0) {
-            console.log(`[ChecklistEngine] No default templates for shift type: ${shiftType}`);
-            return;
-        }
+        if (!mappings || mappings.length === 0) return;
 
         const templateIds = mappings.map(m => m.template_id);
 
-        // Fetch templates to distinguish category types
         const { data: templates, error: templatesError } = await supabase
             .from('ChecklistTemplate')
-            .select('template_id, name, category, description, selected_categories')
+            .select('template_id, name, category, description, selected_categories, is_active')
+            .eq('business_id', businessId)
             .in('template_id', templateIds);
 
         if (templatesError || !templates) {
             console.error(`[ChecklistEngine] Failed to fetch templates:`, templatesError);
             return;
         }
+        if (!(templates as TemplateRow[]).some(isTemplateActive)) return;
 
-        const orderingTemplates = templates.filter((t: any) => t.category === 'ordering');
-        const generalTemplates = templates.filter((t: any) => t.category !== 'ordering');
-
-        const newItems: ShiftChecklistItemInsert[] = [];
-        let currentSortOrder = 0;
-
-        // Fetch shift details for date and employee role checking
         const { data: shift, error: shiftError } = await supabase
             .from('Shift')
             .select(`
@@ -113,193 +310,505 @@ export async function copyTemplateTasksToShift(
             return;
         }
 
+        let employee = (shift as unknown as { Employee?: { role?: string | null; user_id?: string | null } | null }).Employee;
+        // Employee rows are hidden from custom-role / supervisor sessions by RLS.
+        // Without this, their shifts would be built as for a plain employee and
+        // miss manager-only order tasks.
+        if (!employee && shift.employee_id) {
+            const { data } = await createAdminClient()
+                .from('Employee')
+                .select('role, user_id')
+                .eq('business_id', businessId)
+                .eq('employee_id', shift.employee_id)
+                .maybeSingle();
+            employee = data;
+        }
         let userRole: string | null = null;
-        const employeeRecord = (shift as any)?.Employee;
-        if (employeeRecord?.user_id) {
+        if (employee?.user_id) {
             const { data: userData } = await supabase
                 .from('User')
                 .select('role')
-                .eq('user_id', employeeRecord.user_id)
+                .eq('user_id', employee.user_id)
                 .maybeSingle();
-            if (userData) {
-                userRole = userData.role;
-            }
+            userRole = userData?.role ?? null;
         }
 
-        // Filter general templates based on calendar date frequency
-        const filteredGeneralTemplates = generalTemplates.filter((t: any) => {
-            const dateStr = shift.shift_date.includes('T') ? shift.shift_date.split('T')[0] : shift.shift_date;
-            const date = new Date(dateStr);
-            const dayOfWeek = date.getUTCDay(); // 0 = Sunday, 1 = Monday, etc.
-            const dayOfMonth = date.getUTCDate(); // 1 - 31
+        const { data: templateItems, error: itemsError } = await supabase
+            .from('ChecklistTemplateItem')
+            .select('*')
+            .in('template_id', (templates as TemplateRow[]).map(t => t.template_id))
+            .eq('is_active', true);
+        if (itemsError) throw itemsError;
 
-            const scheduleDay = extractScheduleDay(t);
-
-            if (t.category === 'weekly') {
-                return dayOfWeek === parseInt(scheduleDay, 10);
-            }
-            if (t.category === 'fortnightly') {
-                const targetDayOfWeek = parseInt(scheduleDay, 10);
-                const weekNo = (targetDayOfWeek === 0) ? getWeekNumberSundayStart(date) : getWeekNumber(date);
-                const isOddWeek = weekNo % 2 === 1;
-                return dayOfWeek === targetDayOfWeek && isOddWeek;
-            }
-            if (t.category === 'monthly') {
-                return isTargetDayOfMonth(date, scheduleDay);
-            }
-            return true;
-        });
-
-        const generalTemplateIds = filteredGeneralTemplates.map((t: any) => t.template_id);
-
-        // 2. Fetch general template items
-        if (generalTemplateIds.length > 0) {
-            const { data: templateItems, error: itemsError } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .in('template_id', generalTemplateIds)
-                .eq('is_active', true);
-
-            if (itemsError) throw itemsError;
-
-            if (templateItems) {
-                templateItems.sort((a: any, b: any) => {
-                    const indexA = templateIds.indexOf(a.template_id);
-                    const indexB = templateIds.indexOf(b.template_id);
-                    if (indexA !== indexB) {
-                        return indexA - indexB;
-                    }
-                    return (a.sort_order ?? 0) - (b.sort_order ?? 0);
-                });
-
-                newItems.push(...templateItems.map((item: any): ShiftChecklistItemInsert => ({
-                    shift_id: shiftId,
-                    business_id: businessId,
-                    task_text: item.task_text,
-                    instructions: item.instructions,
-                    is_required: item.is_required,
-                    proof_image_required: item.proof_image_required || false,
-                    sort_order: currentSortOrder++,
-                    status: 'pending',
-                    reason: null,
-                    completed_by: null,
-                    completed_at: null,
-                    source_template_id: item.template_id,
-                    source_item_id: item.item_id,
-                    item_type: item.item_type || 'task',
-                    compliance_template_id: item.compliance_template_id || null
-                })));
-            }
-        }
-
-        // 3. Dynamically generate items for ordering templates
-        if (orderingTemplates.length > 0) {
-            const { data: categories, error: categoriesError } = await supabase
+        let categories: CategoryRow[] = [];
+        if (templates.some((t: TemplateRow) => t.category === 'ordering')) {
+            const { data, error: categoriesError } = await supabase
                 .from('OrderCategory')
-                .select('category_id, category_name, responsible_role')
+                .select('category_id, category_name, responsible_role, order_days')
                 .eq('business_id', businessId)
                 .eq('is_active', true)
                 .eq('is_archived', false);
-
             if (categoriesError) throw categoriesError;
-
-            const orderingTemplateIds = orderingTemplates.map(t => t.template_id);
-            const { data: templateItems } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .in('template_id', orderingTemplateIds)
-                .eq('is_active', true);
-
-            const { data: existingShiftItems } = await supabase
-                .from('ShiftChecklistItem')
-                .select('task_text')
-                .eq('shift_id', shiftId);
-
-            const existingTasksSet = new Set((existingShiftItems || []).map((item: any) => item.task_text));
-            const addedCategoryIds = new Set<string>();
-            const employee = (shift as any)?.Employee;
-            const empRole = userRole || employee?.role || 'employee';
-
-            for (const t of orderingTemplates) {
-                const selectedCats = t.selected_categories || [];
-                const catsToUse = selectedCats.length > 0
-                    ? categories?.filter((c: any) => selectedCats.includes(c.category_id))
-                    : categories;
-
-                if (catsToUse && catsToUse.length > 0) {
-                    for (const cat of catsToUse) {
-                        const respRole = cat.responsible_role ?? 'employee';
-                        // Validate employee role against category responsible role
-                        if (respRole === 'owner' && empRole !== 'owner') {
-                            console.warn(`[ChecklistEngine] Skip category "${cat.category_name}": restricted to "owner", employee is "${empRole}".`);
-                            continue;
-                        }
-                        if (respRole === 'manager' && empRole !== 'owner' && empRole !== 'manager') {
-                            console.warn(`[ChecklistEngine] Skip category "${cat.category_name}": restricted to "manager", employee is "${empRole}".`);
-                            continue;
-                        }
-
-                        // Check if a template item exists for this category
-                        const customItem = templateItems?.find((item: any) => 
-                            item.template_id === t.template_id && 
-                            item.instructions?.includes(`[category_id:${cat.category_id}]`)
-                        );
-
-                        const taskText = customItem ? customItem.task_text : `Order ${cat.category_name}`;
-                        if (existingTasksSet.has(taskText) || addedCategoryIds.has(cat.category_id)) {
-                            console.log(`[ChecklistEngine] Skip duplicate category task "${taskText}" for shift ${shiftId}`);
-                            continue;
-                        }
-
-                        addedCategoryIds.add(cat.category_id);
-
-                        const itemInstructions = customItem 
-                            ? customItem.instructions 
-                            : `Complete product order checklist tasks for ${cat.category_name}. [category_id:${cat.category_id}]`;
-
-                        newItems.push({
-                            shift_id: shiftId,
-                            business_id: businessId,
-                            task_text: taskText,
-                            instructions: itemInstructions,
-                            is_required: customItem ? customItem.is_required : true,
-                            proof_image_required: customItem ? customItem.proof_image_required : false,
-                            sort_order: currentSortOrder++,
-                            status: 'pending',
-                            reason: null,
-                            completed_by: null,
-                            completed_at: null,
-                            source_template_id: t.template_id,
-                            source_item_id: customItem ? customItem.item_id : null,
-                            // The durable task -> category link (migration 002).
-                            // Survives category renames and free-form task names,
-                            // both of which silently broke the old text matching.
-                            order_category_id: cat.category_id
-                        });
-                    }
-                }
-            }
+            categories = data || [];
         }
 
-        if (newItems.length === 0) {
-            console.log(`[ChecklistEngine] No items to insert for shift ${shiftId}`);
-            return;
-        }
+        // Keep mapping order: it is the order the owner set the templates in.
+        const ordered = templateIds
+            .map(id => (templates as TemplateRow[]).find(t => t.template_id === id))
+            .filter((t): t is TemplateRow => isTemplateActive(t))
+            .map(t => ({ ...t, source: 'type_default' as const }));
 
-        // 4. Batch insert into ShiftChecklistItem
-        const { data: insertedItems, error: insertError } = await supabase
+        const wanted = buildTemplateTasks({
+            shiftId,
+            businessId,
+            shiftDate: shift.shift_date,
+            empRole: userRole || employee?.role || 'employee',
+            templates: ordered,
+            templateItems: templateItems || [],
+            categories,
+        });
+        if (wanted.length === 0) return;
+
+        // Never add a task the shift already has (a retried create, or a task
+        // someone attached in between).
+        const { data: existing } = await supabase
+            .from('ShiftChecklistItem')
+            .select('task_text, order_category_id, source_item_id, sort_order')
+            .eq('shift_id', shiftId);
+        const existingKeys = new Set((existing || []).map(e => shiftTaskKey(e)).filter(Boolean));
+        const existingTexts = new Set((existing || []).map(e => e.task_text));
+        const base = (existing || []).reduce((max, e) => Math.max(max, e.sort_order ?? 0), -1) + 1;
+        const newItems = wanted
+            .filter(w => {
+                const key = shiftTaskKey(w);
+                if (key && existingKeys.has(key)) return false;
+                return !(w.order_category_id && existingTexts.has(w.task_text));
+            })
+            .map((w, index) => ({ ...w, sort_order: base + index }));
+        if (newItems.length === 0) return;
+
+        const { error: insertError } = await supabase
             .from('ShiftChecklistItem')
             .insert(newItems)
             .select();
 
         if (insertError) throw insertError;
-
-        console.log(`[ChecklistEngine] Successfully copied ${newItems.length} tasks to shift ${shiftId}`);
-
-        // 5. Trigger ordering tasks generation and linkage
     } catch (err) {
         console.error('[ChecklistEngine] Failed to copy template tasks:', err);
         throw err;
+    }
+}
+
+export interface ShiftTaskSyncResult {
+    added: number;
+    removed: number;
+    /** Shifts left alone because they have already started. */
+    skippedStarted: string[];
+    perShift: Record<string, { added: number; removed: number }>;
+}
+
+export interface ShiftTaskSyncOptions {
+    /** Default true: leave shifts that have started alone. */
+    skipStarted?: boolean;
+    /** Extra templates to treat as attached by hand, per shift (used by copy). */
+    manualTemplateIds?: Record<string, string[]>;
+    /**
+     * Client for reading the assignee's role. Defaults to the admin client:
+     * Employee rows are only visible to owners/managers under RLS, so a
+     * custom-role or supervisor session would otherwise see every assignee as
+     * a plain employee and strip their manager-only order tasks.
+     */
+    lookupClient?: SupabaseClient;
+    /**
+     * Only add / remove tasks that come from these templates. Used when one
+     * template (or order category) changed: the shifts it reaches are brought
+     * in line for THAT template only, and nothing else on them moves — e.g. a
+     * type mapping the owner chose not to apply yet stays unapplied.
+     */
+    onlyTemplateIds?: string[];
+}
+
+// ── Per-shift decisions a manager made by hand (ShiftTaskOverride, migration 040) ──
+
+type TaskKeySource = {
+    shift_id: string;
+    attach_source?: ShiftTaskAttachSource | null;
+    source_template_id?: string | null;
+    source_item_id?: string | null;
+    order_category_id?: string | null;
+};
+
+/**
+ * A manager deleted template tasks from a shift: remember it, so a later
+ * re-sync (new day, new person, "Update upcoming shifts", copy) does not put
+ * them back. Hand-typed tasks need no record — re-sync never adds those.
+ */
+export async function rememberRemovedTasks(
+    supabase: SupabaseClient,
+    businessId: string,
+    items: TaskKeySource[],
+    userId?: string | null
+) {
+    const rows = items
+        .filter(i => effectiveAttachSource(i) !== 'adhoc')
+        .map(i => ({ shift_id: i.shift_id, key: shiftTaskKey(i) }))
+        .filter((r): r is { shift_id: string; key: string } => Boolean(r.key))
+        .map(r => ({ shift_id: r.shift_id, business_id: businessId, kind: 'removed_task', ref: r.key, created_by: userId ?? null }));
+    if (rows.length === 0) return;
+    const { error } = await supabase
+        .from('ShiftTaskOverride')
+        .upsert(rows, { onConflict: 'shift_id,kind,ref', ignoreDuplicates: true });
+    if (error) console.error('[ChecklistEngine] Could not record removed tasks:', error);
+}
+
+/** A manager attached templates to one shift: keep them through re-syncs. */
+export async function rememberAttachedTemplates(
+    supabase: SupabaseClient,
+    businessId: string,
+    shiftId: string,
+    templateIds: string[],
+    restoredTaskKeys: string[] = [],
+    userId?: string | null
+) {
+    if (templateIds.length > 0) {
+        const { error } = await supabase
+            .from('ShiftTaskOverride')
+            .upsert(
+                templateIds.map(ref => ({ shift_id: shiftId, business_id: businessId, kind: 'attached_template', ref, created_by: userId ?? null })),
+                { onConflict: 'shift_id,kind,ref', ignoreDuplicates: true }
+            );
+        if (error) console.error('[ChecklistEngine] Could not record attached templates:', error);
+    }
+    // Attaching a template again brings back tasks removed from it earlier.
+    if (restoredTaskKeys.length > 0) {
+        await supabase
+            .from('ShiftTaskOverride')
+            .delete()
+            .eq('business_id', businessId)
+            .eq('shift_id', shiftId)
+            .eq('kind', 'removed_task')
+            .in('ref', restoredTaskKeys);
+    }
+}
+
+/** A manager removed a whole template from one shift. */
+export async function forgetAttachedTemplate(
+    supabase: SupabaseClient,
+    businessId: string,
+    shiftId: string,
+    templateId: string
+) {
+    await supabase
+        .from('ShiftTaskOverride')
+        .delete()
+        .eq('business_id', businessId)
+        .eq('shift_id', shiftId)
+        .eq('kind', 'attached_template')
+        .eq('ref', templateId);
+}
+
+/**
+ * Inserts template tasks, tolerating ones that already exist. Two re-syncs of
+ * the same shift can overlap (a quick second drag, "Update" pressed twice);
+ * the unique indexes from migration 040 reject the second copy, and this
+ * turns that into "already there" instead of failing the whole batch.
+ * Returns how many rows were actually inserted.
+ */
+async function insertTasksIgnoringDuplicates(supabase: SupabaseClient, rows: ShiftChecklistItemInsert[]): Promise<number> {
+    let inserted = 0;
+    for (let n = 0; n < rows.length; n += 200) {
+        const batch = rows.slice(n, n + 200);
+        const { error } = await supabase.from('ShiftChecklistItem').insert(batch);
+        if (!error) { inserted += batch.length; continue; }
+        if (error.code !== '23505') throw error;
+        for (const row of batch) {
+            const { error: oneError } = await supabase.from('ShiftChecklistItem').insert(row);
+            if (!oneError) inserted++;
+            else if (oneError.code !== '23505') throw oneError;
+        }
+    }
+    return inserted;
+}
+
+/**
+ * Brings the template tasks on one or more shifts back in line with the
+ * shift's current type, date and employee, and the type's current templates.
+ *
+ *   - adds template tasks the shift should have but doesn't;
+ *   - removes PENDING template tasks it should no longer have;
+ *   - never touches tasks that are done / not done / N/A, have proof or a
+ *     compliance form attached, or were typed in by hand (adhoc);
+ *   - keeps templates a manager attached to the shift by hand (manual), only
+ *     re-applying their role rules, and never re-adds a task a manager
+ *     deleted from the shift (ShiftTaskOverride);
+ *   - leaves shifts that have already started alone, so nobody's list changes
+ *     mid-shift.
+ */
+export async function resyncShiftTasks(
+    shiftIds: string[],
+    businessId: string,
+    supabase: SupabaseClient,
+    opts: ShiftTaskSyncOptions = {}
+): Promise<ShiftTaskSyncResult> {
+    const result: ShiftTaskSyncResult = { added: 0, removed: 0, skippedStarted: [], perShift: {} };
+    const ids = Array.from(new Set(shiftIds.filter(Boolean)));
+    if (ids.length === 0) return result;
+    const skipStarted = opts.skipStarted !== false;
+    const lookup = opts.lookupClient ?? createAdminClient();
+    const only = opts.onlyTemplateIds ? new Set(opts.onlyTemplateIds) : null;
+    const inScopeTemplate = (id: string | null | undefined) => !only || (!!id && only.has(id));
+
+    let nowTs: string | null = null;
+    if (skipStarted) {
+        nowTs = businessNow(await getBusinessTimezone(businessId));
+    }
+
+    const { data: mappingRows, error: mapError } = await supabase
+        .from('ShiftTypeTemplateDefault')
+        .select('shift_type, template_id')
+        .eq('business_id', businessId);
+    if (mapError) throw mapError;
+    const mappedByType = new Map<string, string[]>();
+    for (const m of mappingRows || []) {
+        const type = String(m.shift_type).toLowerCase();
+        mappedByType.set(type, [...(mappedByType.get(type) || []), m.template_id]);
+    }
+
+    // Chunked: PostgREST caps a response at 1000 rows. 25 shifts keeps even a
+    // task-heavy shift list well under it.
+    const CHUNK = 25;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+        const chunk = ids.slice(i, i + CHUNK);
+
+        const { data: shifts, error: shiftError } = await supabase
+            .from('Shift')
+            .select('shift_id, shift_type, shift_date, start_time, employee_id')
+            .eq('business_id', businessId)
+            .in('shift_id', chunk);
+        if (shiftError) throw shiftError;
+
+        const live = ((shifts || []) as unknown as ShiftRow[]).filter(s => {
+            if (nowTs && s.start_time && s.start_time <= nowTs) {
+                result.skippedStarted.push(s.shift_id);
+                return false;
+            }
+            return true;
+        });
+        if (live.length === 0) continue;
+        const liveIds = live.map(s => s.shift_id);
+
+        const [existingRes, overrideRes] = await Promise.all([
+            supabase
+                .from('ShiftChecklistItem')
+                .select('checklist_item_id, shift_id, status, task_text, sort_order, source_template_id, source_item_id, order_category_id, attach_source, proof_image_url, compliance_submission_id')
+                .eq('business_id', businessId)
+                .in('shift_id', liveIds),
+            supabase
+                .from('ShiftTaskOverride')
+                .select('shift_id, kind, ref')
+                .eq('business_id', businessId)
+                .in('shift_id', liveIds),
+        ]);
+        if (existingRes.error) throw existingRes.error;
+        if (overrideRes.error) throw overrideRes.error;
+
+        const existingByShift = new Map<string, ExistingTaskRow[]>();
+        for (const row of (existingRes.data || []) as ExistingTaskRow[]) {
+            existingByShift.set(row.shift_id, [...(existingByShift.get(row.shift_id) || []), row]);
+        }
+        const removedKeysByShift = new Map<string, Set<string>>();
+        const attachedByShift = new Map<string, string[]>();
+        for (const o of (overrideRes.data || []) as { shift_id: string; kind: string; ref: string }[]) {
+            if (o.kind === 'removed_task') {
+                const set = removedKeysByShift.get(o.shift_id) || new Set<string>();
+                set.add(o.ref);
+                removedKeysByShift.set(o.shift_id, set);
+            } else if (o.kind === 'attached_template') {
+                attachedByShift.set(o.shift_id, [...(attachedByShift.get(o.shift_id) || []), o.ref]);
+            }
+        }
+
+        // The assignee's role: login role (User.role) first, as at creation.
+        // Read with the lookup client — see ShiftTaskSyncOptions.lookupClient.
+        const employeeIds = live.map(s => s.employee_id).filter((id): id is string => Boolean(id));
+        const roleByEmployee = new Map<string, string>();
+        if (employeeIds.length > 0) {
+            const { data: emps, error: empError } = await lookup
+                .from('Employee')
+                .select('employee_id, role, user_id')
+                .eq('business_id', businessId)
+                .in('employee_id', employeeIds);
+            if (empError) throw empError; // never guess a role: a wrong guess deletes tasks
+            const userIds = (emps || []).map(e => e.user_id).filter(Boolean);
+            const roleByUser = new Map<string, string>();
+            if (userIds.length > 0) {
+                const { data: users, error: userError } = await lookup
+                    .from('User')
+                    .select('user_id, role')
+                    .eq('business_id', businessId)
+                    .in('user_id', userIds);
+                if (userError) throw userError;
+                for (const u of users || []) roleByUser.set(u.user_id, u.role);
+            }
+            for (const e of emps || []) {
+                roleByEmployee.set(e.employee_id, (e.user_id && roleByUser.get(e.user_id)) || e.role || 'employee');
+            }
+        }
+
+        // Templates each shift should carry: its type's defaults + its manual
+        // ones. A template the manager attached by hand stays manual even when
+        // it is also a default, so it is not dropped on an off-schedule day.
+        const plan = live.map(s => {
+            const existing = existingByShift.get(s.shift_id) || [];
+            const manual = new Set<string>([
+                ...existing.filter(e => effectiveAttachSource(e) === 'manual' && e.source_template_id).map(e => e.source_template_id as string),
+                ...(attachedByShift.get(s.shift_id) || []),
+                ...(opts.manualTemplateIds?.[s.shift_id] || []),
+            ]);
+            const defaults = (mappedByType.get(String(s.shift_type || '').toLowerCase()) || []).filter(d => !manual.has(d));
+            return { shift: s, existing, defaults, manual: Array.from(manual) };
+        });
+
+        const allTemplateIds = Array.from(new Set(plan.flatMap(p => [...p.defaults, ...p.manual])));
+        let templates: TemplateRow[] = [];
+        let templateItems: TemplateItemRow[] = [];
+        let categories: CategoryRow[] = [];
+        if (allTemplateIds.length > 0) {
+            // Template ids come from task rows, overrides and caller options,
+            // so only this business's templates are read; items are then read
+            // through those templates (not by their own business_id, which
+            // older writers may not set).
+            const tplRes = await supabase.from('ChecklistTemplate')
+                .select('template_id, category, description, selected_categories, is_active')
+                .eq('business_id', businessId)
+                .in('template_id', allTemplateIds);
+            if (tplRes.error) throw tplRes.error;
+            // A switched-off template contributes nothing, so its pending
+            // tasks are removed like those of an unassigned one.
+            templates = ((tplRes.data || []) as TemplateRow[]).filter(isTemplateActive);
+            const ownTemplateIds = templates.map(t => t.template_id);
+            if (ownTemplateIds.length > 0) {
+                const itemRes = await supabase.from('ChecklistTemplateItem')
+                    .select('*')
+                    .in('template_id', ownTemplateIds)
+                    .eq('is_active', true);
+                if (itemRes.error) throw itemRes.error;
+                templateItems = itemRes.data || [];
+            }
+            if (templates.some(t => t.category === 'ordering')) {
+                const { data, error } = await supabase
+                    .from('OrderCategory')
+                    .select('category_id, category_name, responsible_role, order_days')
+                    .eq('business_id', businessId)
+                    .eq('is_active', true)
+                    .eq('is_archived', false);
+                if (error) throw error;
+                categories = data || [];
+            }
+        }
+        const templateById = new Map(templates.map(t => [t.template_id, t]));
+
+        const toDelete: string[] = [];
+        const toInsert: ShiftChecklistItemInsert[] = [];
+
+        for (const { shift, existing, defaults, manual } of plan) {
+            const inputs: TaskTemplateInput[] = [
+                ...defaults.map(id => templateById.get(id) && { ...templateById.get(id), source: 'type_default' as const }),
+                ...manual.map(id => templateById.get(id) && { ...templateById.get(id), source: 'manual' as const }),
+            ].filter(Boolean) as TaskTemplateInput[];
+
+            const empRole = shift.employee_id ? (roleByEmployee.get(shift.employee_id) || 'employee') : 'employee';
+            const wanted = buildTemplateTasks({
+                shiftId: shift.shift_id,
+                businessId,
+                shiftDate: shift.shift_date,
+                empRole,
+                templates: inputs,
+                templateItems,
+                categories,
+            });
+
+            // "Still wanted" looks at every template, so a task another
+            // template also asks for is never removed by a scoped re-sync.
+            const wantedKeys = new Set(wanted.map(w => shiftTaskKey(w)));
+            const inScope = new Set(inputs.map(t => t.template_id));
+            const removedByManager = removedKeysByShift.get(shift.shift_id) || new Set<string>();
+
+            // Remove: pending template tasks that no longer apply.
+            let removed = 0;
+            const kept: ExistingTaskRow[] = [];
+            for (const e of existing) {
+                const removable =
+                    inScopeTemplate(e.source_template_id) &&
+                    effectiveAttachSource(e) !== 'adhoc' &&
+                    e.status === 'pending' &&
+                    !e.proof_image_url &&
+                    !e.compliance_submission_id;
+                const key = shiftTaskKey(e);
+                const stillWanted = key ? wantedKeys.has(key) : inScope.has(e.source_template_id ?? '');
+                if (removable && !stillWanted) {
+                    toDelete.push(e.checklist_item_id);
+                    removed++;
+                } else {
+                    kept.push(e);
+                }
+            }
+
+            // Add: wanted tasks the shift doesn't have in any state, and that
+            // a manager has not deliberately removed from it.
+            const haveKeys = new Set(kept.map(e => shiftTaskKey(e)).filter(Boolean));
+            const haveTexts = new Set(kept.map(e => e.task_text));
+            let nextSort = kept.reduce((max, e) => Math.max(max, e.sort_order ?? 0), -1) + 1;
+            let added = 0;
+            for (const w of wanted) {
+                if (!inScopeTemplate(w.source_template_id)) continue;
+                const key = shiftTaskKey(w);
+                if (key && (haveKeys.has(key) || removedByManager.has(key))) continue;
+                if (w.order_category_id && haveTexts.has(w.task_text)) continue; // legacy unlinked twin
+                toInsert.push({ ...w, sort_order: nextSort++ });
+                added++;
+            }
+
+            result.perShift[shift.shift_id] = { added, removed };
+            result.added += added;
+            result.removed += removed;
+        }
+
+        for (let d = 0; d < toDelete.length; d += 200) {
+            const { error } = await supabase
+                .from('ShiftChecklistItem')
+                .delete()
+                .eq('business_id', businessId)
+                // Re-checked at write time: never delete a task someone
+                // ticked, photographed or filled a form for in the meantime.
+                .eq('status', 'pending')
+                .is('proof_image_url', null)
+                .is('compliance_submission_id', null)
+                .in('checklist_item_id', toDelete.slice(d, d + 200));
+            if (error) throw error;
+        }
+        await insertTasksIgnoringDuplicates(supabase, toInsert);
+    }
+
+    return result;
+}
+
+/**
+ * Runs resyncShiftTasks for a route that has already saved its main change.
+ * A failed task re-sync must not turn a saved shift edit into an error, so it
+ * is logged and reported as null instead of thrown.
+ */
+export async function resyncShiftTasksSafely(
+    shiftIds: string[],
+    businessId: string,
+    supabase: SupabaseClient,
+    opts?: ShiftTaskSyncOptions
+): Promise<ShiftTaskSyncResult | null> {
+    try {
+        return await resyncShiftTasks(shiftIds, businessId, supabase, opts);
+    } catch (err) {
+        console.error('[ChecklistEngine] Task re-sync failed for shifts', shiftIds, err);
+        return null;
     }
 }
 
@@ -396,203 +905,107 @@ export async function notifyChecklistStatus(
 }
 
 /**
- * Duplicates a checklist from one shift to another (used during roster copying).
- * Resets all statuses to 'pending' and clears completion data.
+ * Gives copied shifts their tasks (roster duplicate, copy week, copy selected).
+ *
+ * A copy is a new shift on a new date, possibly for a different person, so its
+ * template tasks are worked out fresh for the copy (resyncShiftTasks) rather
+ * than cloned: a Monday-only task must not follow a shift copied to Thursday.
+ * What the manager did by hand on the source travels with it:
+ *   - hand-typed (adhoc) tasks are cloned, reset to pending;
+ *   - templates attached to the source by hand stay attached on the copy.
  */
-export async function duplicateChecklist(
-    sourceShiftId: string,
-    targetShiftId: string,
+export async function copyShiftTasks(
+    mappings: { sourceShiftId: string; targetShiftId: string }[],
     businessId: string,
     supabase: SupabaseClient
-) {
-    try {
-        // 1. Fetch source checklist items
-        const { data: sourceItems, error: fetchError } = await supabase
+): Promise<ShiftTaskSyncResult | null> {
+    if (!mappings || mappings.length === 0) return null;
+
+    const targetsBySource = new Map<string, string[]>();
+    for (const m of mappings) {
+        targetsBySource.set(m.sourceShiftId, [...(targetsBySource.get(m.sourceShiftId) || []), m.targetShiftId]);
+    }
+    const sourceIds = Array.from(targetsBySource.keys());
+
+    const sourceItems: ShiftChecklistItem[] = [];
+    for (let i = 0; i < sourceIds.length; i += 40) {
+        const { data, error } = await supabase
             .from('ShiftChecklistItem')
             .select('*')
-            .eq('shift_id', sourceShiftId);
+            .eq('business_id', businessId)
+            .in('shift_id', sourceIds.slice(i, i + 40))
+            .order('sort_order', { ascending: true });
+        if (error) throw error;
+        sourceItems.push(...(data || []));
+    }
 
-        if (fetchError) throw fetchError;
-        if (!sourceItems || sourceItems.length === 0) return;
-
-        // Extract unique template IDs attached to the source shift
-        const templateIds = Array.from(
-            new Set(
-                sourceItems
-                    .map(item => item.source_template_id)
-                    .filter((id): id is string => id !== null && id !== undefined)
-            )
-        );
-
-        const newItems: ShiftChecklistItemInsert[] = [];
-        let currentSortOrder = 0;
-
-        // Fetch latest active tasks for the referenced templates
-        const templateItemsMap = new Map<string, any[]>();
-        if (templateIds.length > 0) {
-            const { data: latestItems, error: latestItemsError } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .in('template_id', templateIds)
-                .eq('is_active', true);
-
-            if (latestItemsError) {
-                console.error('[ChecklistEngine] Failed to fetch latest template items for duplication:', latestItemsError);
-            } else if (latestItems) {
-                // Group template items by template_id
-                latestItems.forEach((item: any) => {
-                    const tId = item.template_id;
-                    if (!templateItemsMap.has(tId)) {
-                        templateItemsMap.set(tId, []);
-                    }
-                    templateItemsMap.get(tId)!.push(item);
-                });
-            }
-        }
-
-        // For each template, add its latest active items
-        templateIds.forEach(tId => {
-            const items = templateItemsMap.get(tId) || [];
-            // Sort by their defined sort_order
-            items.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
-            
-            items.forEach(item => {
-                newItems.push({
+    const manualTemplateIds: Record<string, string[]> = {};
+    const clones: ShiftChecklistItemInsert[] = [];
+    for (const item of sourceItems) {
+        const source = effectiveAttachSource(item);
+        for (const targetShiftId of targetsBySource.get(item.shift_id) || []) {
+            if (source === 'manual' && item.source_template_id) {
+                const list = manualTemplateIds[targetShiftId] || (manualTemplateIds[targetShiftId] = []);
+                if (!list.includes(item.source_template_id)) list.push(item.source_template_id);
+            } else if (source === 'adhoc') {
+                clones.push({
                     shift_id: targetShiftId,
                     business_id: businessId,
                     task_text: item.task_text,
                     instructions: item.instructions,
                     is_required: item.is_required,
                     proof_image_required: item.proof_image_required || false,
-                    sort_order: currentSortOrder++,
+                    // After the template tasks, which re-sync numbers from 0.
+                    sort_order: 1000 + (item.sort_order ?? 0),
                     status: 'pending',
                     reason: null,
                     completed_by: null,
                     completed_at: null,
-                    source_template_id: item.template_id,
-                    source_item_id: item.item_id,
+                    source_template_id: null,
+                    source_item_id: null,
                     item_type: item.item_type || 'task',
-                    compliance_template_id: item.compliance_template_id || null
+                    compliance_template_id: item.compliance_template_id || null,
+                    order_category_id: item.order_category_id ?? null,
+                    attach_source: 'adhoc',
                 });
-            });
-        });
-
-        // Copy any custom ad-hoc tasks that do not belong to any template
-        const adHocItems = sourceItems.filter(item => !item.source_template_id);
-        adHocItems.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
-        
-        adHocItems.forEach(item => {
-            newItems.push({
-                shift_id: targetShiftId,
-                business_id: businessId,
-                task_text: item.task_text,
-                instructions: item.instructions,
-                is_required: item.is_required,
-                proof_image_required: item.proof_image_required || false,
-                sort_order: currentSortOrder++,
-                status: 'pending',
-                reason: null,
-                completed_by: null,
-                completed_at: null,
-                source_template_id: null,
-                source_item_id: null,
-                // Carried through like every other copy path. Dropping these
-                // turned an ad-hoc compliance task into a plain tick-box on the
-                // copied shift: same wording, no form behind it.
-                item_type: item.item_type || 'task',
-                compliance_template_id: item.compliance_template_id || null,
-                order_category_id: item.order_category_id ?? null
-            });
-        });
-
-        if (newItems.length > 0) {
-            const { error: insertError } = await supabase
-                .from('ShiftChecklistItem')
-                .insert(newItems);
-
-            if (insertError) throw insertError;
+            }
         }
-    } catch (err) {
-        console.error(`[ChecklistEngine] Failed to duplicate checklist from ${sourceShiftId} to ${targetShiftId}:`, err);
-        // Rethrown so a roster copy cannot silently produce shifts with no checklist.
-        throw err;
     }
-}
 
-/**
- * Duplicates checklists in bulk from source shifts to target shifts.
- * Directly clones the exact task snapshot (template, ordering category, compliance, ad-hoc)
- * from source shifts to new target shifts in pending status with 0 redundant queries.
- */
-export async function duplicateChecklistsBulk(
-    mappings: { sourceShiftId: string; targetShiftId: string }[],
-    businessId: string,
-    supabase: SupabaseClient
-) {
-    try {
-        if (!mappings || mappings.length === 0) return;
-
-        // Build mapping lookup from sourceShiftId -> targetShiftId
-        const targetShiftMap = new Map<string, string>();
-        for (const m of mappings) {
-            targetShiftMap.set(m.sourceShiftId, m.targetShiftId);
-        }
-
-        const sourceShiftIds = Array.from(targetShiftMap.keys());
-        
-        // 1. Fetch source checklist items for all source shifts in ONE query
-        const { data: allSourceItems, error: fetchError } = await supabase
-            .from('ShiftChecklistItem')
-            .select('*')
-            .in('shift_id', sourceShiftIds)
-            .order('sort_order', { ascending: true });
-
-        if (fetchError) throw fetchError;
-        if (!allSourceItems || allSourceItems.length === 0) return;
-
-        // 2. Directly clone tasks for target shifts preserving order and metadata
-        const newItems: ShiftChecklistItemInsert[] = [];
-        for (const item of allSourceItems) {
-            const targetShiftId = targetShiftMap.get(item.shift_id);
-            if (!targetShiftId) continue;
-
-            newItems.push({
-                shift_id: targetShiftId,
-                business_id: businessId,
-                task_text: item.task_text,
-                instructions: item.instructions,
-                is_required: item.is_required,
-                proof_image_required: item.proof_image_required || false,
-                sort_order: item.sort_order ?? 0,
-                status: 'pending',
-                reason: null,
-                completed_by: null,
-                completed_at: null,
-                source_template_id: item.source_template_id ?? null,
-                source_item_id: item.source_item_id ?? null,
-                item_type: item.item_type || 'task',
-                compliance_template_id: item.compliance_template_id || null,
-                // Carry the category link through roster copies (migration 002).
-                order_category_id: item.order_category_id ?? null
-            });
-        }
-
-        if (newItems.length === 0) return;
-
-        // 3. Batch insert in chunks of 200 items to avoid PostgREST payload limits
-        const BATCH_SIZE = 200;
-        for (let i = 0; i < newItems.length; i += BATCH_SIZE) {
-            const batch = newItems.slice(i, i + BATCH_SIZE);
-            const { error: insertError } = await supabase
-                .from('ShiftChecklistItem')
-                .insert(batch);
-
-            if (insertError) throw insertError;
-        }
-    } catch (err) {
-        console.error('[ChecklistEngine] Bulk duplication failed:', err);
-        throw err;
+    // The manager's per-shift decisions travel with the copy: templates
+    // attached by hand, and default tasks deliberately removed.
+    const { data: overrides, error: overrideError } = await supabase
+        .from('ShiftTaskOverride')
+        .select('shift_id, kind, ref')
+        .eq('business_id', businessId)
+        .in('shift_id', sourceIds);
+    if (overrideError) throw overrideError;
+    const copiedOverrides = (overrides || []).flatMap((o: { shift_id: string; kind: string; ref: string }) =>
+        (targetsBySource.get(o.shift_id) || []).map(targetShiftId => ({ shift_id: targetShiftId, business_id: businessId, kind: o.kind, ref: o.ref })));
+    for (const o of copiedOverrides) {
+        if (o.kind !== 'attached_template') continue;
+        const list = manualTemplateIds[o.shift_id] || (manualTemplateIds[o.shift_id] = []);
+        if (!list.includes(o.ref)) list.push(o.ref);
     }
+    if (copiedOverrides.length > 0) {
+        const { error } = await supabase
+            .from('ShiftTaskOverride')
+            .upsert(copiedOverrides, { onConflict: 'shift_id,kind,ref', ignoreDuplicates: true });
+        if (error) throw error;
+    }
+
+    // Template tasks first (new shifts: fill them even if the copy lands on
+    // today), then the hand-typed ones after them.
+    const synced = await resyncShiftTasks(
+        mappings.map(m => m.targetShiftId),
+        businessId,
+        supabase,
+        { skipStarted: false, manualTemplateIds }
+    );
+
+    await insertTasksIgnoringDuplicates(supabase, clones);
+
+    return synced;
 }
 
 
@@ -609,9 +1022,509 @@ export async function validateClockOutOrdering(
     return validateOrderCompletion(businessId, date, shiftId, supabase);
 }
 
+// ============================================================================
+// Template and order-category changes reaching upcoming shifts
+// ============================================================================
+//
+// Same scope as re-sync (ROSTER_AUDIT.md 9.17): only shifts that have NOT
+// started by the business clock — a draft dated in the past is left alone too —
+// and only PENDING tasks. A ticked task keeps the wording it was ticked under.
+// Which templates a shift carries by hand is read from attach_source and
+// ShiftTaskOverride (resyncShiftTasks), never guessed from "the shift has some
+// task of this template".
+
+type UpcomingShift = { shift_id: string; shift_type: string | null };
+
+function chunk<T>(list: T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+    return out;
+}
+
+const EMPTY_SYNC: ShiftTaskSyncResult = { added: 0, removed: 0, skippedStarted: [], perShift: {} };
+
+/** Shifts of a business that have not started yet, by the business clock. */
+export async function findUpcomingShifts(businessId: string, supabase: SupabaseClient): Promise<UpcomingShift[]> {
+    const nowTs = businessNow(await getBusinessTimezone(businessId));
+    const out: UpcomingShift[] = [];
+    const PAGE = 1000;
+    for (let from = 0; ; from += PAGE) {
+        const { data, error } = await supabase
+            .from('Shift')
+            .select('shift_id, shift_type')
+            .eq('business_id', businessId)
+            .gt('start_time', nowTs)
+            .order('start_time', { ascending: true })
+            .range(from, from + PAGE - 1);
+        if (error) throw error;
+        out.push(...((data || []) as UpcomingShift[]));
+        if (!data || data.length < PAGE) break;
+    }
+    return out;
+}
+
 /**
- * Synchronize a new template task to all active/modifiable shifts that should have this template.
+ * Upcoming shifts a change to these templates can reach: shifts whose type
+ * maps to one of them, shifts one was attached to by hand (ShiftTaskOverride),
+ * and shifts already carrying one of their tasks (so removals reach them).
  */
+export async function findUpcomingShiftIdsForTemplates(
+    templateIds: string[],
+    businessId: string,
+    supabase: SupabaseClient,
+    upcoming?: UpcomingShift[]
+): Promise<string[]> {
+    const ids = Array.from(new Set(templateIds.filter(Boolean)));
+    if (ids.length === 0) return [];
+    const shifts = upcoming ?? await findUpcomingShifts(businessId, supabase);
+    if (shifts.length === 0) return [];
+
+    const [mapRes, overrideRes] = await Promise.all([
+        supabase
+            .from('ShiftTypeTemplateDefault')
+            .select('shift_type, template_id')
+            .eq('business_id', businessId)
+            .in('template_id', ids),
+        supabase
+            .from('ShiftTaskOverride')
+            .select('shift_id, ref')
+            .eq('business_id', businessId)
+            .eq('kind', 'attached_template')
+            .in('ref', ids),
+    ]);
+    if (mapRes.error) throw mapRes.error;
+    if (overrideRes.error) throw overrideRes.error;
+
+    const mappedTypes = new Set((mapRes.data || []).map((m: { shift_type: string }) => String(m.shift_type).toLowerCase()));
+    const reached = new Set<string>((overrideRes.data || []).map((o: { shift_id: string }) => o.shift_id));
+
+    // 50 shifts a query keeps the carried-task rows well under PostgREST's cap.
+    for (const part of chunk(shifts.map(s => s.shift_id), 50)) {
+        const { data, error } = await supabase
+            .from('ShiftChecklistItem')
+            .select('shift_id')
+            .eq('business_id', businessId)
+            .in('source_template_id', ids)
+            .in('shift_id', part);
+        if (error) throw error;
+        for (const row of data || []) reached.add((row as { shift_id: string }).shift_id);
+    }
+
+    return shifts
+        .filter(s => mappedTypes.has(String(s.shift_type || '').toLowerCase()) || reached.has(s.shift_id))
+        .map(s => s.shift_id);
+}
+
+/**
+ * Brings the upcoming shifts a template change reaches back in line — for
+ * those templates only. Throws; routes that already saved the template catch
+ * it and warn.
+ */
+export async function resyncTemplateShifts(
+    templateIds: string[],
+    businessId: string,
+    supabase: SupabaseClient,
+    upcoming?: UpcomingShift[]
+): Promise<ShiftTaskSyncResult> {
+    const ids = Array.from(new Set(templateIds.filter(Boolean)));
+    if (ids.length === 0) return { ...EMPTY_SYNC, skippedStarted: [], perShift: {} };
+    const shiftIds = await findUpcomingShiftIdsForTemplates(ids, businessId, supabase, upcoming);
+    return resyncShiftTasks(shiftIds, businessId, supabase, { onlyTemplateIds: ids });
+}
+
+type TemplateScope = {
+    category?: string | null;
+    description?: string | null;
+    selected_categories?: string[] | null;
+    is_active?: boolean | null;
+};
+
+/** Did a template edit change which tasks the template gives which shifts? */
+export function templateScopeChanged(before: TemplateScope, after: TemplateScope): boolean {
+    const sameList = (a?: string[] | null, b?: string[] | null) =>
+        JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
+    return (before.category ?? null) !== (after.category ?? null)
+        // The schedule day of weekly / fortnightly / monthly templates lives in the description.
+        || (before.description ?? null) !== (after.description ?? null)
+        || !sameList(before.selected_categories, after.selected_categories)
+        || (before.is_active !== false) !== (after.is_active !== false);
+}
+
+type CategoryScope = {
+    responsible_role?: string | null;
+    order_days?: string[] | null;
+    is_active?: boolean | null;
+    is_archived?: boolean | null;
+};
+
+/** Did an order-category edit change which shifts get its order task? */
+export function orderTaskScopeChanged(before: CategoryScope, after: CategoryScope): boolean {
+    const days = (d?: string[] | null) => JSON.stringify([...(d || [])].sort());
+    return (before.responsible_role ?? 'employee') !== (after.responsible_role ?? 'employee')
+        || days(before.order_days) !== days(after.order_days)
+        || (before.is_active !== false) !== (after.is_active !== false)
+        || (before.is_archived === true) !== (after.is_archived === true);
+}
+
+/** Ordering templates that include a category. An empty selection means every category. */
+export async function findOrderingTemplateIdsForCategory(
+    categoryId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<string[]> {
+    const { data, error } = await supabase
+        .from('ChecklistTemplate')
+        .select('template_id, selected_categories')
+        .eq('business_id', businessId)
+        .eq('category', 'ordering');
+    if (error) throw error;
+    return ((data || []) as { template_id: string; selected_categories: string[] | null }[])
+        .filter(t => !t.selected_categories || t.selected_categories.length === 0 || t.selected_categories.includes(categoryId))
+        .map(t => t.template_id);
+}
+
+/**
+ * An order category's role, order days, active or archived flag changed:
+ * bring the order tasks of upcoming shifts in line (the ordering templates
+ * that include it are re-synced, for those templates only).
+ */
+export async function resyncOrderCategoryShifts(
+    categoryId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<ShiftTaskSyncResult> {
+    const templateIds = await findOrderingTemplateIdsForCategory(categoryId, businessId, supabase);
+    return resyncTemplateShifts(templateIds, businessId, supabase);
+}
+
+/**
+ * Removes PENDING, untouched tasks for an order category from upcoming shifts,
+ * whatever put them there. Used when the category is archived or switched
+ * off: nobody can order it any more, so a pending task for it could only hold
+ * the employee up at clock-out. Ticked tasks and order history are kept.
+ */
+export async function removePendingOrderCategoryTasks(
+    categoryId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<number> {
+    const upcomingIds = (await findUpcomingShifts(businessId, supabase)).map(s => s.shift_id);
+    let removed = 0;
+    for (const part of chunk(upcomingIds, 200)) {
+        const { count, error } = await supabase
+            .from('ShiftChecklistItem')
+            .delete({ count: 'exact' })
+            .eq('business_id', businessId)
+            .eq('order_category_id', categoryId)
+            .eq('status', 'pending')
+            .is('proof_image_url', null)
+            .is('compliance_submission_id', null)
+            .in('shift_id', part);
+        if (error) throw error;
+        removed += count ?? 0;
+    }
+    return removed;
+}
+
+/**
+ * Removes the "Order <category>" task from shifts on one day (or, with a null
+ * date, from every upcoming shift) after that day's order list was cleared.
+ *
+ * Same guards as re-sync: only shifts that have NOT started by the business
+ * clock, and only PENDING tasks with no proof photo and no compliance form —
+ * a task someone ticked or worked on is history and stays. Tasks are matched
+ * on order_category_id first; the "Order <name>" text is used only for legacy
+ * rows that carry no category link.
+ */
+export async function removePendingOrderTasksOnDay(
+    categories: { category_id: string; category_name: string }[],
+    date: string | null,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<number> {
+    if (categories.length === 0) return 0;
+
+    let shiftIds: string[];
+    if (date) {
+        const nowTs = businessNow(await getBusinessTimezone(businessId));
+        const { data, error } = await supabase
+            .from('Shift')
+            .select('shift_id, start_time')
+            .eq('business_id', businessId)
+            .or(`shift_date.eq.${date},shift_date.eq.${date}T00:00:00`);
+        if (error) throw error;
+        shiftIds = ((data || []) as { shift_id: string; start_time: string | null }[])
+            .filter(s => !hasShiftStarted(s, nowTs))
+            .map(s => s.shift_id);
+    } else {
+        shiftIds = (await findUpcomingShifts(businessId, supabase)).map(s => s.shift_id);
+    }
+    if (shiftIds.length === 0) return 0;
+
+    const categoryIds = categories.map(c => c.category_id);
+    const legacyTexts = categories.map(c => defaultOrderTaskText(c.category_name));
+    let removed = 0;
+    for (const part of chunk(shiftIds, 200)) {
+        const linked = await supabase
+            .from('ShiftChecklistItem')
+            .delete({ count: 'exact' })
+            .eq('business_id', businessId)
+            .in('shift_id', part)
+            .in('order_category_id', categoryIds)
+            .eq('status', 'pending')
+            .is('proof_image_url', null)
+            .is('compliance_submission_id', null);
+        if (linked.error) throw linked.error;
+        removed += linked.count ?? 0;
+
+        const legacy = await supabase
+            .from('ShiftChecklistItem')
+            .delete({ count: 'exact' })
+            .eq('business_id', businessId)
+            .in('shift_id', part)
+            .is('order_category_id', null)
+            .in('task_text', legacyTexts)
+            .eq('status', 'pending')
+            .is('proof_image_url', null)
+            .is('compliance_submission_id', null);
+        if (legacy.error) throw legacy.error;
+        removed += legacy.count ?? 0;
+    }
+    return removed;
+}
+
+/**
+ * An order category was renamed (ROSTER_AUDIT.md 9.16). Tasks and ordering
+ * template items still carrying the DEFAULT wording ("Order <old name>" and
+ * its default instructions) take the new name. Custom wording is never
+ * overwritten, and on shifts only PENDING tasks of upcoming shifts change —
+ * a ticked task keeps the name it was done under. Tasks are matched on
+ * order_category_id / the category tag, not on text.
+ */
+export async function renameOrderCategoryTasks(
+    categoryId: string,
+    oldName: string,
+    newName: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<{ templateItems: number; shiftTasks: number }> {
+    const oldText = defaultOrderTaskText(oldName);
+    const newText = defaultOrderTaskText(newName);
+    const oldInstructions = defaultOrderTaskInstructions(oldName, categoryId);
+    const newInstructions = defaultOrderTaskInstructions(newName, categoryId);
+    const result = { templateItems: 0, shiftTasks: 0 };
+
+    // 1. The ordering templates' own items (tagged with the category).
+    const tagFilter = `%[category_id:${categoryId}]%`;
+    const itemText = await supabase
+        .from('ChecklistTemplateItem')
+        .update({ task_text: newText }, { count: 'exact' })
+        .eq('business_id', businessId)
+        .like('instructions', tagFilter)
+        .eq('task_text', oldText);
+    if (itemText.error) throw itemText.error;
+    result.templateItems = itemText.count ?? 0;
+    const itemInstructions = await supabase
+        .from('ChecklistTemplateItem')
+        .update({ instructions: newInstructions })
+        .eq('business_id', businessId)
+        .eq('instructions', oldInstructions);
+    if (itemInstructions.error) throw itemInstructions.error;
+
+    // 2. Pending tasks on upcoming shifts.
+    const upcomingIds = (await findUpcomingShifts(businessId, supabase)).map(s => s.shift_id);
+    for (const part of chunk(upcomingIds, 200)) {
+        const text = await supabase
+            .from('ShiftChecklistItem')
+            .update({ task_text: newText }, { count: 'exact' })
+            .eq('business_id', businessId)
+            .eq('order_category_id', categoryId)
+            .eq('status', 'pending')
+            .eq('task_text', oldText)
+            .in('shift_id', part);
+        if (text.error) throw text.error;
+        result.shiftTasks += text.count ?? 0;
+        const instructions = await supabase
+            .from('ShiftChecklistItem')
+            .update({ instructions: newInstructions })
+            .eq('business_id', businessId)
+            .eq('order_category_id', categoryId)
+            .eq('status', 'pending')
+            .eq('instructions', oldInstructions)
+            .in('shift_id', part);
+        if (instructions.error) throw instructions.error;
+    }
+    return result;
+}
+
+/**
+ * A checklist template is about to be deleted (ROSTER_AUDIT.md 9.13). Its
+ * tasks are history — ticks, proof photos and compliance links must survive.
+ *   - PENDING, untouched tasks on shifts that have NOT started are removed;
+ *   - every other task is detached: the template / item links are cleared
+ *     (the foreign keys require it) and it is kept as a task with no
+ *     template, which re-sync and copy leave alone;
+ *   - hand attachments of the template (ShiftTaskOverride) are forgotten.
+ * Call before deleting the template's items and the template itself.
+ */
+export async function detachTemplateTasks(
+    templateId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<{ removed: number; detached: number }> {
+    const { data: items, error: itemsError } = await supabase
+        .from('ChecklistTemplateItem')
+        .select('item_id')
+        .eq('template_id', templateId);
+    if (itemsError) throw itemsError;
+    const itemIds = (items || []).map((i: { item_id: string }) => i.item_id);
+
+    let removed = 0;
+    const upcomingIds = (await findUpcomingShifts(businessId, supabase)).map(s => s.shift_id);
+    for (const part of chunk(upcomingIds, 200)) {
+        const { count, error } = await supabase
+            .from('ShiftChecklistItem')
+            .delete({ count: 'exact' })
+            .eq('business_id', businessId)
+            .eq('source_template_id', templateId)
+            .eq('status', 'pending')
+            .is('proof_image_url', null)
+            .is('compliance_submission_id', null)
+            .in('shift_id', part);
+        if (error) throw error;
+        removed += count ?? 0;
+    }
+
+    // 'manual' with no template: re-sync never adds to it or treats it as
+    // a default, and copy does not clone it forward.
+    const detach = { source_template_id: null, source_item_id: null, attach_source: 'manual' as const };
+    const { count: detached, error: detachError } = await supabase
+        .from('ShiftChecklistItem')
+        .update(detach, { count: 'exact' })
+        .eq('business_id', businessId)
+        .eq('source_template_id', templateId);
+    if (detachError) throw detachError;
+    // Rows linked to one of its items under another template id (older sync
+    // paths) would still block the item delete.
+    for (const part of chunk(itemIds, 200)) {
+        const { error } = await supabase
+            .from('ShiftChecklistItem')
+            .update({ source_item_id: null })
+            .in('source_item_id', part);
+        if (error) throw error;
+    }
+
+    const { error: overrideError } = await supabase
+        .from('ShiftTaskOverride')
+        .delete()
+        .eq('business_id', businessId)
+        .eq('kind', 'attached_template')
+        .eq('ref', templateId);
+    if (overrideError) throw overrideError;
+    if (itemIds.length > 0) {
+        const { error } = await supabase
+            .from('ShiftTaskOverride')
+            .delete()
+            .eq('business_id', businessId)
+            .eq('kind', 'removed_task')
+            .in('ref', itemIds.map((id: string) => `item:${id}`));
+        if (error) throw error;
+    }
+
+    return { removed, detached: detached ?? 0 };
+}
+
+// ── Template item edits ─────────────────────────────────────────────────────
+
+type SyncItem = Pick<ChecklistTemplateItem, 'item_id' | 'template_id' | 'task_text' | 'instructions' | 'is_required' | 'is_active' | 'sort_order'>
+    & Partial<Pick<ChecklistTemplateItem, 'proof_image_required' | 'item_type' | 'compliance_template_id'>>;
+
+const CATEGORY_TAG = /\[category_id:([0-9a-f-]+)\]/i;
+
+async function loadTemplateItem(itemId: string, supabase: SupabaseClient): Promise<SyncItem | null> {
+    const { data, error } = await supabase
+        .from('ChecklistTemplateItem')
+        .select('*')
+        .eq('item_id', itemId)
+        .maybeSingle();
+    if (error || !data) {
+        console.error('[ChecklistEngine] Template item not found for sync:', itemId, error);
+        return null;
+    }
+    return data as SyncItem;
+}
+
+/**
+ * Brings the PENDING copies of one template item on upcoming shifts in line
+ * with the item. Adding and removing copies is re-sync's job; this only
+ * rewrites wording and settings of copies that nobody has acted on.
+ */
+async function updatePendingCopiesOfItem(
+    item: SyncItem,
+    templateCategory: string | null | undefined,
+    upcomingIds: string[],
+    businessId: string,
+    supabase: SupabaseClient
+) {
+    if (upcomingIds.length === 0) return;
+    let patch: Record<string, unknown>;
+
+    if (templateCategory === 'ordering') {
+        // Ordering templates only use items tagged with a category; their
+        // tasks are built per category by buildTemplateTasks.
+        const tag = CATEGORY_TAG.exec(String(item.instructions ?? ''));
+        if (!tag) return;
+        if (item.is_active === false) {
+            // Switched off: the category falls back to its default task.
+            const { data: cat } = await supabase
+                .from('OrderCategory')
+                .select('category_name')
+                .eq('category_id', tag[1])
+                .maybeSingle();
+            if (!cat) return;
+            patch = {
+                task_text: defaultOrderTaskText(cat.category_name),
+                instructions: defaultOrderTaskInstructions(cat.category_name, tag[1]),
+                is_required: true,
+                proof_image_required: false,
+                source_item_id: null,
+            };
+        } else {
+            const base = String(item.instructions || '').replace(/\s*\[category_id:[^\]]+\]\s*/g, ' ').trim();
+            patch = {
+                task_text: item.task_text,
+                instructions: `${base} [category_id:${tag[1]}]`,
+                is_required: item.is_required,
+                proof_image_required: !!item.proof_image_required,
+            };
+        }
+    } else {
+        if (item.is_active === false) return; // re-sync removes the pending copies
+        patch = {
+            task_text: item.task_text,
+            instructions: item.instructions,
+            is_required: item.is_required,
+            proof_image_required: item.proof_image_required || false,
+            sort_order: item.sort_order,
+            item_type: item.item_type || 'task',
+            compliance_template_id: item.compliance_template_id || null,
+        };
+    }
+
+    for (const part of chunk(upcomingIds, 200)) {
+        const { error } = await supabase
+            .from('ShiftChecklistItem')
+            .update(patch)
+            .eq('business_id', businessId)
+            .eq('source_item_id', item.item_id)
+            .eq('status', 'pending')
+            .is('compliance_submission_id', null)
+            .in('shift_id', part);
+        if (error) throw error;
+    }
+}
+
+/** A template item was added: upcoming shifts that carry the template get it. */
 export async function syncTemplateItemInsert(
     itemId: string,
     businessId: string,
@@ -619,150 +1532,18 @@ export async function syncTemplateItemInsert(
     itemData?: ChecklistTemplateItem
 ) {
     try {
-        let item = itemData;
-        if (!item) {
-            const { data, error } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .eq('item_id', itemId)
-                .single();
-            if (error || !data) {
-                console.error('[ChecklistEngine] Template item not found for sync insert:', itemId);
-                return;
-            }
-            item = data;
-        }
-
-        if (!item) return;
-        if (!item.is_active) return;
-
-        // Fetch modifiable shifts
-        const tz = await getBusinessTimezone(businessId);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        const { data: shifts, error: shiftsError } = await supabase
-            .from('Shift')
-            .select('shift_id, shift_status, start_time, end_time, shift_type, shift_date')
-            .eq('business_id', businessId)
-            .or(`shift_status.eq.draft,end_time.gte.${nowBusinessTimestamp}`);
-
-        if (shiftsError || !shifts || shifts.length === 0) return;
-
-        const modifiableShifts = shifts.filter(s => {
-            if (s.shift_status === 'draft') return true;
-            if (s.shift_status === 'published' && nowBusinessTimestamp < s.end_time) return true;
-            return false;
-        });
-
-        if (modifiableShifts.length === 0) return;
-
-        const modifiableShiftIds = modifiableShifts.map(s => s.shift_id);
-
-        // Fetch template category to apply frequency scheduling rules
-        const { data: template } = await supabase
-            .from('ChecklistTemplate')
-            .select('category, description, selected_categories')
-            .eq('template_id', item.template_id)
-            .single();
-
-        const category = template?.category;
-        const scheduleDay = extractScheduleDay(template);
-
-        // Fetch default mapping for this template
-        const { data: defaultMappings } = await supabase
-            .from('ShiftTypeTemplateDefault')
-            .select('shift_type')
-            .eq('business_id', businessId)
-            .eq('template_id', item.template_id);
-
-        const defaultShiftTypes = new Set((defaultMappings || []).map(m => m.shift_type.toLowerCase()));
-
-        // Fetch manual attachments
-        const { data: manualShifts } = await supabase
-            .from('ShiftChecklistItem')
-            .select('shift_id')
-            .eq('source_template_id', item.template_id)
-            .in('shift_id', modifiableShiftIds);
-
-        const shiftsWithTemplate = new Set((manualShifts || []).map(ms => ms.shift_id));
-
-        const shiftsToInsert = modifiableShifts.filter(s => {
-            const hasMapping = defaultShiftTypes.has(s.shift_type.toLowerCase()) || shiftsWithTemplate.has(s.shift_id);
-            if (!hasMapping) return false;
-
-            // Apply category frequency filters
-            const dateStr = s.shift_date.includes('T') ? s.shift_date.split('T')[0] : s.shift_date;
-            const date = new Date(dateStr);
-            const dayOfWeek = date.getUTCDay();
-            const dayOfMonth = date.getUTCDate();
-
-            if (category === 'weekly') {
-                return dayOfWeek === parseInt(scheduleDay, 10);
-            }
-            if (category === 'fortnightly') {
-                const targetDayOfWeek = parseInt(scheduleDay, 10);
-                const weekNo = (targetDayOfWeek === 0) ? getWeekNumberSundayStart(date) : getWeekNumber(date);
-                const isOddWeek = weekNo % 2 === 1;
-                return dayOfWeek === targetDayOfWeek && isOddWeek;
-            }
-            if (category === 'monthly') {
-                return isTargetDayOfMonth(date, scheduleDay);
-            }
-            return true;
-        });
-
-        if (shiftsToInsert.length > 0) {
-            for (const shift of shiftsToInsert) {
-                // Double check to prevent duplicate key
-                const { data: exists } = await supabase
-                    .from('ShiftChecklistItem')
-                    .select('checklist_item_id')
-                    .eq('shift_id', shift.shift_id)
-                    .eq('source_item_id', item.item_id)
-                    .maybeSingle();
-
-                if (exists) continue;
-
-                const { data: lastItem } = await supabase
-                    .from('ShiftChecklistItem')
-                    .select('sort_order')
-                    .eq('shift_id', shift.shift_id)
-                    .order('sort_order', { ascending: false })
-                    .limit(1)
-                    .maybeSingle();
-
-                const newSortOrder = (lastItem?.sort_order ?? -1) + 1;
-
-                await supabase
-                    .from('ShiftChecklistItem')
-                    .insert({
-                        shift_id: shift.shift_id,
-                        business_id: businessId,
-                        task_text: item.task_text,
-                        instructions: item.instructions,
-                        is_required: item.is_required,
-                        proof_image_required: item.proof_image_required || false,
-                        sort_order: newSortOrder,
-                        status: 'pending',
-                        source_template_id: item.template_id,
-                        source_item_id: item.item_id,
-                        item_type: item.item_type || 'task',
-                        compliance_template_id: item.compliance_template_id || null
-                    });
-            }
-        }
+        const item = itemData ?? await loadTemplateItem(itemId, supabase);
+        if (!item || item.is_active === false) return;
+        // Through re-sync, so schedule, role and order-category rules apply
+        // exactly as at shift creation.
+        await resyncTemplateShifts([item.template_id], businessId, supabase);
     } catch (err) {
         console.error('[ChecklistEngine] Error syncing template item insert:', err);
         throw err;
     }
 }
 
-/**
- * Synchronize template task updates/deactivation to active/modifiable shifts.
- */
+/** A template item was edited, switched off or switched back on. */
 export async function syncTemplateItemUpdate(
     itemId: string,
     businessId: string,
@@ -770,177 +1551,9 @@ export async function syncTemplateItemUpdate(
     itemData?: ChecklistTemplateItem
 ) {
     try {
-        let item = itemData;
-        if (!item) {
-            const { data, error } = await supabase
-                .from('ChecklistTemplateItem')
-                .select('*')
-                .eq('item_id', itemId)
-                .single();
-            if (error || !data) {
-                console.error('[ChecklistEngine] Template item not found for sync update:', itemId);
-                return;
-            }
-            item = data;
-        }
-
+        const item = itemData ?? await loadTemplateItem(itemId, supabase);
         if (!item) return;
-
-        // Fetch modifiable shifts
-        const tz = await getBusinessTimezone(businessId);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        const { data: shifts, error: shiftsError } = await supabase
-            .from('Shift')
-            .select('shift_id, shift_status, start_time, end_time, shift_type, shift_date')
-            .eq('business_id', businessId)
-            .or(`shift_status.eq.draft,end_time.gte.${nowBusinessTimestamp}`);
-
-        if (shiftsError || !shifts || shifts.length === 0) return;
-
-        const modifiableShifts = shifts.filter(s => {
-            if (s.shift_status === 'draft') return true;
-            if (s.shift_status === 'published' && nowBusinessTimestamp < s.end_time) return true;
-            return false;
-        });
-
-        if (modifiableShifts.length === 0) return;
-
-        const modifiableShiftIds = modifiableShifts.map(s => s.shift_id);
-
-        if (!item.is_active) {
-            // Delete from modifiable shifts if deactivated, but only if they are still pending
-            await supabase
-                .from('ShiftChecklistItem')
-                .delete()
-                .eq('source_item_id', itemId)
-                .eq('status', 'pending')
-                .in('shift_id', modifiableShiftIds);
-
-            // Nullify template links for completed tasks so they remain in history but are detached
-            await supabase
-                .from('ShiftChecklistItem')
-                .update({ source_item_id: null, source_template_id: null })
-                .eq('source_item_id', itemId)
-                .neq('status', 'pending')
-                .in('shift_id', modifiableShiftIds);
-        } else {
-            // Fetch template category to apply frequency scheduling rules
-            const { data: template } = await supabase
-                .from('ChecklistTemplate')
-                .select('category, description, selected_categories')
-                .eq('template_id', item.template_id)
-                .single();
-
-            const category = template?.category;
-            const scheduleDay = extractScheduleDay(template);
-
-            // Update existing checklist items in modifiable shifts
-            await supabase
-                .from('ShiftChecklistItem')
-                .update({
-                    task_text: item.task_text,
-                    instructions: item.instructions,
-                    is_required: item.is_required,
-                    proof_image_required: item.proof_image_required,
-                    sort_order: item.sort_order,
-                    item_type: item.item_type || 'task',
-                    compliance_template_id: item.compliance_template_id || null
-                })
-                .eq('source_item_id', itemId)
-                .in('shift_id', modifiableShiftIds);
-
-            // Concurrently fetch existing items, default mappings, and manual attachments
-            const [existingItemsRes, defaultMappingsRes, manualShiftsRes] = await Promise.all([
-                supabase
-                    .from('ShiftChecklistItem')
-                    .select('shift_id')
-                    .eq('source_item_id', itemId)
-                    .in('shift_id', modifiableShiftIds),
-                supabase
-                    .from('ShiftTypeTemplateDefault')
-                    .select('shift_type')
-                    .eq('business_id', businessId)
-                    .eq('template_id', item.template_id),
-                supabase
-                    .from('ShiftChecklistItem')
-                    .select('shift_id')
-                    .eq('source_template_id', item.template_id)
-                    .in('shift_id', modifiableShiftIds)
-            ]);
-
-            const shiftsWithItem = new Set((existingItemsRes.data || []).map(ei => ei.shift_id));
-            const defaultShiftTypes = new Set((defaultMappingsRes.data || []).map(m => m.shift_type.toLowerCase()));
-            const shiftsWithTemplate = new Set((manualShiftsRes.data || []).map(ms => ms.shift_id));
-
-            const shiftsToInsert = modifiableShifts.filter(s => {
-                const isMappedDefault = defaultShiftTypes.has(s.shift_type.toLowerCase());
-                const isManuallyAttached = shiftsWithTemplate.has(s.shift_id);
-                const hasItemAlready = shiftsWithItem.has(s.shift_id);
-                const hasMapping = (isMappedDefault || isManuallyAttached) && !hasItemAlready;
-                if (!hasMapping) return false;
-
-                // Apply category frequency filters
-                const dateStr = s.shift_date.includes('T') ? s.shift_date.split('T')[0] : s.shift_date;
-                const date = new Date(dateStr);
-                const dayOfWeek = date.getUTCDay();
-
-                if (category === 'weekly') {
-                    return dayOfWeek === parseInt(scheduleDay, 10);
-                }
-                if (category === 'fortnightly') {
-                    const targetDayOfWeek = parseInt(scheduleDay, 10);
-                    const weekNo = (targetDayOfWeek === 0) ? getWeekNumberSundayStart(date) : getWeekNumber(date);
-                    const isOddWeek = weekNo % 2 === 1;
-                    return dayOfWeek === targetDayOfWeek && isOddWeek;
-                }
-                if (category === 'monthly') {
-                    return isTargetDayOfMonth(date, scheduleDay);
-                }
-                return true;
-            });
-
-            if (shiftsToInsert.length > 0) {
-                const shiftIdsToInsert = shiftsToInsert.map(s => s.shift_id);
-                const { data: existingSortOrders } = await supabase
-                    .from('ShiftChecklistItem')
-                    .select('shift_id, sort_order')
-                    .in('shift_id', shiftIdsToInsert)
-                    .order('sort_order', { ascending: false });
-
-                const maxSortMap = new Map<string, number>();
-                if (existingSortOrders) {
-                    for (const row of existingSortOrders) {
-                        if (!maxSortMap.has(row.shift_id)) {
-                            maxSortMap.set(row.shift_id, row.sort_order ?? 0);
-                        }
-                    }
-                }
-
-                const itemsToInsert = shiftsToInsert.map(shift => {
-                    const currentMax = maxSortMap.get(shift.shift_id) ?? -1;
-                    return {
-                        shift_id: shift.shift_id,
-                        business_id: businessId,
-                        task_text: item.task_text,
-                        instructions: item.instructions,
-                        is_required: item.is_required,
-                        proof_image_required: item.proof_image_required || false,
-                        sort_order: currentMax + 1,
-                        status: 'pending',
-                        source_template_id: item.template_id,
-                        source_item_id: item.item_id,
-                        item_type: item.item_type || 'task',
-                        compliance_template_id: item.compliance_template_id || null
-                    };
-                });
-
-                await supabase.from('ShiftChecklistItem').insert(itemsToInsert);
-            }
-        }
+        await syncTemplateItemsBulk([item as ChecklistTemplateItem], businessId, supabase);
     } catch (err) {
         console.error('[ChecklistEngine] Error syncing template item update:', err);
         throw err;
@@ -948,7 +1561,9 @@ export async function syncTemplateItemUpdate(
 }
 
 /**
- * Delete a template item from modifiable shifts, and nullify references for history.
+ * A template item is about to be deleted: its pending, untouched copies on
+ * upcoming shifts go; every other copy stays as history, unlinked from the
+ * item (the foreign key requires it). Re-sync the template after the delete.
  */
 export async function syncTemplateItemDelete(
     itemId: string,
@@ -956,55 +1571,32 @@ export async function syncTemplateItemDelete(
     supabase: SupabaseClient
 ) {
     try {
-        // Fetch modifiable shifts
-        const tz = await getBusinessTimezone(businessId);
-        const nowStr = new Date().toISOString();
-        const nowBusinessDate = getDateInTimezone(nowStr, tz);
-        const nowBusinessTime = getTimeInTimezone(nowStr, tz);
-        const nowBusinessTimestamp = `${nowBusinessDate}T${nowBusinessTime}:00`;
-
-        const { data: shifts, error: shiftsError } = await supabase
-            .from('Shift')
-            .select('shift_id, shift_status, start_time, end_time')
-            .eq('business_id', businessId)
-            .or(`shift_status.eq.draft,end_time.gte.${nowBusinessTimestamp}`);
-
-        if (shiftsError || !shifts) {
-            console.error('[ChecklistEngine] Failed to fetch shifts for delete sync:', shiftsError);
-            return;
-        }
-
-        const modifiableShifts = shifts.filter(s => {
-            if (s.shift_status === 'draft') return true;
-            if (s.shift_status === 'published' && nowBusinessTimestamp < s.end_time) return true;
-            return false;
-        });
-
-        const modifiableShiftIds = modifiableShifts.map(s => s.shift_id);
-
-        if (modifiableShiftIds.length > 0) {
-            // Delete pending items from modifiable shifts
-            await supabase
+        const upcomingIds = (await findUpcomingShifts(businessId, supabase)).map(s => s.shift_id);
+        for (const part of chunk(upcomingIds, 200)) {
+            const { error } = await supabase
                 .from('ShiftChecklistItem')
                 .delete()
+                .eq('business_id', businessId)
                 .eq('source_item_id', itemId)
                 .eq('status', 'pending')
-                .in('shift_id', modifiableShiftIds);
-
-            // Nullify template links for completed tasks so they remain in history but are detached
-            await supabase
-                .from('ShiftChecklistItem')
-                .update({ source_item_id: null, source_template_id: null })
-                .eq('source_item_id', itemId)
-                .neq('status', 'pending')
-                .in('shift_id', modifiableShiftIds);
+                .is('proof_image_url', null)
+                .is('compliance_submission_id', null)
+                .in('shift_id', part);
+            if (error) throw error;
         }
 
-        // Set source_item_id to null for historical shifts to satisfy FK constraints when template item is deleted
-        await supabase
+        const { error: unlinkError } = await supabase
             .from('ShiftChecklistItem')
             .update({ source_item_id: null })
             .eq('source_item_id', itemId);
+        if (unlinkError) throw unlinkError;
+
+        await supabase
+            .from('ShiftTaskOverride')
+            .delete()
+            .eq('business_id', businessId)
+            .eq('kind', 'removed_task')
+            .eq('ref', `item:${itemId}`);
     } catch (err) {
         console.error('[ChecklistEngine] Error syncing template item delete:', err);
         throw err;
@@ -1012,16 +1604,33 @@ export async function syncTemplateItemDelete(
 }
 
 /**
- * Bulk synchronize template items to modifiable shifts.
+ * Template items were edited in bulk (reorder, several edits): update their
+ * pending copies, then re-sync the templates once.
  */
 export async function syncTemplateItemsBulk(
     items: ChecklistTemplateItem[],
     businessId: string,
     supabase: SupabaseClient
 ) {
+    if (!items || items.length === 0) return;
+    const upcoming = await findUpcomingShifts(businessId, supabase);
+    const templateIds = Array.from(new Set(items.map(i => i.template_id).filter(Boolean)));
+
+    const { data: templates, error } = await supabase
+        .from('ChecklistTemplate')
+        .select('template_id, category')
+        .in('template_id', templateIds);
+    if (error) throw error;
+    const categoryOf = new Map((templates || []).map((t: { template_id: string; category: string | null }) => [t.template_id, t.category]));
+
+    const upcomingIds = upcoming.map(s => s.shift_id);
     for (const item of items) {
-        await syncTemplateItemUpdate(item.item_id, businessId, supabase, item);
+        await updatePendingCopiesOfItem(item, categoryOf.get(item.template_id), upcomingIds, businessId, supabase);
     }
+
+    // Adds copies where missing (new or switched back on), removes pending
+    // copies of switched-off items.
+    await resyncTemplateShifts(templateIds, businessId, supabase, upcoming);
 }
 
 /**
@@ -1038,6 +1647,8 @@ export async function verifyOrderingTaskCompleteness(
         current_status?: string;
         /** Migration 002. Null only on rows created before it. */
         order_category_id?: string | null;
+        /** Carries the `[category_id:…]` tag every order template writes. */
+        instructions?: string | null;
     },
     supabase: SupabaseClient
 ): Promise<{ allowed: boolean; message?: string }> {
@@ -1051,6 +1662,14 @@ export async function verifyOrderingTaskCompleteness(
     //    Preferred: the foreign key (migration 002). Its presence also proves
     //    this IS an ordering task, so no text sniffing is needed.
     let categoryId: string | null = checklistitem.order_category_id ?? null;
+
+    //    Next: the category tag in the instructions — the same source the
+    //    "Go to Orders" link uses (lib/orders/shift-link.ts), so the link and
+    //    this gate agree even after a category is renamed.
+    if (!categoryId) {
+        const tagged = /\[category_id:([0-9a-f-]{36})\]/i.exec(String(checklistitem.instructions ?? ''));
+        if (tagged) categoryId = tagged[1];
+    }
 
     if (!categoryId) {
         // Legacy path for rows predating migration 002. Measured at 21 rows,
@@ -1285,3 +1904,35 @@ export async function autoUpdateChecklistStatus(
 
 
 
+
+/**
+ * Shifts of a type that have not started yet — the ones a change to that
+ * type's templates can still be applied to.
+ */
+export async function findUpcomingShiftIdsOfType(
+    businessId: string,
+    shiftType: string,
+    supabase: SupabaseClient
+): Promise<string[]> {
+    const tz = await getBusinessTimezone(businessId);
+    const nowStr = new Date().toISOString();
+    const nowTs = `${getDateInTimezone(nowStr, tz)}T${getTimeInTimezone(nowStr, tz)}:00`;
+
+    const ids: string[] = [];
+    const PAGE = 1000;
+    for (let from = 0; ; from += PAGE) {
+        const { data, error } = await supabase
+            .from('Shift')
+            .select('shift_id')
+            .eq('business_id', businessId)
+            // Escaped: ilike treats % and _ as wildcards.
+            .ilike('shift_type', shiftType.replace(/[\\%_]/g, c => '\\' + c))
+            .gt('start_time', nowTs)
+            .order('start_time', { ascending: true })
+            .range(from, from + PAGE - 1);
+        if (error) throw error;
+        ids.push(...(data || []).map((s: { shift_id: string }) => s.shift_id));
+        if (!data || data.length < PAGE) break;
+    }
+    return ids;
+}

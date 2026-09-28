@@ -1,7 +1,13 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+// Order-task sync ticks the task on every shift of that day, including
+// colleagues' — which RLS (migration 044) hides from a staff session.
+// It runs after this route's own authorisation, scoped by shift ids read
+// for the caller's business.
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
+import { requiresOrderShift } from '@/lib/order-guide-engine';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -34,7 +40,7 @@ export async function PATCH(
         const itemId = body.item_id || id;
 
         // 2. Employee checks (must be clocked in and editing today's date)
-        if (authUser.role === 'employee' || authUser.role === 'manager') {
+        if (requiresOrderShift(authUser.role)) {
             if (!authUser.employee_id) {
                 return errorResponse('Valid employee profile required.', 401);
             }
@@ -178,7 +184,7 @@ export async function PATCH(
         if (shifts && shifts.length > 0) {
             const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
             for (const s of shifts) {
-                const sync = await autoUpdateChecklistStatus(s.shift_id, updated.category_id, supabase);
+                const sync = await autoUpdateChecklistStatus(s.shift_id, updated.category_id, createAdminClient());
                 if (!sync.ok) {
                     console.error(`[daily-orders/:id PATCH] Checklist sync failed for shift ${s.shift_id}:`, sync.error);
                 }
@@ -241,21 +247,22 @@ export async function DELETE(
             .eq('business_id', authUser.business_id);
 
         if (!countError && (count === 0 || count === null)) {
+            // The day's list for this category is now empty, so its order
+            // task goes too — but only where nothing has happened yet: pending
+            // tasks with no proof or form, on shifts that have not started by
+            // the business clock. Matched on order_category_id first.
             const categoryName = (task.category as any)?.category_name;
-            if (categoryName) {
-                const { data: shifts } = await supabase
-                    .from('Shift')
-                    .select('shift_id')
-                    .eq('business_id', authUser.business_id)
-                    .or(`shift_date.eq.${task.order_date},shift_date.eq.${task.order_date}T00:00:00`);
-
-                if (shifts && shifts.length > 0) {
-                    const shiftIds = shifts.map((s: any) => s.shift_id);
-                    await supabase
-                        .from('ShiftChecklistItem')
-                        .delete()
-                        .in('shift_id', shiftIds)
-                        .eq('task_text', `Order ${categoryName}`);
+            if (categoryName && task.category_id) {
+                const { removePendingOrderTasksOnDay } = await import('@/lib/checklist-engine');
+                try {
+                    await removePendingOrderTasksOnDay(
+                        [{ category_id: task.category_id, category_name: categoryName }],
+                        String(task.order_date).slice(0, 10),
+                        authUser.business_id,
+                        supabase
+                    );
+                } catch (removeErr) {
+                    console.error('[daily-orders/:id DELETE] Failed to remove pending order tasks:', removeErr);
                 }
             }
         } else {
@@ -269,7 +276,7 @@ export async function DELETE(
             if (shifts && shifts.length > 0) {
                 const { autoUpdateChecklistStatus } = await import('@/lib/checklist-engine');
                 for (const s of shifts) {
-                    const sync = await autoUpdateChecklistStatus(s.shift_id, task.category_id, supabase);
+                    const sync = await autoUpdateChecklistStatus(s.shift_id, task.category_id, createAdminClient());
                     if (!sync.ok) {
                         console.error(`[daily-orders/:id DELETE] Checklist sync failed for shift ${s.shift_id}:`, sync.error);
                     }

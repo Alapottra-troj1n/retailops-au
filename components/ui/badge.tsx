@@ -78,6 +78,10 @@ function StatusBadge({ status, label, className, ghost }: { status: string; labe
         pooled_transfer: { variant: "warning", label: "Pool Posted (Transfer)" },
         swap_pending: { variant: "warning", label: "Swap Requested" },
         transfer_pending: { variant: "warning", label: "Transfer Requested" },
+        // Shift swap request states (ShiftSwapRequest.status), as shown on Approvals.
+        pending_approval: { variant: "warning", label: "Awaiting approval" },
+        pending_acceptance: { variant: "default", label: "Awaiting colleague" },
+        expired: { variant: "secondary", label: "Expired" },
         insert: { variant: "success", label: "Created" },
         update: { variant: "warning", label: "Updated" },
         delete: { variant: "danger", label: "Deleted" },
