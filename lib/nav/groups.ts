@@ -209,6 +209,9 @@ export const NAV: Record<NavRole, NavEntry[]> = {
             m('compliance', 'Compliance', '/owner/compliance'),
             m('visitor_log', 'Visitor Logs', '/owner/visitor-log'),
         ]),
+        entry('messages', 'Announcements', 'Megaphone', [
+            m('messages', 'Announcements', '/owner/announcements'),
+        ]),
         entry('time', 'Worklog', 'Clock', [
             m('timesheets', 'Timesheets', '/owner/timesheets'),
             m('attendance', 'Attendance', '/owner/attendance'),
@@ -265,6 +268,9 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('compliance', 'Operations', 'ClipboardCheck', [
             m('compliance', 'Compliance', '/manager/compliance'),
             m('visitor_log', 'Visitor Logs', '/manager/visitor-log'),
+        ]),
+        entry('messages', 'Announcements', 'Megaphone', [
+            m('messages', 'Announcements', '/manager/announcements'),
         ]),
         // Personal scope — kept out of Worklog, which for a
         // manager is their TEAM's hours. Mixing the two makes it unclear whose

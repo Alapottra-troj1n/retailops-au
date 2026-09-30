@@ -4,9 +4,11 @@ import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import {
     Bell, X, ChevronLeft, Trash2, CheckCheck,
-    ArrowLeftRight, CalendarClock, Umbrella, ShoppingCart, ClipboardCheck, Clock, Wallet,
+    ArrowLeftRight, CalendarClock, Megaphone, Umbrella, ShoppingCart, ClipboardCheck, Clock, Wallet,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
+import { MessageViewer } from "@/components/messages/message-viewer";
+import { KIND_META, kindFromEntityType } from "@/components/messages/kind-meta";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody } from "@/components/ui/dialog";
@@ -26,12 +28,17 @@ interface NotificationData {
     is_read: boolean;
     created_at: string;
     entity_id: string | null;
+    entity_type?: string | null;
     link_url?: string | null;
 }
 
 /** An icon for the kind of notification, so a list can be scanned at a glance. */
-function iconFor(type: string) {
+function iconFor(type: string, entityType?: string | null) {
     const t = type.toUpperCase();
+    if (t === "STAFF_MESSAGE") {
+        const kind = kindFromEntityType(entityType);
+        return kind ? KIND_META[kind].icon : Megaphone;
+    }
     if (t.includes("SWAP") || t.includes("TRANSFER") || t.includes("POOL")) return ArrowLeftRight;
     if (t.includes("LEAVE")) return Umbrella;
     if (t.includes("ORDER")) return ShoppingCart;
@@ -71,6 +78,8 @@ export function NotificationBell() {
     const [expandedId, setExpandedId] = useState<string | null>(null);
     // Phone: the notification whose full text is open in the bottom sheet.
     const [selected, setSelected] = useState<NotificationData | null>(null);
+    // A staff message open in the viewer (from the bell, or a push link's ?message=<id>).
+    const [viewingMessageId, setViewingMessageId] = useState<string | null>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const bellRef = useRef<HTMLButtonElement>(null);
     const queryClient = useQueryClient();
@@ -157,6 +166,25 @@ export function NotificationBell() {
         };
     }, [open, isPhone]);
 
+
+    // A push notification for a staff message opens `<dashboard>?message=<id>`:
+    // show it on arrival, then drop the parameter so a refresh does not reopen it.
+    // Read from window rather than useSearchParams, which would force every
+    // statically rendered page that shows the bell into a Suspense boundary.
+    useEffect(() => {
+        if (!user) return;
+        const params = new URLSearchParams(window.location.search);
+        const id = params.get("message");
+        if (!id) return;
+        params.delete("message");
+        const rest = params.toString();
+        // Deferred a tick: the URL is outside React, so this is syncing from it.
+        const t = setTimeout(() => {
+            setViewingMessageId(id);
+            router.replace(`${window.location.pathname}${rest ? `?${rest}` : ""}`, { scroll: false });
+        }, 0);
+        return () => clearTimeout(t);
+    }, [pathname, user, router]);
 
     // Mutation to mark as read
     const markAsReadMutation = useMutation({
@@ -258,7 +286,17 @@ export function NotificationBell() {
         return route ? resolveNotificationLink(route, user.role) : null;
     };
 
+    /** A staff message always opens in the message viewer (read + acknowledge). */
+    const openStaffMessage = (n: NotificationData) => {
+        if (n.type !== "STAFF_MESSAGE" || !n.entity_id) return false;
+        if (!n.is_read) markAsReadMutation.mutate([n.id]);
+        setOpen(false);
+        setViewingMessageId(n.entity_id);
+        return true;
+    };
+
     const handleNotificationClick = (n: NotificationData) => {
+        if (openStaffMessage(n)) return;
         if (!n.is_read) {
             markAsReadMutation.mutate([n.id]);
         }
@@ -277,6 +315,7 @@ export function NotificationBell() {
      * that does not opens in a bottom sheet so the whole message can be read.
      */
     const openFromPanel = (n: NotificationData) => {
+        if (openStaffMessage(n)) return;
         if (!n.is_read) markAsReadMutation.mutate([n.id]);
         const route = routeFor(n);
         if (route) goTo(route);
@@ -401,7 +440,7 @@ export function NotificationBell() {
                         ) : (
                             <ul className="flex flex-col gap-2.5">
                                 {visible.map((n) => {
-                                    const Icon = iconFor(n.type);
+                                    const Icon = iconFor(n.type, n.entity_type);
                                     return (
                                         <li key={n.id} className="relative">
                                             <button
@@ -477,6 +516,7 @@ export function NotificationBell() {
     return (
         <div ref={dropdownRef} className="relative">
             {bell}
+            <MessageViewer messageId={viewingMessageId} onClose={() => setViewingMessageId(null)} />
 
             {isPhone ? (
                 <>

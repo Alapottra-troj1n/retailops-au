@@ -34,7 +34,8 @@ export type ModuleKey =
     | 'order_guide'
     | 'orders'
     | 'audit'
-    | 'settings';
+    | 'settings'
+    | 'messages';
 
 export interface ModuleDef {
     /** Shown in the permission matrix and as the nav label. */
@@ -271,6 +272,15 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         icon: 'Settings',
         paths: ['/owner/settings', '/manager/settings'],
         api: ['/api/business', '/api/roles', '/api/holidays', '/api/stripe'],
+        ownerOnly: true,
+    },
+    messages: {
+        label: 'Announcements',
+        description: 'Send announcements — reminders, instructions and warnings — to staff, and see who has read them.',
+        icon: 'Megaphone',
+        paths: ['/owner/announcements', '/manager/announcements'],
+        api: ['/api/messages'],
+        // Owners and managers only (built-in prefix access); never granted to a custom role.
         ownerOnly: true,
     },
 };

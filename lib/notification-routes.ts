@@ -142,6 +142,12 @@ export function getNotificationRoute(
     return '/dashboard';
   }
 
+  // A staff message opens on the reader's dashboard, on top (the bell reads
+  // ?message=<id> on any page). Used for the push link; in-app the bell opens it directly.
+  if (type === 'STAFF_MESSAGE' && entityId) {
+    return `/dashboard?message=${entityId}`;
+  }
+
   if (type === 'SHIFT_POOL_AVAILABLE') {
     if (userRole === 'manager' || userRole === 'owner') return '/manager/shifts?tab=pool';
     return '/employee/shifts?tab=pool';

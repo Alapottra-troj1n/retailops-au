@@ -19,11 +19,11 @@
 export const ROLE_PAGES: Record<'owner' | 'manager' | 'supervisor' | 'employee', readonly string[]> = {
     owner: [
         'analytics', 'approvals', 'attendance', 'audit', 'checklists', 'compliance', 'dashboard',
-        'employees', 'leave', 'order-guide', 'orders', 'payroll', 'roster', 'sales', 'settings',
+        'employees', 'leave', 'announcements', 'order-guide', 'orders', 'payroll', 'roster', 'sales', 'settings',
         'timesheets', 'visitor-log',
     ],
     manager: [
-        'approvals', 'attendance', 'checklists', 'compliance', 'dashboard', 'leave', 'order-guide',
+        'approvals', 'attendance', 'checklists', 'compliance', 'dashboard', 'leave', 'announcements', 'order-guide',
         'orders', 'roster', 'settings', 'shifts', 'team', 'timesheets', 'visitor-log',
     ],
     supervisor: ['attendance', 'dashboard', 'roster'],

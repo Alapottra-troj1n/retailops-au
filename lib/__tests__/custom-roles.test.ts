@@ -729,9 +729,11 @@ describe('normalisePermissions — reject rather than silently drop', () => {
         expect(normalisePermissions(['roster']).permissions).toEqual({});
     });
 
-    it('marks exactly settings and audit as ungrantable', () => {
+    it('marks exactly settings, audit and messages as ungrantable', () => {
         const ownerOnly = Object.keys(MODULES).filter((k) => (MODULES as any)[k].ownerOnly);
-        expect(ownerOnly.sort()).toEqual(['audit', 'settings']);
+        // messages: owners and managers send staff messages; never a custom-role grant.
+        expect(ownerOnly.sort()).toEqual(['audit', 'messages', 'settings']);
+        expect(GRANTABLE_MODULES).not.toContain('messages');
         expect(GRANTABLE_MODULES).not.toContain('settings');
         expect(GRANTABLE_MODULES).not.toContain('audit');
     });

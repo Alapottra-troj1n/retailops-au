@@ -5,6 +5,7 @@ import { createNotification } from '@/lib/notifications';
 import { createBusinessTimestamp } from '@/lib/timezone-utils';
 import { businessNow, normalizeLocalTimestamp } from '@/lib/business-time';
 import { assertCronRequest } from '@/lib/cron-auth';
+import { dispatchDueMessages } from '@/lib/staff-messages';
 
 /** A stored business-local timestamp as a UTC ISO instant, using its own date part. */
 function localToUtc(value: string, tz: string): string {
@@ -48,6 +49,17 @@ async function handleReminders(request: NextRequest) {
         const supabase = createAdminClient();
         const now = new Date();
 
+        // Scheduled staff messages ride on this 5-minute tick (migration 045),
+        // so they need no pg_cron job of their own. Isolated: a failure here
+        // must not stop the clock-in/out reminders below.
+        let staffMessages: { sent: number; failed: number } | { error: string } = { sent: 0, failed: 0 };
+        try {
+            staffMessages = await dispatchDueMessages(supabase, now);
+        } catch (msgErr) {
+            console.error('[shift-reminders] Scheduled staff messages failed:', msgErr);
+            staffMessages = { error: msgErr instanceof Error ? msgErr.message : String(msgErr) };
+        }
+
         // 1. Fetch all businesses to process them timezone-by-timezone
         const { data: businesses, error: bizError } = await supabase
             .from('Business')
@@ -55,7 +67,7 @@ async function handleReminders(request: NextRequest) {
 
         if (bizError) throw bizError;
         if (!businesses || businesses.length === 0) {
-            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0 }, 'No businesses found');
+            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages }, 'No businesses found');
         }
 
         let notifiedClockIn = 0;
@@ -204,7 +216,7 @@ async function handleReminders(request: NextRequest) {
             }
         }
 
-        return successResponse({ notifiedClockIn, notifiedClockOut }, 'Reminders check complete');
+        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages }, 'Reminders check complete');
     } catch (err: any) {
         console.error('[cron/shift-reminders] Error:', err);
         return errorResponse(err.message || 'Internal server error', 500);
