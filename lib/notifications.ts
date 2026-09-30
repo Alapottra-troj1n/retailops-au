@@ -71,6 +71,7 @@ export type NotificationType =
     | 'SHIFT_POOL_AVAILABLE'
     | 'SHIFT_RELEASED'         // Sent to owner/managers when shifts are unassigned (deactivation, leave)
     | 'BROADCAST'
+    | 'STAFF_MESSAGE'            // An owner/manager reminder, instruction or warning (lib/staff-messages.ts)
     | 'ATTENDANCE_REQUESTED'
     | 'CHECKLIST_REMINDER'
     | 'SHIFT_CLOCK_IN_REMINDER'
@@ -192,7 +193,9 @@ export async function createNotification(params: CreateNotificationParams) {
         // Use the admin client specifically for this lookup so that RLS on
         // UserNotificationPreference never causes disabled preferences to be
         // silently ignored (which would send notifications the user turned off).
-        if (type !== 'BROADCAST') {
+        // A staff message is a direct instruction from the business: it is
+        // never muted by a personal preference, like a broadcast.
+        if (type !== 'BROADCAST' && type !== 'STAFF_MESSAGE') {
             const adminClient = createAdminClient();
             // "Please approve this swap" was split out of SHIFT_SWAP_REQUESTED
             // only so its link lands on Approvals; the "Shift Requests"

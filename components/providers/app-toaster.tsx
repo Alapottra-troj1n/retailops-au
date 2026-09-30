@@ -6,7 +6,8 @@ import { Toaster } from "sonner";
 /**
  * Where pop-up messages appear.
  *
- * Desktop keeps the top-right corner. On the phone layout (under 1024px, the
+ * Desktop uses the bottom-right corner: top-right sat over every page's header
+ * action ("New message", "Add Shift") until a prompt was answered. On the phone layout (under 1024px, the
  * same breakpoint as the bottom app bar) they sit at the bottom, just above
  * that bar: at the top they covered the roster's week and day arrows, and the
  * "Enable Real-time Alerts" prompt stays until answered, so it blocked
@@ -27,7 +28,7 @@ export function AppToaster() {
 
     return (
         <Toaster
-            position={isPhone ? "bottom-center" : "top-right"}
+            position={isPhone ? "bottom-center" : "bottom-right"}
             richColors
             closeButton
             // Clear the bottom app bar (~64px + the phone's safe area).
