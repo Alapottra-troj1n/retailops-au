@@ -10,7 +10,7 @@ import { apiGet, apiDelete } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
 import { Download, Search, AlertTriangle, Trash2, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { toDateKey, shiftDateKey } from "@/lib/calendar-period";
-import { whenLabel } from "@/lib/relative-when";
+import { dayLabel } from "@/lib/relative-when";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
 import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
 import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
@@ -378,7 +378,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
 
                                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                                             <span className="tabular-nums font-medium text-slate-700">
-                                                {whenLabel(rep.submitted_at)}
+                                                {dayLabel(rep.submitted_at)}
                                             </span>
                                             <span>·</span>
                                             <span className="truncate max-w-28">{rep.submitted_by_name || "Unknown"}</span>

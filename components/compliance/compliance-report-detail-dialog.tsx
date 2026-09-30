@@ -35,7 +35,8 @@ const STATUS_STYLES: Record<string, string> = {
     completed: "bg-slate-50 text-slate-600 border-slate-200",
 };
 
-const WHEN = { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" } as const;
+// Date only: the log history shows the day a check was recorded, not the minute.
+const WHEN = { day: "numeric", month: "short", year: "numeric" } as const;
 
 /** Tiles that hold prose rather than a figure take the full row. */
 const WIDE_TYPES = new Set(["text", "textarea", "checklist", "grid", "signature"]);
@@ -116,7 +117,7 @@ export function ComplianceReportDetailDialog({
     const statusStyle = STATUS_STYLES[report.status] || "bg-slate-50 text-slate-500 border-slate-200";
     const statusLabel = report.status === "pending_approval" ? "pending sign-off" : report.status;
     const approval = report.approvals?.[0];
-    const when = new Date(report.submitted_at).toLocaleString("en-AU", WHEN);
+    const when = new Date(report.submitted_at).toLocaleDateString("en-AU", WHEN);
 
     // The form's own order. The API returns values in insertion order, which
     // is close to it but not guaranteed once a template has been edited.
@@ -207,7 +208,7 @@ export function ComplianceReportDetailDialog({
                             </Label>
                             <p className="text-xs font-semibold text-slate-700">
                                 {`${approval.manager?.first_name || ""} ${approval.manager?.last_name || ""}`.trim() || "Unknown"}
-                                {approval.approved_at ? ` · ${new Date(approval.approved_at).toLocaleString("en-AU", WHEN)}` : ""}
+                                {approval.approved_at ? ` · ${new Date(approval.approved_at).toLocaleDateString("en-AU", WHEN)}` : ""}
                             </p>
                             {approval.notes && (
                                 <p className="text-xs italic text-slate-600">&quot;{approval.notes}&quot;</p>

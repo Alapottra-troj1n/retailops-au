@@ -34,3 +34,23 @@ export function whenLabel(iso: string | null | undefined, now: Date = new Date()
     }
     return d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "2-digit" });
 }
+
+/**
+ * The same, without the time: Today · Yesterday · Thu 18 Sept · 18 Sept 25.
+ * For lists where only the day matters, such as the compliance log history.
+ */
+export function dayLabel(iso: string | null | undefined, now: Date = new Date()): string {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+
+    if (dayKey(d) === dayKey(now)) return "Today";
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (dayKey(d) === dayKey(yesterday)) return "Yesterday";
+
+    if (d.getFullYear() === now.getFullYear()) {
+        return d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+    }
+    return d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "2-digit" });
+}
