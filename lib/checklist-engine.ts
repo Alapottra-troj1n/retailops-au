@@ -1132,6 +1132,101 @@ export async function resyncTemplateShifts(
     return resyncShiftTasks(shiftIds, businessId, supabase, { onlyTemplateIds: ids });
 }
 
+/** Shifts of a business in progress right now: started, not yet ended. */
+export async function findOngoingShifts(businessId: string, supabase: SupabaseClient): Promise<UpcomingShift[]> {
+    const nowTs = businessNow(await getBusinessTimezone(businessId));
+    const { data, error } = await supabase
+        .from('Shift')
+        .select('shift_id, shift_type')
+        .eq('business_id', businessId)
+        .lte('start_time', nowTs)
+        .gt('end_time', nowTs);
+    if (error) throw error;
+    return (data || []) as UpcomingShift[];
+}
+
+/** In-progress shifts a change to this template can reach (same rules as upcoming ones). */
+export async function findOngoingShiftIdsForTemplate(
+    templateId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<string[]> {
+    const ongoing = await findOngoingShifts(businessId, supabase);
+    return findUpcomingShiftIdsForTemplates([templateId], businessId, supabase, ongoing);
+}
+
+/**
+ * Template edits normally stop at shifts that have started, so nobody's list
+ * changes mid-shift. When the manager chooses to, this brings the shifts in
+ * progress in line with the template as it is now:
+ *   - pending copies of its tasks get the new wording and settings;
+ *   - pending copies of tasks deleted from it are removed;
+ *   - re-sync adds new tasks and removes switched-off ones.
+ * Ticked tasks, tasks with a proof photo and filled compliance forms are never
+ * changed or removed.
+ */
+export async function applyTemplateChangesToOngoingShifts(
+    templateId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<{ shifts: number; added: number; removed: number }> {
+    const shiftIds = await findOngoingShiftIdsForTemplate(templateId, businessId, supabase);
+    if (shiftIds.length === 0) return { shifts: 0, added: 0, removed: 0 };
+
+    const [tplRes, itemsRes] = await Promise.all([
+        supabase.from('ChecklistTemplate').select('category').eq('template_id', templateId).eq('business_id', businessId).maybeSingle(),
+        supabase.from('ChecklistTemplateItem').select('*').eq('template_id', templateId),
+    ]);
+    if (tplRes.error) throw tplRes.error;
+    if (itemsRes.error) throw itemsRes.error;
+    const category = tplRes.data?.category ?? null;
+    const items = (itemsRes.data || []) as ChecklistTemplateItem[];
+
+    for (const item of items) {
+        await updatePendingCopiesOfItem(item, category, shiftIds, businessId, supabase);
+    }
+
+    // A deleted item's copies were unlinked from it (source_item_id cleared),
+    // so re-sync cannot tell them apart. Remove the untouched ones whose text
+    // is no longer a task of the template. Order tasks are keyed by category
+    // and left to re-sync.
+    let removedDeleted = 0;
+    if (category !== 'ordering') {
+        const currentTexts = new Set(items.filter(i => i.is_active !== false).map(i => i.task_text));
+        const { data: orphans, error } = await supabase
+            .from('ShiftChecklistItem')
+            .select('checklist_item_id, task_text')
+            .eq('business_id', businessId)
+            .eq('source_template_id', templateId)
+            .is('source_item_id', null)
+            .is('order_category_id', null)
+            .or('attach_source.is.null,attach_source.neq.adhoc')
+            .eq('status', 'pending')
+            .is('proof_image_url', null)
+            .is('compliance_submission_id', null)
+            .in('shift_id', shiftIds);
+        if (error) throw error;
+        const ids = (orphans || [])
+            .filter((o: { task_text: string }) => !currentTexts.has(o.task_text))
+            .map((o: { checklist_item_id: string }) => o.checklist_item_id);
+        if (ids.length > 0) {
+            const { count, error: delError } = await supabase
+                .from('ShiftChecklistItem')
+                .delete({ count: 'exact' })
+                .eq('business_id', businessId)
+                .eq('status', 'pending')
+                .is('proof_image_url', null)
+                .is('compliance_submission_id', null)
+                .in('checklist_item_id', ids);
+            if (delError) throw delError;
+            removedDeleted = count ?? 0;
+        }
+    }
+
+    const synced = await resyncShiftTasks(shiftIds, businessId, supabase, { onlyTemplateIds: [templateId], skipStarted: false });
+    return { shifts: shiftIds.length, added: synced.added, removed: synced.removed + removedDeleted };
+}
+
 type TemplateScope = {
     category?: string | null;
     description?: string | null;
@@ -1224,6 +1319,86 @@ export async function removePendingOrderCategoryTasks(
         removed += count ?? 0;
     }
     return removed;
+}
+
+/**
+ * In-progress shifts an order-category change can reach: those carrying an
+ * ordering template that includes it, and those already holding its task.
+ */
+export async function findOngoingShiftIdsForOrderCategory(
+    categoryId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<{ shiftIds: string[]; templateIds: string[] }> {
+    const ongoing = await findOngoingShifts(businessId, supabase);
+    if (ongoing.length === 0) return { shiftIds: [], templateIds: [] };
+    const templateIds = await findOrderingTemplateIdsForCategory(categoryId, businessId, supabase);
+    const reached = new Set(await findUpcomingShiftIdsForTemplates(templateIds, businessId, supabase, ongoing));
+    const { data, error } = await supabase
+        .from('ShiftChecklistItem')
+        .select('shift_id')
+        .eq('business_id', businessId)
+        .eq('order_category_id', categoryId)
+        .in('shift_id', ongoing.map(s => s.shift_id));
+    if (error) throw error;
+    for (const row of data || []) reached.add((row as { shift_id: string }).shift_id);
+    return { shiftIds: Array.from(reached), templateIds };
+}
+
+/**
+ * The order-category counterpart of applyTemplateChangesToOngoingShifts: brings
+ * the shifts in progress in line with the category as it is now — its name
+ * (default-worded tasks only), order days, responsible role and active flag.
+ * Ticked, photographed or form-linked tasks are never changed or removed.
+ */
+export async function applyOrderCategoryChangesToOngoingShifts(
+    categoryId: string,
+    businessId: string,
+    supabase: SupabaseClient
+): Promise<{ shifts: number; added: number; removed: number }> {
+    const { data: cat, error: catError } = await supabase
+        .from('OrderCategory')
+        .select('category_name, is_active, is_archived')
+        .eq('category_id', categoryId)
+        .eq('business_id', businessId)
+        .maybeSingle();
+    if (catError) throw catError;
+    if (!cat) return { shifts: 0, added: 0, removed: 0 };
+
+    const { shiftIds, templateIds } = await findOngoingShiftIdsForOrderCategory(categoryId, businessId, supabase);
+    if (shiftIds.length === 0) return { shifts: 0, added: 0, removed: 0 };
+
+    let removed = 0;
+    const untouched = (q: any) => q
+        .eq('business_id', businessId)
+        .eq('order_category_id', categoryId)
+        .eq('status', 'pending')
+        .is('compliance_submission_id', null)
+        .in('shift_id', shiftIds);
+
+    if (cat.is_active === false || cat.is_archived === true) {
+        // Nobody can order it any more, whichever template gave the task.
+        const { count, error } = await untouched(supabase.from('ShiftChecklistItem').delete({ count: 'exact' }))
+            .is('proof_image_url', null);
+        if (error) throw error;
+        removed += count ?? 0;
+    } else {
+        // Tasks with no template item behind them carry the default wording,
+        // which follows the category's name.
+        const { error } = await untouched(supabase.from('ShiftChecklistItem').update({
+            task_text: defaultOrderTaskText(cat.category_name),
+            instructions: defaultOrderTaskInstructions(cat.category_name, categoryId),
+        })).is('source_item_id', null);
+        if (error) throw error;
+    }
+
+    let added = 0;
+    if (templateIds.length > 0) {
+        const synced = await resyncShiftTasks(shiftIds, businessId, supabase, { onlyTemplateIds: templateIds, skipStarted: false });
+        added = synced.added;
+        removed += synced.removed;
+    }
+    return { shifts: shiftIds.length, added, removed };
 }
 
 /**
