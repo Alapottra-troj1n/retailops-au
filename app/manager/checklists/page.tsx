@@ -54,6 +54,7 @@ import {
 import Link from "next/link";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { toast } from "sonner";
+import { useApplyToOngoingPrompt } from "@/components/shifts/apply-to-ongoing-prompt";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 
 const CATEGORIES = [
@@ -378,9 +379,13 @@ export default function ChecklistsPage() {
         onError: (err: any) => toast.error(err.message),
     });
 
+    // After a template change, offer to apply it to shifts already in progress.
+    const { changed: templateChanged, prompt: applyOngoingPrompt } = useApplyToOngoingPrompt();
+
     const updateTemplateMutation = useMutation({
         mutationFn: ({ id, data }: { id: string, data: any }) => apiPut(`/checklist-templates/${id}`, data),
-        onSuccess: (res: unknown) => {
+        onSuccess: (res: unknown, variables) => {
+            templateChanged(variables.id);
             toast.success("Template updated successfully");
             const syncWarning = (res as { sync_warning?: string | null } | null)?.sync_warning;
             if (syncWarning) toast.warning(syncWarning);
@@ -416,7 +421,8 @@ export default function ChecklistsPage() {
             }
             toast.error(err.message || "Failed to update item");
         },
-        onSuccess: (res) => {
+        onSuccess: (res, variables) => {
+            templateChanged(variables.id);
             // The template row saved but the open shifts did not pick it up.
             // Silently swallowing this is how a compliance form linked to a task
             // could go missing from the shift it was meant for.
@@ -432,6 +438,7 @@ export default function ChecklistsPage() {
     const reorderItemsMutation = useMutation({
         mutationFn: ({ id, items }: { id: string, items: any[] }) =>
             apiPut(`/checklist-templates/${id}/items`, { items }),
+        onSuccess: (_, variables) => templateChanged(variables.id),
         onError: (err: any) => toast.error(err.message),
     });
 
@@ -446,7 +453,8 @@ export default function ChecklistsPage() {
     const addItemMutation = useMutation({
         mutationFn: ({ id, data }: { id: string, data: any }) =>
             apiPost(`/checklist-templates/${id}/items`, data),
-        onSuccess: () => {
+        onSuccess: (_, variables) => {
+            templateChanged(variables.id);
             toast.success("Task added");
             queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
             queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
@@ -457,7 +465,8 @@ export default function ChecklistsPage() {
     const removeItemMutation = useMutation({
         mutationFn: ({ id, itemId }: { id: string, itemId: string }) =>
             apiDelete(`/checklist-templates/${id}/items/${itemId}`),
-        onSuccess: (res: unknown) => {
+        onSuccess: (res: unknown, variables) => {
+            templateChanged(variables.id);
             toast.success("Task removed successfully");
             const syncWarning = (res as { sync_warning?: string | null } | null)?.sync_warning;
             if (syncWarning) toast.warning(syncWarning);
@@ -473,6 +482,7 @@ export default function ChecklistsPage() {
             return Promise.all(promises);
         },
         onSuccess: (_, variables) => {
+            templateChanged(variables.id);
             toast.success(`${variables.itemIds.length} tasks deleted successfully`);
             setSelectedTaskIds([]);
             setIsBulkDeleteDialogOpen(false);
@@ -2442,6 +2452,7 @@ export default function ChecklistsPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {applyOngoingPrompt}
         </DashboardLayout>
     );
 }

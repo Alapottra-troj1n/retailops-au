@@ -6,7 +6,7 @@ import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { assertBelongsToBusiness } from '@/lib/tenant';
 import { businessNow, hasShiftEnded, localDateOf } from '@/lib/business-time';
-import { buildTemplateTasks, rememberAttachedTemplates, shiftTaskKey } from '@/lib/checklist-engine';
+import { buildTemplateTasks, rememberAttachedTemplates, roleMayOrderCategory, shiftTaskKey } from '@/lib/checklist-engine';
 import { categoryOrdersOnDate } from '@/lib/order-guide-engine';
 import { callerEmployeeId, canManageShiftTasks } from '@/lib/roster-guards';
 
@@ -21,6 +21,75 @@ import { callerEmployeeId, canManageShiftTasks } from '@/lib/roster-guards';
  * only for a shift assigned to them. Adding or attaching tasks needs Task
  * Management (ROSTER_AUDIT.md 1.2).
  */
+
+const DAY_NAMES: Record<string, string> = {
+    Sun: 'Sunday', Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday',
+};
+
+/** "Monday, Wednesday and Friday" */
+function listDays(days: string[]): string {
+    const names = days.map(d => DAY_NAMES[d] ?? d);
+    return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * Why attaching these templates gave no tasks, in plain words: a short
+ * message for the toast, and one line per template for its details. The most
+ * common cause is a template whose name lists different days from its order
+ * category's order days — the category's days are the ones that count.
+ */
+function explainNoTasks(
+    templates: { template_id: string; name: string; category: string | null; selected_categories?: string[] | null }[],
+    templateItems: { template_id: string }[],
+    categories: { category_id: string; category_name: string; responsible_role?: string | null; order_days?: string[] | null }[],
+    shiftDate: string,
+    empRole: string
+): { message: string; details: string[] } {
+    const weekday = DAY_NAMES[['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(`${shiftDate}T00:00:00Z`).getUTCDay()]];
+    const details: string[] = [];
+    const notOrderedToday: string[] = [];
+
+    for (const t of templates) {
+        if (t.category !== 'ordering') {
+            if (!templateItems.some(i => i.template_id === t.template_id)) {
+                details.push(`"${t.name}" has no tasks in it yet. Add tasks to it in Task Management.`);
+            }
+            continue;
+        }
+
+        const selected = t.selected_categories || [];
+        const cats = selected.length > 0 ? categories.filter(c => selected.includes(c.category_id)) : categories;
+        if (selected.length > cats.length) {
+            details.push(`"${t.name}" uses an order category that is switched off or archived. Turn it back on in the Order Guide, or pick another category for this template.`);
+        }
+        if (selected.length === 0 && cats.length === 0) {
+            details.push(`"${t.name}" has no order categories to order. Set up categories in the Order Guide first.`);
+        }
+
+        for (const cat of cats) {
+            const days = cat.order_days ?? [];
+            if (!roleMayOrderCategory(empRole, cat.responsible_role)) {
+                details.push(`"${cat.category_name}" (in "${t.name}") can only be ordered by a ${cat.responsible_role}. The person on this shift is ${empRole === 'employee' ? 'an employee' : `a ${empRole}`}.`);
+            } else if (!categoryOrdersOnDate(cat, shiftDate)) {
+                notOrderedToday.push(cat.category_name);
+                details.push(`"${t.name}" uses the order category "${cat.category_name}", which is ordered on ${listDays(days)}. This shift is on ${weekday}, so there is nothing to order. If the template name lists other days, change the order days of "${cat.category_name}" in the Order Guide to match.`);
+            } else {
+                details.push(`"${cat.category_name}" (in "${t.name}") is already added by another template you picked.`);
+            }
+        }
+    }
+
+    if (details.length === 0) details.push('These templates have no active tasks. Add tasks to them in Task Management.');
+
+    const message = notOrderedToday.length > 0 && notOrderedToday.length === details.length
+        ? notOrderedToday.length === 1
+            ? `No tasks added. ${notOrderedToday[0]} is not ordered on ${weekday}s.`
+            : `No tasks added. None of these orders happen on ${weekday}s.`
+        : 'No tasks added for this shift.';
+
+    return { message, details };
+}
+
 /**
  * GET /api/shift/[id]/checklist
  * 
@@ -398,12 +467,8 @@ export async function PUT(
         const newItems = built.map(item => ({ ...item, sort_order: currentSortOrder++, attach_source: 'manual' as const }));
 
         if (newItems.length === 0) {
-            return errorResponse(
-                orderingTemplates.length > 0
-                    ? 'The selected templates have no tasks for this shift — none of their order categories is ordered on this day, or they have no active tasks.'
-                    : 'The selected templates have no active tasks. Please configure them first.',
-                400
-            );
+            const { message, details } = explainNoTasks(templates as any[], (itemsRes.data || []) as any[], categories, shiftDate, empRole);
+            return errorResponse(message, 400, { details });
         }
 
         const { data: insertedItems, error: insertError } = await supabase

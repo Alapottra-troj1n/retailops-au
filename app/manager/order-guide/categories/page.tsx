@@ -12,6 +12,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
+import { useApplyToOngoingPrompt } from "@/components/shifts/apply-to-ongoing-prompt";
 import Link from "next/link";
 import { CategoryForm } from "@/components/order-guide/CategoryForm";
 import {
@@ -127,10 +128,14 @@ export default function CategoryManagement() {
         },
     });
 
+    // After a category change, offer to apply it to shifts already in progress.
+    const { changed: categoryChanged, prompt: applyOngoingPrompt } = useApplyToOngoingPrompt("/order-categories", "order category");
+
     const updateMutation = useMutation({
         mutationFn: ({ id, updates }: { id: string; updates: any }) =>
             apiPatch(`/order-categories/${id}`, updates),
-        onSuccess: (res: unknown) => {
+        onSuccess: (res: unknown, variables) => {
+            categoryChanged(variables.id);
             toast.success("Category updated successfully!");
             const syncWarning = (res as { sync_warning?: string | null } | null)?.sync_warning;
             if (syncWarning) toast.warning(syncWarning);
@@ -162,7 +167,9 @@ export default function CategoryManagement() {
     const deleteMutation = useMutation({
         mutationFn: (id: string) =>
             apiDelete<{ archived?: boolean; sync_warning?: string | null } | null>(`/order-categories/${id}`),
-        onSuccess: (res) => {
+        onSuccess: (res, id) => {
+            // An archived category's order task should leave shifts in progress too.
+            if (res?.archived) categoryChanged(id);
             // A category with order history is archived, not deleted, so its
             // past orders and ticked tasks are kept.
             toast.success(res?.archived
@@ -819,6 +826,7 @@ export default function CategoryManagement() {
                     isLoading={updateMutation.isPending}
                 />
             </div>
+            {applyOngoingPrompt}
         </DashboardLayout>
     );
 }

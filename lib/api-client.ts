@@ -102,7 +102,10 @@ axiosInstance.interceptors.response.use(
             void redirectIfSignedOut();
         }
 
-        return Promise.reject(new Error(message));
+        // A route may explain the error line by line (errorResponse's `details`);
+        // carry it on the Error so the toast can show it behind an info button.
+        const details = (error.response?.data as any)?.details;
+        return Promise.reject(Object.assign(new Error(message), Array.isArray(details) ? { details } : {}));
     }
 );
 

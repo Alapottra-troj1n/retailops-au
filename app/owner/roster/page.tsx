@@ -38,6 +38,7 @@ import {
 import { describeSkipReasons } from "@/lib/roster-rules";
 import { useEffect } from "react";
 import { toast } from "sonner";
+import { showErrorToast } from "@/components/ui/error-toast";
 import { FormRunner } from "@/components/compliance/form-runner";
 import { OrderReportDetailDialog, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
 import { ShiftOrdersPanel } from "@/components/order-guide/shift-orders-panel";
@@ -1306,7 +1307,7 @@ export default function OwnerRosterPage() {
         },
         onError: (err: any) => {
             console.error('[RosterPage] attachTemplateMutation onError called:', err);
-            toast.error(err.message);
+            showErrorToast(err);
         },
     });
 
