@@ -546,8 +546,29 @@ function ManagerAttendanceContent() {
     const isLoading = isLoadingAttendance || isLoadingShifts || isLoadingChecklist;
 
 
+    /*
+      The records matching the search box, before the status filter. The
+      summary cards are counted from THIS, so searching for one employee shows
+      that employee's hours, absences and incomplete shifts. The cards used to
+      count every record whatever was searched, so they never changed. The
+      status filter is applied after: clicking "Absent" must not zero the
+      Incomplete card.
+    */
+    const searchedRecords: GroupedAttendance[] = useMemo(() => {
+        if (!searchQuery) return groupedRecords;
+
+        const q = searchQuery.toLowerCase();
+        return groupedRecords.filter(row => {
+            const firstName = row.Employee?.first_name?.toLowerCase() || "";
+            const lastName = row.Employee?.last_name?.toLowerCase() || "";
+            const searchDate = row.date || ""; // We can add formatting here if needed
+            const fullName = `${firstName} ${lastName}`;
+            return fullName.includes(q) || firstName.includes(q) || lastName.includes(q) || searchDate.includes(q);
+        });
+    }, [groupedRecords, searchQuery]);
+
     const filteredData: GroupedAttendance[] = useMemo(() => {
-        let list = groupedRecords;
+        let list = searchedRecords;
 
         if (statusFilter === "present") {
             list = list.filter(r => !r.is_absent && r.sessions.every(s => s.clock_in && s.clock_out));
@@ -559,17 +580,8 @@ function ManagerAttendanceContent() {
             list = list.filter(r => !r.is_absent && r.is_manual);
         }
 
-        if (!searchQuery) return list;
-
-        const q = searchQuery.toLowerCase();
-        return list.filter(row => {
-            const firstName = row.Employee?.first_name?.toLowerCase() || "";
-            const lastName = row.Employee?.last_name?.toLowerCase() || "";
-            const searchDate = row.date || ""; // We can add formatting here if needed
-            const fullName = `${firstName} ${lastName}`;
-            return fullName.includes(q) || firstName.includes(q) || lastName.includes(q) || searchDate.includes(q);
-        });
-    }, [groupedRecords, searchQuery, statusFilter]);
+        return list;
+    }, [searchedRecords, statusFilter]);
 
     const filteredEmployees = useMemo(() => {
         if (!searchQuery) return employees;
@@ -885,17 +897,17 @@ function ManagerAttendanceContent() {
         },
     ];
 
-    /* ── Summary stats ── */
-    const totalRecords = groupedRecords.length;
-    const totalAbsent = groupedRecords.filter((r: GroupedAttendance) => r.is_absent).length;
-    const missingPunch = groupedRecords.filter(
+    /* ── Summary stats — for the records the search matches (see searchedRecords) ── */
+    const totalRecords = searchedRecords.length;
+    const totalAbsent = searchedRecords.filter((r: GroupedAttendance) => r.is_absent).length;
+    const missingPunch = searchedRecords.filter(
         (r: GroupedAttendance) => !r.is_absent && r.sessions.some((s: Session) => !s.clock_in || !s.clock_out)
     ).length;
-    const manualEntries = groupedRecords.filter((r: GroupedAttendance) => !r.is_absent && r.is_manual).length;
-    const totalWorkedMinutes = groupedRecords
+    const manualEntries = searchedRecords.filter((r: GroupedAttendance) => !r.is_absent && r.is_manual).length;
+    const totalWorkedMinutes = searchedRecords
         .filter((r: GroupedAttendance) => !r.is_absent)
         .reduce((sum, r: GroupedAttendance) => sum + r.total_hours, 0);
-    const totalBreakMinutesAll = groupedRecords
+    const totalBreakMinutesAll = searchedRecords
         .filter((r: GroupedAttendance) => !r.is_absent)
         .reduce((sum, r: GroupedAttendance) => sum + r.total_break_minutes, 0);
 
