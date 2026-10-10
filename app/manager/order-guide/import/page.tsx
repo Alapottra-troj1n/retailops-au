@@ -23,6 +23,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { hasAccess } from "@/lib/permissions/modules";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
@@ -44,7 +45,10 @@ export default function SpreadsheetImport() {
     const { user } = useAuth();
     const router = useRouter();
     const queryClient = useQueryClient();
-    const basePath = "/owner/order-guide";
+    // Importing writes categories and items: the owner, or anyone whose roles
+    // grant Order Management at Add & edit or above.
+    const canImport = user?.role === "owner" || hasAccess(user?.permissions, "order_guide", "write");
+    const basePath = user?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
 
     // All state hooks must come before any early returns
     const [file, setFile] = useState<File | null>(null);
@@ -61,18 +65,20 @@ export default function SpreadsheetImport() {
     const { data: orderCategories = [] } = useQuery<any[]>({
         queryKey: ["order-categories-active"],
         queryFn: () => apiGet("/order-categories?is_active=true"),
-        enabled: user?.role === "owner",
+        enabled: canImport,
     });
 
-    // Redirect non-owners AFTER all hooks
+    // Redirect anyone who cannot import AFTER all hooks — back to the guide
+    // when they can at least view it.
+    const canViewGuide = user?.role === "owner" || hasAccess(user?.permissions, "order_guide", "read");
     React.useEffect(() => {
-        if (user && user.role !== "owner") {
-            router.replace("/manager/orders");
+        if (user && !canImport) {
+            router.replace(canViewGuide ? basePath : "/manager/orders");
         }
-    }, [user, router]);
+    }, [user, canImport, canViewGuide, basePath, router]);
 
     // Guard: spinner shown while redirecting
-    if (!user || user.role !== "owner") {
+    if (!user || !canImport) {
         return (
             <div className="flex items-center justify-center min-h-screen bg-slate-50">
                 <Loader2 className="h-8 w-8 animate-spin text-brand" />

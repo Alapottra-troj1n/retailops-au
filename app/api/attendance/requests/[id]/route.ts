@@ -39,6 +39,17 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
             return errorResponse('This request has already been processed.', 400);
         }
 
+        // An Attendance grant lets someone decide other people's corrections,
+        // never their own.
+        if (
+            authUser.role !== 'owner' &&
+            authUser.role !== 'manager' &&
+            authUser.employee_id &&
+            editReq.employee_id === authUser.employee_id
+        ) {
+            return errorResponse('You cannot approve or reject your own edit request.', 403);
+        }
+
         // 2. Apply changes if approved
         if (status === 'approved') {
             // Handle Start Time Change (CLOCK_IN)

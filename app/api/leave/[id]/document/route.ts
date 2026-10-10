@@ -48,7 +48,9 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
         const canReview =
             authUser.role === 'owner' ||
             authUser.role === 'manager' ||
-            (authUser.role === 'custom' && hasAccess(authUser.permissions, 'leave', 'read'));
+            // A custom role, or a manager/supervisor/Staff member holding a
+            // Leave add-on — their grant is in the same merged matrix.
+            hasAccess(authUser.permissions, 'leave', 'read');
 
         if (!isOwnRequest && !canReview) return errorResponse('Forbidden', 403);
 

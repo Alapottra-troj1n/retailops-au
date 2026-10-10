@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
+import { hasAccess } from "@/lib/permissions/modules";
 import { Badge } from "@/components/ui/badge";
 
 export default function OrderGuideDashboard() {
@@ -36,7 +37,16 @@ export default function OrderGuideDashboard() {
     const router = useRouter();
     const queryClient = useQueryClient();
     const todayStr = new Date().toISOString().split("T")[0];
-    const basePath = "/owner/order-guide";
+    /*
+      The owner, or anyone whose roles grant Order Management — a custom role,
+      or a manager or Staff member holding it as an add-on. This used to admit
+      the owner alone and send everyone else to /manager/orders, so a granted
+      "Order Management" link opened the order category list instead.
+      `permissions` carries the grant whatever page `role` reads as.
+    */
+    const canOpen = user?.role === "owner" || hasAccess(user?.permissions, "order_guide", "read");
+    const canEditGuide = user?.role === "owner" || hasAccess(user?.permissions, "order_guide", "write");
+    const basePath = user?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
 
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
 
@@ -52,25 +62,25 @@ export default function OrderGuideDashboard() {
     const { data: categories = [], isLoading: catsLoading } = useQuery({
         queryKey: ["order-categories"],
         queryFn: () => apiGet<any[]>("/order-categories"),
-        enabled: user?.role === "owner",
+        enabled: canOpen,
     });
 
     const { data: suppliers = [], isLoading: supsLoading } = useQuery({
         queryKey: ["order-suppliers"],
         queryFn: () => apiGet<any[]>("/order-suppliers"),
-        enabled: user?.role === "owner",
+        enabled: canOpen,
     });
 
     const { data: ordersData, isLoading: ordersLoading } = useQuery({
         queryKey: ["daily-orders", todayStr],
         queryFn: () => apiGet<any>(`/daily-orders?date=${todayStr}`),
-        enabled: user?.role === "owner",
+        enabled: canOpen,
     });
 
     const { data: pendingOrdersData, isLoading: pendingLoading } = useQuery({
         queryKey: ["daily-orders", "pending-all"],
         queryFn: () => apiGet<any>("/daily-orders?status=pending"),
-        enabled: user?.role === "owner",
+        enabled: canOpen,
     });
 
 
@@ -128,15 +138,15 @@ export default function OrderGuideDashboard() {
         },
     });
 
-    // Redirect non-owner managers away — AFTER all hooks
+    // Redirect anyone without Order Management away — AFTER all hooks
     React.useEffect(() => {
-        if (user && user.role !== "owner") {
+        if (user && !canOpen) {
             router.replace("/manager/orders");
         }
-    }, [user, router]);
+    }, [user, canOpen, router]);
 
     // Guard: show spinner while redirecting or user not yet loaded
-    if (!user || user.role !== "owner") {
+    if (!user || !canOpen) {
         return (
             <div className="flex items-center justify-center min-h-screen bg-slate-50">
                 <Loader2 className="h-8 w-8 animate-spin text-brand" />
@@ -191,7 +201,7 @@ export default function OrderGuideDashboard() {
         },
     ];
 
-    const quickLinks = [
+    const allQuickLinks = [
         {
             title: "Manage Categories & Items",
             description: "Create or modify categories and list product catalogs, min/max limits.",
@@ -221,6 +231,8 @@ export default function OrderGuideDashboard() {
             actionText: "View Reports",
         },
     ];
+    // Importing writes categories and items, so View only does not get it.
+    const quickLinks = allQuickLinks.filter((link) => canEditGuide || link.href !== `${basePath}/import`);
 
     return (
         <DashboardLayout

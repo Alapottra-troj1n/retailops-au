@@ -61,7 +61,7 @@ export default function ManagerLeavePage() {
       and /api/leave/[id] lets anyone withdraw their own pending request
       regardless of what their role can reach.
     */
-    const { canWrite: canDecideLeave } = useModulePermissions("leave");
+    const { canWrite: canDecideLeave, canDelete: canDeleteLeave } = useModulePermissions("leave");
 
     const [cancelId, setCancelId] = useState<string | null>(null);
 
@@ -138,6 +138,9 @@ export default function ManagerLeavePage() {
         },
         onError: (err: Error) => toast.error(err.message),
     });
+
+    const cancelTarget = leaveRequests.find((r) => r.request_id === cancelId);
+    const cancelIsOwn = !cancelTarget || cancelTarget.employee_id === user?.employee_id;
 
     const cancelMutation = useMutation({
         mutationFn: (id: string) => apiDelete(`/leave/${id}`),
@@ -394,6 +397,19 @@ export default function ManagerLeavePage() {
                                                 </>
                                             ) : null
                                         )}
+                                        {/* Someone else's request: only "Full access" deletes it.
+                                            Paid leave is part of a pay run and never deletable. */}
+                                        {lr.employee_id !== user?.employee_id && canDeleteLeave && !lr.paid_in_payroll_id && (
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                className="h-8 text-[hsl(var(--danger))]"
+                                                onClick={() => setCancelId(lr.request_id)}
+                                                aria-label="Delete leave request"
+                                            >
+                                                <Trash2 size={14} />
+                                            </Button>
+                                        )}
                                     </div>
                                 </div>
                             </CardContent>
@@ -541,9 +557,13 @@ export default function ManagerLeavePage() {
                 <DialogContent variant="sheet" className="sm:max-w-md">
                     <div className="p-5 sm:p-6 border-b border-[hsl(var(--border))]">
                         <DialogHeader className="text-left space-y-1 pr-6">
-                            <DialogTitle className="text-lg sm:text-xl font-bold">Cancel Leave Request?</DialogTitle>
+                            <DialogTitle className="text-lg sm:text-xl font-bold">
+                                {cancelIsOwn ? "Cancel Leave Request?" : "Delete Leave Request?"}
+                            </DialogTitle>
                             <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))]">
-                                This will delete your leave request. This action cannot be undone.
+                                {cancelIsOwn
+                                    ? "This will delete your leave request. This action cannot be undone."
+                                    : `This will delete ${cancelTarget?.Employee?.first_name?.trim() ? `${cancelTarget.Employee.first_name.trim()}'s` : "this"} leave request. This action cannot be undone.`}
                             </DialogDescription>
                         </DialogHeader>
                     </div>
@@ -555,7 +575,7 @@ export default function ManagerLeavePage() {
                                 loading={cancelMutation.isPending}
                                 onClick={() => cancelId && cancelMutation.mutate(cancelId)}
                             >
-                                Yes, Cancel Request
+                                {cancelIsOwn ? "Yes, Cancel Request" : "Yes, Delete Request"}
                             </Button>
                         </DialogFooter>
                     </div>

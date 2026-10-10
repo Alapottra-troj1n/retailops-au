@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
+import { hasAccess } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createNotification } from '@/lib/notifications';
 import { resyncShiftTasksSafely } from '@/lib/checklist-engine';
@@ -312,8 +313,21 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
         // ACTION: Approve/Reject (by Manager/Owner)
         if (action === 'approve' || action === 'reject') {
-            if (authUser.role !== 'manager' && authUser.role !== 'owner') {
-                return errorResponse('Only managers or owners can approve/reject swaps.', 403);
+            // Managers and owners, or anyone whose roles reach Roster at
+            // Add & edit — approving moves shifts, which is a roster edit.
+            // View only can see the queue but not decide it.
+            const isAdmin = authUser.role === 'manager' || authUser.role === 'owner';
+            if (!isAdmin && !hasAccess(authUser.permissions, 'roster', 'write')) {
+                return errorResponse('Only managers, owners or a role with Roster edit access can approve/reject swaps.', 403);
+            }
+            // A Roster grant does not let someone decide a swap they are part of.
+            if (
+                !isAdmin &&
+                authUser.employee_id &&
+                (swapRequest.requester_id === authUser.employee_id ||
+                    swapRequest.target_employee_id === authUser.employee_id)
+            ) {
+                return errorResponse('You cannot approve or reject a swap you are part of.', 403);
             }
 
             if (swapRequest.status !== 'pending_approval') {

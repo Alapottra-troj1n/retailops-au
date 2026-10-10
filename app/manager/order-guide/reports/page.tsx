@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
+import { hasAccess } from "@/lib/permissions/modules";
 import Link from "next/link";
 import { formatInTimezone } from "@/lib/timezone-utils";
 import { useRouter } from "next/navigation";
@@ -29,11 +30,15 @@ export default function OrderReports() {
     const { user, isLoading: isAuthLoading } = useAuth();
     const router = useRouter();
 
+    // The owner, or anyone whose roles grant Order Management (View only is
+    // enough — GET /api/order-reports asks for order_guide read).
+    const canView = user?.role === "owner" || hasAccess(user?.permissions, "order_guide", "read");
+
     useEffect(() => {
-        if (!isAuthLoading && user && user.role !== "owner") {
+        if (!isAuthLoading && user && !canView) {
             router.replace(user.role === "manager" ? "/manager/dashboard" : "/employee/dashboard");
         }
-    }, [user, isAuthLoading, router]);
+    }, [user, isAuthLoading, canView, router]);
 
     const basePath = user?.role === "owner" ? "/owner/order-guide" : "/manager/order-guide";
     
@@ -44,28 +49,28 @@ export default function OrderReports() {
     const { data: reports = [], isLoading, refetch } = useQuery<any[]>({
         queryKey: ["order-reports-history"],
         queryFn: () => apiGet<any[]>("/order-reports"),
-        enabled: user?.role === "owner",
+        enabled: canView,
     });
 
     // Populate category names for filter dropdown
     const categoriesList = useMemo(() => {
-        if (user?.role !== "owner") return [];
+        if (!canView) return [];
         const names = new Set<string>();
         reports.forEach(r => {
             if (r.categoryName) names.add(r.categoryName);
         });
         return Array.from(names);
-    }, [reports, user?.role]);
+    }, [reports, canView]);
 
     // Filter reports based on UI inputs
     const filteredReports = useMemo(() => {
-        if (user?.role !== "owner") return [];
+        if (!canView) return [];
         return reports.filter((report) => {
             if (selectedDate && report.date !== selectedDate) return false;
             if (categoryFilter !== "all" && report.categoryName !== categoryFilter) return false;
             return true;
         });
-    }, [reports, selectedDate, categoryFilter, user?.role]);
+    }, [reports, selectedDate, categoryFilter, canView]);
 
     // Group reports by date
     const reportsByDate = useMemo(() => {
@@ -113,7 +118,7 @@ export default function OrderReports() {
         document.body.removeChild(link);
     };
 
-    if (isAuthLoading || (user && user.role !== "owner")) {
+    if (isAuthLoading || (user && !canView)) {
         return (
             <DashboardLayout
                 role={(user?.role as any) || "employee"}
