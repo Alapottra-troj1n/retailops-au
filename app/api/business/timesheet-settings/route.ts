@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getAuthUser } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import {
     loadTimesheetSettings,
@@ -20,11 +21,11 @@ import {
  */
 export async function GET() {
     try {
-        const authUser = await getAuthUser();
-        if (!authUser) return errorResponse('Unauthorized', 401);
-        if (authUser.role !== 'owner' && authUser.role !== 'manager') {
-            return errorResponse('Forbidden', 403);
-        }
+        // Timesheets read, not owner/manager only: a custom role or add-on
+        // on /manager/timesheets needs the same pay-week start, or its weeks
+        // are drawn from a different day than everyone else's.
+        const authUser = await requirePermission('timesheets', 'read', 'owner', 'manager');
+        if (!authUser) return errorResponse('Forbidden', 403);
 
         // Admin client bypasses RLS — safe here because the caller's business
         // is taken from their verified claims, never from the request.

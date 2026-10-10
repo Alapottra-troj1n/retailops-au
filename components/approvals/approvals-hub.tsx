@@ -30,6 +30,8 @@ import {
 import { ApprovalsCalendar } from "./approvals-calendar";
 import { ApprovalDetailDialog } from "./approval-detail-dialog";
 import { ApproveOverShiftsDialog } from "@/components/leave/shift-conflicts";
+import { useAuth } from "@/hooks/use-auth";
+import { useModulePermissions } from "@/hooks/use-permissions";
 
 type ApprovalStatus = "all" | "pending" | "approved" | "rejected";
 
@@ -62,6 +64,25 @@ const STATUS_OPTIONS: { value: ApprovalStatus; label: string }[] = [
 
 export function ApprovalsHub({ role }: ApprovalsHubProps) {
     const queryClient = useQueryClient();
+
+    /*
+      Who may decide each kind of request follows the role's level on the
+      module it changes: leave -> Leave, attendance edits -> Attendance, swaps
+      -> Roster (approving moves shifts). View only sees the queue; Add & edit
+      and above approve and reject. Built-in roles are unaffected — the hook is
+      blanket-true for them. A custom role never decides its own request.
+    */
+    const { user } = useAuth();
+    const leavePerms = useModulePermissions("leave");
+    const attendancePerms = useModulePermissions("attendance");
+    const rosterPerms = useModulePermissions("roster");
+    const canDecide = (item: ApprovalItem): boolean => {
+        const perms =
+            item.type === "leave" ? leavePerms : item.type === "swap" ? rosterPerms : attendancePerms;
+        if (!perms.canWrite) return false;
+        if (perms.isCustomRole && user?.employee_id && item.employeeId === user.employee_id) return false;
+        return true;
+    };
 
     const searchParams = useSearchParams();
     /**
@@ -560,6 +581,7 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                                 onApprove={approveItem}
                                 onReject={setRejectTarget}
                                 onSelect={setDetailItem}
+                                canDecide={canDecide}
                             />
                         )}
                     </TabsContent>
@@ -572,6 +594,7 @@ export function ApprovalsHub({ role }: ApprovalsHubProps) {
                 onClose={() => setDetailItem(null)}
                 onApprove={approveItem}
                 onReject={setRejectTarget}
+                canDecide={canDecide}
             />
 
             <ApproveOverShiftsDialog
@@ -643,6 +666,7 @@ function RequestList({
     onApprove,
     onReject,
     onSelect,
+    canDecide = () => true,
 }: {
     items: ApprovalItem[];
     loading?: boolean;
@@ -652,6 +676,8 @@ function RequestList({
     onApprove: (item: ApprovalItem) => void;
     onReject: (item: ApprovalItem) => void;
     onSelect?: (item: ApprovalItem) => void;
+    /** Whether the viewer may approve or reject this item. Defaults to yes. */
+    canDecide?: (item: ApprovalItem) => boolean;
 }) {
     if (loading) {
         return (
@@ -751,7 +777,7 @@ function RequestList({
                             {/* Desktop status badge + action buttons (hidden sm:flex keeps desktop identical) */}
                             <div className="hidden sm:flex shrink-0 items-center gap-2">
                                 <StatusBadge status={item.status} />
-                                {item.isPending && (
+                                {item.isPending && canDecide(item) && (
                                     <>
                                         <Button
                                             variant="outline"
@@ -776,7 +802,7 @@ function RequestList({
                             </div>
 
                             {/* Mobile Action Buttons: full width touch targets at bottom of card */}
-                            {item.isPending && (
+                            {item.isPending && canDecide(item) && (
                                 <div className="grid grid-cols-2 gap-2 pt-2.5 mt-1 border-t border-[hsl(var(--border))]/40 sm:hidden">
                                     <Button
                                         variant="outline"

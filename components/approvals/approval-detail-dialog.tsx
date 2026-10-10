@@ -28,11 +28,14 @@ export function ApprovalDetailDialog({
     onClose,
     onApprove,
     onReject,
+    canDecide = () => true,
 }: {
     item: ApprovalItem | null;
     onClose: () => void;
     onApprove: (item: ApprovalItem) => void;
     onReject: (item: ApprovalItem) => void;
+    /** Whether the viewer may approve or reject this item. Defaults to yes. */
+    canDecide?: (item: ApprovalItem) => boolean;
 }) {
     if (!item) return null;
 
@@ -219,7 +222,7 @@ export function ApprovalDetailDialog({
                 </DialogBody>
 
                 {/* Decided requests keep the dialog for reading, without action buttons */}
-                {item.isPending && (
+                {item.isPending && canDecide(item) && (
                     <DialogFooter className="border-t border-[hsl(var(--border))] pt-3">
                         <Button
                             variant="outline"

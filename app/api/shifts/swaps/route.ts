@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requirePermission, getScopedAuthUser, hasAccess } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { createNotification } from '@/lib/notifications';
 import { businessNow } from '@/lib/business-time';
@@ -16,7 +16,10 @@ import { LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leav
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await getAuthUser();
+        // Scoped on Roster: approving a swap moves shifts on the roster, so a
+        // Roster grant is what lets someone review them. Staff holding it as an
+        // add-on still see only their own on /employee/shifts.
+        const authUser = await getScopedAuthUser('roster', 'read');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         // Employees must have an employee_id linked to their account
@@ -118,7 +121,10 @@ export async function GET(request: NextRequest) {
         // Unified visibility logic: Show personal requests OR pooled shifts OR pending approvals for management.
         // The Approvals page asks for ?scope=approvals: managers and owners then get the
         // business's full history, so its Approved / Rejected filters are not always empty.
-        const isManagerOrOwner = authUser.role === 'manager' || authUser.role === 'owner';
+        const isManagerOrOwner =
+            authUser.role === 'manager' ||
+            authUser.role === 'owner' ||
+            (authUser.role === 'custom' && hasAccess(authUser.permissions, 'roster', 'read'));
         const approvalsHistory = isManagerOrOwner && new URL(request.url).searchParams.get('scope') === 'approvals';
         const finalSwaps = enrichedSwaps.filter((swap: any) => {
             const employeeId = authUser.employee_id;

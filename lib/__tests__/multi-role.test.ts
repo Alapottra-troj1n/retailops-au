@@ -90,8 +90,11 @@ import {
 } from '@/lib/permissions';
 import { roleClaimsFor, type HeldCustomRole } from '@/lib/permissions/resolve-roles';
 import { parseRoleAssignment, finalRoleSet, sameRoleSet } from '@/lib/permissions/assign-roles';
-import { withAddOnEntries, navEntriesFor, memberId } from '@/lib/nav/groups';
+import { withAddOnEntries, navEntriesFor, memberId, buildCustomNavEntries } from '@/lib/nav/groups';
 import { PUT as UPDATE_EMPLOYEE } from '@/app/api/employees/[id]/route';
+import { GET as LIST_LEAVE } from '@/app/api/leave/route';
+import { DELETE as DELETE_LEAVE } from '@/app/api/leave/[id]/route';
+import { PUT as DECIDE_ATTENDANCE_EDIT } from '@/app/api/attendance/requests/[id]/route';
 
 const held = (id: string, name: string, permissions: Record<string, string>, slug: string | null = null): HeldCustomRole => ({
     role_id: id, name, slug, permissions: permissions as any, is_primary: false,
@@ -390,9 +393,13 @@ describe('withAddOnEntries — add-on modules land where they normally live', ()
     });
 
     it('puts a team page BESIDE the personal one, named so the two are told apart', () => {
+        // The Staff nav is flat, so the team page is its own row, directly
+        // under the personal one — not folded into a group.
         const entries = withAddOnEntries(navEntriesFor('employee'), { timesheets: 'read' } as any);
-        const worklog = entries.find((e) => e.id === 'time')!;
-        const timesheets = worklog.members.filter((m) => m.key === 'timesheets');
+        const at = entries.findIndex((e) => e.id === 'timesheets');
+        expect(entries[at + 1].label).toBe('Team Timesheets');
+        expect(entries.every((e) => e.members.length === 1)).toBe(true);
+        const timesheets = entries.flatMap((e) => e.members).filter((m) => m.key === 'timesheets');
         expect(timesheets.map((m) => [m.label, m.href])).toEqual([
             ['Timesheets', '/employee/timesheets'],
             ['Team Timesheets', '/manager/timesheets'],
@@ -467,18 +474,52 @@ describe('withAddOnEntries — add-on modules land where they normally live', ()
         }
     });
 
-    it('joins the group the module belongs to', () => {
-        const entries = withAddOnEntries(navEntriesFor('employee'), { leave: 'write', approvals: 'read' } as any);
-        const worklog = entries.find((e) => e.id === 'time')!;
-        expect(worklog.members.map((m) => m.label)).toContain('Approvals');
-        expect(entries.filter((e) => e.id === 'time')).toHaveLength(1);
+    it('joins the group the module belongs to — on a grouped nav', () => {
+        const entries = withAddOnEntries(navEntriesFor('manager'), { order_guide: 'read' } as any, 'manager');
+        const workflow = entries.filter((e) => e.id === 'ordering');
+        expect(workflow).toHaveLength(1);
+        expect(workflow[0].members.map((m) => m.label)).toContain('Order Management');
     });
 
-    it('a single link that becomes a group takes the group name', () => {
-        const entries = withAddOnEntries(navEntriesFor('employee'), { checklists: 'read' } as any);
-        const ordering = entries.find((e) => e.id === 'ordering')!;
-        expect(ordering.label).toBe('Workflow');
-        expect(ordering.members.map((m) => m.label)).toEqual(['Orders', 'Task Management']);
+    it('keeps a flat Staff nav flat — each add-on is its own row, named after the module', () => {
+        const entries = withAddOnEntries(
+            navEntriesFor('employee'),
+            { leave: 'write', approvals: 'read', checklists: 'read' } as any,
+            'employee'
+        );
+        expect(entries.every((e) => e.members.length === 1)).toBe(true);
+        expect(entries.map((e) => e.label)).toEqual(expect.arrayContaining(['Approvals', 'Task Management', 'Team Leave']));
+        expect(entries.map((e) => e.label)).not.toContain('Worklog');
+        expect(entries.map((e) => e.label)).not.toContain('Workflow');
+        // Their own Orders row is untouched.
+        expect(entries.find((e) => e.id === 'orders')?.label).toBe('Orders');
+    });
+
+    it('a new single-link entry is named after its link, and takes the group name once a sibling joins', () => {
+        // A grouped nav whose Operations group is down to one link.
+        const base = [
+            ...navEntriesFor('manager').filter((e) => e.id !== 'compliance'),
+            { id: 'compliance', label: 'Compliance', icon: 'ShieldCheck', href: '/manager/compliance',
+              members: [{ key: 'compliance' as const, label: 'Compliance', href: '/manager/compliance' }] },
+        ];
+        const joined = withAddOnEntries(base, { visitor_log: 'read' } as any, 'manager');
+        const ops = joined.find((e) => e.id === 'compliance')!;
+        expect(ops.label).toBe('Operations');
+        expect(ops.members.map((m) => m.label)).toEqual(['Compliance', 'Visitor Logs']);
+
+        // A lone Approvals link is called "Approvals", not "Worklog".
+        const solo = withAddOnEntries(navEntriesFor('manager').filter((e) => e.id !== 'time'), { approvals: 'read' } as any, 'manager');
+        expect(solo.find((e) => e.id === 'time')?.label).toBe('Approvals');
+    });
+
+    it('gives each Staff team row its own icon, so the collapsed sidebar can tell them apart', () => {
+        const entries = withAddOnEntries(
+            navEntriesFor('employee'),
+            { attendance: 'read', timesheets: 'read', leave: 'read', dashboard: 'read' } as any,
+            'employee'
+        );
+        const icons = entries.map((e) => e.icon);
+        expect(new Set(icons).size).toBe(icons.length);
     });
 
     it('adds nothing when nothing is granted', () => {
@@ -564,5 +605,85 @@ describe('PUT /api/employees/[id] — only the owner changes anyone\'s access', 
         const res = await call(UPDATE_EMPLOYEE, { custom_role_ids: ['r-elsewhere'] }, 'E1');
         expect(res.status).toBe(400);
         expect(rpcCalls).toHaveLength(0);
+    });
+});
+
+// ───────────────── the level decides: view, add & edit, full access ─────────────────
+
+describe('Leave and attendance follow the role level — view sees, edit decides, full access deletes', () => {
+    const colleagueLeave = {
+        request_id: 'L1', employee_id: 'E-other', business_id: 'biz-1', status: 'pending', paid_in_payroll_id: null,
+    };
+
+    it('GET /api/leave: Staff + Leave (view) see the team on /manager/leave, only their own on /employee/leave', async () => {
+        tables.LeaveRequest = { data: [], error: null };
+        authUser = staffWith({ leave: 'read' });
+
+        pagePath = '/manager/leave';
+        await call(LIST_LEAVE, undefined);
+        expect(ops.find((o) => o.table === 'LeaveRequest')!.filters).not.toContainEqual(['employee_id', 'E1']);
+
+        ops = [];
+        pagePath = '/employee/leave';
+        await call(LIST_LEAVE, undefined);
+        expect(ops.find((o) => o.table === 'LeaveRequest')!.filters).toContainEqual(['employee_id', 'E1']);
+    });
+
+    it('DELETE /api/leave/[id]: Add & edit cannot delete a colleague\'s leave', async () => {
+        tables.LeaveRequest = { data: colleagueLeave, error: null };
+        authUser = staffWith({ leave: 'edit' });
+        const res = await call(DELETE_LEAVE, undefined, 'L1');
+        expect(res.status).toBe(403);
+        expect(ops.some((o) => o.table === 'LeaveRequest' && o.op === 'delete')).toBe(false);
+    });
+
+    it('DELETE /api/leave/[id]: Full access deletes a colleague\'s leave', async () => {
+        tables.LeaveRequest = { data: colleagueLeave, error: null };
+        tablesByOp.LeaveRequest = { delete: { data: [{ request_id: 'L1' }], error: null } };
+        tables.Employee = { data: { user_id: 'u-other' }, error: null };
+        tables.User = { data: { role: 'employee' }, error: null };
+        authUser = staffWith({ leave: 'write' });
+        const res = await call(DELETE_LEAVE, undefined, 'L1');
+        expect(res.status).toBe(200);
+        expect(ops.some((o) => o.table === 'LeaveRequest' && o.op === 'delete')).toBe(true);
+    });
+
+    it('DELETE /api/leave/[id]: Full access still cannot delete a manager\'s leave', async () => {
+        tables.LeaveRequest = { data: colleagueLeave, error: null };
+        tables.Employee = { data: { user_id: 'u-mgr' }, error: null };
+        tables.User = { data: { role: 'manager' }, error: null };
+        authUser = staffWith({ leave: 'write' });
+        const res = await call(DELETE_LEAVE, undefined, 'L1');
+        expect(res.status).toBe(403);
+    });
+
+    it('PUT /api/attendance/requests/[id]: View only cannot decide; Add & edit can, but never their own', async () => {
+        tables.AttendanceEditRequest = {
+            data: { request_id: 'A1', employee_id: 'E1', business_id: 'biz-1', status: 'pending' }, error: null,
+        };
+
+        authUser = staffWith({ attendance: 'read' });
+        expect((await call(DECIDE_ATTENDANCE_EDIT, { status: 'approved' }, 'A1')).status).toBe(401);
+
+        authUser = staffWith({ attendance: 'edit' });
+        const own = await call(DECIDE_ATTENDANCE_EDIT, { status: 'approved' }, 'A1');
+        expect(own.status).toBe(403);
+        expect(ops.some((o) => o.op === 'update')).toBe(false);
+    });
+});
+
+describe('buildCustomNavEntries — a custom role\'s sidebar', () => {
+    it('names a group with one link after that link — Order Management, not "Workflow"', () => {
+        const entries = buildCustomNavEntries({ order_guide: 'edit', visitor_log: 'read', leave: 'read', approvals: 'read' } as any);
+        const label = (id: string) => entries.find((e) => e.id === id)?.label;
+        expect(label('ordering')).toBe('Order Management');
+        expect(label('compliance')).toBe('Visitor Logs');
+        // Two links: the group keeps its own name.
+        expect(label('time')).toBe('Worklog');
+    });
+
+    it('keeps the group name once a second visible link is granted', () => {
+        const entries = buildCustomNavEntries({ order_guide: 'read', checklists: 'read' } as any);
+        expect(entries.find((e) => e.id === 'ordering')?.label).toBe('Workflow');
     });
 });

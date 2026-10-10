@@ -427,8 +427,20 @@ export function buildCustomNavEntries(
         // the user has no way to reach. `defaultKey` is passed through but only
         // honoured when that child survived the permission filter; a role
         // without attendance must not land on /attendance.
+        //
+        // A group left with a single link is named after that link: "Workflow"
+        // over nothing but Order Management read as a different place from
+        // the page it opened. A second visible link brings the group name back.
         if (members.length > 0) {
-            out.push(entry(group.id, group.label, group.icon, members, group.defaultKey));
+            const visible = members.filter((member) => !member.hidden);
+            const solo = visible.length <= 1 ? (visible[0] ?? members[0]) : null;
+            out.push(entry(
+                group.id,
+                solo ? solo.label : group.label,
+                solo ? MODULES[solo.key].icon : group.icon,
+                members,
+                group.defaultKey
+            ));
         }
     }
 
@@ -469,6 +481,18 @@ const PAGE_OVERLAP: Partial<Record<NavRole, Partial<Record<ModuleKey, PageOverla
     supervisor: { roster: 'upgrade', attendance: 'upgrade' },
 };
 
+/**
+ * Icons for the TEAM row of a module a flat nav already lists personally.
+ * Only modules that can produce such a row need one: those not in
+ * PAGE_OVERLAP whose personal page is on the Staff or Supervisor nav.
+ */
+const TEAM_ICONS: Partial<Record<ModuleKey, string>> = {
+    dashboard: 'Gauge',
+    attendance: 'ClockCheck',
+    timesheets: 'Files',
+    leave: 'CalendarOff',
+};
+
 /** Exposed for tests: the overlap recorded for a base role and module. */
 export function pageOverlap(role: string | null | undefined, key: ModuleKey): PageOverlap | undefined {
     return PAGE_OVERLAP[role as NavRole]?.[key];
@@ -497,6 +521,11 @@ export function pageOverlap(role: string | null | undefined, key: ModuleKey): Pa
  *
  * The base nav is never reordered or renamed: people know where their own
  * things are, and an add-on that moved them would be a cost for a gain.
+ *
+ * A FLAT base nav (Staff, Supervisor: one row per module, no groups) stays
+ * flat. Grouping was taken out of the Staff nav on purpose, so an add-on must
+ * not fold Approvals into a "Worklog" there: every addition is its own row, and
+ * a team page is its own row directly under the personal one.
  */
 export function withAddOnEntries(
     base: NavEntry[],
@@ -509,7 +538,27 @@ export function withAddOnEntries(
     if (additions.length === 0) return base;
 
     const entries = base.map((navEntry) => ({ ...navEntry, members: [...navEntry.members] }));
+    const flat = base.every((navEntry) => navEntry.members.length === 1);
     const groupOrder = CUSTOM_GROUPS.map((g) => g.id);
+    // Where an entry sits in the full nav: by its own id when that is a group
+    // id, otherwise by the group its module belongs to. The Staff nav's ids
+    // are module keys ('shifts', 'orders'), and ranking by id alone gave them
+    // no place at all — so every add-on landed at the bottom.
+    const rankOf = (navEntry: NavEntry): number => {
+        const byId = groupOrder.indexOf(navEntry.id);
+        if (byId !== -1) return byId;
+        const key = navEntry.members[0]?.key;
+        return CUSTOM_GROUPS.findIndex((g) => g.members.some((member) => member.key === key));
+    };
+    const insertByRank = (created: NavEntry) => {
+        const rank = rankOf(created);
+        const before = entries.findIndex((e) => {
+            const r = rankOf(e);
+            return r !== -1 && rank !== -1 && r > rank;
+        });
+        if (before === -1) entries.push(created);
+        else entries.splice(before, 0, created);
+    };
 
     for (const key of additions) {
         const href = primaryPathFor(key);
@@ -533,12 +582,27 @@ export function withAddOnEntries(
                 // A group that landed on that page lands on its new address.
                 if (holder.href === previous) holder.href = href;
             } else if (!overlap) {
-                holder.members.push({ key, label: `Team ${MODULES[key].label}`, href, team: true });
+                const team: NavMember = { key, label: `Team ${MODULES[key].label}`, href, team: true };
+                if (flat) {
+                    // Its own row, straight under the personal one — with its
+                    // own icon, or the collapsed sidebar shows two identical ones.
+                    const teamEntry = entry(`${key}:team`, team.label, TEAM_ICONS[key] ?? MODULES[key].icon, [team]);
+                    entries.splice(entries.indexOf(holder) + 1, 0, teamEntry);
+                } else {
+                    holder.members.push(team);
+                }
             }
             continue;
         }
 
         const member: NavMember = { key, label: def?.label ?? MODULES[key].label, href, hidden: def?.hidden };
+
+        // A flat nav gets a plain row named after the module, in the place the
+        // full nav gives it.
+        if (flat) {
+            insertByRank(entry(key, member.label, MODULES[key].icon, [{ ...member, hidden: false }]));
+            continue;
+        }
 
         // 3. Into its usual group.
         const existing = group && entries.find((e) => e.id === group.id);
@@ -555,18 +619,21 @@ export function withAddOnEntries(
         }
 
         // 4. Its own entry, before the first base entry that comes later in the
-        // full nav. Base entries with no place in that order (a Staff member's
-        // standalone Visitor Logs) never decide the position.
+        // full nav. It keeps the group's id, so a later sibling joins it (and
+        // the rule above then renames it to the group) — but while it holds a
+        // single link it is named after that link: a "Worklog" row that opens
+        // Approvals reads as the wrong place.
+        const visible = !member.hidden;
         const created = group
-            ? entry(group.id, group.label, group.icon, [member], group.defaultKey)
+            ? entry(
+                group.id,
+                visible ? member.label : group.label,
+                visible ? MODULES[key].icon : group.icon,
+                [member],
+                group.defaultKey
+            )
             : entry(key, MODULES[key].label, MODULES[key].icon, [member]);
-        const rank = groupOrder.indexOf(created.id);
-        const before = entries.findIndex((e) => {
-            const r = groupOrder.indexOf(e.id);
-            return r !== -1 && rank !== -1 && r > rank;
-        });
-        if (before === -1) entries.push(created);
-        else entries.splice(before, 0, created);
+        insertByRank(created);
     }
 
     return entries;

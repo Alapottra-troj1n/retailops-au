@@ -26,6 +26,10 @@ import {
     ShoppingCart,
     UserCheck,
     Settings,
+    Gauge,
+    ClockCheck,
+    Files,
+    CalendarOff,
 } from "lucide-react";
 
 /**
@@ -64,6 +68,13 @@ export const MODULE_ICONS: Record<string, React.ReactNode> = {
     ShoppingCart: <ShoppingCart size={20} />,
     UserCheck: <UserCheck size={20} />,
     Settings: <Settings size={20} />,
+    // Team views of a module Staff also reach personally — see TEAM_ICONS in
+    // lib/nav/groups.ts. Distinct from the personal page's glyph, because the
+    // collapsed sidebar shows nothing but the icon.
+    Gauge: <Gauge size={20} />,
+    ClockCheck: <ClockCheck size={20} />,
+    Files: <Files size={20} />,
+    CalendarOff: <CalendarOff size={20} />,
 };
 
 /** Falls back to the dashboard glyph so an unmapped name never renders a hole. */

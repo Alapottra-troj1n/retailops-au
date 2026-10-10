@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { attachEmployeeNames } from '@/lib/employee-names';
 import { requireRole, getAuthUser } from '@/lib/auth';
-import { hasAccess } from '@/lib/permissions';
+import { hasAccess, getScopedAuthUser } from '@/lib/permissions';
 import { addDaysToDate, localDateOf } from '@/lib/business-time';
 import {
     successResponse,
@@ -31,7 +32,9 @@ import { calendarDays, maxLeaveHours } from '@/lib/leave-dates';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await getAuthUser();
+        // Scoped, so Staff holding a Leave add-on get the team list on
+        // /manager/leave and still only their own on /employee/leave.
+        const authUser = await getScopedAuthUser('leave', 'read');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -63,15 +66,23 @@ export async function GET(request: NextRequest) {
             if (employeeId) rosterQuery = rosterQuery.eq('employee_id', employeeId);
             const { data: rosterLeave, error: rosterErr } = await rosterQuery.order('start_date', { ascending: true });
             if (rosterErr) return errorResponse(rosterErr.message);
-            return successResponse(rosterLeave ?? []);
+            // The Employee read policy hides colleagues from a custom session.
+            return successResponse(await attachEmployeeNames(rosterLeave ?? [], authUser.business_id));
         }
         let query = supabase
             .from('LeaveRequest')
             .select('*, LeaveType(*), Employee(first_name, last_name)')
             .eq('business_id', authUser.business_id);
 
-        // Security: Employees can only see their own leave
-        if (authUser.role !== 'owner' && authUser.role !== 'manager') {
+        // Security: Employees can only see their own leave. A custom role (or
+        // an add-on) granted Leave reviews everyone's — PUT /api/leave/[id]
+        // already lets it decide them, and the page cannot decide what it
+        // cannot list.
+        const canSeeAll =
+            authUser.role === 'owner' ||
+            authUser.role === 'manager' ||
+            (authUser.role === 'custom' && hasAccess(authUser.permissions, 'leave', 'read'));
+        if (!canSeeAll) {
             query = query.eq('employee_id', authUser.employee_id);
         } else if (employeeId) {
             query = query.eq('employee_id', employeeId);
@@ -91,7 +102,13 @@ export async function GET(request: NextRequest) {
         // A LeaveRequest plus the embedded LeaveType/Employee the select joins in.
         type LeaveListRow = LeaveRequest & Record<string, unknown>;
         let rows: LeaveListRow[] = (data ?? []) as LeaveListRow[];
-        if (authUser.role === 'owner' || authUser.role === 'manager') {
+        // Anyone who can decide leave gets the conflicts — a custom role or
+        // add-on at Add & edit or above included.
+        const canDecideLeave =
+            authUser.role === 'owner' ||
+            authUser.role === 'manager' ||
+            (authUser.role === 'custom' && hasAccess(authUser.permissions, 'leave', 'write'));
+        if (canDecideLeave) {
             const pending = rows.filter(r => r.status === 'pending');
             const bounds = conflictLookupBounds(pending);
             if (bounds) {
@@ -121,6 +138,12 @@ export async function GET(request: NextRequest) {
                     : r
                 );
             }
+        }
+
+        // A custom reviewer's session cannot read colleagues' Employee rows,
+        // so their names come back empty — fill in just the names.
+        if (canSeeAll && authUser.role === 'custom') {
+            rows = await attachEmployeeNames(rows, authUser.business_id);
         }
 
         return successResponse(rows);

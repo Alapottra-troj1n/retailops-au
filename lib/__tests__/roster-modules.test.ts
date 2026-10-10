@@ -55,7 +55,11 @@ vi.mock('@/lib/auth', () => ({
     getBusinessTimezone: async () => 'Australia/Sydney',
     syncUserMetadata: async () => true,
 }));
-vi.mock('@/lib/permissions', () => ({ requirePermission: async () => h.authUser, hasAccess: () => false }));
+vi.mock('@/lib/permissions', () => ({
+    requirePermission: async () => h.authUser,
+    getScopedAuthUser: async () => h.authUser,
+    hasAccess: () => false,
+}));
 vi.mock('@/lib/audit', () => ({ logAudit: async () => undefined }));
 vi.mock('@/lib/checklist-engine', () => ({ resyncShiftTasksSafely: async () => undefined }));
 vi.mock('@/lib/leave-logic', async (orig) => ({

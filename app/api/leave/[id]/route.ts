@@ -1,7 +1,8 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole, getAuthUser, getBusinessTimezone } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requirePermission, hasAccess } from '@/lib/permissions';
+import { createAdminClient } from '@/lib/supabase/admin';
 import {
     successResponse,
     errorResponse
@@ -412,8 +413,12 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
         // Every caller is scoped to their own business, whatever their role.
         if (current.business_id !== authUser.business_id) return errorResponse('Leave request not found', 404);
 
-        // Security: Employees can only delete their own PENDING requests
-        if (authUser.role !== 'owner' && authUser.role !== 'manager') {
+        // Security: Employees can only delete their own PENDING requests.
+        // A custom role or add-on at Leave "Full access" deletes like a
+        // manager; View only and Add & edit cannot delete anyone else's.
+        const isAdmin = authUser.role === 'owner' || authUser.role === 'manager';
+        const canDeleteAny = isAdmin || hasAccess(authUser.permissions, 'leave', 'delete');
+        if (!canDeleteAny) {
             if (current.employee_id !== authUser.employee_id) return errorResponse('Forbidden', 403);
             if (current.status !== 'pending') return errorResponse('Cannot delete a processed leave request', 400);
         }
@@ -424,12 +429,42 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
             return errorResponse('This leave has been paid in a payroll run and cannot be deleted.', 400);
         }
 
-        const { error } = await supabase
+        // Deleting someone else's leave through a role grant: the same rule as
+        // approving it — a manager's or owner's leave is the owner's to touch.
+        const viaRoleGrant = !isAdmin && current.employee_id !== authUser.employee_id;
+        if (viaRoleGrant) {
+            const admin = createAdminClient();
+            const { data: targetEmp } = await admin
+                .from('Employee')
+                .select('user_id')
+                .eq('employee_id', current.employee_id)
+                .maybeSingle();
+            if (targetEmp?.user_id) {
+                const { data: targetUser } = await admin
+                    .from('User')
+                    .select('role')
+                    .eq('user_id', targetEmp.user_id)
+                    .maybeSingle();
+                if (targetUser?.role === 'manager' || targetUser?.role === 'owner') {
+                    return errorResponse('Leave requests for Managers/Owners can only be deleted by an Owner.', 403);
+                }
+            }
+        }
+
+        // The database's delete policy predates Leave grants and would match
+        // no row here, reporting success for a delete that never happened. The
+        // caller is authorised above and the row is checked to be in their
+        // business, so the role-grant path deletes through the admin client.
+        const deleteClient = viaRoleGrant ? createAdminClient() : supabase;
+        const { data: deleted, error } = await deleteClient
             .from('LeaveRequest')
             .delete()
-            .eq('request_id', id);
+            .eq('request_id', id)
+            .eq('business_id', authUser.business_id)
+            .select('request_id');
 
         if (error) return errorResponse(error.message);
+        if (!deleted || deleted.length === 0) return errorResponse('Forbidden', 403);
 
         // An APPROVED request holds its hours in pending on the balance (see
         // PUT). Deleting it used to leave them there for good — the employee's

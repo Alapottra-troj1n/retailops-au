@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthUser } from '@/lib/auth';
+import { getScopedAuthUser, hasAccess } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
 /**
@@ -11,7 +11,7 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
  */
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await getAuthUser();
+        const authUser = await getScopedAuthUser('leave', 'read');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { searchParams } = new URL(request.url);
@@ -31,6 +31,10 @@ export async function GET(request: NextRequest) {
             if (employeeId) {
                 query = query.eq('employee_id', employeeId);
             }
+        } else if (employeeId && authUser.role === 'custom' && hasAccess(authUser.permissions, 'leave', 'read')) {
+            // A custom role (or add-on) granted Leave may look up one person's
+            // balance. With no employee_id it still gets only its own.
+            query = query.eq('employee_id', employeeId);
         } else {
             // Regular employee can only see their own
             query = query.eq('employee_id', authUser.employee_id);
