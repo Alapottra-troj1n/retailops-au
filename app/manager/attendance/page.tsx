@@ -111,9 +111,12 @@ function todayDateString(timezone: string): string {
 }
 
 function formatDuration(totalMinutes: number): string {
-    if (totalMinutes <= 0) return "0h 0m";
-    const h = Math.floor(totalMinutes / 60);
-    const m = Math.round(totalMinutes % 60);
+    // Round the TOTAL first: rounding only the remainder turned 119.6
+    // minutes into "1h 60m".
+    const total = Math.round(totalMinutes);
+    if (total <= 0) return "0h 0m";
+    const h = Math.floor(total / 60);
+    const m = total % 60;
     return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
