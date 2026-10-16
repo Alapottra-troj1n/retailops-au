@@ -1964,8 +1964,8 @@ export default function ChecklistsPage() {
                                     {orderCategories.map((c: any) => {
                                         const isSelected = newSelectedCategories.includes(c.category_id);
                                         return (
-                                            <div key={c.category_id} className="flex items-center justify-between text-xs font-semibold p-2 bg-[hsl(var(--card))] border rounded-xl">
-                                                <span className="truncate max-w-32.5" title={c.category_name}>{c.category_name}</span>
+                                            <div key={c.category_id} className="flex items-center justify-between gap-3 text-xs font-semibold p-2 pl-3 bg-[hsl(var(--card))] border rounded-xl">
+                                                <span className="min-w-0 flex-1 wrap-break-word leading-snug" title={c.category_name}>{c.category_name}</span>
                                                 <Switch
                                                     checked={isSelected}
                                                     onCheckedChange={(checked) => {
@@ -1975,7 +1975,7 @@ export default function ChecklistsPage() {
                                                             setNewSelectedCategories(prev => prev.filter(id => id !== c.category_id));
                                                         }
                                                     }}
-                                                    className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
+                                                    className="shrink-0 scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
                                                 />
                                             </div>
                                         );
@@ -2346,8 +2346,8 @@ export default function ChecklistsPage() {
                                     {orderCategories.map((c: any) => {
                                         const isSelected = editSelectedCategories.includes(c.category_id);
                                         return (
-                                            <div key={c.category_id} className="flex items-center justify-between text-xs font-semibold p-2 bg-[hsl(var(--card))] border rounded-xl">
-                                                <span className="truncate max-w-32.5" title={c.category_name}>{c.category_name}</span>
+                                            <div key={c.category_id} className="flex items-center justify-between gap-3 text-xs font-semibold p-2 pl-3 bg-[hsl(var(--card))] border rounded-xl">
+                                                <span className="min-w-0 flex-1 wrap-break-word leading-snug" title={c.category_name}>{c.category_name}</span>
                                                 <Switch
                                                     checked={isSelected}
                                                     onCheckedChange={(checked) => {
@@ -2357,7 +2357,7 @@ export default function ChecklistsPage() {
                                                             setEditSelectedCategories(prev => prev.filter(id => id !== c.category_id));
                                                         }
                                                     }}
-                                                    className="scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
+                                                    className="shrink-0 scale-75 data-[state=checked]:bg-[hsl(var(--brand))]"
                                                 />
                                             </div>
                                         );
