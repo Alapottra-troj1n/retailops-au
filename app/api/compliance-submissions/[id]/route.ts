@@ -76,7 +76,15 @@ export async function GET(
             if (profile) submitted_by_name = `${profile.first_name ?? ''} ${profile.last_name ?? ''}`.trim() || 'Unknown';
         }
 
-        return successResponse({ ...submission, submitted_by_name }, 'Compliance submission loaded');
+        // A manual log (migration 047) also names who typed it in.
+        let entered_by_name: string | null = null;
+        if (submission.entered_by) {
+            const { data: enterer } = await supabase
+                .from('User').select('first_name, last_name').eq('user_id', submission.entered_by).maybeSingle();
+            if (enterer) entered_by_name = `${enterer.first_name ?? ''} ${enterer.last_name ?? ''}`.trim() || null;
+        }
+
+        return successResponse({ ...submission, submitted_by_name, entered_by_name }, 'Compliance submission loaded');
     } catch (err: any) {
         console.error('Get compliance submission error:', err);
         return errorResponse(err?.message || 'Internal server error', 500);

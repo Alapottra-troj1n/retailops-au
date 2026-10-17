@@ -229,3 +229,128 @@ describe('tenant isolation', () => {
         await expect(submit({}, results).promise).rejects.toThrow('Compliance template not found.');
     });
 });
+
+describe('manual logs (migration 047)', () => {
+    const MANUAL = { entered_by: 'mgr-1', recorded_at: '2026-10-15T21:30:00.000Z', reason: 'Paper sheet from the morning delivery' };
+
+    const header = (log: Op[]) => log.find(o => o.table === 'ComplianceSubmission' && o.op === 'insert')?.payload;
+
+    it('dates the log when the reading was taken and records who entered it, when and why', async () => {
+        const { log, promise } = submit({ shift_id: null, user_id: 'staff-1', manual: MANUAL });
+        await promise;
+
+        const h = header(log);
+        expect(h).toMatchObject({
+            user_id: 'staff-1',
+            submitted_at: MANUAL.recorded_at,
+            is_manual: true,
+            entered_by: 'mgr-1',
+            manual_reason: MANUAL.reason,
+        });
+        expect(typeof h.entered_at).toBe('string');
+    });
+
+    it('attributes the signature and corrective action to the person who typed it in', async () => {
+        const { log, promise } = submit({
+            shift_id: null,
+            user_id: 'staff-1',
+            values: [{ field_id: 'f-temp', value_text: '99' }],
+            corrective_action: 'Moved stock to backup fridge',
+            employee_signature_url: 'https://example.test/sig.png',
+            manual: MANUAL,
+        });
+        await promise;
+
+        expect(log.find(o => o.table === 'CorrectiveAction' && o.op === 'insert')?.payload.user_id).toBe('mgr-1');
+        expect(log.find(o => o.table === 'DigitalSignature' && o.op === 'insert')?.payload.user_id).toBe('mgr-1');
+    });
+
+    it('still flags an out-of-range manual reading for sign-off', async () => {
+        const result = await submit({
+            shift_id: null,
+            values: [{ field_id: 'f-temp', value_text: '99' }],
+            manual: MANUAL,
+        }).promise;
+
+        expect(result.isValid).toBe(false);
+        expect(result.status).toBe('pending_approval');
+    });
+
+    it('leaves a form submission exactly as before: no manual columns, dated by the database', async () => {
+        const { log, promise } = submit({});
+        await promise;
+
+        const h = header(log);
+        expect(h).not.toHaveProperty('is_manual');
+        expect(h).not.toHaveProperty('submitted_at');
+        expect(h).not.toHaveProperty('entered_by');
+    });
+});
+
+describe('alert wording says what actually went wrong', () => {
+    const PHOTO_FIELD = { ...TEMP_FIELD, field_id: 'f-photo', label: 'Proof photo', field_type: 'photo', is_required: true, sort_order: 1 };
+
+    async function alertFor(params: Partial<Parameters<typeof submitComplianceLog>[0]>) {
+        const { createNotification } = await import('../notifications');
+        const mocked = vi.mocked(createNotification);
+        mocked.mockClear();
+        const results = baseResults({
+            ComplianceField: { data: [TEMP_FIELD, PHOTO_FIELD], error: null },
+            User: { data: [{ user_id: 'mgr-9' }], error: null },
+        });
+        const result = await submit(params, results).promise;
+        return { result, alert: mocked.mock.calls[0]?.[0] as any };
+    }
+
+    it('tags a blank required field as missing, not out of range', async () => {
+        const { result } = await alertFor({ values: [{ field_id: 'f-temp', value_text: '3' }] });
+        expect(result.errors).toEqual([expect.objectContaining({ field_id: 'f-photo', kind: 'missing' })]);
+    });
+
+    it('calls a blank required field an incomplete log, naming it', async () => {
+        const { alert } = await alertFor({ shift_id: null, values: [{ field_id: 'f-temp', value_text: '3' }] });
+        expect(alert.title).toMatch(/Incomplete Log/);
+        expect(alert.message).toMatch(/left blank: Proof photo/);
+        expect(alert.message).not.toMatch(/safe bounds/);
+        expect(alert.message).not.toMatch(/task/i);
+    });
+
+    it('still calls an out-of-range reading a compliance failure, and mentions anything blank too', async () => {
+        const { alert, result } = await alertFor({ shift_id: null, values: [{ field_id: 'f-temp', value_text: '99' }] });
+        expect(result.errors.map((e: any) => e.kind).sort()).toEqual(['missing', 'out_of_range']);
+        expect(alert.title).toMatch(/Compliance Failure/);
+        expect(alert.message).toMatch(/safe bounds/);
+        expect(alert.message).toMatch(/Also left blank: Proof photo/);
+    });
+
+    it('only says the task remains incomplete when the log came from a shift task', async () => {
+        const fromShift = await alertFor({ shift_id: 'shift-1', values: [{ field_id: 'f-temp', value_text: '99' }, { field_id: 'f-photo', value_text: 'https://x/p.png' }] });
+        expect(fromShift.alert.message).toMatch(/task remains incomplete/);
+
+        const noShift = await alertFor({ shift_id: null, values: [{ field_id: 'f-temp', value_text: '99' }, { field_id: 'f-photo', value_text: 'https://x/p.png' }] });
+        expect(noShift.alert.message).not.toMatch(/task/i);
+    });
+});
+
+describe('field validation is stored low to high', () => {
+    it('swaps a range and a min/max typed in reverse', async () => {
+        const { syncComplianceFields } = await import('@/lib/compliance-engine');
+        // The existing-fields lookup reads a list; the insert reads back one row.
+        const log: Op[] = [];
+        const client = {
+            from: (table: string) => {
+                const q: any = makeQuery({ data: [], error: null }, (op) => log.push({ table, ...op }));
+                q.single = () => Promise.resolve({ data: { field_id: 'f-new' }, error: null });
+                return q;
+            },
+        } as any;
+
+        await syncComplianceFields(client, 'tpl-1', [{
+            label: 'Freezer', field_type: 'temperature', is_required: true,
+            validation: { min_value: -5, max_value: -25, accepted_range_start: -10, accepted_range_end: -20 },
+        } as any]);
+
+        const row = log.find(o => o.table === 'ComplianceFieldValidation' && o.op === 'insert')?.payload;
+        expect(row).toMatchObject({ min_value: -25, max_value: -5, accepted_range_start: -20, accepted_range_end: -10 });
+    });
+});

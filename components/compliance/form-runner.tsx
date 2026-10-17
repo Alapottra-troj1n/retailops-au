@@ -104,9 +104,21 @@ interface FormRunnerProps {
      * exist in the builder while the runner drew a text box.
      */
     preview?: boolean;
+    /**
+     * Fill the form as a MANUAL log (lib/compliance-manual.ts): it posts to
+     * /compliance-reports/manual with whose reading it is, when it was taken
+     * and why it is being entered by hand. `summary` is drawn above the
+     * fields so whoever is typing can see what they are vouching for.
+     */
+    manualEntry?: {
+        recordedFor: string;
+        recordedAt: string;
+        reason: string;
+        summary?: React.ReactNode;
+    } | null;
 }
 
-export function FormRunner({ template, shiftId, checklistItemId, submissionId, open, onClose, onComplete, preview = false }: FormRunnerProps) {
+export function FormRunner({ template, shiftId, checklistItemId, submissionId, open, onClose, onComplete, preview = false, manualEntry = null }: FormRunnerProps) {
     const [values, setValues] = useState<Record<string, string>>({});
     const [gridValues, setGridValues] = useState<Record<string, any[]>>({}); // field_id -> array of row objects
     const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
@@ -456,17 +468,29 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                 });
             });
 
-            const res = await apiPost<any>("/compliance-submissions", {
-                template_id: template.template_id,
-                shift_id: shiftId || null,
-                checklist_item_id: checklistItemId || null,
-                values: payloadValues,
-                corrective_action: correctiveAction || null,
-                employee_signature_url: signatureUrl || null
-            });
+            const res = manualEntry
+                ? await apiPost<any>("/compliance-reports/manual", {
+                    template_id: template.template_id,
+                    values: payloadValues,
+                    corrective_action: correctiveAction || null,
+                    employee_signature_url: signatureUrl || null,
+                    recorded_for: manualEntry.recordedFor,
+                    // datetime-local is the browser's local time; sent as an
+                    // instant so the server never has to guess the zone.
+                    recorded_at: new Date(manualEntry.recordedAt).toISOString(),
+                    reason: manualEntry.reason,
+                })
+                : await apiPost<any>("/compliance-submissions", {
+                    template_id: template.template_id,
+                    shift_id: shiftId || null,
+                    checklist_item_id: checklistItemId || null,
+                    values: payloadValues,
+                    corrective_action: correctiveAction || null,
+                    employee_signature_url: signatureUrl || null
+                });
 
             if (res.success) {
-                toast.success("Compliance log submitted successfully");
+                toast.success(manualEntry ? "Manual compliance log added" : "Compliance log submitted successfully");
                 onComplete?.(res.submission_id || res.data?.submission_id || "");
                 onClose();
             } else {
@@ -1010,6 +1034,7 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                     scrolls, so Submit stays reachable without scrolling to the
                     bottom of a long checklist. */}
                 <DialogBody className="space-y-5 border-t border-slate-100 py-4">
+                    {manualEntry?.summary}
                     {fieldsBody}
                     {/* Warning Alerts / Corrective Action */}
                     {showCorrectiveActionInput && (
@@ -1095,7 +1120,7 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                             ) : (
                                 <>
                                     <Check className="h-4 w-4" />
-                                    Submit Compliance Log
+                                    {manualEntry ? "Add Manual Log" : "Submit Compliance Log"}
                                 </>
                             )}
                         </Button>

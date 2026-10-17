@@ -8,7 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiGet, apiDelete } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
-import { Download, Search, AlertTriangle, Trash2, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { useAuth } from "@/hooks/use-auth";
+import { canAddManualComplianceLog } from "@/lib/compliance-manual";
+import { ManualLogDialog } from "@/components/compliance/manual-log-dialog";
+import { Download, Search, AlertTriangle, Trash2, SlidersHorizontal, ChevronDown, Plus } from "lucide-react";
 import { toDateKey, shiftDateKey } from "@/lib/calendar-period";
 import { dayLabel } from "@/lib/relative-when";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
@@ -51,6 +54,12 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
       answers and hide the control from someone allowed to use it.
     */
     const { canDelete } = useModulePermissions("approvals");
+
+    // Manual entry: owners, managers and Compliance "Full access" only. Not
+    // useModulePermissions' canWrite, which 'Add & edit' also clears.
+    const { user } = useAuth();
+    const canAddManual = !!user && canAddManualComplianceLog(user.role, user.permissions);
+    const [manualOpen, setManualOpen] = useState(false);
 
     // Six filter controls stacked one per row fill a phone screen twice over
     // before a single result is visible, so they start collapsed there.
@@ -148,7 +157,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
             return;
         }
 
-        const headers = ["Date Logged", "Template Name", "Submitted By", "Status", "Corrective Action Logged", "Approved By", "Notes"];
+        const headers = ["Date Logged", "Template Name", "Submitted By", "Status", "Corrective Action Logged", "Approved By", "Notes", "Entry", "Entered By", "Manual Reason"];
         const rows = reports.map((rep: any) => {
             const hasCa = rep.corrective_actions?.length > 0 ? rep.corrective_actions[0].action_taken : "None";
             const app = rep.approvals?.length > 0 ? `${rep.approvals[0].manager?.first_name || ""} ${rep.approvals[0].manager?.last_name || ""}`.trim() : "N/A";
@@ -161,7 +170,10 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                 rep.status,
                 hasCa,
                 app,
-                appNotes
+                appNotes,
+                rep.is_manual ? "Manual" : "Form",
+                rep.is_manual ? (rep.entered_by_name || "") : "",
+                rep.is_manual ? (rep.manual_reason || "") : ""
             ];
         });
 
@@ -239,6 +251,17 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span className="hidden sm:inline">Export CSV</span>
                             </Button>
+                            {canAddManual && (
+                                <Button
+                                    type="button"
+                                    onClick={() => setManualOpen(true)}
+                                    aria-label="Add a compliance log manually"
+                                    className="h-9 gap-1.5 bg-[hsl(var(--brand))] px-3 text-xs font-semibold text-white hover:bg-[hsl(var(--brand))]/90"
+                                >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Add log
+                                </Button>
+                            )}
                         </div>
                     </div>
 
@@ -383,6 +406,14 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                             <span>·</span>
                                             <span className="truncate max-w-28">{rep.submitted_by_name || "Unknown"}</span>
                                             <span>·</span>
+                                            {/* On the meta line, not beside the name: a badge
+                                                there cut a phone-width name to "Cool Room C…". */}
+                                            {rep.is_manual && (
+                                                <>
+                                                    <span className="text-[10px] font-bold text-violet-700">Manual</span>
+                                                    <span>·</span>
+                                                </>
+                                            )}
                                             {hasCa ? (
                                                 <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-600">
                                                     Action Logged
@@ -447,8 +478,16 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                             className="hover:bg-slate-50/50 transition-colors cursor-pointer"
                                         >
                                             <td className="px-4 py-3 align-top font-medium text-slate-600">{dateStr}</td>
-                                            <td className="px-4 py-3 align-top font-bold text-slate-800">{rep.template?.name}</td>
-                                            <td className="px-4 py-3 align-top">{staff}</td>
+                                            <td className="px-4 py-3 align-top font-bold text-slate-800">
+                                                {rep.template?.name}
+                                                {rep.is_manual && <span className="ml-1.5 align-middle"><ManualBadge /></span>}
+                                            </td>
+                                            <td className="px-4 py-3 align-top">
+                                                {staff}
+                                                {rep.is_manual && rep.entered_by_name && rep.entered_by_name !== staff && (
+                                                    <span className="block text-[10px] text-slate-500">Entered by {rep.entered_by_name}</span>
+                                                )}
+                                            </td>
                                             <td className="px-4 py-3 align-top">
                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${rep.status === 'approved' ? "bg-emerald-50 text-emerald-600 border-emerald-200" :
                                                     rep.status === 'rejected' ? "bg-rose-50 text-rose-600 border-rose-200" :
@@ -617,6 +656,23 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+
+            {/* Mounted only while open, so each opening starts a fresh sheet. */}
+            {canAddManual && manualOpen && (
+                <ManualLogDialog open onClose={() => setManualOpen(false)} />
+            )}
         </>
+    );
+}
+
+/** Marks a log that was added by hand rather than submitted from the form. */
+function ManualBadge() {
+    return (
+        <span
+            title="Added manually rather than submitted from the form"
+            className="inline-flex shrink-0 items-center rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-700"
+        >
+            Manual
+        </span>
     );
 }

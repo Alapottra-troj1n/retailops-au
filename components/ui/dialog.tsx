@@ -50,10 +50,22 @@ interface DialogContentProps
     variant?: "center" | "sheet";
 }
 
+/**
+ * A tap on a toast is not a tap "outside" the dialog.
+ *
+ * Toasts render in their own layer, so Radix counted any press on one as an
+ * outside click and closed the dialog. The "Enable Real-time Alerts" prompt
+ * stays up until answered and, on a phone, sits over a sheet's footer: tapping
+ * its "Later" closed the half-filled form underneath and lost what was typed.
+ */
+function isInsideToaster(target: EventTarget | null): boolean {
+    return target instanceof Element && !!target.closest("[data-sonner-toaster]");
+}
+
 const DialogContent = React.forwardRef<
     React.ComponentRef<typeof DialogPrimitive.Content>,
     DialogContentProps
->(({ className, children, variant = "center", ...props }, ref) => {
+>(({ className, children, variant = "center", onPointerDownOutside, onInteractOutside, ...props }, ref) => {
     const isSheet = variant === "sheet";
 
     return (
@@ -82,6 +94,14 @@ const DialogContent = React.forwardRef<
                         ],
                     className
                 )}
+                onPointerDownOutside={(e) => {
+                    if (isInsideToaster(e.target)) e.preventDefault();
+                    onPointerDownOutside?.(e);
+                }}
+                onInteractOutside={(e) => {
+                    if (isInsideToaster(e.target)) e.preventDefault();
+                    onInteractOutside?.(e);
+                }}
                 {...props}
             >
                 <DialogVariantContext.Provider value={variant}>

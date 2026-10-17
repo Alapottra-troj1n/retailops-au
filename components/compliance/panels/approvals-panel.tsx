@@ -137,9 +137,15 @@ export function ApprovalsPanel() {
                         <Calendar size={14} className="text-slate-400" />
                         Submitted by <strong className="text-slate-700">{selectedSub.submitted_by_name || "Unknown"}</strong> on {new Date(selectedSub.submitted_at).toLocaleString()}
                     </p>
+                    {selectedSub.is_manual && (
+                        <p className="mt-1 text-xs font-semibold text-violet-700">
+                            Added manually by {selectedSub.entered_by_name || "Unknown"}
+                            {selectedSub.manual_reason ? ` — ${selectedSub.manual_reason}` : ""}
+                        </p>
+                    )}
                 </div>
                 <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px] uppercase font-black tracking-wider flex items-center gap-1 self-start shrink-0">
-                    <ShieldAlert size={14} className="text-amber-600 animate-bounce" />
+                    <ShieldAlert size={14} className="text-amber-600" />
                     Pending Review
                 </span>
             </div>
@@ -168,7 +174,7 @@ export function ApprovalsPanel() {
                             <div
                                 key={val.value_id}
                                 className={`px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 text-xs transition-all ${!isValValid
-                                    ? "bg-amber-50/40 text-amber-800 border-l-4 border-l-amber-500 shadow-sm rounded-xl my-1"
+                                    ? "bg-amber-50/60 text-amber-800 ring-1 ring-inset ring-amber-200 rounded-xl my-1"
                                     : "bg-white text-slate-700 hover:bg-slate-50/50"
                                     }`}
                             >
@@ -371,6 +377,12 @@ export function ApprovalsPanel() {
                                             <span className="truncate max-w-28 text-slate-500">
                                                 {sub.submitted_by_name || "Unknown"}
                                             </span>
+                                            {sub.is_manual && (
+                                                <>
+                                                    <span>·</span>
+                                                    <span className="font-bold text-violet-700">Manual</span>
+                                                </>
+                                            )}
                                         </div>
                                         {(() => {
                                             // Why it is here, before it is opened.
@@ -436,6 +448,12 @@ export function ApprovalsPanel() {
                         {selectedSub?.submitted_at
                             ? ` on ${new Date(selectedSub.submitted_at).toLocaleDateString()}`
                             : ""}
+                        {selectedSub?.is_manual && (
+                            <span className="mt-1 block font-semibold text-violet-700">
+                                Added manually by {selectedSub.entered_by_name || "Unknown"}
+                                {selectedSub.manual_reason ? ` — ${selectedSub.manual_reason}` : ""}
+                            </span>
+                        )}
                     </DialogDescription>
                 </DialogHeader>
 
