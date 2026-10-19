@@ -179,3 +179,39 @@ export function validateValue(
 
     return null;
 }
+
+/**
+ * A low/high pair in the right order.
+ *
+ * The builder takes two free-typed boxes, and on a freezer it is natural to
+ * type the colder number second: "-10" then "-20". validateValue copes with
+ * either order, but the template then stores and shows a range from -10 "up
+ * to" -20, which reads as a mistake to everyone who opens it. Stored low-high
+ * so the template says what it means. Either side may be absent.
+ */
+export function orderedPair<T extends string | number | null | undefined>(low: T, high: T): [T, T] {
+    const isSet = (v: T) => v !== null && v !== undefined && String(v).trim() !== '';
+    if (!isSet(low) || !isSet(high)) return [low, high];
+    const a = Number(low);
+    const b = Number(high);
+    if (Number.isNaN(a) || Number.isNaN(b) || a <= b) return [low, high];
+    return [high, low];
+}
+
+/**
+ * A template's own settings that contradict its fields, so it could never be
+ * submitted. Returns what to tell the author, or null when it is coherent.
+ *
+ * "Photo required" with no photo field is the one that bites: the engine
+ * refuses every submission for want of a photo, and the form offers nowhere
+ * to add one, so the log is dead on arrival.
+ */
+export function templateSetupProblem(
+    photoRequired: boolean | null | undefined,
+    fields: Array<{ field_type?: string | null }> | null | undefined
+): string | null {
+    if (photoRequired && !(fields ?? []).some((f) => f?.field_type === 'photo')) {
+        return '"Photo required" is on, but this template has no photo field, so it could never be submitted. Add a photo field, or turn "Photo required" off.';
+    }
+    return null;
+}

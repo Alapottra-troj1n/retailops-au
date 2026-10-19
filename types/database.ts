@@ -982,8 +982,17 @@ export interface ComplianceSubmission {
   template_version: number | null;
   notes: string | null;
   gps_coordinates: any | null;
+  /** When the reading was taken. For a manual log this may be in the past. */
   submitted_at: string;
   updated_at: string;
+  /** Added by hand from the History tab rather than submitted from the form (migration 047). */
+  is_manual: boolean;
+  /** Who typed a manual log in; user_id is whose reading it is. NULL for form submissions. */
+  entered_by: string | null;
+  /** When a manual log was typed in. NULL for form submissions. */
+  entered_at: string | null;
+  /** Why a manual log was entered by hand. NULL for form submissions. */
+  manual_reason: string | null;
 }
 
 export interface ComplianceSubmissionValue {
@@ -1046,8 +1055,13 @@ export type ComplianceFieldValidationInsert = Omit<ComplianceFieldValidation, 'v
   validation_id?: string;
 };
 
-export type ComplianceSubmissionInsert = Omit<ComplianceSubmission, 'submission_id' | 'submitted_at' | 'updated_at'> & {
+export type ComplianceSubmissionInsert = Omit<ComplianceSubmission, 'submission_id' | 'submitted_at' | 'updated_at' | 'is_manual' | 'entered_by' | 'entered_at' | 'manual_reason'> & {
   submission_id?: string;
+  submitted_at?: string;
+  is_manual?: boolean;
+  entered_by?: string | null;
+  entered_at?: string | null;
+  manual_reason?: string | null;
 };
 
 export type ComplianceSubmissionValueInsert = Omit<ComplianceSubmissionValue, 'value_id' | 'created_at'> & {

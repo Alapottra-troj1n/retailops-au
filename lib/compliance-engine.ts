@@ -5,7 +5,7 @@ import {
     ComplianceFieldValidation,
     ComplianceSubmissionValueInsert
 } from '@/types/database';
-import { validateValue, FieldValueInput } from './compliance-validation';
+import { validateValue, FieldValueInput, orderedPair } from './compliance-validation';
 
 /**
  * Compensating rollback for a partially-written compliance submission.
@@ -236,14 +236,18 @@ export async function syncComplianceFields(
         const conditionalRaw = val.conditional_field_id || null;
         const conditionalId = conditionalRaw ? resolvedIds.get(conditionalRaw) ?? null : null;
 
+        // Stored low-high whichever order they were typed in (see orderedPair).
+        const [minValue, maxValue] = orderedPair(val.min_value ?? null, val.max_value ?? null);
+        const [rangeStart, rangeEnd] = orderedPair(val.accepted_range_start ?? null, val.accepted_range_end ?? null);
+
         const { error } = await supabase
             .from('ComplianceFieldValidation')
             .insert({
                 field_id: fieldId,
-                min_value: val.min_value ?? null,
-                max_value: val.max_value ?? null,
-                accepted_range_start: val.accepted_range_start ?? null,
-                accepted_range_end: val.accepted_range_end ?? null,
+                min_value: minValue,
+                max_value: maxValue,
+                accepted_range_start: rangeStart,
+                accepted_range_end: rangeEnd,
                 regex_pattern: val.regex_pattern || null,
                 duplicate_hours_window: val.duplicate_hours_window || null,
                 conditional_field_id: conditionalId,
@@ -303,9 +307,26 @@ export async function resolveComplianceRecipients(
     return (managers ?? []).map((m: any) => m.user_id);
 }
 
+/**
+ * Why a value failed. Alerts used to call every failure "a value fell outside
+ * safe bounds", so a log with a required photo left blank was announced as a
+ * temperature problem and sent someone to check a fridge that was fine.
+ */
+export type ValidationErrorKind = 'out_of_range' | 'missing' | 'duplicate';
+
 export interface ValidationResult {
     isValid: boolean;
-    errors: { field_id: string; row_index: number; error: string }[];
+    errors: { field_id: string; row_index: number; error: string; kind: ValidationErrorKind }[];
+}
+
+/** How many of a result's errors are of each kind, for the alert wording. */
+export function countErrorKinds(errors: Array<{ kind?: ValidationErrorKind }> | null | undefined) {
+    const list = errors ?? [];
+    return {
+        missing: list.filter((e) => e.kind === 'missing').length,
+        // Untagged counts as out of range: that is what every error meant before kinds.
+        outOfRange: list.filter((e) => e.kind !== 'missing').length,
+    };
 }
 
 /**
@@ -336,7 +357,7 @@ export async function validateSubmission(
     const validationMap = new Map<string, ComplianceFieldValidation>();
     validations?.forEach(v => validationMap.set(v.field_id, v));
 
-    const errors: { field_id: string; row_index: number; error: string }[] = [];
+    const errors: ValidationResult['errors'] = [];
 
     // 2. Validate values
     for (const input of values) {
@@ -346,10 +367,15 @@ export async function validateSubmission(
         const valConfig = validationMap.get(input.field_id) || null;
         const err = validateValue(input.value_text, field, valConfig, values);
         if (err) {
+            // A blank answer (or an unticked required checkbox) failed for
+            // being absent; anything with a value in it failed its rules.
+            const blank = (input.value_text ?? '').trim() === '' ||
+                (field.field_type === 'checkbox' && field.is_required && (input.value_text ?? '').trim() !== 'true');
             errors.push({
                 field_id: input.field_id,
                 row_index: input.row_index ?? 0,
-                error: err
+                error: err,
+                kind: blank ? 'missing' : 'out_of_range'
             });
         }
 
@@ -376,7 +402,8 @@ export async function validateSubmission(
                 errors.push({
                     field_id: input.field_id,
                     row_index: input.row_index ?? 0,
-                    error: `A duplicate value was already logged within the last ${windowHours} hours.`
+                    error: `A duplicate value was already logged within the last ${windowHours} hours.`,
+                    kind: 'duplicate'
                 });
             }
         }
@@ -406,7 +433,8 @@ export async function validateSubmission(
                     row_index: 0,
                     error: isConditionallyRequired
                         ? `${field.label} is required under this condition.`
-                        : `${field.label} is required.`
+                        : `${field.label} is required.`,
+                    kind: 'missing'
                 });
             }
         }
@@ -434,10 +462,27 @@ export async function submitComplianceLog(
         gps_coordinates?: any;
         corrective_action?: string;
         employee_signature_url?: string;
+        /**
+         * Set when the log is being added by hand from the History tab (see
+         * lib/compliance-manual.ts). `user_id` is still whose reading it is;
+         * this records who typed it in, when the reading was taken, and why.
+         * The caller has already authorised and validated it.
+         */
+        manual?: {
+            entered_by: string;
+            recorded_at: string;
+            reason: string;
+        } | null;
     },
     supabase: SupabaseClient
 ) {
-    const { template_id, shift_id, checklist_item_id, user_id, business_id, values, notes, gps_coordinates, corrective_action, employee_signature_url } = params;
+    const { template_id, shift_id, checklist_item_id, user_id, business_id, values, notes, gps_coordinates, corrective_action, employee_signature_url, manual } = params;
+
+    // Who is vouching for what was written: the person who filled the form,
+    // or, for a manual log, the person who typed it in. They drew the
+    // signature and wrote the corrective action, not the staff member the
+    // reading belongs to.
+    const actorId = manual?.entered_by ?? (user_id || null);
 
     // 1. Fetch template settings
     const { data: template, error: tempError } = await supabase
@@ -521,7 +566,17 @@ export async function submitComplianceLog(
             status: finalStatus,
             template_version: currentVersion?.version ?? null,
             notes: notes || null,
-            gps_coordinates: gps_coordinates || null
+            gps_coordinates: gps_coordinates || null,
+            // A manual log is dated when the reading was taken, so it lands on
+            // the right day in every report; when it was really typed in is
+            // kept in entered_at (migration 047).
+            ...(manual ? {
+                submitted_at: manual.recorded_at,
+                is_manual: true,
+                entered_by: manual.entered_by,
+                entered_at: new Date().toISOString(),
+                manual_reason: manual.reason,
+            } : {})
         })
         .select()
         .single();
@@ -561,7 +616,7 @@ export async function submitComplianceLog(
             .from('CorrectiveAction')
             .insert({
                 submission_id: submission.submission_id,
-                user_id: user_id || null,
+                user_id: actorId,
                 action_taken: corrective_action
             });
 
@@ -581,7 +636,7 @@ export async function submitComplianceLog(
             .from('DigitalSignature')
             .insert({
                 submission_id: submission.submission_id,
-                user_id: user_id || null, // anonymous submissions store no signer
+                user_id: actorId, // anonymous submissions store no signer
                 signer_role: 'employee',
                 signature_url: employee_signature_url
             });
@@ -632,26 +687,47 @@ export async function submitComplianceLog(
 
     // 9. Send Alerts for Failures / Approval Requests
     if (isOutofRange || finalStatus === 'pending_approval') {
-        const managerIds = await resolveComplianceRecipients(
+        const recipientIds = await resolveComplianceRecipients(
             supabase,
             business_id,
             template.notification_recipients
         );
+        // Nobody is told about the log they just typed in themselves.
+        const managerIds = manual ? recipientIds.filter((id) => id !== manual.entered_by) : recipientIds;
 
         if (managerIds.length > 0) {
-            const title = isOutofRange 
+            // Say what actually went wrong. A blank required field is not a
+            // reading outside safe bounds, and only a log opened from a shift
+            // has a task left incomplete.
+            const { missing, outOfRange } = countErrorKinds(valResult.errors);
+            const missingLabels = valResult.errors
+                .filter((e) => e.kind === 'missing')
+                .map((e) => e.error.replace(/ is required.*$| must be checked\.$/, ''))
+                .join(', ');
+            const taskNote = shift_id && !completesTask ? ' The task remains incomplete.' : '';
+
+            const title = outOfRange > 0
                 ? `⚠️ Compliance Failure: ${template.name}`
-                : `📋 Review Required: ${template.name}`;
-            const message = isOutofRange
-                ? corrective_action
+                : missing > 0
+                    ? `📋 Incomplete Log: ${template.name}`
+                    : `📋 Review Required: ${template.name}`;
+
+            let message: string;
+            if (outOfRange > 0) {
+                message = corrective_action
                     ? `A value fell outside safe bounds. Corrective Action logged. Review is pending.`
-                    : `A value fell outside safe bounds and NO corrective action was recorded. The task remains incomplete.`
-                : `A new compliance entry requires manager sign-off.`;
+                    : `A value fell outside safe bounds and NO corrective action was recorded.${taskNote}`;
+                if (missing > 0) message += ` Also left blank: ${missingLabels}.`;
+            } else if (missing > 0) {
+                message = `Submitted with required fields left blank: ${missingLabels}. Review is pending.${taskNote}`;
+            } else {
+                message = `A new compliance entry requires manager sign-off.`;
+            }
 
             await createNotification({
                 business_id,
                 user_ids: managerIds,
-                actor_id: user_id || null,
+                actor_id: actorId,
                 type: 'CHECKLIST_REMINDER', // Reuse generic template checklist reminder type
                 title,
                 message,

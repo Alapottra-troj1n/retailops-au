@@ -2,64 +2,10 @@ import { errorResponse, successResponse, validateRequiredFields } from '@/lib/ap
 import { requireRole } from '@/lib/auth';
 import { requireAnyPermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
-import { submitComplianceLog } from '@/lib/compliance-engine';
+import { countErrorKinds, submitComplianceLog } from '@/lib/compliance-engine';
 import { assertAllBelongToBusiness } from '@/lib/tenant';
-import { createAdminClient } from '@/lib/supabase/admin';
-import { createNotification } from '@/lib/notifications';
+import { notifyOwnersOfSubmission } from '@/lib/compliance-notify';
 import { NextRequest } from 'next/server';
-
-/**
- * Notify every owner of the business that a compliance log was submitted.
- *
- * Owners only, by request: managers already live in the approvals queue for
- * logs that need sign-off. The submitter is left out when they are an owner
- * themselves. Recipients can still switch the type off in their notification
- * preferences (createNotification honours that).
- */
-async function notifyOwnersOfSubmission(args: {
-    supabase: any;
-    businessId: string;
-    actorUserId: string;
-    actorName: string;
-    templateId: string;
-    submissionId: string;
-    readings: number;
-    outOfRange: number;
-    correctiveAction: boolean;
-}): Promise<void> {
-    const admin = createAdminClient();
-
-    const [{ data: owners }, { data: template }] = await Promise.all([
-        admin.from('User').select('user_id').eq('business_id', args.businessId).eq('role', 'owner'),
-        admin.from('ComplianceLogTemplate').select('name').eq('template_id', args.templateId).maybeSingle(),
-    ]);
-
-    const recipients = (owners ?? [])
-        .map((o: { user_id: string }) => o.user_id)
-        .filter((id: string) => id !== args.actorUserId);
-
-    if (recipients.length === 0) return;
-
-    const logName = template?.name || 'a compliance log';
-    const readingWord = args.readings === 1 ? 'reading' : 'readings';
-
-    const detail = args.outOfRange > 0
-        ? `${args.outOfRange} of ${args.readings} ${readingWord} out of range${args.correctiveAction ? ', corrective action recorded' : ', no corrective action recorded'}.`
-        : `${args.readings} ${readingWord}, all within range.`;
-
-    await createNotification({
-        business_id: args.businessId,
-        user_ids: recipients,
-        actor_id: args.actorUserId,
-        type: 'COMPLIANCE_SUBMITTED',
-        title: args.outOfRange > 0 ? `Compliance log needs a look: ${logName}` : `Compliance log submitted: ${logName}`,
-        message: `${args.actorName} submitted ${logName}. ${detail}`,
-        entity_id: args.submissionId,
-        entity_type: 'compliance_submission',
-        link_url: '/owner/compliance?tab=reports',
-        supabaseClient: args.supabase,
-    });
-}
 
 /**
  * POST /api/compliance-submissions
@@ -126,7 +72,7 @@ export async function POST(request: NextRequest) {
                 templateId: template_id,
                 submissionId: result.submission_id,
                 readings: Array.isArray(values) ? values.length : 0,
-                outOfRange: result.errors?.length ?? 0,
+                ...countErrorKinds(result.errors),
                 correctiveAction: Boolean(corrective_action),
             });
         } catch (notifyErr) {

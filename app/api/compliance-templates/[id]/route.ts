@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/auth';
 import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { ComplianceFieldInUseError, syncComplianceFields } from '@/lib/compliance-engine';
+import { templateSetupProblem } from '@/lib/compliance-validation';
 import { NextRequest } from 'next/server';
 
 /**
@@ -78,7 +79,7 @@ export async function PATCH(
         // 1. Fetch old template to verify ownership
         const { data: oldTemplate, error: checkError } = await supabase
             .from('ComplianceLogTemplate')
-            .select('template_id')
+            .select('template_id, photo_required')
             .eq('template_id', id)
             .eq('business_id', authUser.business_id)
             .single();
@@ -103,6 +104,18 @@ export async function PATCH(
             notification_recipients,
             fields // if sent, will completely refresh fields for the template
         } = body;
+
+        // The template as it will stand after this save, whichever half of it
+        // the request changes: "Photo required" switched on against the
+        // existing fields, or the photo field removed while it stays on.
+        // Archiving is let through, so a broken template can still be retired.
+        if (is_archived !== true && (photo_required !== undefined || Array.isArray(fields))) {
+            const fieldsAfter = Array.isArray(fields)
+                ? fields
+                : (await supabase.from('ComplianceField').select('field_type').eq('template_id', id)).data ?? [];
+            const setupProblem = templateSetupProblem(photo_required ?? oldTemplate.photo_required, fieldsAfter);
+            if (setupProblem) return errorResponse(setupProblem, 400);
+        }
 
         // 2. Update Template settings
         const updatePayload: any = {};

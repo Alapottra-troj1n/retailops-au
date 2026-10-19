@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateValue, FieldValueInput } from '@/lib/compliance-validation';
+import { validateValue, FieldValueInput, orderedPair, templateSetupProblem } from '@/lib/compliance-validation';
 import { ComplianceField, ComplianceFieldValidation } from '@/types/database';
 
 /**
@@ -302,5 +302,39 @@ describe('validateValue — readings below zero', () => {
     it('still applies a pattern to a text field', () => {
         expect(validateValue('-18', field({ field_type: 'text' }), validation({ regex_pattern: '^\d+$' })))
             .toBe('Fridge Temp does not match the required pattern.');
+    });
+});
+
+
+describe('orderedPair — a range stored low to high', () => {
+    it('swaps a pair typed high-to-low, as on a freezer', () => {
+        expect(orderedPair(-10, -20)).toEqual([-20, -10]);
+        expect(orderedPair('5', '-5')).toEqual(['-5', '5']);
+    });
+
+    it('leaves a pair already in order, or equal, alone', () => {
+        expect(orderedPair(-20, -10)).toEqual([-20, -10]);
+        expect(orderedPair(3, 3)).toEqual([3, 3]);
+    });
+
+    it('leaves a half-set or non-numeric pair alone', () => {
+        expect(orderedPair(null, -5)).toEqual([null, -5]);
+        expect(orderedPair(10, null)).toEqual([10, null]);
+        expect(orderedPair('', '4')).toEqual(['', '4']);
+        expect(orderedPair('abc', '1')).toEqual(['abc', '1']);
+    });
+});
+
+describe('templateSetupProblem — a template nobody could ever submit', () => {
+    it('refuses "Photo required" on a template with no photo field', () => {
+        expect(templateSetupProblem(true, [{ field_type: 'temperature' }])).toMatch(/no photo field/);
+        expect(templateSetupProblem(true, [])).toMatch(/no photo field/);
+        expect(templateSetupProblem(true, null)).toMatch(/no photo field/);
+    });
+
+    it('accepts it once a photo field exists, and always when it is off', () => {
+        expect(templateSetupProblem(true, [{ field_type: 'temperature' }, { field_type: 'photo' }])).toBeNull();
+        expect(templateSetupProblem(false, [{ field_type: 'temperature' }])).toBeNull();
+        expect(templateSetupProblem(undefined, [])).toBeNull();
     });
 });

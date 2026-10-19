@@ -88,7 +88,8 @@ export async function GET(request: NextRequest) {
         if (error) return errorResponse(error.message, 400);
 
         // Fetch User and Employee profiles matching user_ids in memory
-        const userIds = Array.from(new Set((submissions || []).map((s: any) => s.user_id).filter(Boolean)));
+        // entered_by too: a manual log names who typed it in (migration 047).
+        const userIds = Array.from(new Set((submissions || []).flatMap((s: any) => [s.user_id, s.entered_by]).filter(Boolean)));
         const profiles: Record<string, { first_name: string; last_name: string }> = {};
 
         if (userIds.length > 0) {
@@ -111,9 +112,11 @@ export async function GET(request: NextRequest) {
         // Format submissions and map submitter names
         let formattedSubmissions = (submissions || []).map((s: any) => {
             const profile = s.user_id ? profiles[s.user_id] : null;
+            const enteredBy = s.entered_by ? profiles[s.entered_by] : null;
             return {
                 ...s,
-                submitted_by_name: profile ? `${profile.first_name} ${profile.last_name}`.trim() : "Unknown"
+                submitted_by_name: profile ? `${profile.first_name} ${profile.last_name}`.trim() : "Unknown",
+                entered_by_name: enteredBy ? `${enteredBy.first_name} ${enteredBy.last_name}`.trim() : null
             };
         });
 

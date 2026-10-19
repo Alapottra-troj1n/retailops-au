@@ -154,10 +154,31 @@ export function ComplianceReportDetailDialog({
                                 Form v{report.template_version}
                             </span>
                         )}
+                        {report.is_manual && (
+                            <span className="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-700">
+                                Manual entry
+                            </span>
+                        )}
                     </DialogDescription>
                 </DialogHeader>
 
                 <DialogBody className="space-y-5 py-4">
+                    {/* A manual log says who vouched for it, when and why, before
+                        the readings: a reviewer reads those differently. */}
+                    {report.is_manual && (
+                        <section className="space-y-1 rounded-xl border border-violet-200 bg-violet-50/60 p-3 text-xs text-violet-900">
+                            <p className="font-bold text-violet-800">Added manually</p>
+                            <p>
+                                Entered by <strong className="text-violet-950">{report.entered_by_name || "Unknown"}</strong>
+                                {report.entered_at && (
+                                    <> on {new Date(report.entered_at).toLocaleString("en-AU", { ...WHEN, hour: "numeric", minute: "2-digit" })}</>
+                                )}
+                            </p>
+                            {report.manual_reason && (
+                                <p className="wrap-break-word">Reason: {report.manual_reason}</p>
+                            )}
+                        </section>
+                    )}
                     {/* Readings */}
                     <section className="space-y-2">
                         <div className="flex items-center justify-between gap-2">

@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { syncComplianceFields } from '@/lib/compliance-engine';
+import { templateSetupProblem } from '@/lib/compliance-validation';
 import { NextRequest } from 'next/server';
 
 /**
@@ -88,6 +89,11 @@ export async function POST(request: NextRequest) {
             notification_recipients,
             fields // array of field items
         } = body;
+
+        // Refused before anything is written: a template that demands a photo
+        // and has nowhere to take one could never be submitted.
+        const setupProblem = templateSetupProblem(photo_required, fields);
+        if (setupProblem) return errorResponse(setupProblem, 400);
 
         const supabase = createAdminClient();
 
