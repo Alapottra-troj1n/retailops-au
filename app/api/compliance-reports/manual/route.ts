@@ -1,9 +1,9 @@
 import { errorResponse, successResponse, validateRequiredFields } from '@/lib/api-helpers';
-import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { countErrorKinds, submitComplianceLog } from '@/lib/compliance-engine';
-import { canAddManualComplianceLog, checkManualEntry } from '@/lib/compliance-manual';
+import { checkManualEntry } from '@/lib/compliance-manual';
+import { authoriseManualLog, businessTimezone } from '@/lib/compliance-manual-auth';
 import { assertAllBelongToBusiness } from '@/lib/tenant';
 import { notifyOwnersOfSubmission } from '@/lib/compliance-notify';
 import { NextRequest } from 'next/server';
@@ -11,35 +11,42 @@ import { NextRequest } from 'next/server';
 /**
  * Manually entered compliance logs (migration 047).
  *
- * Access: Owner, Manager, and anyone holding "Compliance: Full access", as a
- * custom role or as an add-on to a base role.
+ * Access, by manualComplianceScope:
+ *   'any'  Owner, Manager, and anyone holding "Compliance: Full access", as a
+ *          custom role or as an add-on to a base role: for anyone, up to
+ *          MANUAL_MAX_AGE_DAYS back.
+ *   'own'  Staff: their own reading only, taken today by the business clock.
+ *
+ * Supervisors and custom roles below Full access are refused, as before.
  *
  * Lives under /api/compliance-reports so the module registry maps it to
  * 'compliance'. /api/compliance-submissions belongs to the checklists module,
  * because it is how staff submit from their own shift.
  *
- * WHY 'delete' AND NOT 'write'
- *   requirePermission's 'write' need is cleared by the 'Add & edit' level too.
- *   Manual entry is for Full access only, and 'delete' is the need only that
- *   level clears. canAddManualComplianceLog repeats the rule for the case the
- *   guard cannot see: a manager holding add-ons comes back as a plain manager.
+ * The guard and the scope live in lib/compliance-manual-auth.ts, shared with
+ * the edit route ([id]/route.ts).
  */
-async function authorise() {
-    const authUser = await requirePermission('compliance', 'delete', 'owner', 'manager');
-    if (!authUser) return null;
-    return canAddManualComplianceLog(authUser.role, authUser.permissions) ? authUser : null;
-}
 
 /**
  * GET /api/compliance-reports/manual
  *
  * The people a manual log can be recorded for: everyone in the business still
- * active, owners and managers included, since they take readings too.
+ * active, owners and managers included, since they take readings too. Staff
+ * get only themselves. `scope` tells the form which rules to show.
  */
 export async function GET() {
     try {
-        const authUser = await authorise();
-        if (!authUser) return errorResponse('Unauthorized', 401);
+        const auth = await authoriseManualLog();
+        if (!auth) return errorResponse('Unauthorized', 401);
+        const { authUser, scope } = auth;
+
+        if (scope === 'own') {
+            const name = `${authUser.first_name || ''} ${authUser.last_name || ''}`.trim() || 'You';
+            return successResponse(
+                { people: [{ user_id: authUser.user_id, name, role: authUser.role }], me: authUser.user_id, scope },
+                'Found 1 staff member(s)'
+            );
+        }
 
         // Admin client: a custom role has no grant on the staff module, and this
         // list is names only, scoped to the caller's business below.
@@ -71,7 +78,7 @@ export async function GET() {
             })
             .sort((a: any, b: any) => a.name.localeCompare(b.name));
 
-        return successResponse({ people, me: authUser.user_id }, `Found ${people.length} staff member(s)`);
+        return successResponse({ people, me: authUser.user_id, scope }, `Found ${people.length} staff member(s)`);
     } catch (err) {
         console.error('List manual compliance staff error:', err);
         return errorResponse('Internal server error', 500);
@@ -85,7 +92,8 @@ export async function GET() {
  * employee_signature_url a form submission sends, plus:
  *   recorded_at   when the reading was taken (ISO); may be in the past
  *   reason        why it is being entered by hand (required)
- *   recorded_for  whose reading it is (optional, defaults to the caller)
+ *   recorded_for  whose reading it is (optional, defaults to the caller;
+ *                 staff may only name themselves)
  *
  * Goes through submitComplianceLog like every other log, so a manual entry is
  * validated, flagged out of range, sent for sign-off and alerted on exactly
@@ -95,8 +103,9 @@ export async function GET() {
  */
 export async function POST(request: NextRequest) {
     try {
-        const authUser = await authorise();
-        if (!authUser) return errorResponse('Unauthorized', 401);
+        const auth = await authoriseManualLog();
+        if (!auth) return errorResponse('Unauthorized', 401);
+        const { authUser, scope } = auth;
 
         const body = await request.json();
         const validationError = validateRequiredFields(body, ['template_id', 'values']);
@@ -108,10 +117,17 @@ export async function POST(request: NextRequest) {
             return errorResponse('Enter at least one reading.', 400);
         }
 
-        const entry = checkManualEntry({ recorded_at: body.recorded_at, reason: body.reason });
-        if (!entry.ok) return errorResponse(entry.error, 400);
-
         const recordedFor = typeof recorded_for === 'string' && recorded_for ? recorded_for : authUser.user_id;
+        if (scope === 'own' && recordedFor !== authUser.user_id) {
+            return errorResponse('You can only add a manual log for your own reading.', 403);
+        }
+
+        const entry = checkManualEntry(
+            { recorded_at: body.recorded_at, reason: body.reason },
+            new Date(),
+            { todayOnlyIn: scope === 'own' ? await businessTimezone(authUser.business_id) : null }
+        );
+        if (!entry.ok) return errorResponse(entry.error, 400);
 
         const supabase = await createClient();
 

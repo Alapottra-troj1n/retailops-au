@@ -289,15 +289,15 @@ export const NAV: Record<NavRole, NavEntry[]> = {
     /*
       Flat, one row per module, each drawn with the module's OWN icon.
 
-      An employee reaches eight pages. Grouping earns its keep on an owner's
+      An employee reaches nine pages. Grouping earns its keep on an owner's
       sidebar, where twenty modules would otherwise be twenty rows; here it
       folded five everyday pages under two invented names ("My Shifts",
       "Worklog") that cost a click and a guess each — clocking in meant
-      opening Worklog first. Eight plain rows fit the sidebar with room to
+      opening Worklog first. Nine plain rows fit the sidebar with room to
       spare and read as what they are.
 
       Icons come from lib/permissions/modules.ts so the sidebar, the bottom bar
-      and search all draw a module the same way; all eight are distinct, which
+      and search all draw a module the same way; all nine are distinct, which
       the collapsed rail needs since there the icon is all that is shown.
     */
     employee: [
@@ -321,6 +321,14 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         ]),
         entry('visitor_log', 'Visitor Logs', 'UserCheck', [
             m('visitor_log', 'Visitor Logs', '/employee/visitor-log'),
+        ]),
+        /*
+          Their OWN compliance logs, and adding one by hand. Not the Compliance
+          module itself — templates, the business-wide History and approvals
+          stay on /manager and /owner, which the page gate keeps staff out of.
+        */
+        entry('compliance', 'Compliance', 'ShieldCheck', [
+            m('compliance', 'Compliance', '/employee/compliance'),
         ]),
         /*
           Named "Orders", matching MODULES.orders.label and the "Go to Orders"
@@ -491,6 +499,7 @@ const TEAM_ICONS: Partial<Record<ModuleKey, string>> = {
     attendance: 'ClockCheck',
     timesheets: 'Files',
     leave: 'CalendarOff',
+    compliance: 'ClipboardCheck',
 };
 
 /** Exposed for tests: the overlap recorded for a base role and module. */
@@ -1013,7 +1022,7 @@ export function writeNavChildOrder(state: Record<string, string[]>): void {
 export const MOBILE_BAR_KEYS: Partial<Record<NavRole, ModuleKey[]>> = {
     manager: ['dashboard', 'employees', 'roster', 'shifts'],
     // The four an employee opens on shift: today, my shifts, clock in, leave.
-    // Availability, timesheets, visitor log and orders sit under More.
+    // Availability, timesheets, visitor log, compliance and orders sit under More.
     employee: ['dashboard', 'shifts', 'attendance', 'leave'],
 };
 

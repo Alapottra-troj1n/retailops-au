@@ -20,6 +20,9 @@ import { requiresOrderShift } from '@/lib/order-guide-engine';
  *   date        — 'YYYY-MM-DD' (defaults to today)
  *   category_id — filter to one category
  *   status      — filter by order_status
+ *   manual      — '1' to open category_id as a MANUAL order: a category that
+ *                 is not a task on the caller's shift (lib/orders/manual-order.ts).
+ *                 Needs shift_id to be the caller's own shift today.
  */
 export async function GET(request: NextRequest) {
     try {
@@ -31,6 +34,9 @@ export async function GET(request: NextRequest) {
         const categoryId = searchParams.get('category_id');
         const status = searchParams.get('status');
         const shiftIdParam = searchParams.get('shift_id');
+        const manual = searchParams.get('manual') === '1';
+        // Set once a manual order of category_id has been checked and allowed.
+        let manualCategoryId: string | null = null;
 
         const supabase = await createClient();
 
@@ -210,7 +216,35 @@ export async function GET(request: NextRequest) {
                 }
             }
 
-            if (assignedCategoryNames.size === 0) {
+            // A manual order: checked by the same rule the confirmation applies,
+            // so this screen only opens an order that could then be confirmed.
+            // The shift must be the caller's own, resolved above.
+            if (manual && categoryId) {
+                const { data: manualCat } = await supabase
+                    .from('OrderCategory')
+                    .select('category_id, category_name, responsible_role')
+                    .eq('business_id', authUser.business_id)
+                    .eq('category_id', categoryId)
+                    .eq('is_active', true)
+                    .eq('is_archived', false)
+                    .maybeSingle();
+                const { manualOrderProblem } = await import('@/lib/orders/manual-order');
+                const ownShiftId = employeeShift && employeeShift.shift_id === shiftIdParam ? shiftIdParam : null;
+                const problem = manualCat
+                    ? await manualOrderProblem(createAdminClient(), {
+                        user: authUser,
+                        businessId: authUser.business_id,
+                        shiftId: ownShiftId,
+                        date: targetDate,
+                        today: todayStr,
+                        category: manualCat,
+                    })
+                    : 'Order category not found.';
+                if (problem) return errorResponse(problem, 403);
+                manualCategoryId = categoryId;
+            }
+
+            if (assignedCategoryNames.size === 0 && !manualCategoryId) {
                 if (categoryId) {
                     return errorResponse('Access Denied: You are not assigned to ordering tasks on this date.', 403);
                 }
@@ -403,8 +437,9 @@ export async function GET(request: NextRequest) {
         for (const cat of categories ?? []) {
             const catNameLower = cat.category_name.toLowerCase().trim();
 
-            // Shift filter: only the categories on the person's shift
-            if (shiftGated && !assignedCategoryNames.has(catNameLower)) {
+            // Shift filter: only the categories on the person's shift, plus
+            // the one being ordered manually
+            if (shiftGated && !assignedCategoryNames.has(catNameLower) && cat.category_id !== manualCategoryId) {
                 continue;
             }
 
@@ -587,6 +622,7 @@ export async function GET(request: NextRequest) {
             tasks: allTasks,
             grouped: groupedResults.sort((a, b) => a.sort_order - b.sort_order),
             is_finalized: isSingleCategoryFinalized,
+            manual: !!manualCategoryId,
             shifts: shiftsWithOrders,
             default_shift_id: null,
             proof_image_required: categoryId ? (assignedCategoriesMap.get(categoryId)?.proof_image_required ?? false) : false,

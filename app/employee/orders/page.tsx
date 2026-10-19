@@ -7,7 +7,9 @@ import { Button } from "@/components/ui/button";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
-import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, MoveLeft, AlertTriangle, Lock, Trash2, Check, AlertCircle } from "lucide-react";
+import { ClipboardList, Plus, Loader2, RefreshCw, ArrowLeft, MoveLeft, AlertTriangle, Lock, Trash2, Check, AlertCircle, History } from "lucide-react";
+import Link from "next/link";
+import { ManualOrderDialog } from "@/components/order-guide/manual-order-dialog";
 import { CategoryCard } from "@/components/order-guide/CategoryCard";
 import { useAuth } from "@/hooks/use-auth";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -37,6 +39,7 @@ export default function EmployeeOrdersDashboard() {
     const [categoryToDelete, setCategoryToDelete] = useState<{ id: string; name: string } | null>(null);
     const [isSelectCategoryOpen, setIsSelectCategoryOpen] = useState(false);
     const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
+    const [isManualOrderOpen, setIsManualOrderOpen] = useState(false);
 
     // Filter states
     const [dateFilter, setDateFilter] = useState<string>(() => {
@@ -259,6 +262,25 @@ export default function EmployeeOrdersDashboard() {
                             ))}
                         </select>
 
+                        {/* Rostered staff only: owners already see every category. */}
+                        {(authUser?.role === "employee" || authUser?.role === "manager") && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setIsManualOrderOpen(true)}
+                                className="h-9 rounded-xl text-xs font-bold gap-1.5"
+                            >
+                                <Plus size={14} /> Manual order
+                            </Button>
+                        )}
+                        {authUser?.role === "employee" && (
+                            <Button asChild variant="outline" size="sm" className="h-9 rounded-xl text-xs font-bold gap-1.5">
+                                <Link href="/employee/orders/history">
+                                    <History size={14} /> My orders
+                                </Link>
+                            </Button>
+                        )}
+
 
 
 
@@ -340,6 +362,7 @@ export default function EmployeeOrdersDashboard() {
                     </div>
                 )}
             </div>
+            {isManualOrderOpen && <ManualOrderDialog onClose={() => setIsManualOrderOpen(false)} />}
         </DashboardLayout>
     );
 }

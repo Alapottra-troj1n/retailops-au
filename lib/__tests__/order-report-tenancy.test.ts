@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NextRequest } from 'next/server';
 
 /**
@@ -149,5 +149,84 @@ describe('POST /api/order-reports — ids in the body belong to the caller', () 
         const res = await post(body({ shiftId: 'shift-colleague' }));
         expect(res.status).toBe(200);
         expect(writesTo('OrderReport')[0].payload.shift_id).toBe('shift-colleague');
+    });
+});
+
+// ── Manual orders (lib/orders/manual-order.ts) ───────────────────────────────
+// 11:00 on 28 Sep 2026 in Sydney (AEST, UTC+10): "today" is body().date.
+
+describe('POST /api/order-reports — manual orders', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-09-28T01:00:00.000Z'));
+        rows.OrderCategory.push(
+            { category_id: 'cat-milk', category_name: 'Dairy & Milk', business_id: 'biz-1', responsible_role: 'employee' },
+            { category_id: 'cat-liquor', category_name: 'Liquor Key Items', business_id: 'biz-1', responsible_role: 'employee' },
+            { category_id: 'cat-mgr', category_name: 'Tobacco', business_id: 'biz-1', responsible_role: 'manager' },
+        );
+    });
+    afterEach(() => vi.useRealTimers());
+
+    const manualBody = (over: Row = {}) => body({ categoryId: 'cat-milk', categoryName: 'Dairy & Milk', shiftId: 'shift-own', manual: true, ...over });
+
+    it('records a manual order on the caller’s own shift and ticks no task', async () => {
+        authUser = STAFF;
+        const res = await post(manualBody());
+        expect(res.status).toBe(200);
+        const [report] = writesTo('OrderReport');
+        expect(report.payload).toMatchObject({ shift_id: 'shift-own', category_id: 'cat-milk', confirmed_by: 'u-staff' });
+        expect(report.payload.payload.manual).toBe(true);
+        expect(writesTo('ShiftChecklistItem')).toEqual([]);
+    });
+
+    it('refuses a manual order of a category that is already a task on the shift', async () => {
+        authUser = STAFF;
+        const res = await post(manualBody({ categoryId: 'cat-veg', categoryName: 'Veg' }));
+        expect(res.status).toBe(403);
+        expect(writesTo('OrderReport')).toEqual([]);
+        expect(writesTo('ShiftChecklistItem')).toEqual([]);
+    });
+
+    it('recognises a legacy "Order <name>" task as being on the shift', async () => {
+        authUser = STAFF;
+        rows.ShiftChecklistItem.push({ checklist_item_id: 'task-milk', shift_id: 'shift-own', business_id: 'biz-1', order_category_id: null, task_text: 'Order Dairy & Milk', status: 'pending' });
+        expect((await post(manualBody())).status).toBe(403);
+        expect(writesTo('OrderReport')).toEqual([]);
+    });
+
+    it('refuses a manual order for any day but today', async () => {
+        authUser = STAFF;
+        expect((await post(manualBody({ date: '2026-09-27' }))).status).toBe(403);
+        expect(writesTo('OrderReport')).toEqual([]);
+    });
+
+    it('keeps the liquor and responsible-role limits', async () => {
+        authUser = STAFF;
+        expect((await post(manualBody({ categoryId: 'cat-liquor', categoryName: 'Liquor Key Items' }))).status).toBe(403);
+        expect((await post(manualBody({ categoryId: 'cat-mgr', categoryName: 'Tobacco' }))).status).toBe(403);
+        expect(writesTo('OrderReport')).toEqual([]);
+
+        authUser = { ...STAFF, can_order_liquor: true };
+        expect((await post(manualBody({ categoryId: 'cat-liquor', categoryName: 'Liquor Key Items' }))).status).toBe(200);
+    });
+
+    it('refuses staff with no shift today, as for any staff order', async () => {
+        authUser = { ...STAFF, employee_id: 'e-no-shift' };
+        const res = await post(manualBody({ shiftId: undefined }));
+        expect(res.status).toBe(400);
+        expect(writesTo('OrderReport')).toEqual([]);
+    });
+
+    it('is not for owners, who order every category already', async () => {
+        authUser = OWNER;
+        expect((await post(manualBody({ shiftId: undefined }))).status).toBe(403);
+        expect(writesTo('OrderReport')).toEqual([]);
+    });
+
+    it('leaves a normal confirmation unmarked', async () => {
+        authUser = STAFF;
+        await post(body({ shiftId: 'shift-own' }));
+        const [report] = writesTo('OrderReport');
+        expect(report.payload.payload).not.toHaveProperty('manual');
     });
 });

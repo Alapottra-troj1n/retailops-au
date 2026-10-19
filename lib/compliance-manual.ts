@@ -8,11 +8,17 @@
  * rules) and is marked as manual, with who entered it, when, and why
  * (migration 047).
  *
- * No runtime dependencies beyond the permission registry, so the API route, the
- * History tab and the tests all ask exactly the same question.
+ * Staff may add one too, from their own Compliance page, on narrower terms:
+ * their own reading only, dated today, and correctable only on the day they
+ * entered it and only until a manager has reviewed it. See manualComplianceScope.
+ *
+ * No runtime dependencies beyond the permission registry and the timezone
+ * helpers, so the API route, the History tab and the tests all ask exactly the
+ * same question.
  */
 
 import { hasAccess, type PermissionMap } from '@/lib/permissions/modules';
+import { getDateInTimezone } from '@/lib/timezone-utils';
 
 /** How far ahead of the server clock a recorded time may be: phone clocks drift. */
 export const MANUAL_FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
@@ -45,9 +51,41 @@ export function canAddManualComplianceLog(
     return hasAccess(permissions ?? undefined, 'compliance', 'delete');
 }
 
+/**
+ * What this person may do with manual logs.
+ *
+ *   'any'  record a reading for anyone, dated up to MANUAL_MAX_AGE_DAYS back,
+ *          and correct any manual log not yet reviewed
+ *          (canAddManualComplianceLog: owner, manager, Compliance Full access)
+ *   'own'  record their OWN reading, dated today, and correct it on the day
+ *          they entered it until a manager reviews it (plain staff)
+ *   null   no manual entry at all
+ *
+ * Supervisors stay at null unless an add-on grants Full access: they have no
+ * staff Compliance page, and widening them was not asked for.
+ */
+export type ManualLogScope = 'any' | 'own';
+
+export function manualComplianceScope(
+    role: string | null | undefined,
+    permissions: PermissionMap | null | undefined
+): ManualLogScope | null {
+    if (canAddManualComplianceLog(role, permissions)) return 'any';
+    if (role === 'employee') return 'own';
+    return null;
+}
+
 export interface ManualEntryInput {
     recorded_at?: unknown;
     reason?: unknown;
+}
+
+export interface ManualEntryOptions {
+    /**
+     * Set for the 'own' scope: the reading must fall on today's date in this
+     * IANA timezone (the business's), not merely within the last 24 hours.
+     */
+    todayOnlyIn?: string | null;
 }
 
 export type ManualEntryCheck =
@@ -58,7 +96,11 @@ export type ManualEntryCheck =
  * Check the two things a manual log adds on top of a normal one: when the
  * reading was taken, and why it is being entered by hand.
  */
-export function checkManualEntry(input: ManualEntryInput, now: Date = new Date()): ManualEntryCheck {
+export function checkManualEntry(
+    input: ManualEntryInput,
+    now: Date = new Date(),
+    options: ManualEntryOptions = {}
+): ManualEntryCheck {
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (!reason) {
         return { ok: false, error: 'Say why this log is being entered by hand.' };
@@ -80,8 +122,62 @@ export function checkManualEntry(input: ManualEntryInput, now: Date = new Date()
     if (now.getTime() - recorded.getTime() > MANUAL_MAX_AGE_DAYS * 24 * 60 * 60 * 1000) {
         return { ok: false, error: `Manual logs can be dated at most ${MANUAL_MAX_AGE_DAYS} days back.` };
     }
+    if (options.todayOnlyIn && !isSameBusinessDay(recorded, now, options.todayOnlyIn)) {
+        return { ok: false, error: 'You can only add a manual log for a reading taken today. Ask a manager to enter an older one.' };
+    }
 
     return { ok: true, recordedAt: recorded.toISOString(), reason };
+}
+
+/** Do two instants fall on the same calendar date in `timezone`? */
+export function isSameBusinessDay(a: Date | string, b: Date | string, timezone: string): boolean {
+    const iso = (d: Date | string) => (typeof d === 'string' ? new Date(d) : d).toISOString();
+    return getDateInTimezone(iso(a), timezone) === getDateInTimezone(iso(b), timezone);
+}
+
+/** The parts of a submission the edit rule reads. */
+export interface ManualLogEditTarget {
+    is_manual?: boolean | null;
+    status?: string | null;
+    user_id?: string | null;
+    entered_by?: string | null;
+    entered_at?: string | null;
+    approvals?: unknown[] | null;
+}
+
+/**
+ * Why `callerId` may NOT correct this manual log, or null when they may.
+ *
+ * Only a manual log can be corrected: a form submitted from a shift is tied to
+ * that shift's task, and changing its readings afterwards could flip the task
+ * between done and pending behind the clock-out gate. And only until a manager
+ * has reviewed it — an approval signs off on what was written, so the record
+ * must stay what was signed off.
+ */
+export function manualLogEditProblem(
+    submission: ManualLogEditTarget,
+    callerId: string,
+    scope: ManualLogScope,
+    timezone: string,
+    now: Date = new Date()
+): string | null {
+    if (!submission.is_manual) {
+        return 'Only a manually entered log can be edited.';
+    }
+    const reviewed = (submission.approvals?.length ?? 0) > 0 ||
+        submission.status === 'approved' || submission.status === 'rejected';
+    if (reviewed) {
+        return 'A manager has already reviewed this log, so it can no longer be changed.';
+    }
+    if (scope === 'own') {
+        if (submission.entered_by !== callerId || submission.user_id !== callerId) {
+            return 'You can only edit manual logs you entered for yourself.';
+        }
+        if (!submission.entered_at || !isSameBusinessDay(submission.entered_at, now, timezone)) {
+            return 'A manual log can only be edited on the day it was entered. Ask a manager to correct it.';
+        }
+    }
+    return null;
 }
 
 /**

@@ -136,6 +136,7 @@ export async function GET(request: NextRequest) {
                 totalQuantity: report.total_quantity ?? payload.totalQuantity ?? 0,
                 orderReference: report.order_reference ?? payload.orderReference ?? null,
                 progress: payload.progress || 0,
+                manual: payload.manual === true,
                 items: (payload.items || []).map((i: any) => ({ ...i, unit: i.unit ?? unitById[i.id] ?? null })),
                 confirmedAt: report.confirmed_at,
                 confirmedBy: report.confirmed_by,
@@ -220,6 +221,9 @@ export async function POST(request: NextRequest) {
 
         const body = await request.json().catch(() => ({}));
         const { date, categoryId, categoryName, totalQuantity, progress, items, shiftId, proofImageUrl, orderReference } = body;
+        // A manual order (lib/orders/manual-order.ts): a category that is not a
+        // task on the caller's shift. Checked below, after the shift resolves.
+        const manual = body.manual === true;
 
         if (!date || !categoryId || !categoryName) {
             return errorResponse('Missing required fields (date, categoryId, categoryName)', 400);
@@ -265,7 +269,7 @@ export async function POST(request: NextRequest) {
         // would have its checklist ticked and a report pointed at it.
         const { data: category, error: categoryError } = await supabase
             .from('OrderCategory')
-            .select('category_id, category_name')
+            .select('category_id, category_name, responsible_role')
             .eq('business_id', authUser.business_id)
             .eq('category_id', categoryId)
             .maybeSingle();
@@ -314,6 +318,25 @@ export async function POST(request: NextRequest) {
             }
         }
 
+        // A manual order: today, the caller's own shift, a category they may
+        // order and that is NOT a task on that shift — so confirming it can
+        // never tick, or count against, any task.
+        if (manual) {
+            const { manualOrderProblem } = await import('@/lib/orders/manual-order');
+            const { getBusinessTimezone } = await import('@/lib/auth');
+            const { getDateInTimezone } = await import('@/lib/timezone-utils');
+            const timezone = (await getBusinessTimezone(authUser.business_id)) || 'Australia/Sydney';
+            const problem = await manualOrderProblem(supabase, {
+                user: authUser,
+                businessId: authUser.business_id,
+                shiftId: resolvedShiftId,
+                date: String(date).slice(0, 10),
+                today: getDateInTimezone(new Date().toISOString(), timezone),
+                category,
+            });
+            if (problem) return errorResponse(problem, 403);
+        }
+
         // The PO number the person typed on the confirmation screen. It is
         // stored twice on purpose: `order_reference` is the queryable column
         // (migration 001 created it and nothing had ever written to it), and
@@ -332,7 +355,10 @@ export async function POST(request: NextRequest) {
             items, // [{ id, name, quantity, completed }]
             shiftId: resolvedShiftId,
             proofImageUrl: proofImageUrl || null,
-            orderReference: normalizedOrderReference
+            orderReference: normalizedOrderReference,
+            // In the payload rather than a column: no migration, and the
+            // report archive and the staff history read it from here.
+            ...(manual ? { manual: true } : {})
         };
 
         // 1. Save the report. This is the record the clock-out gate reads, so the
@@ -415,7 +441,10 @@ export async function POST(request: NextRequest) {
         //    saved with shift_id NULL. The two therefore disagreed: the task was
         //    ticked on a guessed shift that the clock-out gate then could not
         //    match to any report, which is the mismatch this whole area is about.
-        if (resolvedShiftId) {
+        //
+        //    A manual order has no task to tick (checked above), so it skips
+        //    this outright rather than relying on the lookups finding nothing.
+        if (resolvedShiftId && !manual) {
             // Resolve by the category foreign key (migration 002); fall back to
             // the task name only for unlinked rows created before it. Every
             // read and write is scoped to the caller's business.
@@ -488,8 +517,10 @@ export async function POST(request: NextRequest) {
                         user_ids: ownerUserIds,
                         actor_id: authUser.user_id,
                         type: 'ORDER_CONFIRMED',
-                        title: 'New Order Confirmed',
-                        message: `🎉 Great job! ${actorName} has submitted the ${categoryName} order successfully at ${confirmTime}.`,
+                        title: manual ? 'New Manual Order Confirmed' : 'New Order Confirmed',
+                        message: manual
+                            ? `${actorName} placed a manual ${categoryName} order (not a task on their shift) at ${confirmTime}.`
+                            : `🎉 Great job! ${actorName} has submitted the ${categoryName} order successfully at ${confirmTime}.`,
                         entity_id: categoryId,
                         entity_type: 'order_category',
                         link_url: '/owner/order-guide/reports'

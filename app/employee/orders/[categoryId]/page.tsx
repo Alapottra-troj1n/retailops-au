@@ -9,7 +9,8 @@ import { apiGet, apiPatch, apiPost, apiUpload } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
 import { PhotoCapture } from "@/components/ui/photo-capture";
 import { toast } from "sonner";
-import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3, Camera, Trash2 } from "lucide-react";
+import { MoveLeft, Loader2, ClipboardCheck, Lock, AlertTriangle, CheckCircle2, FileText, Check, Search, Star, SlidersHorizontal, ArrowLeft, X, Edit3, Camera, Trash2, PenLine } from "lucide-react";
+import { ordersBasePath } from "@/lib/orders/shift-link";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { ProductOrderRow } from "@/components/order-guide/ProductOrderRow";
@@ -37,10 +38,16 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
 
     const dateParam = searchParams.get("date");
     const shiftIdParam = searchParams.get("shift_id") || "";
+    // A manual order (lib/orders/manual-order.ts): a category that is not a task
+    // on this shift. The server decides whether it is allowed; this only asks.
+    const isManual = searchParams.get("manual") === "1";
     // Show all generated category task items respecting date query constraint from dashboard
     const queryDate = dateParam || "";
 
     const backHref = React.useMemo(() => {
+        if (isManual) {
+            return authUser?.role === "employee" ? `/employee/orders/history` : ordersBasePath(authUser?.role);
+        }
         if (shiftIdParam) {
             if (authUser?.role === "manager") return `/manager/shifts`;
             if (authUser?.role === "employee") return `/employee/shifts`;
@@ -48,7 +55,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         if (authUser?.role === "owner") return `/owner/orders`;
         if (authUser?.role === "manager") return `/manager/dashboard`;
         return `/employee/dashboard`;
-    }, [authUser?.role, shiftIdParam]);
+    }, [authUser?.role, shiftIdParam, isManual]);
 
     // Instruction modal state
     const [selectedInstruction, setSelectedInstruction] = useState<{
@@ -96,8 +103,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
 
     // Fetch tasks/products for this category today
     const { data: categoryData, isLoading, error, isError } = useQuery<any, Error>({
-        queryKey: ["daily-orders-category", categoryId, queryDate, shiftIdParam],
-        queryFn: () => apiGet(`/daily-orders?date=${queryDate}&category_id=${categoryId}&shift_id=${shiftIdParam}`),
+        queryKey: ["daily-orders-category", categoryId, queryDate, shiftIdParam, isManual],
+        queryFn: () => apiGet(`/daily-orders?date=${queryDate}&category_id=${categoryId}&shift_id=${shiftIdParam}${isManual ? "&manual=1" : ""}`),
         retry: false,
         staleTime: 0,
         gcTime: 0,
@@ -124,7 +131,12 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         attendanceData?.current_status === "CLOCK_IN" ||
         attendanceData?.current_status === "BREAK_END";
 
+    // A manual order is by definition not a task on the shift, so the shift's
+    // ordering responsibility does not apply; the server's acceptance of it
+    // (categoryData.manual) stands in. A refusal is shown below.
+    const manualAccepted = isManual && categoryData?.manual === true;
     const hasOrderingResponsibility = (authUser?.role !== "employee" && authUser?.role !== "manager") ||
+        manualAccepted ||
         attendanceData?.has_ordering_responsibility === true;
 
     // Invalidate and reload when tasks load (populates selected items based on saved statuses)
@@ -239,7 +251,8 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 items: itemsPayload,
                 shiftId: shiftIdParam || undefined,
                 proofImageUrl: localProofUrl || categoryData?.proof_image_url || null,
-                orderReference
+                orderReference,
+                ...(isManual ? { manual: true } : {})
             });
         },
         onSuccess: () => {
@@ -501,6 +514,31 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 <div className="flex justify-center items-center h-[50vh]">
                     <Loader2 className="h-10 w-10 animate-spin text-brand" />
                 </div>
+            </DashboardLayout>
+        );
+    }
+
+    if (isManual && isError) {
+        return (
+            <DashboardLayout
+                role={(authUser?.role as any) || "employee"}
+                pageTitle="Manual Order"
+                pageDescription="This manual order cannot be opened."
+            >
+                <Card className="max-w-md mx-auto border-amber-200 bg-amber-50/20 dark:border-amber-950 dark:bg-amber-950/10">
+                    <CardHeader className="text-center pb-4 flex flex-col items-center">
+                        <Lock className="h-10 w-10 text-amber-500 mb-2" />
+                        <CardTitle className="text-amber-800 dark:text-amber-400">Manual Order Unavailable</CardTitle>
+                        <CardDescription>{error?.message || "This manual order cannot be placed."}</CardDescription>
+                    </CardHeader>
+                    <CardContent className="text-center">
+                        <Button asChild variant="outline" className="w-full font-semibold">
+                            <Link href={backHref}>
+                                <ArrowLeft className="mr-1.5 h-4 w-4" /> Go Back
+                            </Link>
+                        </Button>
+                    </CardContent>
+                </Card>
             </DashboardLayout>
         );
     }
@@ -1048,6 +1086,26 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     </div>
                 )}
 
+                {/* The Orders list skips straight here when a shift has one
+                    category, so this is how staff reach their history and
+                    manual orders from the ordering screen. */}
+                {authUser?.role === "employee" && !isManual && (
+                    <div className="flex justify-end">
+                        <Link href="/employee/orders/history" className="text-xs font-semibold text-[hsl(var(--brand))] hover:underline">
+                            My orders &amp; manual orders →
+                        </Link>
+                    </div>
+                )}
+
+                {manualAccepted && (
+                    <div className="flex items-center gap-3 rounded-xl border border-violet-200 bg-violet-50/60 p-4 text-violet-900">
+                        <PenLine className="shrink-0 text-violet-700" size={18} />
+                        <p className="text-xs font-semibold">
+                            Manual order: {catName} is not a task on your shift. Confirming it records the order under your name and does not change any shift task.
+                        </p>
+                    </div>
+                )}
+
                 {isMounted && (authUser?.role === "employee" || authUser?.role === "manager") && queryDate !== todayStr && (
                     <div className="flex items-center gap-3 rounded-xl border border-amber-250 bg-amber-50/20 p-4 text-amber-800">
                         <Lock className="shrink-0 text-amber-600" size={18} />
@@ -1076,7 +1134,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                         onClick={() => {
                             if (isForceEditing) {
                                 setIsForceEditing(false);
-                            } else if (shiftIdParam) {
+                            } else if (shiftIdParam && !isManual) {
                                 const target = authUser?.role === "manager" ? "/manager/shifts" : "/employee/shifts";
                                 router.push(target);
                             } else {
@@ -1390,14 +1448,16 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                     </DialogHeader>
 
                     <p className="text-sm text-muted-foreground mt-2 leading-relaxed font-semibold">
-                        🎉 Great job! Your order has been submitted successfully. Your shift task has been marked as completed, and your manager has been notified.
+                        {isManual
+                            ? "🎉 Great job! Your manual order has been recorded under your name, and your manager has been notified."
+                            : "🎉 Great job! Your order has been submitted successfully. Your shift task has been marked as completed, and your manager has been notified."}
                     </p>
 
                     <DialogFooter className="mt-8 flex justify-center w-full">
                         <Button
                             onClick={() => {
                                 setIsCelebrationOpen(false);
-                                if (shiftIdParam) {
+                                if (shiftIdParam && !isManual) {
                                     const target = authUser?.role === "manager" ? "/manager/shifts" : "/employee/shifts";
                                     router.push(target);
                                 } else {
