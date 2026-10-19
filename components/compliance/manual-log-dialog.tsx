@@ -12,13 +12,26 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { FormRunner } from "@/components/compliance/form-runner";
 import { apiGet } from "@/lib/api-client";
-import { checkManualEntry, MANUAL_MAX_AGE_DAYS, MANUAL_REASON_MAX, toDateTimeLocalValue } from "@/lib/compliance-manual";
+import { useAuth } from "@/hooks/use-auth";
+import {
+    checkManualEntry, MANUAL_MAX_AGE_DAYS, MANUAL_REASON_MAX, toDateTimeLocalValue, type ManualLogScope,
+} from "@/lib/compliance-manual";
 import { CalendarClock, PenLine, User } from "lucide-react";
 
 type Person = { user_id: string; name: string; role: string };
 
+/** The manual log being corrected, as the reports list returns it. */
+export interface ManualLogToEdit {
+    submission_id: string;
+    template_id: string;
+    user_id: string | null;
+    submitted_at: string;
+    manual_reason: string | null;
+}
+
 /**
- * Add a compliance log by hand, from the History tab.
+ * Add a compliance log by hand — from the History tab, or from a staff
+ * member's own Compliance page — or correct one already added.
  *
  * Two steps, because the form itself is FormRunner — the same fields,
  * range checks, corrective-action prompt and signature pad staff fill in on
@@ -28,18 +41,22 @@ type Person = { user_id: string; name: string; role: string };
  *      being entered by hand
  *   2. FormRunner in manual mode, with that summary pinned above the fields
  *
- * Shown only to people who may add one (canAddManualComplianceLog); the route
- * checks again.
+ * Staff (scope 'own', see manualComplianceScope) get their own name fixed and
+ * today's date only. Shown only to people who may add one; the route checks
+ * again.
  */
-export function ManualLogDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function ManualLogDialog({ open, onClose, edit = null }: { open: boolean; onClose: () => void; edit?: ManualLogToEdit | null }) {
     const queryClient = useQueryClient();
+    const { user: authUser } = useAuth();
+    const timezone = authUser?.business?.timezone || "Australia/Sydney";
 
     // The caller mounts this only while it is open, so every opening starts
-    // from a fresh sheet dated "now", with no reset effect to keep in step.
-    const [templateId, setTemplateId] = useState("");
-    const [chosenFor, setChosenFor] = useState("");
-    const [recordedAt, setRecordedAt] = useState(() => toDateTimeLocalValue(new Date()));
-    const [reason, setReason] = useState("");
+    // from a fresh sheet dated "now" (or from the log being corrected), with
+    // no reset effect to keep in step.
+    const [templateId, setTemplateId] = useState(edit?.template_id ?? "");
+    const [chosenFor, setChosenFor] = useState(edit?.user_id ?? "");
+    const [recordedAt, setRecordedAt] = useState(() => toDateTimeLocalValue(edit ? new Date(edit.submitted_at) : new Date()));
+    const [reason, setReason] = useState(edit?.manual_reason ?? "");
     const [error, setError] = useState<string | null>(null);
     const [step, setStep] = useState<"details" | "form">("details");
 
@@ -56,15 +73,20 @@ export function ManualLogDialog({ open, onClose }: { open: boolean; onClose: () 
 
     const { data: staff, isLoading: staffLoading } = useQuery({
         queryKey: ["compliance-manual-staff"],
-        queryFn: () => apiGet<{ people: Person[]; me: string }>("/compliance-reports/manual"),
+        queryFn: () => apiGet<{ people: Person[]; me: string; scope: ManualLogScope }>("/compliance-reports/manual"),
         enabled: open,
     });
     const people = staff?.people ?? [];
+    const ownOnly = staff?.scope === "own";
 
     // "Whose reading" defaults to the person entering it until they pick someone.
     const recordedFor = chosenFor || staff?.me || "";
 
-    const template = activeTemplates.find((t: any) => t.template_id === templateId) ?? null;
+    // A log being corrected keeps its template even if it has since been
+    // switched off; a new one is chosen from the active list.
+    const template = (edit
+        ? templates.find((t: any) => t.template_id === templateId)
+        : activeTemplates.find((t: any) => t.template_id === templateId)) ?? null;
     const person = people.find((p) => p.user_id === recordedFor);
 
     const goToForm = () => {
@@ -80,7 +102,7 @@ export function ManualLogDialog({ open, onClose }: { open: boolean; onClose: () 
         const check = checkManualEntry({
             recorded_at: recordedAt ? new Date(recordedAt).toISOString() : "",
             reason,
-        });
+        }, new Date(), { todayOnlyIn: ownOnly ? timezone : null });
         if (!check.ok) {
             setError(check.error);
             return;
@@ -126,24 +148,39 @@ export function ManualLogDialog({ open, onClose }: { open: boolean; onClose: () 
                 onClose={onClose}
                 onComplete={() => {
                     queryClient.invalidateQueries({ queryKey: ["compliance-reports"] });
+                    queryClient.invalidateQueries({ queryKey: ["compliance-reports-mine"] });
                     queryClient.invalidateQueries({ queryKey: ["compliance-approvals-queue"] });
+                    if (edit) queryClient.invalidateQueries({ queryKey: ["compliance-submission", edit.submission_id] });
                 }}
-                manualEntry={{ recordedFor, recordedAt, reason: reason.trim(), summary }}
+                manualEntry={{
+                    recordedFor,
+                    recordedAt,
+                    reason: reason.trim(),
+                    summary,
+                    editSubmissionId: edit?.submission_id ?? null,
+                }}
             />
         );
     }
 
     const now = new Date();
     const maxValue = toDateTimeLocalValue(now);
-    const minValue = toDateTimeLocalValue(new Date(now.getTime() - MANUAL_MAX_AGE_DAYS * 24 * 60 * 60 * 1000));
+    // Staff: from midnight today. The server holds the line by the business
+    // clock; this only stops the picker offering days it would refuse.
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const minValue = toDateTimeLocalValue(
+        ownOnly ? startOfToday : new Date(now.getTime() - MANUAL_MAX_AGE_DAYS * 24 * 60 * 60 * 1000)
+    );
 
     return (
         <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
             <DialogContent variant="sheet" className="sm:max-w-md">
                 <DialogHeader className={sheetHeaderClass}>
-                    <DialogTitle>Add a log manually</DialogTitle>
+                    <DialogTitle>{edit ? "Edit manual log" : "Add a log manually"}</DialogTitle>
                     <DialogDescription>
-                        For a reading that was not submitted in the app: a paper sheet, or a check done while the app was unavailable. It is marked as a manual entry under your name.
+                        {edit
+                            ? "Correct a wrong entry. What it said before is kept in the audit trail."
+                            : "For a reading that was not submitted in the app: a paper sheet, or a check done while the app was unavailable. It is marked as a manual entry under your name."}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -154,9 +191,10 @@ export function ManualLogDialog({ open, onClose }: { open: boolean; onClose: () 
                             id="manual-template"
                             value={templateId}
                             onChange={(e) => setTemplateId(e.target.value)}
+                            disabled={!!edit}
                         >
                             <option value="">Choose a log…</option>
-                            {activeTemplates.map((t: any) => (
+                            {(edit ? templates : activeTemplates).map((t: any) => (
                                 <option key={t.template_id} value={t.template_id}>{t.name}</option>
                             ))}
                         </NativeSelect>
@@ -164,19 +202,26 @@ export function ManualLogDialog({ open, onClose }: { open: boolean; onClose: () 
 
                     <div className="space-y-1.5">
                         <Label htmlFor="manual-person" className="text-xs font-semibold text-slate-700">Whose reading</Label>
-                        <NativeSelect
-                            id="manual-person"
-                            value={recordedFor}
-                            onChange={(e) => setChosenFor(e.target.value)}
-                            disabled={staffLoading}
-                        >
-                            {staffLoading && <option value="">Loading staff…</option>}
-                            {people.map((p) => (
-                                <option key={p.user_id} value={p.user_id}>
-                                    {p.name}{p.user_id === staff?.me ? " (you)" : ""}
-                                </option>
-                            ))}
-                        </NativeSelect>
+                        {ownOnly ? (
+                            <p className="flex min-h-10 items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 text-sm text-slate-700">
+                                <User className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                                {person?.name ?? "You"} (you)
+                            </p>
+                        ) : (
+                            <NativeSelect
+                                id="manual-person"
+                                value={recordedFor}
+                                onChange={(e) => setChosenFor(e.target.value)}
+                                disabled={staffLoading || !!edit}
+                            >
+                                {staffLoading && <option value="">Loading staff…</option>}
+                                {people.map((p) => (
+                                    <option key={p.user_id} value={p.user_id}>
+                                        {p.name}{p.user_id === staff?.me ? " (you)" : ""}
+                                    </option>
+                                ))}
+                            </NativeSelect>
+                        )}
                     </div>
 
                     <div className="space-y-1.5">
@@ -189,7 +234,11 @@ export function ManualLogDialog({ open, onClose }: { open: boolean; onClose: () 
                             max={maxValue}
                             onChange={(e) => setRecordedAt(e.target.value)}
                         />
-                        <p className="text-[11px] text-slate-500">Up to {MANUAL_MAX_AGE_DAYS} days back. The log appears on this date in History.</p>
+                        <p className="text-[11px] text-slate-500">
+                            {ownOnly
+                                ? "Today only. For an older reading, ask a manager to enter it."
+                                : `Up to ${MANUAL_MAX_AGE_DAYS} days back. The log appears on this date in History.`}
+                        </p>
                     </div>
 
                     <div className="space-y-1.5">

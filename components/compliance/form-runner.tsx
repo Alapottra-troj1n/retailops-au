@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { SignaturePad, SignaturePadHandle } from "@/components/ui/signature-pad";
-import { apiGet, apiPost, apiUpload, apiDelete } from "@/lib/api-client";
+import { apiGet, apiPatch, apiPost, apiUpload, apiDelete } from "@/lib/api-client";
 import { compressImage } from "@/lib/image-compress";
 import { parseChecklistValue, serialiseChecklistValue, validateValue } from "@/lib/compliance-validation";
 import { allowsNegative, isNumericFieldType, unitFor } from "@/lib/compliance-units";
@@ -115,6 +115,11 @@ interface FormRunnerProps {
         recordedAt: string;
         reason: string;
         summary?: React.ReactNode;
+        /**
+         * Correct this existing manual log instead of adding a new one: its
+         * readings are loaded into the form, and saving PATCHes them back.
+         */
+        editSubmissionId?: string | null;
     } | null;
 }
 
@@ -131,8 +136,11 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
     const [removingFieldId, setRemovingFieldId] = useState<string | null>(null);
 
     /* Viewing a submitted log and previewing an unsaved template are both
-       look-don't-touch, and every input asks the same question. */
+       look-don't-touch, and every input asks the same question. Correcting a
+       manual log loads one too, but stays editable. */
     const isReadOnly = !!submissionId || preview;
+    const editSubmissionId = manualEntry?.editSubmissionId || null;
+    const loadSubmissionId = submissionId || editSubmissionId;
 
     /*
      * Signature capture now goes through the shared <SignaturePad> rather than
@@ -153,16 +161,16 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
     const [hasSigned, setHasSigned] = useState(false);
     const padRef = useRef<SignaturePadHandle>(null);
 
-    // Fetch submission details if it's already completed (view mode)
+    // Fetch submission details if it's already completed (view mode) or being corrected
     const { data: submissionData } = useQuery({
-        queryKey: ["compliance-submission", submissionId],
-        queryFn: () => submissionId ? apiGet<any>(`/compliance-submissions/${submissionId}`) : Promise.resolve(null),
-        enabled: !!submissionId
+        queryKey: ["compliance-submission", loadSubmissionId],
+        queryFn: () => loadSubmissionId ? apiGet<any>(`/compliance-submissions/${loadSubmissionId}`) : Promise.resolve(null),
+        enabled: !!loadSubmissionId
     });
 
-    // Populate submission details in view mode
+    // Populate submission details in view or edit mode
     useEffect(() => {
-        if (!submissionId || !submissionData) return;
+        if (!loadSubmissionId || !submissionData) return;
 
         const initialVals: Record<string, string> = {};
         const initialGridVals: Record<string, any[]> = {};
@@ -193,13 +201,14 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
         setGridValues(initialGridVals);
         setValidationErrors(errorsMap);
         setCorrectiveAction(submissionData.corrective_actions?.[0]?.action_taken || "");
-        setShowCorrectiveActionInput(submissionData.corrective_actions?.length > 0);
-        setHasSigned(!!submissionData.signatures?.[0]?.signature_url);
-    }, [submissionId, submissionData]);
+        setShowCorrectiveActionInput(submissionData.corrective_actions?.length > 0 || Object.keys(errorsMap).length > 0);
+        // A correction is signed afresh: the old signature vouched for the old readings.
+        setHasSigned(editSubmissionId ? false : !!submissionData.signatures?.[0]?.signature_url);
+    }, [loadSubmissionId, submissionData]);
 
     // Initialize fields
     useEffect(() => {
-        if (!template || submissionId) return;
+        if (!template || loadSubmissionId) return;
         const initialVals: Record<string, string> = {};
         const initialGridVals: Record<string, any[]> = {};
 
@@ -325,6 +334,14 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
         if (isReadOnly) return;
         const currentUrl = values[fieldId];
         if (!currentUrl) return;
+
+        // While correcting a saved log the photo is still part of that record
+        // (and of its audit trail) until the correction is saved, so it is only
+        // taken off the form, never deleted from storage.
+        if (editSubmissionId) {
+            handleFieldChange(fieldId, "");
+            return;
+        }
 
         setRemovingFieldId(fieldId);
         try {
@@ -468,17 +485,23 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                 });
             });
 
-            const res = manualEntry
+            const manualBody = manualEntry ? {
+                values: payloadValues,
+                corrective_action: correctiveAction || null,
+                employee_signature_url: signatureUrl || null,
+                // datetime-local is the browser's local time; sent as an
+                // instant so the server never has to guess the zone.
+                recorded_at: new Date(manualEntry.recordedAt).toISOString(),
+                reason: manualEntry.reason,
+            } : null;
+
+            const res = manualBody && editSubmissionId
+                ? await apiPatch<any>(`/compliance-reports/manual/${editSubmissionId}`, manualBody)
+                : manualBody
                 ? await apiPost<any>("/compliance-reports/manual", {
+                    ...manualBody,
                     template_id: template.template_id,
-                    values: payloadValues,
-                    corrective_action: correctiveAction || null,
-                    employee_signature_url: signatureUrl || null,
-                    recorded_for: manualEntry.recordedFor,
-                    // datetime-local is the browser's local time; sent as an
-                    // instant so the server never has to guess the zone.
-                    recorded_at: new Date(manualEntry.recordedAt).toISOString(),
-                    reason: manualEntry.reason,
+                    recorded_for: manualEntry!.recordedFor,
                 })
                 : await apiPost<any>("/compliance-submissions", {
                     template_id: template.template_id,
@@ -490,7 +513,11 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                 });
 
             if (res.success) {
-                toast.success(manualEntry ? "Manual compliance log added" : "Compliance log submitted successfully");
+                toast.success(
+                    editSubmissionId ? "Manual compliance log updated"
+                        : manualEntry ? "Manual compliance log added"
+                        : "Compliance log submitted successfully"
+                );
                 onComplete?.(res.submission_id || res.data?.submission_id || "");
                 onClose();
             } else {
@@ -1120,7 +1147,7 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                             ) : (
                                 <>
                                     <Check className="h-4 w-4" />
-                                    {manualEntry ? "Add Manual Log" : "Submit Compliance Log"}
+                                    {editSubmissionId ? "Save Changes" : manualEntry ? "Add Manual Log" : "Submit Compliance Log"}
                                 </>
                             )}
                         </Button>

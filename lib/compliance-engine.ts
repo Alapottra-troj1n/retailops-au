@@ -1,6 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { createNotification } from './notifications';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { logAudit } from '@/lib/audit';
 import {
     ComplianceFieldValidation,
     ComplianceSubmissionValueInsert
@@ -336,7 +337,13 @@ export async function validateSubmission(
     values: FieldValueInput[],
     templateId: string,
     businessId: string,
-    supabase: SupabaseClient
+    supabase: SupabaseClient,
+    /**
+     * The submission being corrected, when there is one. Its own current
+     * readings are left out of the duplicate check, or saving a correction
+     * would be refused as a duplicate of itself.
+     */
+    options: { excludeSubmissionId?: string | null } = {}
 ): Promise<ValidationResult> {
     // 1. Fetch Fields and Validations
     const { data: fields, error: fieldsError } = await supabase
@@ -389,7 +396,7 @@ export async function validateSubmission(
             // `!inner` is required: without it PostgREST applies the embedded
             // filters to the joined payload only, NOT to the parent row selection,
             // so the duplicate window would match values from every other tenant.
-            const { data: duplicateCheck } = await supabase
+            let duplicateQuery = supabase
                 .from('ComplianceSubmissionValue')
                 .select('value_id, ComplianceSubmission!inner(submitted_at)')
                 .eq('field_id', input.field_id)
@@ -397,6 +404,10 @@ export async function validateSubmission(
                 .eq('row_index', input.row_index ?? 0)
                 .eq('ComplianceSubmission.business_id', businessId)
                 .gt('ComplianceSubmission.submitted_at', checkTime);
+            if (options.excludeSubmissionId) {
+                duplicateQuery = duplicateQuery.neq('submission_id', options.excludeSubmissionId);
+            }
+            const { data: duplicateCheck } = await duplicateQuery;
 
             if (duplicateCheck && duplicateCheck.length > 0) {
                 errors.push({
@@ -444,6 +455,116 @@ export async function validateSubmission(
         isValid: errors.length === 0,
         errors
     };
+}
+
+/**
+ * The template's own signature and photo rules. Throws the message the person
+ * filling the form should see.
+ */
+async function assertSignOffRules(
+    template: { employee_signature_required?: boolean | null; photo_required?: boolean | null },
+    template_id: string,
+    values: FieldValueInput[],
+    employee_signature_url: string | null | undefined,
+    supabase: SupabaseClient
+) {
+    if (template.employee_signature_required && !employee_signature_url) {
+        throw new Error('This compliance log requires your signature before it can be submitted.');
+    }
+
+    if (template.photo_required) {
+        const photoFieldIds = new Set(
+            (await supabase
+                .from('ComplianceField')
+                .select('field_id')
+                .eq('template_id', template_id)
+                .eq('field_type', 'photo')
+            ).data?.map((f: any) => f.field_id) ?? []
+        );
+
+        const hasPhoto = values.some(
+            (v) => photoFieldIds.has(v.field_id) && (v.value_text ?? '').trim() !== ''
+        );
+
+        if (!hasPhoto) {
+            throw new Error('This compliance log requires a photo before it can be submitted.');
+        }
+    }
+}
+
+/**
+ * Tell the template's reviewers that a log failed or needs sign-off.
+ *
+ * Shared by a new submission and a corrected manual log, so the wording of the
+ * alert cannot drift between the two.
+ */
+async function alertComplianceReviewers(params: {
+    supabase: SupabaseClient;
+    business_id: string;
+    template: { name: string; notification_recipients?: string[] | null };
+    submission_id: string;
+    errors: ValidationResult['errors'];
+    actorId: string | null;
+    skipUserId?: string | null;
+    hasCorrectiveAction: boolean;
+    taskLeftIncomplete: boolean;
+    /** Prefixed to the title, e.g. for a corrected log. */
+    titlePrefix?: string;
+}) {
+    const { supabase, business_id, template, submission_id, errors, actorId, skipUserId, hasCorrectiveAction, taskLeftIncomplete, titlePrefix = '' } = params;
+
+    const recipientIds = await resolveComplianceRecipients(
+        supabase,
+        business_id,
+        template.notification_recipients
+    );
+    const managerIds = skipUserId ? recipientIds.filter((id) => id !== skipUserId) : recipientIds;
+    if (managerIds.length === 0) return;
+
+    // Say what actually went wrong. A blank required field is not a
+    // reading outside safe bounds, and only a log opened from a shift
+    // has a task left incomplete.
+    const { missing, outOfRange } = countErrorKinds(errors);
+    const missingLabels = errors
+        .filter((e) => e.kind === 'missing')
+        .map((e) => e.error.replace(/ is required.*$| must be checked\.$/, ''))
+        .join(', ');
+    const taskNote = taskLeftIncomplete ? ' The task remains incomplete.' : '';
+
+    const title = titlePrefix + (outOfRange > 0
+        ? `⚠️ Compliance Failure: ${template.name}`
+        : missing > 0
+            ? `📋 Incomplete Log: ${template.name}`
+            : `📋 Review Required: ${template.name}`);
+
+    let message: string;
+    if (outOfRange > 0) {
+        message = hasCorrectiveAction
+            ? `A value fell outside safe bounds. Corrective Action logged. Review is pending.`
+            : `A value fell outside safe bounds and NO corrective action was recorded.${taskNote}`;
+        if (missing > 0) message += ` Also left blank: ${missingLabels}.`;
+    } else if (missing > 0) {
+        message = `Submitted with required fields left blank: ${missingLabels}. Review is pending.${taskNote}`;
+    } else {
+        message = `A new compliance entry requires manager sign-off.`;
+    }
+
+    await createNotification({
+        business_id,
+        user_ids: managerIds,
+        actor_id: actorId,
+        type: 'CHECKLIST_REMINDER', // Reuse generic template checklist reminder type
+        title,
+        message,
+        entity_id: submission_id,
+        entity_type: 'compliance_submission',
+        // Kept under /manager/ on purpose: notification-bell.tsx and
+        // resolvePushUrl() swap only the leading role segment at click
+        // time, so this must stay a valid path under both /manager and
+        // /owner. The ?tab= survives that rewrite untouched.
+        link_url: `/manager/compliance?tab=approvals`,
+        supabaseClient: supabase
+    });
 }
 
 /**
@@ -505,28 +626,7 @@ export async function submitComplianceLog(
     // null — so the log that a person signed for could be stored unsigned. A
     // rule that only the form enforces is not a rule; it is a suggestion, and a
     // compliance record is exactly where that distinction is load-bearing.
-    if (template.employee_signature_required && !employee_signature_url) {
-        throw new Error('This compliance log requires your signature before it can be submitted.');
-    }
-
-    if (template.photo_required) {
-        const photoFieldIds = new Set(
-            (await supabase
-                .from('ComplianceField')
-                .select('field_id')
-                .eq('template_id', template_id)
-                .eq('field_type', 'photo')
-            ).data?.map((f: any) => f.field_id) ?? []
-        );
-
-        const hasPhoto = values.some(
-            (v) => photoFieldIds.has(v.field_id) && (v.value_text ?? '').trim() !== ''
-        );
-
-        if (!hasPhoto) {
-            throw new Error('This compliance log requires a photo before it can be submitted.');
-        }
-    }
+    await assertSignOffRules(template, template_id, values, employee_signature_url, supabase);
 
     // 2. Validate Submission
     const valResult = await validateSubmission(values, template_id, business_id, supabase);
@@ -687,60 +787,18 @@ export async function submitComplianceLog(
 
     // 9. Send Alerts for Failures / Approval Requests
     if (isOutofRange || finalStatus === 'pending_approval') {
-        const recipientIds = await resolveComplianceRecipients(
+        await alertComplianceReviewers({
             supabase,
             business_id,
-            template.notification_recipients
-        );
-        // Nobody is told about the log they just typed in themselves.
-        const managerIds = manual ? recipientIds.filter((id) => id !== manual.entered_by) : recipientIds;
-
-        if (managerIds.length > 0) {
-            // Say what actually went wrong. A blank required field is not a
-            // reading outside safe bounds, and only a log opened from a shift
-            // has a task left incomplete.
-            const { missing, outOfRange } = countErrorKinds(valResult.errors);
-            const missingLabels = valResult.errors
-                .filter((e) => e.kind === 'missing')
-                .map((e) => e.error.replace(/ is required.*$| must be checked\.$/, ''))
-                .join(', ');
-            const taskNote = shift_id && !completesTask ? ' The task remains incomplete.' : '';
-
-            const title = outOfRange > 0
-                ? `⚠️ Compliance Failure: ${template.name}`
-                : missing > 0
-                    ? `📋 Incomplete Log: ${template.name}`
-                    : `📋 Review Required: ${template.name}`;
-
-            let message: string;
-            if (outOfRange > 0) {
-                message = corrective_action
-                    ? `A value fell outside safe bounds. Corrective Action logged. Review is pending.`
-                    : `A value fell outside safe bounds and NO corrective action was recorded.${taskNote}`;
-                if (missing > 0) message += ` Also left blank: ${missingLabels}.`;
-            } else if (missing > 0) {
-                message = `Submitted with required fields left blank: ${missingLabels}. Review is pending.${taskNote}`;
-            } else {
-                message = `A new compliance entry requires manager sign-off.`;
-            }
-
-            await createNotification({
-                business_id,
-                user_ids: managerIds,
-                actor_id: actorId,
-                type: 'CHECKLIST_REMINDER', // Reuse generic template checklist reminder type
-                title,
-                message,
-                entity_id: submission.submission_id,
-                entity_type: 'compliance_submission',
-                // Kept under /manager/ on purpose: notification-bell.tsx and
-                // resolvePushUrl() swap only the leading role segment at click
-                // time, so this must stay a valid path under both /manager and
-                // /owner. The ?tab= survives that rewrite untouched.
-                link_url: `/manager/compliance?tab=approvals`,
-                supabaseClient: supabase
-            });
-        }
+            template,
+            submission_id: submission.submission_id,
+            errors: valResult.errors,
+            actorId,
+            // Nobody is told about the log they just typed in themselves.
+            skipUserId: manual?.entered_by ?? null,
+            hasCorrectiveAction: !!corrective_action,
+            taskLeftIncomplete: !!shift_id && !completesTask,
+        });
     }
 
     return {
@@ -752,5 +810,213 @@ export async function submitComplianceLog(
         /** False when an out-of-range reading was logged without a corrective action,
          *  meaning the linked checklist item is still 'pending'. */
         completesTask
+    };
+}
+
+/** The submission header a correction starts from. */
+export interface ManualLogRow {
+    submission_id: string;
+    template_id: string;
+    business_id: string;
+    user_id: string | null;
+    status: string;
+    submitted_at: string;
+    manual_reason: string | null;
+    notes: string | null;
+}
+
+/**
+ * Correct a manually entered log in place: new readings, time, reason and
+ * corrective action, re-validated exactly as a new submission is.
+ *
+ * The caller has already authorised the edit (manualLogEditProblem). What the
+ * log said before is written to the audit log, so a correction never erases
+ * what was first recorded. A manual log is never linked to a shift task, so
+ * nothing on any shift changes.
+ *
+ * No multi-statement transaction is available (see rollbackSubmission), so the
+ * steps are ordered to be undoable: header, then the new readings, then the
+ * old readings removed. A failure undoes the steps before it.
+ */
+export async function updateManualComplianceLog(
+    params: {
+        submission: ManualLogRow;
+        edited_by: string;
+        values: FieldValueInput[];
+        notes?: string | null;
+        corrective_action?: string | null;
+        employee_signature_url?: string | null;
+        recorded_at: string;
+        reason: string;
+    },
+    supabase: SupabaseClient
+) {
+    const { submission, edited_by, values, notes, corrective_action, employee_signature_url, recorded_at, reason } = params;
+    const { submission_id, template_id, business_id } = submission;
+
+    const { data: template, error: tempError } = await supabase
+        .from('ComplianceLogTemplate')
+        .select('*')
+        .eq('template_id', template_id)
+        .eq('business_id', business_id)
+        .single();
+    if (tempError || !template) {
+        throw new Error('Compliance template not found.');
+    }
+
+    await assertSignOffRules(template, template_id, values, employee_signature_url, supabase);
+
+    const valResult = await validateSubmission(values, template_id, business_id, supabase, {
+        excludeSubmissionId: submission_id,
+    });
+    const isOutofRange = !valResult.isValid;
+    const finalStatus: 'completed' | 'pending_approval' =
+        isOutofRange || template.manager_approval_required ? 'pending_approval' : 'completed';
+
+    // What the log said before, for the audit trail.
+    const [{ data: oldValues }, { data: oldActions }] = await Promise.all([
+        supabase.from('ComplianceSubmissionValue')
+            .select('value_id, field_id, row_index, value_text')
+            .eq('submission_id', submission_id),
+        supabase.from('CorrectiveAction')
+            .select('action_taken')
+            .eq('submission_id', submission_id),
+    ]);
+
+    // 1. Header.
+    const { error: headerError } = await supabase
+        .from('ComplianceSubmission')
+        .update({
+            status: finalStatus,
+            submitted_at: recorded_at,
+            manual_reason: reason,
+            notes: notes || null,
+        })
+        .eq('submission_id', submission_id)
+        .eq('business_id', business_id);
+    if (headerError) throw headerError;
+
+    const restoreHeader = async () => {
+        const { error } = await supabase
+            .from('ComplianceSubmission')
+            .update({
+                status: submission.status,
+                submitted_at: submission.submitted_at,
+                manual_reason: submission.manual_reason,
+                notes: submission.notes,
+            })
+            .eq('submission_id', submission_id)
+            .eq('business_id', business_id);
+        if (error) console.error('[ComplianceEngine] Edit rollback: header restore failed:', error.message);
+    };
+
+    // 2. The new readings, then 3. the old ones removed.
+    const valInserts: ComplianceSubmissionValueInsert[] = values.map(val => {
+        const errorItem = valResult.errors.find(e => e.field_id === val.field_id && e.row_index === (val.row_index ?? 0));
+        return {
+            submission_id,
+            field_id: val.field_id,
+            row_index: val.row_index ?? 0,
+            value_text: val.value_text,
+            is_valid: !errorItem,
+            validation_error: errorItem ? errorItem.error : null
+        };
+    });
+
+    const { data: inserted, error: insertError } = await supabase
+        .from('ComplianceSubmissionValue')
+        .insert(valInserts)
+        .select('value_id');
+    if (insertError) {
+        await restoreHeader();
+        throw insertError;
+    }
+
+    const previous = (oldValues ?? []) as Array<{ value_id: string; field_id: string; row_index: number; value_text: string }>;
+    const oldIds = previous.map((v) => v.value_id);
+    if (oldIds.length > 0) {
+        const { error: deleteError } = await supabase
+            .from('ComplianceSubmissionValue')
+            .delete()
+            .in('value_id', oldIds);
+        if (deleteError) {
+            const newIds = ((inserted ?? []) as Array<{ value_id: string }>).map((v) => v.value_id);
+            if (newIds.length > 0) {
+                await supabase.from('ComplianceSubmissionValue').delete().in('value_id', newIds);
+            }
+            await restoreHeader();
+            throw deleteError;
+        }
+    }
+
+    // 4. Corrective action: replaced, and only kept while a reading is out of range.
+    await supabase.from('CorrectiveAction').delete().eq('submission_id', submission_id);
+    if (isOutofRange && corrective_action) {
+        const { error: caError } = await supabase
+            .from('CorrectiveAction')
+            .insert({ submission_id, user_id: edited_by, action_taken: corrective_action });
+        if (caError) {
+            console.error('[ComplianceEngine] Edit: failed to save corrective action:', caError);
+            throw new Error('The readings were saved, but the corrective action was not. Open the log and save it again.');
+        }
+    }
+
+    // 5. A new signature replaces the old one; none sent keeps the old one.
+    if (employee_signature_url) {
+        await supabase.from('DigitalSignature').delete()
+            .eq('submission_id', submission_id)
+            .eq('signer_role', 'employee');
+        const { error: sigError } = await supabase
+            .from('DigitalSignature')
+            .insert({ submission_id, user_id: edited_by, signer_role: 'employee', signature_url: employee_signature_url });
+        if (sigError) console.error('[ComplianceEngine] Edit: failed to save signature:', sigError);
+    }
+
+    await logAudit({
+        businessId: business_id,
+        tableName: 'ComplianceSubmission',
+        recordId: submission_id,
+        action: 'UPDATE',
+        changedBy: edited_by,
+        beforeValue: {
+            status: submission.status,
+            recorded_at: submission.submitted_at,
+            reason: submission.manual_reason,
+            notes: submission.notes,
+            values: previous.map((v) => ({ field_id: v.field_id, row_index: v.row_index, value_text: v.value_text })),
+            corrective_actions: ((oldActions ?? []) as Array<{ action_taken: string }>).map((a) => a.action_taken),
+        },
+        afterValue: {
+            status: finalStatus,
+            recorded_at,
+            reason,
+            notes: notes || null,
+            values: values.map(v => ({ field_id: v.field_id, row_index: v.row_index ?? 0, value_text: v.value_text })),
+            corrective_actions: isOutofRange && corrective_action ? [corrective_action] : [],
+        },
+        reason: 'Manual compliance log corrected',
+    });
+
+    if (isOutofRange || finalStatus === 'pending_approval') {
+        await alertComplianceReviewers({
+            supabase,
+            business_id,
+            template,
+            submission_id,
+            errors: valResult.errors,
+            actorId: edited_by,
+            skipUserId: edited_by,
+            hasCorrectiveAction: !!corrective_action,
+            taskLeftIncomplete: false,
+            titlePrefix: 'Corrected: ',
+        });
+    }
+
+    return {
+        success: true,
+        submission_id,
+        status: finalStatus,
+        isValid: valResult.isValid,
+        errors: valResult.errors,
     };
 }

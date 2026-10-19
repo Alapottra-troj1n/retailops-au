@@ -354,3 +354,118 @@ describe('field validation is stored low to high', () => {
         expect(row).toMatchObject({ min_value: -25, max_value: -5, accepted_range_start: -20, accepted_range_end: -10 });
     });
 });
+
+describe('correcting a manual log (updateManualComplianceLog)', () => {
+    const SUBMISSION = {
+        submission_id: 'sub-1',
+        template_id: 'tpl-1',
+        business_id: 'biz-1',
+        user_id: 'staff-1',
+        status: 'completed',
+        submitted_at: '2026-10-16T05:00:00.000Z',
+        manual_reason: 'Paper sheet',
+        notes: null,
+    };
+    const OLD_VALUE = { value_id: 'old-1', field_id: 'f-temp', row_index: 0, value_text: '3' };
+
+    async function correct(params: Record<string, unknown>, results = baseResults({
+        ComplianceSubmissionValue: { data: [OLD_VALUE], error: null },
+    }), client?: any) {
+        const { updateManualComplianceLog } = await import('@/lib/compliance-engine');
+        const log: Op[] = [];
+        adminLog.length = 0;
+        const result = await updateManualComplianceLog({
+            submission: SUBMISSION,
+            edited_by: 'staff-1',
+            values: [{ field_id: 'f-temp', value_text: '4' }],
+            recorded_at: '2026-10-16T05:30:00.000Z',
+            reason: 'Typed the wrong fridge',
+            ...params,
+        } as any, client ?? makeClient(results, log));
+        return { log, result };
+    }
+
+    it('re-validates the corrected readings and replaces the old ones', async () => {
+        const { log, result } = await correct({});
+        expect(result.status).toBe('completed');
+
+        const header = log.find(o => o.table === 'ComplianceSubmission' && o.op === 'update')?.payload;
+        expect(header).toMatchObject({ status: 'completed', submitted_at: '2026-10-16T05:30:00.000Z', manual_reason: 'Typed the wrong fridge' });
+
+        const ops = log.filter(o => o.table === 'ComplianceSubmissionValue').map(o => o.op);
+        // New readings go in before the old ones come out.
+        expect(ops.indexOf('insert')).toBeLessThan(ops.indexOf('delete'));
+        expect(log.find(o => o.table === 'ComplianceSubmissionValue' && o.op === 'insert')?.payload[0]).toMatchObject({
+            submission_id: 'sub-1', value_text: '4', is_valid: true,
+        });
+    });
+
+    it('sends an out-of-range correction for sign-off and keeps its corrective action', async () => {
+        const { log, result } = await correct({
+            values: [{ field_id: 'f-temp', value_text: '9' }],
+            corrective_action: 'Moved stock to the backup fridge',
+        });
+        expect(result.status).toBe('pending_approval');
+        expect(log.find(o => o.table === 'CorrectiveAction' && o.op === 'insert')?.payload).toMatchObject({
+            submission_id: 'sub-1', action_taken: 'Moved stock to the backup fridge', user_id: 'staff-1',
+        });
+    });
+
+    it('drops a stale corrective action once the reading is back in range', async () => {
+        const { log } = await correct({ corrective_action: 'No longer relevant' });
+        expect(log.some(o => o.table === 'CorrectiveAction' && o.op === 'delete')).toBe(true);
+        expect(log.some(o => o.table === 'CorrectiveAction' && o.op === 'insert')).toBe(false);
+    });
+
+    it('records what the log said before in the audit trail', async () => {
+        await correct({});
+        const audit = adminLog.find(o => o.table === 'AuditLog' && o.op === 'insert')?.payload;
+        expect(audit).toMatchObject({
+            table_name: 'ComplianceSubmission',
+            record_id: 'sub-1',
+            action: 'UPDATE',
+            changed_by: 'staff-1',
+            before_value: { status: 'completed', recorded_at: SUBMISSION.submitted_at, reason: 'Paper sheet' },
+            after_value: { recorded_at: '2026-10-16T05:30:00.000Z', reason: 'Typed the wrong fridge' },
+        });
+        expect(audit.before_value.values).toEqual([{ field_id: 'f-temp', row_index: 0, value_text: '3' }]);
+    });
+
+    it('never touches a shift task', async () => {
+        const { log } = await correct({ values: [{ field_id: 'f-temp', value_text: '9' }] });
+        expect(log.some(o => o.table === 'ShiftChecklistItem')).toBe(false);
+        expect(adminLog.some(o => o.table === 'ShiftChecklistItem')).toBe(false);
+    });
+
+    it('puts the header back when the new readings cannot be saved', async () => {
+        const log: Op[] = [];
+        const results = baseResults({ ComplianceSubmissionValue: { data: [OLD_VALUE], error: null } });
+        const client = {
+            from: (table: string) => {
+                const q = makeQuery(results[table] ?? { data: [], error: null }, (op) => log.push({ table, ...op }));
+                if (table === 'ComplianceSubmissionValue') {
+                    q.insert = (payload: any) => {
+                        log.push({ table, op: 'insert', payload });
+                        return makeQuery({ data: null, error: { message: 'insert exploded' } }, () => {});
+                    };
+                }
+                return q;
+            },
+        } as any;
+
+        await expect(correct({}, results, client)).rejects.toMatchObject({ message: 'insert exploded' });
+
+        const headerWrites = log.filter(o => o.table === 'ComplianceSubmission' && o.op === 'update').map(o => o.payload);
+        expect(headerWrites).toHaveLength(2);
+        expect(headerWrites[1]).toMatchObject({ status: 'completed', submitted_at: SUBMISSION.submitted_at, manual_reason: 'Paper sheet' });
+        // The old readings were never removed.
+        expect(log.some(o => o.table === 'ComplianceSubmissionValue' && o.op === 'delete')).toBe(false);
+    });
+
+    it('holds the template’s signature rule on a correction too', async () => {
+        const results = baseResults({
+            ComplianceLogTemplate: { data: { ...TEMPLATE, employee_signature_required: true }, error: null },
+        });
+        await expect(correct({}, results)).rejects.toThrow(/signature/);
+    });
+});
