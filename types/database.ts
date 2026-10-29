@@ -133,6 +133,8 @@ export interface User {
   updated_at: string;
   // Owner can grant this to specific managers for Liquor Key Items access
   can_order_liquor: boolean;
+  /** Owner can let a manager correct shifts that already happened (migration 048). */
+  can_edit_past_shifts?: boolean;
   /**
    * The person's PRIMARY custom role, kept equal to the primary row in
    * UserCustomRole by set_user_custom_roles() (migration 038). The full set of

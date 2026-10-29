@@ -6,6 +6,9 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { businessNow, hasShiftEnded, hasShiftStarted, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
 import { checkShiftConflictWithLeave, describeLeaveBlock, LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { notifyShiftUpdated, notifyShiftDeleted, notifyShiftPublished } from '@/lib/notifications';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { checkPastShiftCorrection, isPastShiftChange } from '@/lib/past-shift-correction';
+import { finishPastShiftCorrection, type CorrectionFollowUp } from '@/lib/past-shift-correction-server';
 import { resyncShiftTasksSafely } from '@/lib/checklist-engine';
 import { isValidShiftSpan, shiftCalendarDays, shiftsOverlap } from '@/lib/roster-rules';
 import {
@@ -96,8 +99,16 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
  *   "start_time": "ISO_TIMESTAMP",
  *   "end_time": "ISO_TIMESTAMP",
  *   "shift_type": "morning",
- *   "force": true                    // optional: save despite an OVERLAP; never overrides leave
+ *   "force": true,                   // optional: save despite an OVERLAP; never overrides leave
+ *   "correction": { "reason": "…" }  // required to change a shift that has already happened
  * }
+ *
+ * A change to the past — a published shift that has ended, or new times that
+ * start before now — is a PAST SHIFT CORRECTION. It needs `correction.reason`
+ * and passes the rules in lib/past-shift-correction.ts (owner, or a manager
+ * the owner allowed; inside the unpaid window; no locked timesheet). It is
+ * audited, nobody is told they have been "rostered", and that day's pending
+ * timesheets are regenerated.
  *
  * `roster_id` is not taken from the body: the roster follows the shift's date
  * (4.7). `roster_start` / `roster_end` are ignored (9.3).
@@ -125,7 +136,10 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // published shift editable for ~10 hours after it finished.
         const tz = await getBusinessTimezone(authUser.business_id);
         const nowLocal = businessNow(tz);
-        if (existing.shift_status !== 'draft' && hasShiftEnded(existing, nowLocal)) {
+        // A correction is asked for explicitly. Without one, the past stays
+        // frozen exactly as before.
+        const wantsCorrection = body.correction !== undefined && body.correction !== null;
+        if (!wantsCorrection && existing.shift_status !== 'draft' && hasShiftEnded(existing, nowLocal)) {
             return errorResponse('Cannot update a shift that has already ended.', 400);
         }
         // A published shift under way is being worked against: taking it back
@@ -177,16 +191,40 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         const newEmployee: string | null = updateData.employee_id !== undefined
             ? (updateData.employee_id as string | null)
             : existing.employee_id;
-        const timesChanged = newStart !== normalizeLocalTimestamp(existing.start_time) || newEnd !== normalizeLocalTimestamp(existing.end_time);
+        const startMoved = newStart !== normalizeLocalTimestamp(existing.start_time);
+        const timesChanged = startMoved || newEnd !== normalizeLocalTimestamp(existing.end_time);
         const force = body.force === true;
 
         // Same rules as creating a shift (2.3): the end after the start, and a
-        // shift is not moved to START in the past.
+        // shift is not moved to START in the past. Only a MOVED start counts: a
+        // shift under way started in the past already, and changing its end
+        // time or its person must not be refused for that — it was, which made
+        // an in-progress shift impossible to swap or extend.
         if (!isValidShiftSpan({ start_time: newStart, end_time: newEnd })) {
             return errorResponse('start_time must be before end_time', 400);
         }
-        if (timesChanged && newStart < nowLocal) {
+        if (!wantsCorrection && startMoved && newStart < nowLocal) {
             return errorResponse('Cannot move a shift to start in the past.', 400);
+        }
+
+        // ── Past shift correction ──
+        const isCorrection = wantsCorrection && isPastShiftChange({ existing, newStart, startMoved, nowLocal });
+        let correctionReason = '';
+        if (isCorrection) {
+            // A day that is over cannot be un-rostered by going back to draft:
+            // it would silently drop the hours from pay. Unassign or delete it.
+            if (existing.shift_status === 'published' && updateData.shift_status === 'draft') {
+                return errorResponse('A past shift cannot be moved back to draft.', 400);
+            }
+            const check = await checkPastShiftCorrection(createAdminClient(), {
+                authUser,
+                today: nowLocal.slice(0, 10),
+                dates: [localDateOf(existing.shift_date), newShiftDate],
+                employeeIds: [existing.employee_id, newEmployee],
+                reason: body.correction?.reason,
+            });
+            if (!check.ok) return errorResponse(check.error, check.status);
+            correctionReason = check.reason;
         }
 
         // Publishing a draft is checked like a change: it is when the person
@@ -271,6 +309,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         if (body.notify) {
             updateData.shift_status = 'published';
         }
+        // A correction records what happened; it does not roster anyone.
+        const sendRosterNotices = !isCorrection;
 
         const { data: updated, error } = await supabase
             .from('Shift')
@@ -301,7 +341,10 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         const oldEmpId: string | null = existing.employee_id ?? null;
         const newEmpId: string | null = updated.employee_id ?? null;
 
-        if (isNowPublished) {
+        if (!sendRosterNotices) {
+            // Told by finishPastShiftCorrection below, in words that fit a
+            // day that is over.
+        } else if (isNowPublished) {
             if (!wasAlreadyPublished) {
                 // NEW PUBLISH
                 if (newEmpId) {
@@ -348,7 +391,22 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             ? await resyncShiftTasksSafely([id], authUser.business_id, supabase)
             : null;
 
-        return successResponse({ ...updated, task_sync: task_sync?.perShift[id] ?? null }, 'Shift updated successfully');
+        let correction: CorrectionFollowUp | null = null;
+        if (isCorrection) {
+            correction = await finishPastShiftCorrection({
+                businessId: authUser.business_id,
+                actorUserId: authUser.user_id,
+                reason: correctionReason,
+                before: existing,
+                after: updated,
+                today: nowLocal.slice(0, 10),
+            });
+        }
+
+        return successResponse(
+            { ...updated, task_sync: task_sync?.perShift[id] ?? null, correction },
+            isCorrection ? 'Past shift corrected' : 'Shift updated successfully'
+        );
     } catch (err) {
         console.error('Update shift error:', err);
         return errorResponse('Internal server error', 500);
