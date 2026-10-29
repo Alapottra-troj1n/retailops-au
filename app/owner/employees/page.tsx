@@ -24,6 +24,7 @@ import { toast } from "sonner";
 import { UserPlus, Users, Send, RefreshCw, Copy, Check, MoreHorizontal, Eye, ExternalLink, Trash2, AlertTriangle, Filter, X, Briefcase, User, ShieldCheck, UserPlus2, ChevronRight, Shield, Lock, CreditCard, ChevronDown, Info, Plus, UserCheck } from "lucide-react";
 import type { Employee } from "@/types/database";
 import { useAuth } from "@/hooks/use-auth";
+import { useStartImpersonation } from "@/hooks/use-start-impersonation";
 import { CustomRolesPicker } from "@/components/employees/custom-roles-picker";
 import { createClient } from "@/lib/supabase/client";
 import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from "@/lib/utils/employee-id";
@@ -149,47 +150,12 @@ export default function OwnerEmployeesPage() {
 
     // ── Impersonation ────────────────────────────────────────────────────────
     const [impersonateTarget, setImpersonateTarget] = useState<Employee | null>(null);
-    const [isImpersonating, setIsImpersonating] = useState(false);
+    const { startImpersonation, isStarting: isImpersonating } = useStartImpersonation();
 
     const handleImpersonate = async () => {
         if (!impersonateTarget?.user_id) return;
-        setIsImpersonating(true);
-        try {
-            const res = await apiPost<{ redirectTo: string; target_name: string; target_role: string }>(
-                "/impersonate/start",
-                { target_user_id: impersonateTarget.user_id }
-            );
-
-            if (!res || !res.redirectTo) {
-                throw new Error("Invalid response format");
-            }
-
-            toast.success(`Now viewing as ${res.target_name}`);
-            queryClient.clear(); // flush owner's cached data before navigating
-            setImpersonateTarget(null);
-            router.push(res.redirectTo);
-        } catch (err: any) {
-            const rawError = err?.message || "";
-            let friendlyMessage = "Unable to start impersonation at this time. Please try again later, or contact support if the problem persists.";
-
-            if (rawError.includes("Cannot read properties of undefined") || rawError.includes("target_name")) {
-                friendlyMessage = "We couldn't load the employee's profile details. Please try again, or refresh the page.";
-            } else if (rawError.includes("foreign key not found") || rawError.includes("foreign key constraint")) {
-                friendlyMessage = "This employee is missing some required account information or is no longer linked to your business. Please contact support if this continues.";
-            } else if (rawError.includes("User not found in your business")) {
-                friendlyMessage = "This employee cannot be found in your business directory, or has not accepted their invite yet.";
-            } else if (rawError.includes("You cannot impersonate yourself")) {
-                friendlyMessage = "You cannot impersonate your own account.";
-            } else if (rawError.includes("Cannot impersonate this role")) {
-                friendlyMessage = "Impersonation is only available for staff and managers.";
-            } else if (rawError.includes("Unauthorized")) {
-                friendlyMessage = "Your session is invalid or has expired. Please refresh the page and try again.";
-            }
-
-            toast.error(friendlyMessage);
-        } finally {
-            setIsImpersonating(false);
-        }
+        const ok = await startImpersonation(impersonateTarget.user_id);
+        if (ok) setImpersonateTarget(null);
     };
     // ── End Impersonation ─────────────────────────────────────────────────────
 
