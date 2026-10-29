@@ -3,11 +3,12 @@
 import React, { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { User, Settings, Clock, LogOut, Eye } from "lucide-react";
+import { User, Settings, Clock, LogOut, Eye, UserCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
 import { useExitImpersonation } from "@/hooks/use-exit-impersonation";
 import { NotificationBell } from "@/components/ui/notification-bell";
+import { ImpersonatePickerDialog } from "./impersonate-picker-dialog";
 import { motion, AnimatePresence } from "framer-motion";
 
 function BusinessClock() {
@@ -84,6 +85,7 @@ export function TopNav() {
     const { user, fullName, initials, isLoading } = useAuth();
     const { exitImpersonation, isExiting } = useExitImpersonation();
     const [profileOpen, setProfileOpen] = useState(false);
+    const [impersonatePickerOpen, setImpersonatePickerOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
 
     const isImpersonating = !!user?.is_impersonating;
@@ -122,6 +124,18 @@ export function TopNav() {
         if (canOpenSettings) {
             router.push(`/${user!.role}/settings`);
         }
+    };
+
+    /**
+     * Only a real owner, not already impersonating, can start a session.
+     * The API enforces the same rule (requireRole('owner')); hiding the entry
+     * here just avoids offering something that would be refused.
+     */
+    const canImpersonate = user?.role === "owner" && !isImpersonating;
+
+    const handleImpersonateClick = () => {
+        setProfileOpen(false);
+        setImpersonatePickerOpen(true);
     };
 
     /**
@@ -220,6 +234,17 @@ export function TopNav() {
                                             <span>Settings</span>
                                         </button>
                                     )}
+
+                                    {canImpersonate && (
+                                        <button
+                                            onClick={handleImpersonateClick}
+                                            className="flex w-full items-center gap-3 px-4 py-2.5 text-sm text-amber-600 hover:bg-amber-500/10 transition-colors dark:text-amber-400"
+                                            id="profile-menu-impersonate-btn"
+                                        >
+                                            <UserCheck size={16} className="shrink-0" />
+                                            <span>Impersonate User</span>
+                                        </button>
+                                    )}
                                 </div>
 
                                 {/*
@@ -261,6 +286,13 @@ export function TopNav() {
                     </AnimatePresence>
                 </div>
             </div>
+
+            {canImpersonate && (
+                <ImpersonatePickerDialog
+                    open={impersonatePickerOpen}
+                    onOpenChange={setImpersonatePickerOpen}
+                />
+            )}
         </header>
     );
 }
