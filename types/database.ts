@@ -112,6 +112,9 @@ export interface Business {
   notify_managers_leave?: boolean;
   /** Global toggle: allow managers to receive EMPLOYEE_JOINED notifications */
   notify_managers_new_members?: boolean;
+  /** Repeat reminders for unfinished shift tasks (migration 049). */
+  task_reminders_enabled?: boolean;
+  task_reminder_interval_minutes?: number;
   /** Timesheet rules (migration 036) — see lib/timesheet-settings.ts. */
   timesheet_auto_approve?: boolean;
   timesheet_auto_approve_tolerance_minutes?: number;

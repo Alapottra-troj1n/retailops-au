@@ -6,6 +6,7 @@ import { createBusinessTimestamp } from '@/lib/timezone-utils';
 import { businessNow, normalizeLocalTimestamp } from '@/lib/business-time';
 import { assertCronRequest } from '@/lib/cron-auth';
 import { dispatchDueMessages } from '@/lib/staff-messages';
+import { sendTaskReminders } from '@/lib/task-reminders';
 
 /** A stored business-local timestamp as a UTC ISO instant, using its own date part. */
 function localToUtc(value: string, tz: string): string {
@@ -60,6 +61,17 @@ async function handleReminders(request: NextRequest) {
             staffMessages = { error: msgErr instanceof Error ? msgErr.message : String(msgErr) };
         }
 
+        // Repeat reminders for unfinished tasks on shifts under way
+        // (migration 049, lib/task-reminders.ts). Isolated like the staff
+        // messages above: a failure here must not stop clock-in/out reminders.
+        let taskReminders: { sent: number; checked: number } | { error: string } = { sent: 0, checked: 0 };
+        try {
+            taskReminders = await sendTaskReminders(supabase, createNotification, now);
+        } catch (taskErr) {
+            console.error('[shift-reminders] Task reminders failed:', taskErr);
+            taskReminders = { error: taskErr instanceof Error ? taskErr.message : String(taskErr) };
+        }
+
         // 1. Fetch all businesses to process them timezone-by-timezone
         const { data: businesses, error: bizError } = await supabase
             .from('Business')
@@ -67,7 +79,7 @@ async function handleReminders(request: NextRequest) {
 
         if (bizError) throw bizError;
         if (!businesses || businesses.length === 0) {
-            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages }, 'No businesses found');
+            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages, taskReminders }, 'No businesses found');
         }
 
         let notifiedClockIn = 0;
@@ -216,7 +228,7 @@ async function handleReminders(request: NextRequest) {
             }
         }
 
-        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages }, 'Reminders check complete');
+        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages, taskReminders }, 'Reminders check complete');
     } catch (err: any) {
         console.error('[cron/shift-reminders] Error:', err);
         return errorResponse(err.message || 'Internal server error', 500);
