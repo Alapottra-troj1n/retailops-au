@@ -6,6 +6,9 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { businessNow, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
 import { checkShiftConflictWithLeave, describeLeaveBlock, LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { notifyShiftPublished } from '@/lib/notifications';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { checkPastShiftCorrection, isPastShiftChange } from '@/lib/past-shift-correction';
+import { finishPastShiftCorrection, type CorrectionFollowUp } from '@/lib/past-shift-correction-server';
 import { copyTemplateTasksToShift } from '@/lib/checklist-engine';
 import { isValidShiftSpan, shiftCalendarDays, shiftsOverlap } from '@/lib/roster-rules';
 import {
@@ -94,8 +97,15 @@ export async function GET(request: NextRequest) {
  *   "start_time": "ISO_TIMESTAMP",
  *   "end_time": "ISO_TIMESTAMP",
  *   "shift_type": "morning" | "afternoon" | etc,
- *   "force": true  // optional: create despite an OVERLAP. Never overrides approved leave.
+ *   "force": true,  // optional: create despite an OVERLAP. Never overrides approved leave.
+ *   "correction": { "reason": "…" }  // required to add a shift that has already happened
  * }
+ *
+ * A shift that starts before now can only be added as a PAST SHIFT CORRECTION
+ * (lib/past-shift-correction.ts): someone covered a shift nobody rostered.
+ * It must be assigned to someone, is saved published (it happened), is
+ * audited, sends no "you are rostered" notice, and refreshes that day's
+ * pending timesheets.
  *
  * `roster_start` / `roster_end` are accepted and ignored: the roster a shift
  * belongs to is decided from its own date (9.3 — the screen's period used to
@@ -129,11 +139,31 @@ export async function POST(request: NextRequest) {
         // be skipped when the body carried any `id`.
         const tz = await getBusinessTimezone(authUser.business_id);
         const nowLocal = businessNow(tz);
-        if (shift_date < nowLocal.slice(0, 10)) {
-            return errorResponse('Cannot create shifts or rosters for past dates', 400);
+        const wantsCorrection = body.correction !== undefined && body.correction !== null;
+        const isCorrection = wantsCorrection && isPastShiftChange({ newStart: start_time, startMoved: true, nowLocal });
+        if (!isCorrection) {
+            if (shift_date < nowLocal.slice(0, 10)) {
+                return errorResponse('Cannot create shifts or rosters for past dates', 400);
+            }
+            if (start_time < nowLocal) {
+                return errorResponse('Cannot create a shift that starts in the past.', 400);
+            }
         }
-        if (start_time < nowLocal) {
-            return errorResponse('Cannot create a shift that starts in the past.', 400);
+
+        let correctionReason = '';
+        if (isCorrection) {
+            if (!employee_id) {
+                return errorResponse('Choose who worked this shift. A past shift must be assigned to someone.', 400);
+            }
+            const check = await checkPastShiftCorrection(createAdminClient(), {
+                authUser,
+                today: nowLocal.slice(0, 10),
+                dates: [shift_date],
+                employeeIds: [employee_id],
+                reason: body.correction?.reason,
+            });
+            if (!check.ok) return errorResponse(check.error, check.status);
+            correctionReason = check.reason;
         }
 
         const supabase = await createClient();
@@ -232,7 +262,9 @@ export async function POST(request: NextRequest) {
                 start_time,
                 end_time,
                 shift_type,
-                shift_status: notify ? 'published' : 'draft', // Shifts are draft by default unless notified
+                // Draft by default unless notified. A past correction records a
+                // shift that happened, so it counts (published) straight away.
+                shift_status: notify || isCorrection ? 'published' : 'draft',
             })
             .select()
             .single();
@@ -243,8 +275,9 @@ export async function POST(request: NextRequest) {
             return errorResponse(error.message, 400);
         }
 
-        // AUTO-ATTACH CHECKLIST TASKS
-        if (shift) {
+        // AUTO-ATTACH CHECKLIST TASKS — not for a past correction: tasks on a
+        // day that is over could never be done, and would only read as missed.
+        if (shift && !isCorrection) {
             try {
                 await copyTemplateTasksToShift(shift.shift_id, shift_type, authUser.business_id, supabase);
             } catch (checklistErr) {
@@ -259,14 +292,31 @@ export async function POST(request: NextRequest) {
             await syncRosterStatus(supabase, authUser.business_id, [target_roster_id], { publishedNow: true });
         }
 
-        // If notify is requested, trigger the single shift notification
-        if (notify && shift && shift.employee_id) {
+        // If notify is requested, trigger the single shift notification.
+        // Never for a correction: nobody is being rostered for a day that is over.
+        if (notify && !isCorrection && shift && shift.employee_id) {
             await notifyShiftPublished(shift.shift_id).catch(err =>
                 console.error(`[Notify] Single shift publish failed for ${shift.shift_id}:`, err)
             );
         }
 
-        return successResponse(shift, 'Shift created successfully', 201);
+        let correction: CorrectionFollowUp | null = null;
+        if (isCorrection && shift) {
+            correction = await finishPastShiftCorrection({
+                businessId: authUser.business_id,
+                actorUserId: authUser.user_id,
+                reason: correctionReason,
+                before: null,
+                after: shift,
+                today: nowLocal.slice(0, 10),
+            });
+        }
+
+        return successResponse(
+            correction ? { ...shift, correction } : shift,
+            isCorrection ? 'Past shift added' : 'Shift created successfully',
+            201
+        );
     } catch (err) {
         console.error('Create shift error:', err);
         return errorResponse('Internal server error', 500);

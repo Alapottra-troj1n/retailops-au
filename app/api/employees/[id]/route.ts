@@ -29,10 +29,11 @@ interface RouteParams {
 
 /**
  * Columns on `User` that may or may not exist on a given deployment:
- * `custom_role_id` arrives with migration 027, and `can_order_liquor` is absent
- * from the current schema entirely.
+ * `custom_role_id` arrives with migration 027, `can_edit_past_shifts` with
+ * migration 048, and `can_order_liquor` is absent from the current schema
+ * entirely.
  */
-const OPTIONAL_USER_COLUMNS = ['custom_role_id', 'can_order_liquor'];
+const OPTIONAL_USER_COLUMNS = ['custom_role_id', 'can_order_liquor', 'can_edit_past_shifts'];
 
 /**
  * Read a User row, degrading one optional column at a time.
@@ -206,6 +207,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             ...employee,
             role: (userData as any)?.role || 'employee',
             can_order_liquor: (userData as any)?.can_order_liquor ?? false,
+            can_edit_past_shifts: (userData as { can_edit_past_shifts?: boolean } | null)?.can_edit_past_shifts ?? false,
             custom_role_id: heldRoles[0]?.role_id ?? null,
             role_name: heldRoles[0]?.name ?? null,
             custom_roles: heldRoles.map((r) => ({ role_id: r.role_id, name: r.name, is_primary: r.is_primary })),
@@ -329,6 +331,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             Object.keys(updateData).length === 0 &&
             !wantsAccountCreation &&
             body.can_order_liquor === undefined &&
+            body.can_edit_past_shifts === undefined &&
             requestedRoles === undefined
         ) {
             return errorResponse('No valid fields to update', 400);
@@ -420,6 +423,10 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // the other access checks, so a refused request writes nothing.
         if (body.can_order_liquor !== undefined && authUser.role !== 'owner') {
             return errorResponse('Forbidden. Only owners can toggle manager liquor permissions.', 403);
+        }
+        // Same rule for correcting past shifts (lib/past-shift-correction.ts).
+        if (body.can_edit_past_shifts !== undefined && authUser.role !== 'owner') {
+            return errorResponse('Forbidden. Only owners can let a manager correct past shifts.', 403);
         }
 
         /** Write the validated role set for `userId`, and audit it. */
@@ -594,6 +601,42 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 if (permUpdateError) {
                     console.error('System permission update failed:', permUpdateError.message);
                 }
+            }
+        }
+
+        // --- PAST SHIFT CORRECTIONS (migration 048) ---
+        // Written after the role block, so a promotion to manager in the same
+        // save has already created the User row this lands on. Not part of the
+        // cached auth claims: the shift routes read it fresh on every
+        // correction, so no metadata sync is needed for it to take effect.
+        if (body.can_edit_past_shifts !== undefined && targetUserId) {
+            const wanted = body.can_edit_past_shifts === true;
+            const before = currentUserRow?.can_edit_past_shifts === true;
+            if (wanted !== before) {
+                const { error: pastEditError } = await adminClient
+                    .from('User')
+                    .update({ can_edit_past_shifts: wanted })
+                    .eq('user_id', targetUserId)
+                    .eq('business_id', authUser.business_id);
+                if (pastEditError) {
+                    console.error('Past shift permission update failed:', pastEditError.message);
+                    return errorResponse(
+                        /can_edit_past_shifts/.test(pastEditError.message || '')
+                            ? 'This permission needs a database update (migration 048) before it can be saved.'
+                            : 'Failed to update the past shift permission. Please try again.',
+                        400
+                    );
+                }
+                await logAudit({
+                    businessId: authUser.business_id,
+                    tableName: 'User',
+                    recordId: targetUserId,
+                    action: 'UPDATE',
+                    changedBy: authUser.user_id,
+                    beforeValue: { can_edit_past_shifts: before },
+                    afterValue: { can_edit_past_shifts: wanted },
+                    reason: wanted ? 'Allowed to correct past shifts' : 'No longer allowed to correct past shifts',
+                });
             }
         }
 

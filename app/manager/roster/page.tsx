@@ -24,10 +24,11 @@ import { BulkDeleteDialog } from "@/components/roster/bulk-delete-dialog";
 import { BulkPublishDialog } from "@/components/roster/bulk-publish-dialog";
 import { useApprovedLeave, LeaveCellMarker, leaveBlockMessage } from "@/components/roster/leave-marker";
 import { ShiftConflictDialog, isConflictResponse, type ShiftConflict } from "@/components/roster/shift-conflict-dialog";
+import { PastShiftCorrectionDialog, PastShiftNotice, usePastShiftCorrectionPolicy, type PastShiftCorrectionTarget } from "@/components/roster/past-shift-correction-dialog";
 import { RosterConfirmDialog, type RosterConfirmRequest } from "@/components/roster/roster-confirm-dialog";
 import { usePublicHolidays, HolidayMarker } from "@/components/roster/holiday-marker";
 import { setShiftDragData, getShiftDragId, isCopyDrop } from "@/lib/shift-dnd";
-import { businessNow, businessToday, buildShiftTimes, hasShiftEnded, localDateOf, moveShiftToDate } from "@/lib/business-time";
+import { businessNow, businessToday, buildShiftTimes, hasShiftEnded, localDateOf, moveShiftToDate, normalizeLocalTimestamp } from "@/lib/business-time";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import {
     type RosterPeriod, rosterDateKeys, toLocalDate, dateKeyOfLocalDate, offsetForDate, fortnightAnchor, periodOptions as buildPeriodOptions,
@@ -612,6 +613,20 @@ export default function ManagerRosterPage() {
         if (!editingShiftId) return null;
         return shifts.find((s: any) => s.shift_id === editingShiftId);
     }, [editingShiftId, shifts]);
+
+    // ── Past shift corrections (lib/past-shift-correction.ts) ──
+    // The owner always; a manager only when the owner switched it on for them.
+    // The API enforces every rule — this only decides what to offer.
+    const { data: correctionPolicy, isError: correctionPolicyFailed } = usePastShiftCorrectionPolicy(!readOnly);
+    const [pastCorrection, setPastCorrection] = useState<PastShiftCorrectionTarget | null>(null);
+    const canCorrectOn = useCallback(
+        (date: string) => !!correctionPolicy?.allowed && date >= correctionPolicy.window_start && date <= todayStr,
+        [correctionPolicy, todayStr]
+    );
+    const openPastCorrection = (target: PastShiftCorrectionTarget) => {
+        setAddShiftOpen(false);
+        setPastCorrection(target);
+    };
 
     const isCurrentShiftDraft = currentEditingShift && currentEditingShift.shift_status !== 'published';
 
@@ -1617,7 +1632,33 @@ export default function ManagerRosterPage() {
         // the API rejected, so overnight shifts could not be saved (2.2).
         const times = buildShiftTimes(selectedDate, formattedStart, formattedEnd);
 
+        // Editing a shift under way: moving its START to before now rewrites
+        // what already happened, so it goes through a correction (with a
+        // reason) instead of failing with "start in the past". Changing only
+        // the end or the person is ordinary rostering and saves as usual.
+        if (
+            editingShiftId && currentEditingShift &&
+            times.start_time !== normalizeLocalTimestamp(currentEditingShift.start_time) &&
+            times.start_time < businessNow(businessTimezone)
+        ) {
+            if (canCorrectOn(selectedDate)) {
+                openPastCorrection({
+                    kind: "edit",
+                    shift: currentEditingShift,
+                    draft: { employeeId: shiftEmployee, date: selectedDate, start: formattedStart, end: formattedEnd, shiftType },
+                });
+                return;
+            }
+            toast.error("Cannot move a shift to start in the past.");
+            return;
+        }
+
         if (!editingShiftId && times.start_time < businessNow(businessTimezone)) {
+            // Someone worked a shift nobody rostered: record it as a correction.
+            if (canCorrectOn(selectedDate)) {
+                openPastCorrection({ kind: "create", date: selectedDate, employeeId: shiftEmployee, start: formattedStart, end: formattedEnd, shiftType });
+                return;
+            }
             toast.error("Cannot create a shift that starts in the past.");
             return;
         }
@@ -2003,6 +2044,14 @@ export default function ManagerRosterPage() {
                 onConfirm={(draftIds) => bulkPublishMutation.mutate(draftIds)}
             />
             <RosterConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+            <PastShiftCorrectionDialog
+                target={pastCorrection}
+                onClose={() => setPastCorrection(null)}
+                policy={correctionPolicy}
+                employees={activeEmployees}
+                shiftTypes={dynamicRosterShiftTypes}
+                today={todayStr}
+            />
             <ShiftConflictDialog
                 open={conflictOpen}
                 onOpenChange={setConflictOpen}
@@ -2060,6 +2109,16 @@ export default function ManagerRosterPage() {
 
                         <TabsContent value="details" className="m-0 flex flex-col flex-1 min-h-0">
                             <DialogBody className="space-y-4 px-4 sm:px-6 py-4">
+                                {editingShiftId && (
+                                    <PastShiftNotice
+                                        shift={currentEditingShift}
+                                        policy={correctionPolicy}
+                                        policyFailed={correctionPolicyFailed}
+                                        nowLocal={businessNow(businessTimezone)}
+                                        hidden={readOnly}
+                                        onCorrect={() => currentEditingShift && openPastCorrection({ kind: "edit", shift: currentEditingShift })}
+                                    />
+                                )}
                                 <Input
                                     label="Shift Date"
                                     type="date"
@@ -4412,6 +4471,10 @@ export default function ManagerRosterPage() {
                                                         }}
                                                         onDrop={(e) => { if (canDropHere) handleShiftDrop(e, emp.employee_id, dateStr); else { e.preventDefault(); setDragShiftId(null); setDropTarget(null); } }}
                                                         onClick={() => {
+                                                            if (!readOnly && isPast && !emp.__open && !emp.__inactive && !onLeave && rosterPeriod !== "monthly" && dayShifts.length === 0 && canCorrectOn(dateStr)) {
+                                                                openPastCorrection({ kind: "create", date: dateStr, employeeId: emp.employee_id });
+                                                                return;
+                                                            }
                                                             if (readOnly || isPast || rosterPeriod === "monthly" || emp.__inactive) return;
                                                             if (emp.__open) {
                                                                 // A new shift from the Open shifts row: pick who in the dialog.

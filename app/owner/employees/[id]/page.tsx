@@ -291,6 +291,7 @@ export default function OwnerEmployeeDetailPage() {
                 abn: employee.abn || "",
                 tfn: employee.tfn || "",
                 can_order_liquor: employee.can_order_liquor ?? false,
+                can_edit_past_shifts: employee.can_edit_past_shifts ?? false,
                 // Every custom role held, primary first — an array, so it is
                 // compared below through `custom_role_key`, a scalar.
                 custom_role_ids: heldRoleIds(employee),
@@ -311,7 +312,7 @@ export default function OwnerEmployeeDetailPage() {
                 // previous roles. Compared as a joined key — the array itself is
                 // a new object on every render and would never compare equal.
                 'custom_role_key',
-                'pay_cycle', 'status', 'can_order_liquor',
+                'pay_cycle', 'status', 'can_order_liquor', 'can_edit_past_shifts',
             ];
 
             const isDifferent = !formData || fieldsToVerify.some(key => {
@@ -462,7 +463,7 @@ export default function OwnerEmployeeDetailPage() {
             'emergency_contact_name', 'emergency_contact_phone',
             'bank_account_name', 'bank_bsb', 'bank_account_number',
             'role_title', 'role', 'employment_type',
-            'pay_cycle', 'status', 'can_order_liquor', 'password',
+            'pay_cycle', 'status', 'can_order_liquor', 'can_edit_past_shifts', 'password',
             // Tax, superannuation and address. Without these here the new inputs
             // render and accept typing but are never included in the payload.
             ...PAYROLL_DETAIL_FIELDS,
@@ -481,7 +482,7 @@ export default function OwnerEmployeeDetailPage() {
             // beside this were removed on 2026-09-10: no such columns exist on
             // Employee, the API allowlist dropped them, and the real per-user
             // preferences live in UserNotificationPreference.
-            const isBooleanField = field === 'can_order_liquor';
+            const isBooleanField = field === 'can_order_liquor' || field === 'can_edit_past_shifts';
 
             // Treat null, undefined, and empty string as equivalent for comparison
             let normalizedNew = (newValue === null || newValue === undefined || newValue === "") ? null : newValue;
@@ -1148,6 +1149,21 @@ export default function OwnerEmployeeDetailPage() {
                                             checked={!!data.can_order_liquor}
                                             onCheckedChange={(val) => updateField("can_order_liquor", val)}
                                             aria-label="Can place liquor orders"
+                                        />
+                                    </label>
+                                )}
+                                {data.role === 'manager' && (
+                                    <label className="mt-3 flex cursor-pointer items-start justify-between gap-6 rounded-lg border border-[hsl(var(--border))] px-4 py-3">
+                                        <span>
+                                            <span className="block text-sm font-medium text-[hsl(var(--foreground))]">Can correct past shifts</span>
+                                            <span className="block text-xs text-[hsl(var(--muted-foreground))]">
+                                                Lets them fix shifts that already happened, such as a swap agreed on the day. Each correction needs a reason and is recorded in the audit log.
+                                            </span>
+                                        </span>
+                                        <Switch
+                                            checked={!!data.can_edit_past_shifts}
+                                            onCheckedChange={(val) => updateField("can_edit_past_shifts", val)}
+                                            aria-label="Can correct past shifts"
                                         />
                                     </label>
                                 )}

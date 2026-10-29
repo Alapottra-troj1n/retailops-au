@@ -507,6 +507,32 @@ export async function notifyShiftPublished(shiftId: string) {
  * fire this on every save, so a no-op save pinged the employee (5.10). The
  * first five parameters are unchanged; `previous` is optional.
  */
+/**
+ * Tell the people involved that a shift which already happened was corrected
+ * (lib/past-shift-correction.ts). Deliberately not SHIFT_PUBLISHED or
+ * SHIFT_DELETED: those read as "you are rostered" / "your shift is cancelled",
+ * which is never true of a day that is over.
+ */
+export async function notifyPastShiftCorrected(opts: {
+    businessId: string;
+    shiftId: string;
+    recipients: Array<{ userId: string | null | undefined; message: string }>;
+}) {
+    for (const r of opts.recipients) {
+        if (!r.userId) continue;
+        await createNotification({
+            business_id: opts.businessId,
+            user_ids: [r.userId],
+            type: 'SHIFT_UPDATED',
+            title: 'Past shift corrected',
+            message: r.message,
+            entity_id: opts.shiftId,
+            entity_type: 'shift',
+            party_user_ids: [r.userId],
+        }).catch(err => console.error('[Notify] Past shift correction notice failed:', err));
+    }
+}
+
 export async function notifyShiftUpdated(
     shiftId: string,
     previousStart: string,
