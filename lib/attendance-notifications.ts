@@ -5,6 +5,7 @@ import { EventType } from '@/types/database';
 
 /**
  * Sends notifications to owner and (optionally) managers when an employee clocks in/out
+ * or starts/ends a break
  * 
  * @param employeeId - The employee who clocked in/out
  * @param eventType - The attendance event (CLOCK_IN, CLOCK_OUT, etc.)
@@ -26,8 +27,14 @@ export async function notifyAttendanceEvent(
     return;
   }
 
-  // Only notify for CLOCK_IN and CLOCK_OUT events
-  if (eventType !== 'CLOCK_IN' && eventType !== 'CLOCK_OUT') {
+  const EVENT_LABELS: Record<EventType, string> = {
+    CLOCK_IN: 'clocked in',
+    CLOCK_OUT: 'clocked out',
+    BREAK_START: 'started a break',
+    BREAK_END: 'ended a break',
+  };
+  const eventLabel = EVENT_LABELS[eventType];
+  if (!eventLabel) {
     return;
   }
 
@@ -92,10 +99,7 @@ export async function notifyAttendanceEvent(
       return;
     }
 
-    // 4. Format the event type for display
-    const eventLabel = eventType === 'CLOCK_IN' ? 'clocked in' : 'clocked out';
-
-    // 4.5 Get timezone
+    // 4. Get timezone
     const tz = await getBusinessTimezone(businessId);
 
     // 5. Format timestamp using business timezone

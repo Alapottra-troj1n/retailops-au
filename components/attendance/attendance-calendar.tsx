@@ -12,7 +12,9 @@ import {
     ArrowDownCircle,
     ArrowUpCircle,
     RefreshCcw,
+    Users,
 } from "lucide-react";
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 
 /* ===== Types ===== */
 
@@ -338,8 +340,9 @@ export function AttendanceCalendar({
                     <table className="w-full border-collapse min-w-150">
                         <thead>
                             <tr className="bg-[hsl(var(--muted))]/40">
-                                <th className="sticky left-0 z-10 bg-[hsl(var(--muted))]/60 backdrop-blur-sm px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))] min-w-40 border-r border-[hsl(var(--border))]/50">
-                                    Employee
+                                <th className="sticky left-0 z-10 bg-[hsl(var(--muted))]/60 backdrop-blur-sm px-2 sm:px-4 py-3 text-center sm:text-left text-xs font-bold uppercase tracking-wider text-[hsl(var(--muted-foreground))] sm:min-w-40 border-r border-[hsl(var(--border))]/50">
+                                    <Users className="w-4 h-4 mx-auto sm:hidden" aria-label="Employee" />
+                                    <span className="hidden sm:inline">Employee</span>
                                 </th>
                                 {dates.map((dateStr) => {
                                     const d = new Date(dateStr + "T00:00:00");
@@ -381,22 +384,8 @@ export function AttendanceCalendar({
                         <tbody className="divide-y divide-[hsl(var(--border))]/40">
                             {employees.map((emp) => (
                                 <tr key={emp.employee_id} className="hover:bg-[hsl(var(--muted))]/10 transition-colors">
-                                    <td className="sticky left-0 z-10 bg-[hsl(var(--card))] backdrop-blur-sm px-4 py-2.5 border-r border-[hsl(var(--border))]/50">
-                                        <div className="flex items-center gap-2.5">
-                                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-[10px] font-bold">
-                                                {emp.first_name?.[0]}{emp.last_name?.[0]}
-                                            </div>
-                                            <div className="min-w-0">
-                                                <p className="text-xs font-semibold text-[hsl(var(--foreground))] truncate">
-                                                    {emp.first_name} {emp.last_name}
-                                                </p>
-                                                {emp.role_title && (
-                                                    <p className="text-[10px] text-[hsl(var(--muted-foreground))] truncate">
-                                                        {emp.role_title}
-                                                    </p>
-                                                )}
-                                            </div>
-                                        </div>
+                                    <td className="sticky left-0 z-10 bg-[hsl(var(--card))] backdrop-blur-sm px-2 sm:px-4 py-2.5 border-r border-[hsl(var(--border))]/50">
+                                        <EmployeeCell employee={emp} />
                                     </td>
                                     {dates.map((dateStr) => {
                                         const key = `${emp.employee_id}_${dateStr}`;
@@ -464,6 +453,65 @@ export function AttendanceCalendar({
                 </div>
             </div>
         </div>
+    );
+}
+
+/* ===== Employee Cell ===== */
+
+// On mobile only the avatar is shown to leave room for the calendar;
+// the name and role appear in a popover on hover/tap.
+function EmployeeCell({ employee }: { employee: Employee }) {
+    const [open, setOpen] = useState(false);
+    const fullName = `${employee.first_name} ${employee.last_name}`;
+
+    const avatar = (
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-[10px] font-bold">
+            {employee.first_name?.[0]}{employee.last_name?.[0]}
+        </div>
+    );
+
+    return (
+        <>
+            {/* Mobile: avatar with popover */}
+            <div className="flex justify-center sm:hidden">
+                <Popover open={open} onOpenChange={setOpen}>
+                    <PopoverTrigger
+                        aria-label={fullName}
+                        className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand))]"
+                        onMouseEnter={() => setOpen(true)}
+                        onMouseLeave={() => setOpen(false)}
+                    >
+                        {avatar}
+                    </PopoverTrigger>
+                    <PopoverContent
+                        side="right"
+                        align="center"
+                        className="w-auto max-w-56 px-3 py-2"
+                        onOpenAutoFocus={(e) => e.preventDefault()}
+                    >
+                        <p className="text-xs font-semibold text-[hsl(var(--foreground))]">{fullName}</p>
+                        {employee.role_title && (
+                            <p className="text-[10px] text-[hsl(var(--muted-foreground))]">{employee.role_title}</p>
+                        )}
+                    </PopoverContent>
+                </Popover>
+            </div>
+
+            {/* Desktop: avatar with name and role */}
+            <div className="hidden sm:flex items-center gap-2.5">
+                {avatar}
+                <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[hsl(var(--foreground))] truncate">
+                        {fullName}
+                    </p>
+                    {employee.role_title && (
+                        <p className="text-[10px] text-[hsl(var(--muted-foreground))] truncate">
+                            {employee.role_title}
+                        </p>
+                    )}
+                </div>
+            </div>
+        </>
     );
 }
 

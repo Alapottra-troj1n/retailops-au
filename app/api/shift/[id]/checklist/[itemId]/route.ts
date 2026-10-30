@@ -1,5 +1,7 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { createNotification } from '@/lib/notifications';
 import { getBusinessTimezone } from '@/lib/auth';
 import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
@@ -209,48 +211,59 @@ export async function PATCH(
 
         // The status enum says 'not_applicable'; this compared 'na', so the
         // N/A alert never fired (5.12).
-        if (item.status === 'not_done' || item.status === 'not_applicable') {
-            (async () => {
-                try {
-                    const { data: shiftWithEmployee } = await supabase
+        //
+        // Only on a change of status, so re-saving a reason doesn't re-alert.
+        // Looked up and sent with the admin client: staff save their own tasks
+        // through their cookie client, which can't be relied on to see the
+        // owner's User row. Awaited, so a serverless runtime doesn't freeze the
+        // send once the response has gone.
+        const statusChanged = item.status !== currentItem.status;
+        if (statusChanged && (item.status === 'not_done' || item.status === 'not_applicable')) {
+            try {
+                const admin = createAdminClient();
+                const [{ data: shiftWithEmployee }, { data: owners }] = await Promise.all([
+                    admin
                         .from('Shift')
                         .select('shift_id, Employee:employee_id(first_name, last_name)')
                         .eq('shift_id', id)
-                        .single();
-
-                    const employee = shiftWithEmployee?.Employee;
-                    const employeeName = employee 
-                        ? `${(employee as any).first_name} ${(employee as any).last_name}`.trim()
-                        : 'An employee';
-
-                    const { data: owners } = await supabase
+                        .single(),
+                    admin
                         .from('User')
                         .select('user_id')
                         .eq('business_id', shift.business_id)
-                        .eq('role', 'owner');
+                        .eq('role', 'owner'),
+                ]);
 
-                    const ownerUserIds = (owners || []).map((o: { user_id: string }) => o.user_id);
+                const employee = shiftWithEmployee?.Employee;
+                const employeeName = employee
+                    ? `${(employee as any).first_name} ${(employee as any).last_name}`.trim()
+                    : 'An employee';
 
-                    if (ownerUserIds.length > 0) {
-                        const { createNotification } = await import('@/lib/notifications');
-                        const isNa = item.status === 'not_applicable';
-                        await createNotification({
-                            business_id: shift.business_id,
-                            user_ids: ownerUserIds,
-                            type: isNa ? 'CHECKLIST_TASK_NA' : 'CHECKLIST_TASK_NOT_DONE',
-                            title: isNa ? 'Task Marked N/A' : 'Task Marked Not Done',
-                            message: isNa 
-                                ? `${employeeName} marked task "${item.task_text}" as N/A. Reason: "${item.reason || 'No reason provided'}"`
-                                : `${employeeName} marked task "${item.task_text}" as not done. Reason: "${item.reason || 'No reason provided'}"`,
-                            entity_id: `${id}:${itemId}`,
-                            entity_type: 'checklist_item',
-                            link_url: `/attendance?shift_id=${id}`
-                        });
-                    }
-                } catch (notifyErr) {
-                    console.error('[Notify] Failed to send task notification:', notifyErr);
+                // An owner marking a task themselves doesn't need telling.
+                const ownerUserIds = (owners || [])
+                    .map((o: { user_id: string }) => o.user_id)
+                    .filter((uid: string) => uid !== authUser.user_id);
+
+                if (ownerUserIds.length > 0) {
+                    const isNa = item.status === 'not_applicable';
+                    await createNotification({
+                        business_id: shift.business_id,
+                        user_ids: ownerUserIds,
+                        actor_id: authUser.user_id,
+                        type: isNa ? 'CHECKLIST_TASK_NA' : 'CHECKLIST_TASK_NOT_DONE',
+                        title: isNa ? 'Task Marked N/A' : 'Task Marked Not Done',
+                        message: isNa
+                            ? `${employeeName} marked task "${item.task_text}" as N/A. Reason: "${item.reason || 'No reason provided'}"`
+                            : `${employeeName} marked task "${item.task_text}" as not done. Reason: "${item.reason || 'No reason provided'}"`,
+                        entity_id: `${id}:${itemId}`,
+                        entity_type: 'checklist_item',
+                        link_url: `/attendance?shift_id=${id}`,
+                        supabaseClient: admin,
+                    });
                 }
-            })().catch(err => console.error('[Notify] Background task error:', err));
+            } catch (notifyErr) {
+                console.error('[Notify] Failed to send task notification:', notifyErr);
+            }
         }
 
         return successResponse(item, 'Task updated successfully');
