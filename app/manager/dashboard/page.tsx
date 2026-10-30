@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPut } from "@/lib/api-client";
 import {
-    Users, CalendarDays, FileText, Umbrella, Clock, MonitorPlay,
+    CalendarDays, FileText, Umbrella, Clock, MonitorPlay,
     ArrowLeftRight, TrendingUp, CheckCircle, XCircle, ClipboardList
 } from "lucide-react";
 import Link from "next/link";
@@ -67,29 +67,41 @@ export default function ManagerDashboardPage() {
         >
             {/* Core Metrics */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-3 sm:mb-4">
-                <MetricCard
-                    compact
-                    title="Active Team"
-                    value={isLoadingDashboard ? "—" : summary?.active_employees ?? 0}
-                    icon={<Users size={24} />}
-                />
-                <MetricCard
-                    compact
-                    title="Published Shifts Today"
-                    value={isLoadingDashboard ? "—" : summary?.shifts_today ?? 0}
-                    icon={<CalendarDays size={24} />}
-                />
+                <Link href="/manager/roster" className="block rounded-xl transition-shadow hover:shadow-md">
+                    <MetricCard
+                        compact
+                        title="Roster"
+                        value={isLoadingDashboard ? "—" : summary?.shifts_today ?? 0}
+                        description="Shifts today"
+                        icon={<CalendarDays size={24} />}
+                        className="h-full"
+                    />
+                </Link>
+                <Link href="/manager/attendance" className="block rounded-xl transition-shadow hover:shadow-md">
+                    <MetricCard
+                        compact
+                        title="Attendance"
+                        value={isLoadingDashboard ? "—" : summary?.clocked_in_today ?? 0}
+                        description="Clocked in today"
+                        icon={<Clock size={24} />}
+                        className="h-full"
+                    />
+                </Link>
+                <Link href="/manager/checklists" className="block rounded-xl transition-shadow hover:shadow-md">
+                    <MetricCard
+                        compact
+                        title="Task Management"
+                        value={isLoadingDashboard ? "—" : `${summary?.tasks_done_today ?? 0}/${summary?.tasks_today ?? 0}`}
+                        description="Tasks done today"
+                        icon={<ClipboardList size={24} />}
+                        className="h-full"
+                    />
+                </Link>
                 <MetricCard
                     compact
                     title="Pending Timesheets"
                     value={isLoadingDashboard ? "—" : summary?.pending_timesheets ?? 0}
                     icon={<FileText size={24} />}
-                />
-                <MetricCard
-                    compact
-                    title="Pending Leave"
-                    value={isLoadingDashboard ? "—" : summary?.pending_leave ?? 0}
-                    icon={<Umbrella size={24} />}
                 />
             </div>
 

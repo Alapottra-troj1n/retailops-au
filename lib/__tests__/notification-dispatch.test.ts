@@ -523,13 +523,26 @@ describe('notifyAttendanceEvent: respects notify_managers_attendance business se
         expect(insertOps).toHaveLength(0);
     });
 
-    it('only handles CLOCK_IN and CLOCK_OUT — ignores other event types', async () => {
-        const OTHER_EVENTS = ['BREAK_START', 'BREAK_END', 'LATE'] as const;
-        for (const evt of OTHER_EVENTS) {
+    it('notifies owners of break start and end', async () => {
+        const BREAK_EVENTS = [['BREAK_START', 'started a break'], ['BREAK_END', 'ended a break']] as const;
+        for (const [evt, label] of BREAK_EVENTS) {
             insertOps = [];
-            await notifyAttendanceEvent(EMPLOYEE_ID, evt as any, new Date().toISOString(), BIZ_ID);
-            expect(insertOps, `${evt} should not trigger a notification`).toHaveLength(0);
+            tableData['Business'] = { notify_managers_attendance: false };
+            tableData['User'] = [{ user_id: OWNER_ID, role: 'owner', business_id: BIZ_ID }];
+            tableData['UserNotificationPreference'] = [];
+
+            await notifyAttendanceEvent(EMPLOYEE_ID, evt, new Date().toISOString(), BIZ_ID);
+
+            const notifInsert = insertOps.find(o => o.table === 'notifications');
+            expect(notifInsert, `${evt} should trigger a notification`).toBeDefined();
+            expect(notifInsert!.payload.map((r: any) => r.user_id)).toContain(OWNER_ID);
+            expect((notifInsert!.payload[0].message as string)).toContain(label);
         }
+    });
+
+    it('ignores unknown event types', async () => {
+        await notifyAttendanceEvent(EMPLOYEE_ID, 'LATE' as any, new Date().toISOString(), BIZ_ID);
+        expect(insertOps).toHaveLength(0);
     });
 
     it('sets the notification type to ATTENDANCE_CLOCK_EVENT', async () => {

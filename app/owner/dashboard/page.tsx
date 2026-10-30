@@ -15,7 +15,7 @@ import { toast } from "sonner";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
 import {
-    Users, CalendarDays, FileText, Umbrella, DollarSign, AlertTriangle,
+    CalendarDays, FileText, DollarSign, AlertTriangle,
     ArrowLeftRight, CheckCircle, XCircle, ShieldCheck, TrendingUp,
     Clock, ClipboardList, ArrowRight
 } from "lucide-react";
@@ -121,29 +121,41 @@ export default function OwnerDashboardPage() {
 
             {/* Metric Cards — Row 1: Core stats */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-3 sm:mb-4">
-                <MetricCard
-                    compact
-                    title="Active Employees"
-                    value={isLoading ? "—" : summary?.active_employees ?? 0}
-                    icon={<Users size={24} />}
-                />
-                <MetricCard
-                    compact
-                    title="Published Shifts Today"
-                    value={isLoading ? "—" : summary?.shifts_today ?? 0}
-                    icon={<CalendarDays size={24} />}
-                />
+                <Link href="/owner/roster" className="block rounded-xl transition-shadow hover:shadow-md">
+                    <MetricCard
+                        compact
+                        title="Roster"
+                        value={isLoading ? "—" : summary?.shifts_today ?? 0}
+                        description="Shifts today"
+                        icon={<CalendarDays size={24} />}
+                        className="h-full"
+                    />
+                </Link>
+                <Link href="/owner/attendance" className="block rounded-xl transition-shadow hover:shadow-md">
+                    <MetricCard
+                        compact
+                        title="Attendance"
+                        value={isLoading ? "—" : summary?.clocked_in_today ?? 0}
+                        description="Clocked in today"
+                        icon={<Clock size={24} />}
+                        className="h-full"
+                    />
+                </Link>
+                <Link href="/owner/checklists" className="block rounded-xl transition-shadow hover:shadow-md">
+                    <MetricCard
+                        compact
+                        title="Task Management"
+                        value={isLoading ? "—" : `${summary?.tasks_done_today ?? 0}/${summary?.tasks_today ?? 0}`}
+                        description="Tasks done today"
+                        icon={<ClipboardList size={24} />}
+                        className="h-full"
+                    />
+                </Link>
                 <MetricCard
                     compact
                     title="Pending Timesheets"
                     value={isLoading ? "—" : summary?.pending_timesheets ?? 0}
                     icon={<FileText size={24} />}
-                />
-                <MetricCard
-                    compact
-                    title="Pending Leave"
-                    value={isLoading ? "—" : summary?.pending_leave ?? 0}
-                    icon={<Umbrella size={24} />}
                 />
             </div>
 

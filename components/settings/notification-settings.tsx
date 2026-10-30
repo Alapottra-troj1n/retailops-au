@@ -14,7 +14,7 @@ const NOTIFICATION_CONFIG = [
     {
         type: "ATTENDANCE_CLOCK_EVENT",
         label: "Attendance Events",
-        description: "Notify when employees clock in or out.",
+        description: "Notify when employees clock in or out, or start or end a break.",
         icon: Clock,
     },
     {

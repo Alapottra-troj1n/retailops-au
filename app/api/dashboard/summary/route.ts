@@ -4,7 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { getDateInTimezone } from '@/lib/timezone-utils';
+import { getDateInTimezone, createBusinessTimestamp } from '@/lib/timezone-utils';
 import { businessNow } from '@/lib/business-time';
 
 /**
@@ -118,6 +118,22 @@ export async function GET(request: NextRequest) {
                 .eq('business_id', authUser.business_id)
                 .order('sales_date', { ascending: false })
                 .limit(7),
+
+            // 11. Clock-ins today, for the Attendance card (distinct employees counted below)
+            supabase
+                .from('AttendanceLog')
+                .select('employee_id')
+                .eq('business_id', authUser.business_id)
+                .eq('event_type', 'CLOCK_IN')
+                .gte('timestamp', createBusinessTimestamp(today, '00:00', timezone)),
+
+            // 12. Tasks on today's published shifts, for the Task Management card
+            supabase
+                .from('ShiftChecklistItem')
+                .select('status, Shift!inner(shift_date, shift_status)')
+                .eq('business_id', authUser.business_id)
+                .eq('Shift.shift_date', today)
+                .eq('Shift.shift_status', 'published'),
         ] as const;
 
         // --- Owner-specific queries ---
@@ -173,10 +189,18 @@ export async function GET(request: NextRequest) {
             pendingSwapsRes,
             myShiftsRes,
             labourVsRevenueRes,
+            clockInsTodayRes,
+            tasksTodayRes,
             ...ownerResults
         ] = allResults;
 
         // --- Build shared data ---
+        const clockedInToday = new Set(
+            ((clockInsTodayRes as any).data ?? []).map((l: any) => l.employee_id)
+        ).size;
+        const tasksToday = (tasksTodayRes as any).data ?? [];
+        const tasksDoneToday = tasksToday.filter((t: any) => t.status === 'done').length;
+
         const labourCostToday = (labourCostTodayRes as any).data?.reduce(
             (sum: number, t: any) => sum + Number(t.gross_pay ?? 0), 0
         ) ?? 0;
@@ -308,6 +332,9 @@ export async function GET(request: NextRequest) {
                 pending_leave: (pendingLeaveCountRes as any).count ?? 0,
                 shifts_today: (shiftsTodayCountRes as any).count ?? 0,
                 estimated_labour_cost_today: Number(labourCostToday.toFixed(2)),
+                clocked_in_today: clockedInToday,
+                tasks_today: tasksToday.length,
+                tasks_done_today: tasksDoneToday,
             },
             labour_analytics: {
                 labour_percentage: labourPercentage,
