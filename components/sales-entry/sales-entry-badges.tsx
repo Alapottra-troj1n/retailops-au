@@ -1,57 +1,57 @@
 "use client";
 
-import { Receipt, Sparkles } from "lucide-react";
+import { Receipt } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /* ============================================
    The Sales Entry task's look (migration 051)
 
-   One colour — violet — wherever the task appears: Task Management, My
-   Shifts, Attendance and the roster. Violet is unused by every other task
-   state (blue is brand, green done, red required/failed, amber warning), so a
-   sales task reads as its own thing at a glance.
+   Theme tokens only (DESIGN.md: "The One Blue Rule", "The Token Rule").
+   A sales task is marked the way the app marks anything that wants
+   attention but is not a status: Roster Blue at a low wash with a 30%
+   border — the same treatment as the "next shift" card. Status hues stay
+   for status: the mismatch badge is the rejected chip, nothing else is red.
    ============================================ */
 
-/** Row/card highlight for a sales_entry task. */
+/** Row/card highlight for a sales_entry task: a 1px blue edge over a 5% wash. */
 export const SALES_ENTRY_ROW_CLASS =
-    "border-violet-300 bg-gradient-to-r from-violet-50 to-fuchsia-50/40 ring-1 ring-violet-200/60 dark:border-violet-500/40 dark:from-violet-500/10 dark:to-fuchsia-500/5 dark:ring-violet-500/20";
+    "border-[hsl(var(--brand))]/30 bg-[hsl(var(--brand))]/[0.04]";
 
-/** "🧾 Sales Entry" — marks a task as the sales task. */
+/** "Sales Entry" — the default chip (Roster Blue Wash + Roster Blue). */
 export function SalesEntryChip({ className }: { className?: string }) {
     return (
         <span
             className={cn(
-                "inline-flex items-center gap-1 rounded border border-violet-300 bg-violet-100 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/20 dark:text-violet-200",
+                "inline-flex items-center gap-1 rounded-full bg-[hsl(var(--brand-light))] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[hsl(var(--brand))]",
                 className,
             )}
         >
-            <Receipt size={10} />
+            <Receipt size={11} aria-hidden="true" />
             Sales Entry
         </span>
     );
 }
 
-/** "NEW" — flags the feature in Task Management while it is fresh. */
+/** "New" — a solid Roster Blue pill, like the count badge on a selected tab. */
 export function NewFeatureBadge({ className }: { className?: string }) {
     return (
         <span
             className={cn(
-                "inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-500 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-white shadow-sm",
+                "inline-flex items-center rounded-full bg-[hsl(var(--brand))] px-1.5 py-px text-[9px] font-black uppercase leading-[14px] tracking-wider text-white",
                 className,
             )}
         >
-            <Sparkles size={9} />
             New
         </span>
     );
 }
 
-/** "$2.00 mismatch" — red when the safe drop is out by the threshold or more. */
+/** "$3.00 mismatch" — the rejected chip: rose wash, rose text tone. */
 export function SalesMismatchBadge({ amount, className }: { amount: number; className?: string }) {
     return (
         <span
             className={cn(
-                "inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/20 dark:text-rose-200",
+                "inline-flex items-center rounded-full bg-[hsl(var(--danger-light))] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider tabular-nums text-[hsl(var(--danger-fg))]",
                 className,
             )}
         >

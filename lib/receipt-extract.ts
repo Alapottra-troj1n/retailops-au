@@ -29,6 +29,17 @@ export const ACCEPTED_MEDIA_TYPES: DocketMediaType[] = ['image/jpeg', 'image/png
 /** The Claude vision API's per-image ceiling. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
+/** Photos one Sales Entry may carry, read together (migration 052). */
+export const MAX_DOCKET_PHOTOS = 4;
+
+/** The instruction that goes with the photos, worded for one photo or several. */
+function photoInstruction(count: number, timezone: string): string {
+    const what = count > 1
+        ? `These ${count} photos are of ONE shift: the end-of-shift report (possibly over several photos) and the safe-drop slip. Combine them into one record; never add the same figure twice.`
+        : 'Transcribe this end-of-shift docket, and the safe-drop slip if one is in the photo.';
+    return `${what} The store trades in ${timezone}; report trading_date as the local calendar date printed on the docket.`;
+}
+
 /** Below this overall confidence the draft is not worth pre-filling. */
 const UNREADABLE_CONFIDENCE = 0.5;
 
@@ -63,6 +74,11 @@ export interface DocketExtraction {
 export interface ExtractInput {
     image: Buffer;
     mediaType: DocketMediaType;
+    /**
+     * Further photos of the same shift — the safe-drop slip shot on its own, or
+     * the rest of a long report. Read together with `image` in one call.
+     */
+    moreImages?: Array<{ image: Buffer; mediaType: DocketMediaType }>;
     /** Business timezone, so a docket time can be read as a local trading date. */
     timezone: string;
 }
@@ -333,8 +349,9 @@ export function unreadable(provider: string, model: string | null, warning: stri
 export const EXTRACTION_MODEL = 'claude-sonnet-5-5';
 
 class AnthropicReceiptExtractor implements ReceiptExtractor {
-    async extract({ image, mediaType, timezone }: ExtractInput): Promise<DocketExtraction> {
+    async extract({ image, mediaType, timezone, moreImages = [] }: ExtractInput): Promise<DocketExtraction> {
         const client = new Anthropic();
+        const photos = [{ image, mediaType }, ...moreImages];
 
         let response;
         try {
@@ -351,14 +368,11 @@ class AnthropicReceiptExtractor implements ReceiptExtractor {
                     {
                         role: 'user',
                         content: [
-                            {
-                                type: 'image',
-                                source: { type: 'base64', media_type: mediaType, data: image.toString('base64') },
-                            },
-                            {
-                                type: 'text',
-                                text: `Transcribe this end-of-shift docket. The store trades in ${timezone}; report trading_date as the local calendar date printed on the docket.`,
-                            },
+                            ...photos.map((p) => ({
+                                type: 'image' as const,
+                                source: { type: 'base64' as const, media_type: p.mediaType, data: p.image.toString('base64') },
+                            })),
+                            { type: 'text', text: photoInstruction(photos.length, timezone) },
                         ],
                     },
                 ],
@@ -524,8 +538,9 @@ class OpenRouterReceiptExtractor implements ReceiptExtractor {
      */
     private async readWith(
         model: string,
-        { image, mediaType, timezone }: ExtractInput,
+        { image, mediaType, timezone, moreImages = [] }: ExtractInput,
     ): Promise<{ result: DocketExtraction; retryable: boolean }> {
+        const photos = [{ image, mediaType }, ...moreImages];
         const done = (result: DocketExtraction, retryable = true) => ({ result, retryable });
         let response: Response;
         try {
@@ -551,11 +566,11 @@ class OpenRouterReceiptExtractor implements ReceiptExtractor {
                         {
                             role: 'user',
                             content: [
-                                { type: 'image_url', image_url: { url: `data:${mediaType};base64,${image.toString('base64')}` } },
-                                {
-                                    type: 'text',
-                                    text: `Transcribe this end-of-shift docket, and the safe-drop slip if one is in the photo. The store trades in ${timezone}; report trading_date as the local calendar date printed on the docket.`,
-                                },
+                                ...photos.map((p) => ({
+                                    type: 'image_url',
+                                    image_url: { url: `data:${p.mediaType};base64,${p.image.toString('base64')}` },
+                                })),
+                                { type: 'text', text: photoInstruction(photos.length, timezone) },
                             ],
                         },
                     ],

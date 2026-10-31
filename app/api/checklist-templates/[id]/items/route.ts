@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { isOrderCategoryItem, ORDER_TEMPLATE_TASK_MESSAGE } from '@/lib/sales-entry';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
@@ -95,6 +96,19 @@ export async function POST(
         if (validationError) return errorResponse(validationError, 400);
 
         const supabase = await createClient();
+
+        // An order template takes only its order-category rows; any other task
+        // added to it is never copied to a shift (see ORDER_TEMPLATE_TASK_MESSAGE).
+        const { data: template } = await supabase
+            .from('ChecklistTemplate')
+            .select('category')
+            .eq('template_id', id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+        if (!template) return errorResponse('Template not found', 404);
+        if (template.category === 'ordering' && !isOrderCategoryItem(body.instructions)) {
+            return errorResponse(ORDER_TEMPLATE_TASK_MESSAGE, 400);
+        }
 
         // Get current max sort_order
         const { data: lastItem } = await supabase

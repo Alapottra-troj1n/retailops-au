@@ -48,6 +48,12 @@ const NOTIFICATION_CONFIG = [
         icon: ClipboardCheck,
     },
     {
+        type: "SALES_SUBMITTED",
+        label: "Sales Submitted",
+        description: "Notify owners each time a Sales Entry is submitted or edited.",
+        icon: Receipt,
+    },
+    {
         type: "SALES_VARIANCE",
         label: "Sales Mismatch",
         description: "Notify owners when a Sales Entry's safe drop is off cash sales by the mismatch limit or more (set under Sales Entry).",

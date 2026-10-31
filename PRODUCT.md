@@ -36,7 +36,9 @@ Confirmed by the owner. Australian pay handling (state-aware public holidays, Sa
 - A venue's day: roster generated from templates → shifts assigned → the assigned employee's checklist screen for that shift carries task items, order items (from the order guide) and compliance logs → completion is reviewed. Workflow documented in `Compliance_Log_Engine_Requirements.md` and `Category_Based_Product_Order_Guide_Requirements.md`.
 - Ordering is category-first: staff choose an order category and see only its products; grocery and liquor start with key items only (an explicit business rule — do not try to manage every product manually). Supplier credentials must stay hidden from staff.
 - Leave: some leave types require a supporting document (medical certificate); managers/owners review it before approving. Managers' own leave must be approved by an owner; nobody approves their own.
-- Attendance: clock in/out with a per-employee kiosk PIN; managers can correct entries with a reason and audit trail.
+- Attendance: staff clock in and out **only on the shared kiosk**, with a per-employee PIN; there is no in-app clock button. Managers can correct entries with a reason and audit trail. Clock-out is refused while required shift tasks are unfinished, and the kiosk says why.
+- End of shift, takings: the POS prints a **shift report docket** (cash and EFTPOS sales, opening float, safe drop, cash in drawer, GST, security transactions), and the clerk keeps a separate **SAFE DROP slip**. The safe drop should take out every cash sale so the drawer goes back to its **opening float**. A gap of the owner's mismatch limit or more (default $2.00, set in Settings) is a finding the owner must hear about. Where the owner adds a **Sales Entry task** to the shift, the person on it photographs the docket and slip (one photo or several), and cannot clock out until the figures are submitted.
+- Docket photos are read by AI (Claude Sonnet via OpenRouter, Opus as the backup when Sonnet cannot read one). The reading is a draft: staff always check and correct the figures before submitting, and the docket's own arithmetic, not the model's confidence, decides what is flagged.
 - Multi-tenant: every row is scoped to a business; owners can impersonate a staff member read-only to see what they see.
 - Environment: staff on phones, often mid-shift, one-handed; managers on phone or a back-office desktop; kiosk on a shared tablet.
 
@@ -44,7 +46,7 @@ Confirmed by the owner. Australian pay handling (state-aware public holidays, Sa
 
 Modules (from `lib/permissions/modules.ts`): Dashboard, Employees, Roster, My Shifts, Availability, Attendance, Timesheets, Leave, Approvals, Payroll, Sales, Analytics, Task Management (checklists), Compliance, Visitor Log, Order Management, Orders, Audit Log (owner only), Settings (owner only: business, billing, integrations, roles).
 
-**In real use today (confirmed):** Roster, Checklist/Task Management, Compliance, Order Guide/Orders, Attendance, Employees. **Not yet relied on by real users:** Payroll, Timesheets, Leave, Analytics, Xero sync, Billing — these exist and are being remediated (`REMEDIATION_PLAN.md`) but design and copy must not present them as battle-tested.
+**In real use today (confirmed):** Roster, Checklist/Task Management, Compliance, Order Guide/Orders, Attendance, Employees, Sales (shift takings and the Sales Entry task; confirmed by the owner 2026-10-31). **Not yet relied on by real users:** Payroll, Timesheets, Leave, Analytics, Xero sync, Billing — these exist and are being remediated (`REMEDIATION_PLAN.md`) but design and copy must not present them as battle-tested.
 
 Technical constraints future work must respect:
 - Next.js 15 / React 19 app router, Supabase (Postgres + Auth + Storage), TanStack Query, Tailwind v4, Radix-based `components/ui`, Stripe billing, Xero OAuth. Tests with Vitest.
@@ -81,4 +83,6 @@ Undecided / open: whether owners should be redirected from `/manager/*` twins to
 
 ## Accessibility & Inclusion
 
-No formal standard has been set. Practical requirements established so far: large tap targets and bottom-sheet dialogs for phone use, kiosk typography that steps down for small screens, and staff who may not be confident readers of English (short labels, icons with text). Record a target standard (e.g. WCAG 2.2 AA) when the owner decides one.
+**Target standard: WCAG 2.2 AA** (set by the owner 2026-10-31). Future work checks text contrast (4.5:1 body, 3:1 large text and UI parts), visible keyboard focus, target size, labels and error messages against it.
+
+Practical requirements already established: large tap targets and bottom-sheet dialogs for phone use, kiosk typography that steps down for small screens, and staff who may not be confident readers of English (short labels, icons with text).

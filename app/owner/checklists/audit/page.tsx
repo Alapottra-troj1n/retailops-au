@@ -249,7 +249,7 @@ export default function ChecklistAuditPage() {
                                             </td>
                                         </tr>
                                     ) : filteredRecords.map((record) => (
-                                        <tr key={record.checklist_item_id} className={cn("hover:bg-slate-50/50 transition-colors group", record.item_type === 'sales_entry' && "bg-violet-50/60 hover:bg-violet-50 border-l-4 border-l-violet-500")}>
+                                        <tr key={record.checklist_item_id} className={cn("hover:bg-slate-50/50 transition-colors group", record.item_type === 'sales_entry' && "bg-[hsl(var(--brand))]/[0.04] hover:bg-[hsl(var(--brand))]/[0.07]")}>
                                             <td className="px-6 py-4">
                                                 <div className="flex items-center gap-3">
                                                     <div className="h-9 w-9 rounded-full bg-[hsl(var(--brand-light))]/30 flex items-center justify-center text-[hsl(var(--brand))] font-bold text-xs">

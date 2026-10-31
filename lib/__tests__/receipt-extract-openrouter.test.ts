@@ -177,4 +177,22 @@ describe('OpenRouter receipt extractor', () => {
             expect(result.status).toBe('unreadable');
         });
     });
+
+    it('sends every receipt photo in one call, with wording for several photos', async () => {
+        fetchMock.mockImplementation(async () => new Response(JSON.stringify({
+            choices: [{ message: { tool_calls: [{ function: { name: 'record_shift_report', arguments: JSON.stringify(ARGS) } }] } }],
+        }), { status: 200 }));
+
+        await getReceiptExtractor().extract({
+            ...INPUT,
+            moreImages: [{ image: Buffer.from('slip'), mediaType: 'image/png' }],
+        });
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const content = JSON.parse(fetchMock.mock.calls[0][1].body).messages[1].content;
+        const images = content.filter((c: { type: string }) => c.type === 'image_url');
+        expect(images).toHaveLength(2);
+        expect(images[1].image_url.url.startsWith('data:image/png;base64,')).toBe(true);
+        expect(content.at(-1).text).toMatch(/These 2 photos are of ONE shift/);
+    });
 });

@@ -118,3 +118,45 @@ Mocked unit tests cover: retry after a 400, retry after a reply with no tool cal
 - `npx vitest run`: 79 files, 1611 tests pass, including 25 sales-entry tests (threshold and reminder validation) and 6 OpenRouter tests.
 - ESLint is clean on all new files.
 - **Not yet clicked through in a browser.** Migration 051 has been run, and the AI reading has been tested live (above).
+
+---
+
+## Round 2 — 2026-10-31: owner notifications, order templates, multiple photos, theme redesign
+
+### 1. Owner is notified on every submit (bug fix)
+- **Cause:** owners were notified only on a mismatch, so a normal submit sent nothing. The send was also not awaited (`.catch()` only), so on Vercel it could be frozen once the response went out.
+- **Fix:** `notifyOwnersOfSalesSubmission` in `lib/sales-entry-server.ts` notifies every owner on each submit and each edit, and the route **awaits** it (a failure is logged, not thrown). A matched entry goes out as `SALES_SUBMITTED` ("🧾 Sales submitted — $405.95", with the cash and EFTPOS split). A mismatch goes out as `SALES_VARIANCE` instead, not as well. Both create an in-app notification and a push.
+- Added `SALES_SUBMITTED` to `NotificationType`, `notification-routes.ts` (→ `/owner/attendance?shift_id=…`) and the "Sales Submitted" toggle in notification settings.
+- The submitter is still left out when they are an owner, so test with an employee account.
+
+### 2. Order templates take order categories only
+- Order templates build shift tasks from their categories alone (`buildTemplateTasks` never copies their items), so a Sales Entry or plain task added to one never reached a shift.
+- **Server:** `POST /api/checklist-templates/[id]/items` refuses any item on an `ordering` template unless it is a category row (`isOrderCategoryItem`, the `[category_id:…]` marker). The PUT refuses switching an order-template item to `sales_entry`. The message is `ORDER_TEMPLATE_TASK_MESSAGE`.
+- **UI (owner + manager Task Management):** on an order template, Add Task, Sales entry and the mobile + button are hidden (`canAddTasks`). Any old "Additional Tasks" show an amber note that they don't reach shifts and should be moved.
+
+### 3. Multiple receipt photos (migration 052)
+- **`migrations/052_sales_entry_multi_photo.sql` (NOT RUN YET)** adds `ShiftSale.image_paths text[]` and backfills it from `image_path`.
+- Up to **4 photos** per entry (`MAX_DOCKET_PHOTOS`). The camera takes one per tap; Gallery and Choose photos select several at once (`PhotoCapture` `onFiles`). Thumbnails can be removed before reading. **Read N photos** sends them all to the AI in **one call** (`ExtractInput.moreImages`, with prompt wording for several photos).
+- Adding a photo after a read re-reads all of them. New photos on a saved entry replace its saved photos, and replaced files are deleted from storage.
+- PUT stores `image_paths` and keeps `image_path` as the first. Before 052 is run it saves the first photo only, with a logged warning. GET returns `image_urls[]`. The cron purges every path.
+- **Live-tested:** your receipt split into two photos (report + slip) → Sonnet, `ok`, 20/20 fields, slip read from its own photo, slip difference 0.
+
+### 4. Theme redesign (impeccable, polish mode, following DESIGN.md)
+- Violet, fuchsia and gradients removed from all Sales Entry UI ("The One Blue Rule", "The Token Rule"). Sales rows use the "next shift" treatment (1px Roster Blue at 30% over a 4% wash). There is no coloured 4px left border (banned by the craft floor).
+- Badges: Sales Entry = default chip (blue wash and blue text); **New** = solid blue pill; mismatch = rejected chip (`--danger-light` / `--danger-fg`).
+- **Task type picker:** a stacked radio list (it had been three squeezed columns). The selected type follows the selected-tab pattern: blue wash, blue edge, filled blue check, and a blue icon tile. Disabled types can be passed in.
+- **`components/checklists/add-template-task-dialog.tsx`:** one shared Add Task dialog for owner and manager. The two had drifted (the manager's had no photo-proof option). Sections are Type → Details → Rules. Sales entry replaces the rule switches with one info note, and its button reads "Add sales entry". Auto-focus on open is turned off, because it drew a focus ring on the first option.
+- **Employee dialog** is now a bottom sheet with Receipts → Figures → live safe-drop check (success or danger wash). The footer says why Submit is disabled. Suspect figures use the warning wash and a "Check" label.
+- The summary card, My Shifts row, kiosk pop-up, roster button, audit row and settings card all use theme tokens.
+- **Verified by rendering** a temporary preview route in headless Chrome at 500px and 1280px. Fixes from that look: the extra focus ring, the repeated "owner will be notified" line, and "together" in the default instructions. The preview route was deleted afterwards.
+
+### Round 3 — 2026-10-31: Attendance drawer sales section fixed
+- **Bug:** in the Attendance shift-checklist drawer (512px), the sales summary sat inside the narrow left column beside the status badge, and switched layout on the **window** width (`sm:`). On desktop it became a 3-column grid with the photos squeezed alongside, so the alignment broke. Photos opened a raw link in a new tab, and the signed links expired after 5 minutes.
+- **Fix:** `SalesEntrySummary` is laid out with **container queries** (`@container`, `@sm:grid-cols-3`), so it follows its own width in the drawer, roster and dialogs. Structure: header (who, submitted/edited/locked, mismatch badge right) → figures, label over value → Receipts row of 64×80 thumbnails → mismatch reasons. In both Attendance pages it is a full-width row under the task header, and photos open in the drawer's existing image viewer (`onOpenImage={setActiveImageUrl}`). Signed photo links now last 30 minutes, and a broken image fetches fresh links once.
+- Verified by rendering a copy of the drawer structure at 1280px and 500px in headless Chrome (temporary route, since removed).
+
+### Round 4 — 2026-10-31: remove any photo, add more
+- **Before:** saved photos had no remove button, and adding a photo to a saved entry silently replaced all of them.
+- **Now (`sales-entry-dialog.tsx`):** one ordered list of photos, each `saved` (in storage) or `new` (on the phone, marked **Not read**). **Every photo has a ✕**. **Take another / Add more** (`PhotoCapture` `labels`) stays until there are 4. **Read all N photos** sends the kept ones as `keep_paths` with the new files, so one reading covers every photo. Removing photos without adding any lets the person resubmit straight away. Removed photos are deleted from storage on submit (the PUT already deletes paths that drop out of `image_paths`).
+- **Server:** the extract route accepts `keep_paths` (must be `<business_id>/sales-task/…`, no `..`, 4 in total), downloads them with the new `downloadPrivateFile` in `lib/storage.ts`, and returns `image_paths` kept-first. The GET returns `image_photos: [{ path, url }]` so the editor pairs each photo with its path.
+- **Not live-tested:** the storage download needs a signed-in session against Supabase. Check it in the app: open a submitted entry, remove a photo, add one, Read, Submit.

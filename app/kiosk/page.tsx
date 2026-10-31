@@ -226,26 +226,26 @@ export default function KioskPage() {
 
             {/* Sales Entry Required Modal — clock-out is refused until the docket is submitted */}
             <Dialog open={salesRequired} onOpenChange={(open) => { if (!open) setSalesRequired(false); }}>
-                <DialogContent className="sm:max-w-md text-center border-violet-300">
+                <DialogContent className="sm:max-w-md text-center">
                     <DialogHeader>
-                        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-violet-100 text-violet-600">
+                        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
                             <Receipt size={32} />
                         </div>
-                        <DialogTitle className="text-2xl font-bold text-violet-700">Sales Entry Required</DialogTitle>
+                        <DialogTitle className="text-2xl font-bold text-[hsl(var(--foreground))]">Sales entry required</DialogTitle>
                         <DialogDescription className="text-base mt-2 text-[hsl(var(--foreground))]">
                             You have not submitted your sales for this shift yet.
                         </DialogDescription>
                     </DialogHeader>
 
                     <ol className="space-y-2 py-4 text-left text-sm text-[hsl(var(--muted-foreground))]">
-                        <li><span className="font-bold text-violet-700">1.</span> Open <strong>My Shifts</strong> in the app — we have sent you a notification.</li>
-                        <li><span className="font-bold text-violet-700">2.</span> Photograph the end-of-shift report and the safe-drop slip together.</li>
-                        <li><span className="font-bold text-violet-700">3.</span> Check the figures, submit, then clock out here.</li>
+                        <li><span className="font-bold text-[hsl(var(--brand))]">1.</span> Open <strong>My Shifts</strong> in the app — we have sent you a notification.</li>
+                        <li><span className="font-bold text-[hsl(var(--brand))]">2.</span> Photograph the end-of-shift report and the safe-drop slip.</li>
+                        <li><span className="font-bold text-[hsl(var(--brand))]">3.</span> Check the figures, submit, then clock out here.</li>
                     </ol>
 
                     <DialogFooter className="flex-col sm:flex-col gap-2 w-full mt-2">
                         <Button
-                            className="w-full h-12 text-lg font-bold bg-violet-600 text-white hover:bg-violet-700"
+                            className="w-full h-12 text-lg font-bold"
                             onClick={() => setSalesRequired(false)}
                         >
                             I Understand

@@ -173,40 +173,66 @@ export async function notifySalesEntryRequired(args: {
     });
 }
 
-/** Tell every owner a submitted entry is out by the threshold or more. */
-export async function notifyOwnersOfSalesVariance(args: {
+/**
+ * Tell every owner a sales entry was submitted or changed — on every submit,
+ * not only on a mismatch. A mismatch goes out as SALES_VARIANCE (its own
+ * preference toggle, a warning title); anything else as SALES_SUBMITTED.
+ *
+ * The person who submitted is left out when they are an owner themselves.
+ * Callers must AWAIT this: on Vercel an unawaited promise can be frozen the
+ * moment the response is sent, and the owner then hears nothing.
+ */
+export async function notifyOwnersOfSalesSubmission(args: {
     businessId: string;
     actorUserId: string;
     employeeName: string;
     shiftId: string;
     tradingDate: string;
     operatorLabel: string | null;
+    cashSales: number;
+    eftposSales: number;
     variance: SalesVariance;
+    resubmitted: boolean;
 }): Promise<void> {
     const admin = createAdminClient();
-    const { data: owners } = await admin
+    const { data: owners, error } = await admin
         .from('User')
         .select('user_id')
         .eq('business_id', args.businessId)
         .eq('role', 'owner');
+    if (error) {
+        console.error('[sales-entry] Owner lookup failed:', error.message);
+        return;
+    }
     const recipients = (owners ?? [])
         .map((o: { user_id: string }) => o.user_id)
         .filter((id: string) => id !== args.actorUserId);
     if (recipients.length === 0) return;
 
     const who = args.operatorLabel ? `${args.employeeName} (${args.operatorLabel})` : args.employeeName;
-    await createNotification({
+    const total = (args.cashSales + args.eftposSales).toFixed(2);
+    const verb = args.resubmitted ? 'updated' : 'submitted';
+    const flagged = args.variance.flagged;
+
+    const result = await createNotification({
         business_id: args.businessId,
         user_ids: recipients,
         actor_id: args.actorUserId,
-        type: 'SALES_VARIANCE',
-        title: `⚠️ Sales mismatch — $${Math.abs(args.variance.drawer_variance).toFixed(2)}`,
-        message: `${who}, ${args.tradingDate}: ${args.variance.reasons.join(' ')}`,
+        type: flagged ? 'SALES_VARIANCE' : 'SALES_SUBMITTED',
+        title: flagged
+            ? `⚠️ Sales mismatch — $${Math.abs(args.variance.drawer_variance).toFixed(2)}`
+            : `🧾 Sales ${verb} — $${total}`,
+        message: flagged
+            ? `${who} ${verb} sales for ${args.tradingDate}. ${args.variance.reasons.join(' ')}`
+            : `${who} ${verb} sales for ${args.tradingDate}: cash $${args.cashSales.toFixed(2)}, EFTPOS $${args.eftposSales.toFixed(2)}. Safe drop matches.`,
         entity_id: args.shiftId,
         entity_type: 'shift',
         link_url: `/owner/attendance?shift_id=${args.shiftId}`,
         supabaseClient: admin,
     });
+    if (result && 'success' in result && result.success === false) {
+        console.error('[sales-entry] Owner notification failed:', 'error' in result ? result.error : result);
+    }
 }
 
 /* ── Reminder (shift-reminders cron) ─────────────────────────────────────── */

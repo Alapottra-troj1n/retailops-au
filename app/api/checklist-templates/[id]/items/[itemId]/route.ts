@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { ORDER_TEMPLATE_TASK_MESSAGE } from '@/lib/sales-entry';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
@@ -26,11 +27,17 @@ export async function PUT(
         // A Sales Entry task stays required (lib/sales-entry.ts).
         const { data: existing } = await supabase
             .from('ChecklistTemplateItem')
-            .select('item_type')
+            .select('item_type, ChecklistTemplate:template_id(category)')
             .eq('item_id', itemId)
             .eq('business_id', authUser.business_id)
             .maybeSingle();
         const isSalesEntry = (body.item_type ?? existing?.item_type) === 'sales_entry';
+        // An order template cannot carry a Sales Entry task: it would never reach a shift.
+        const parent = existing?.ChecklistTemplate as { category?: string } | { category?: string }[] | null | undefined;
+        const parentCategory = Array.isArray(parent) ? parent[0]?.category : parent?.category;
+        if (body.item_type === 'sales_entry' && parentCategory === 'ordering') {
+            return errorResponse(ORDER_TEMPLATE_TASK_MESSAGE, 400);
+        }
 
         const { data: item, error } = await supabase
             .from('ChecklistTemplateItem')

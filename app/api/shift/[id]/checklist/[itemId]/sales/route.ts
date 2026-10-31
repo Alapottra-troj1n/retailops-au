@@ -7,11 +7,12 @@ import { createSignedUrl, deleteFile } from '@/lib/storage';
 import { syncDailySalesForDates } from '@/lib/sales-rollup';
 import { readFigures, reconcileShift } from '@/lib/sales-engine';
 import { isDateKey } from '@/lib/utils/docket';
+import { MAX_DOCKET_PHOTOS } from '@/lib/receipt-extract';
 import { computeSalesVariance } from '@/lib/sales-entry';
 import {
     getSalesVarianceThreshold,
     loadSalesTaskContext,
-    notifyOwnersOfSalesVariance,
+    notifyOwnersOfSalesSubmission,
 } from '@/lib/sales-entry-server';
 
 /*
@@ -26,6 +27,14 @@ import {
  * the owner, or anyone granted Sales, sees the figures; Task Management alone
  * sees only who submitted and when.
  */
+
+/** Every photo of an entry: image_paths (migration 052), else the single image_path. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function photoPaths(sale: Record<string, any> | null | undefined): string[] {
+    if (!sale) return [];
+    if (Array.isArray(sale.image_paths) && sale.image_paths.length > 0) return sale.image_paths.filter(Boolean);
+    return sale.image_path ? [sale.image_path] : [];
+}
 
 /** Fields the person may send. Everything else on ShiftSale is server-set. */
 const IDENTITY_KEYS = ['register_number', 'shift_identifier', 'receipt_number', 'operator_label'] as const;
@@ -86,22 +95,26 @@ export async function GET(
             enteredByName = person ? [person.first_name, person.last_name].filter(Boolean).join(' ') : null;
         }
 
-        let imageUrl: string | null = null;
-        if (ctx.canSeeFigures && ctx.sale?.image_path) {
-            try {
-                imageUrl = await createSignedUrl('sales-dockets', ctx.sale.image_path, 300);
-            } catch {
-                // Purged by the 30-day cleanup, or never uploaded. The figures stand on their own.
-                imageUrl = null;
-            }
-        }
+        // 30-minute links: a drawer stays open while the owner reads. Purged by the
+        // 30-day cleanup, or never uploaded: that photo is skipped
+        // and the figures stand on their own.
+        const photos = ctx.canSeeFigures
+            ? await Promise.all(photoPaths(ctx.sale).map(async (path) => ({
+                path,
+                url: await createSignedUrl('sales-dockets', path, 30 * 60).catch(() => null),
+            })))
+            : [];
+        const imageUrls = photos.map((p) => p.url).filter((u): u is string => !!u);
 
         const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
 
         return successResponse({
             item: ctx.item,
             sale: publicSale(ctx.sale, ctx.canSeeFigures),
-            image_url: imageUrl,
+            image_url: imageUrls[0] ?? null,
+            image_urls: imageUrls,
+            // Each saved photo with its path, so the editor can remove one and keep the rest.
+            image_photos: photos,
             entered_by_name: enteredByName,
             can_edit: ctx.canWrite,
             can_see_figures: ctx.canSeeFigures,
@@ -147,9 +160,17 @@ export async function PUT(
 
         // The photo is the evidence the task asks for. It must be one this
         // business uploaded — a path is only a string, so prove the prefix.
-        const imagePath = typeof body.image_path === 'string' ? body.image_path.trim() : '';
-        if (!imagePath) return errorResponse('Upload a photo of the end-of-shift docket first.', 400);
-        if (!imagePath.startsWith(`${authUser.business_id}/`) || imagePath.includes('..')) {
+        // 1–4 photos (image_paths), or one (image_path) from an older client.
+        const sentPaths: unknown[] = Array.isArray(body.image_paths) && body.image_paths.length > 0
+            ? body.image_paths
+            : [body.image_path];
+        const imagePaths = sentPaths
+            .map((p) => (typeof p === 'string' ? p.trim() : ''))
+            .filter(Boolean);
+        if (imagePaths.length === 0) return errorResponse('Upload a photo of the end-of-shift docket first.', 400);
+        if (imagePaths.length > MAX_DOCKET_PHOTOS) return errorResponse(`Up to ${MAX_DOCKET_PHOTOS} photos per entry.`, 400);
+        const imagePath = imagePaths[0];
+        if (imagePaths.some((p) => !p.startsWith(`${authUser.business_id}/`) || p.includes('..'))) {
             return errorResponse('That photo does not belong to this business.', 400);
         }
 
@@ -198,6 +219,7 @@ export async function PUT(
             source: 'image' as const,
             image_bucket: 'sales-dockets',
             image_path: imagePath,
+            image_paths: imagePaths,
             extraction_model: typeof body.extraction_model === 'string' ? body.extraction_model.slice(0, 120) : null,
             extraction_payload: body.extraction_payload ?? null,
             extraction_confidence: body.extraction_confidence ?? null,
@@ -213,20 +235,27 @@ export async function PUT(
             variance_flagged: variance.flagged,
         };
 
-        const write = previous
+        const writeSale = (row: Record<string, unknown>) => previous
             ? admin
                 .from('ShiftSale')
-                .update({ ...payload, updated_at: now, edit_count: (previous.edit_count ?? 0) + 1 })
+                .update({ ...row, updated_at: now, edit_count: (previous.edit_count ?? 0) + 1 })
                 .eq('shift_sale_id', previous.shift_sale_id)
                 .select()
                 .single()
             : admin
                 .from('ShiftSale')
-                .insert({ ...payload, submitted_at: now })
+                .insert({ ...row, submitted_at: now })
                 .select()
                 .single();
 
-        const { data: sale, error } = await write;
+        let { data: sale, error } = await writeSale(payload);
+        if (error && /image_paths/.test(error.message || '')) {
+            // Migration 052 not run yet: keep the first photo rather than fail the submit.
+            console.warn('[sales-entry] image_paths column missing (run migration 052); saving the first photo only');
+            const single: Record<string, unknown> = { ...payload };
+            delete single.image_paths;
+            ({ data: sale, error } = await writeSale(single));
+        }
         if (error) {
             if (error.code === '23505') {
                 return errorResponse(
@@ -253,10 +282,9 @@ export async function PUT(
         if (itemError) console.error('[sales-entry] Task completion failed:', itemError.message);
 
         // A replaced photo is not evidence of anything any more.
-        if (previous?.image_path && previous.image_path !== imagePath) {
-            deleteFile('sales-dockets', previous.image_path).catch((e) =>
-                console.warn('[sales-entry] Old docket photo not removed:', e?.message));
-        }
+        const replaced = photoPaths(previous).filter((p) => !imagePaths.includes(p));
+        await Promise.all(replaced.map((p) => deleteFile('sales-dockets', p).catch((e) =>
+            console.warn('[sales-entry] Old docket photo not removed:', e?.message))));
 
         await syncDailySalesForDates(admin, authUser.business_id, [tradingDate, previous?.trading_date]);
 
@@ -271,22 +299,24 @@ export async function PUT(
             reason: previous ? 'Sales Entry task resubmitted' : 'Sales Entry task submitted',
         });
 
-        // Tell the owner once per distinct finding: a resubmission with the same
-        // variance is not news, a new or changed one is.
-        const varianceChanged = !previous
-            || !previous.variance_flagged
-            || Number(previous.drawer_variance) !== variance.drawer_variance
-            || Number(previous.safe_drop_slip_total ?? NaN) !== Number(safeDropSlipTotal ?? NaN);
-        if (variance.flagged && varianceChanged) {
-            notifyOwnersOfSalesVariance({
+        // The owner hears about every submit and every edit. Awaited: an
+        // unawaited send can be frozen on Vercel once the response goes out,
+        // and a failed send must never fail the submission itself.
+        try {
+            await notifyOwnersOfSalesSubmission({
                 businessId: authUser.business_id,
                 actorUserId: authUser.user_id,
                 employeeName,
                 shiftId: ctx.shift.shift_id,
                 tradingDate,
                 operatorLabel: identity.operator_label,
+                cashSales: figures.cash_sales,
+                eftposSales: figures.eftpos_sales,
                 variance,
-            }).catch((e) => console.error('[sales-entry] Variance notification failed:', e));
+                resubmitted: !!previous,
+            });
+        } catch (e) {
+            console.error('[sales-entry] Owner notification failed:', e);
         }
 
         return successResponse(

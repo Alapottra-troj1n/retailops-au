@@ -209,3 +209,26 @@ export async function createSignedUrl(
 
     return data.signedUrl;
 }
+
+/**
+ * Read a private object back into memory, with its content type.
+ *
+ * Used when a Sales Entry is read again with photos already stored: the kept
+ * photos go to the AI alongside the new ones, so the server fetches them
+ * rather than asking the phone to upload them a second time.
+ */
+export async function downloadPrivateFile(
+    bucket: StorageBucket,
+    path: string
+): Promise<{ buffer: Buffer; contentType: string }> {
+    const supabase = createAdminClient();
+    const { data, error } = await supabase.storage.from(bucket).download(path);
+    if (error || !data) {
+        throw new Error(`Could not read ${bucket}/${path}: ${error?.message ?? 'no data'}`);
+    }
+    const ext = path.split('.').pop()?.toLowerCase();
+    const contentType = data.type && data.type !== 'application/octet-stream'
+        ? data.type
+        : ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    return { buffer: Buffer.from(await data.arrayBuffer()), contentType };
+}

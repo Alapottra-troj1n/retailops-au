@@ -1,9 +1,10 @@
 "use client";
 
 import { DashboardLayout } from "@/components/layout";
-import { TaskTypePicker, type PickableTaskType } from "@/components/sales-entry/task-type-picker";
+import { type PickableTaskType } from "@/components/sales-entry/task-type-picker";
+import { AddTemplateTaskDialog } from "@/components/checklists/add-template-task-dialog";
 import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
-import { SALES_ENTRY_DEFAULT_INSTRUCTIONS, SALES_ENTRY_DEFAULT_TEXT } from "@/lib/sales-entry";
+import { ORDER_TEMPLATE_TASK_MESSAGE } from "@/lib/sales-entry";
 import { Input } from "@/components/ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -54,6 +55,7 @@ import {
     Camera,
     Boxes,
     Receipt,
+    AlertTriangle
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -202,12 +204,7 @@ export default function ChecklistsPage() {
 
     const [isAddTaskDialogOpen, setIsAddTaskDialogOpen] = useState(false);
     const [isManageCategoriesDialogOpen, setIsManageCategoriesDialogOpen] = useState(false);
-    const [newTaskText, setNewTaskText] = useState("");
-    const [newTaskInstructions, setNewTaskInstructions] = useState("");
-    const [newTaskIsRequired, setNewTaskIsRequired] = useState(false);
-    const [newTaskProofRequired, setNewTaskProofRequired] = useState(false);
     const [newTaskType, setNewTaskType] = useState<PickableTaskType>("task");
-    const [newComplianceTemplateId, setNewComplianceTemplateId] = useState("");
     const [editTemplateName, setEditTemplateName] = useState("");
     const [editTemplateCategory, setEditTemplateCategory] = useState("morning");
     const [editTemplateDescription, setEditTemplateDescription] = useState("");
@@ -564,25 +561,18 @@ export default function ChecklistsPage() {
         });
     };
 
+    /** On an order template the add buttons are hidden; this is the backstop. */
+    const canAddTasks = !!selectedTemplate && selectedTemplate.category !== "ordering";
+
     const handleAddTask = (type: PickableTaskType = "task") => {
-        setNewTaskText(type === "sales_entry" ? SALES_ENTRY_DEFAULT_TEXT : "");
-        setNewTaskInstructions(type === "sales_entry" ? SALES_ENTRY_DEFAULT_INSTRUCTIONS : "");
-        setNewTaskIsRequired(type === "sales_entry");
+        if (!canAddTasks) {
+            toast.error(ORDER_TEMPLATE_TASK_MESSAGE);
+            return;
+        }
         setNewTaskType(type);
-        setNewComplianceTemplateId(complianceTemplates[0]?.template_id || "");
         setIsAddTaskDialogOpen(true);
     };
 
-    /** Switching the type in the dialog. Sales Entry fills in its wording if none was typed, and is always required. */
-    const handleTaskTypeChange = (type: PickableTaskType) => {
-        setNewTaskType(type);
-        if (type === "sales_entry") {
-            setNewTaskIsRequired(true);
-            setNewTaskProofRequired(false);
-            if (!newTaskText.trim()) setNewTaskText(SALES_ENTRY_DEFAULT_TEXT);
-            if (!newTaskInstructions.trim()) setNewTaskInstructions(SALES_ENTRY_DEFAULT_INSTRUCTIONS);
-        }
-    };
 
     const handleManageCategories = () => {
         if (!selectedTemplateId || !selectedTemplate) return;
@@ -590,32 +580,6 @@ export default function ChecklistsPage() {
         setIsManageCategoriesDialogOpen(true);
     };
 
-    const handleAddTaskSubmit = () => {
-        if (!selectedTemplateId || !selectedTemplate) return;
-        if (!newTaskText.trim()) {
-            toast.error("Task text is required");
-            return;
-        }
-        if (newTaskType === "compliance_log" && !newComplianceTemplateId) {
-            toast.error("Please select a compliance template");
-            return;
-        }
-        addItemMutation.mutate({
-            id: selectedTemplateId,
-            data: {
-                task_text: newTaskText.trim(),
-                instructions: newTaskInstructions.trim() || null,
-                is_required: newTaskType === "sales_entry" || newTaskIsRequired,
-                is_active: true,
-                item_type: newTaskType,
-                compliance_template_id: newTaskType === "compliance_log" ? newComplianceTemplateId : null
-            }
-        }, {
-            onSuccess: () => {
-                setIsAddTaskDialogOpen(false);
-            }
-        });
-    };
 
     const handleDeleteTemplateConfirm = () => {
         if (!selectedTemplate) return;
@@ -1072,25 +1036,30 @@ export default function ChecklistsPage() {
 
                                 {selectedTemplate && (
                                     <div className="flex items-center gap-1.5 shrink-0">
-                                        <Button
-                                            size="sm"
-                                            onClick={() => handleAddTask()}
-                                            className="hidden md:flex h-8 rounded-xl text-xs font-bold px-3 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white shadow-xs gap-1"
-                                        >
-                                            <Plus size={14} />
-                                            <span>Add Task</span>
-                                        </Button>
-                                        <Button
-                                            size="sm"
-                                            variant="outline"
-                                            onClick={() => handleAddTask("sales_entry")}
-                                            className="hidden md:flex h-8 rounded-xl text-xs font-bold px-3 gap-1 border-violet-300 bg-violet-50 text-violet-700 hover:bg-violet-100 hover:text-violet-800"
-                                            title="Add a Sales Entry task — staff photograph the end-of-shift docket before clock-out"
-                                        >
-                                            <Receipt size={14} />
-                                            <span>Sales Entry</span>
-                                            <NewFeatureBadge className="ml-0.5" />
-                                        </Button>
+                                        {/* Order templates take order categories only (Manage Categories). */}
+                                        {canAddTasks && (
+                                            <>
+                                            <Button
+                                                size="sm"
+                                                onClick={() => handleAddTask()}
+                                                className="hidden md:flex h-8 rounded-xl text-xs font-bold px-3 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white shadow-xs gap-1"
+                                            >
+                                                <Plus size={14} />
+                                                <span>Add Task</span>
+                                            </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    onClick={() => handleAddTask("sales_entry")}
+                                                    className="hidden md:flex h-8 gap-1.5 rounded-xl px-3 text-xs font-bold text-[hsl(var(--brand))] hover:text-[hsl(var(--brand))]"
+                                                    title="Add a Sales entry task: the person on the shift photographs the end-of-shift docket before clock-out"
+                                                >
+                                                    <Receipt size={14} aria-hidden="true" />
+                                                    <span>Sales entry</span>
+                                                    <NewFeatureBadge />
+                                                </Button>
+                                            </>
+                                        )}
                                         <Button
                                             variant="outline"
                                             size="icon"
@@ -1462,6 +1431,15 @@ export default function ChecklistsPage() {
                                             <div className="space-y-4">
                                                 {selectedTemplate.category === 'ordering' && (
                                                     <h4 className="text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))]/75 pb-1 border-b border-dashed border-[hsl(var(--border))]">Additional Tasks List</h4>
+                                                )}
+                                                {selectedTemplate.category === 'ordering' && (
+                                                    <div className="flex gap-2.5 rounded-xl bg-[hsl(var(--warning-light))] p-3 text-xs leading-relaxed text-[hsl(var(--warning-fg))]">
+                                                        <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                                        <p>
+                                                            These tasks are not added to shifts: an order template creates one task per order category only.
+                                                            Move them, including any Sales entry task, to a general template, then delete them here.
+                                                        </p>
+                                                    </div>
                                                 )}
 
                                                 <DragDropContext onDragEnd={handleTaskDragEnd}>
@@ -1897,7 +1875,7 @@ export default function ChecklistsPage() {
                     </Tabs>
 
                     {/* Floating Action Button (FAB) for Add Task - Mobile Only (Hidden when bulk selecting) */}
-                    {selectedTemplate && selectedTaskIds.length === 0 && (
+                    {canAddTasks && selectedTaskIds.length === 0 && (
                         <button
                             type="button"
                             onClick={() => handleAddTask()}
@@ -2159,78 +2137,21 @@ export default function ChecklistsPage() {
                 </DialogContent>
             </Dialog>
 
-            {/* Add Task Dialog */}
-            <Dialog open={isAddTaskDialogOpen} onOpenChange={setIsAddTaskDialogOpen}>
-                <DialogContent variant="sheet" className="sm:max-w-lg">
-                    <DialogHeader className="text-left space-y-1 border-b border-[hsl(var(--border))]/40">
-                        <DialogTitle className="text-lg sm:text-xl font-black">Add Task to Template</DialogTitle>
-                        <DialogDescription className="text-xs sm:text-sm text-[hsl(var(--muted-foreground))] leading-relaxed">
-                            Define the task details and options below.
-                        </DialogDescription>
-                    </DialogHeader>
-
-                    <DialogBody className="space-y-4 py-4 sm:py-5">
-                        <Input
-                            label="Task Title"
-                            placeholder="e.g. Turn off oven and grills"
-                            value={newTaskText}
-                            onChange={(e) => setNewTaskText(e.target.value)}
-                        />
-                        <div className="space-y-1.5">
-                            <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Instructions (Optional)</label>
-                            <textarea
-                                className="w-full h-24 rounded-xl border border-[hsl(var(--border))] bg-transparent p-3 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none resize-none"
-                                placeholder="e.g. Ensure gas main valve is turned off and surfaces are cool."
-                                value={newTaskInstructions}
-                                onChange={(e) => setNewTaskInstructions(e.target.value)}
-                            />
-                        </div>
-                        <div className="space-y-2">
-                            <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Task Type</label>
-                            <TaskTypePicker value={newTaskType} onChange={handleTaskTypeChange} />
-                        </div>
-                        {newTaskType === 'compliance_log' && (
-                            <div className="space-y-2 animate-in fade-in duration-200">
-                                <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Select Compliance Template</label>
-                                <select
-                                    value={newComplianceTemplateId}
-                                    onChange={(e) => setNewComplianceTemplateId(e.target.value)}
-                                    className="w-full max-w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none truncate font-bold"
-                                >
-                                    <option value="">-- Choose Compliance Template --</option>
-                                    {complianceTemplates.map((ct: any) => (
-                                        <option key={ct.template_id} value={ct.template_id}>{ct.name}</option>
-                                    ))}
-                                </select>
-                            </div>
-                        )}
-                        <div className="flex items-center justify-between p-4 bg-[hsl(var(--muted))]/20 rounded-2xl border border-[hsl(var(--border))]">
-                            <div className="space-y-0.5">
-                                <p className="text-sm font-bold">Required Task</p>
-                                <p className="text-xs text-[hsl(var(--muted-foreground))] font-medium">Employees must complete this task before clocking out.</p>
-                            </div>
-                            <Switch
-                                checked={newTaskIsRequired || newTaskType === "sales_entry"}
-                                disabled={newTaskType === "sales_entry"}
-                                onCheckedChange={setNewTaskIsRequired}
-                                className="data-[state=checked]:bg-[hsl(var(--brand))]"
-                            />
-                        </div>
-                    </DialogBody>
-
-                    <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
-                        <Button variant="outline" onClick={() => setIsAddTaskDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
-                        <Button
-                            onClick={handleAddTaskSubmit}
-                            loading={addItemMutation.isPending}
-                            className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold px-6 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white"
-                            disabled={!newTaskText.trim()}
-                        >
-                            Add Task
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+            {/* Add Task Dialog — shared with the other Task Management page */}
+            <AddTemplateTaskDialog
+                open={isAddTaskDialogOpen}
+                onOpenChange={setIsAddTaskDialogOpen}
+                initialType={newTaskType}
+                templateName={selectedTemplate?.name}
+                complianceTemplates={complianceTemplates}
+                submitting={addItemMutation.isPending}
+                onSubmit={(task) => {
+                    if (!selectedTemplateId) return;
+                    addItemMutation.mutate({ id: selectedTemplateId, data: task }, {
+                        onSuccess: () => setIsAddTaskDialogOpen(false),
+                    });
+                }}
+            />
 
             {/* Manage Categories Dialog */}
             <Dialog open={isManageCategoriesDialogOpen} onOpenChange={setIsManageCategoriesDialogOpen}>

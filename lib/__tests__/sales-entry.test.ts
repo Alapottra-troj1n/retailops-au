@@ -19,6 +19,7 @@ import {
     validateSalesReminderSettings,
     normaliseSalesReminderSettings,
     describeLead,
+    isOrderCategoryItem,
     SALES_VARIANCE_DEFAULT_THRESHOLD,
 } from '@/lib/sales-entry';
 
@@ -182,5 +183,18 @@ describe('sales reminder settings', () => {
         expect(describeLead(30)).toBe('30 minutes');
         expect(describeLead(60)).toBe('1 hour');
         expect(describeLead(90)).toBe('1 hour 30 minutes');
+    });
+});
+
+describe('order templates take order categories only', () => {
+    it('recognises an order-category row by its marker', () => {
+        expect(isOrderCategoryItem('Complete product order checklist tasks for Dairy. [category_id:4f1c-22]')).toBe(true);
+    });
+
+    it('treats anything else — a plain task, a sales entry — as not a category row', () => {
+        expect(isOrderCategoryItem('Photograph the end-of-shift report')).toBe(false);
+        expect(isOrderCategoryItem(null)).toBe(false);
+        expect(isOrderCategoryItem(undefined)).toBe(false);
+        expect(isOrderCategoryItem('category_id: but no brackets')).toBe(false);
     });
 });

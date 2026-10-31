@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clock, ImageIcon, Lock, Loader2, Pencil, User } from "lucide-react";
 import { apiGet } from "@/lib/api-client";
@@ -22,6 +23,10 @@ export interface SalesTaskResponse {
     item: SaleRow;
     sale: SaleRow | null;
     image_url: string | null;
+    /** Every receipt photo (migration 052), signed for 5 minutes. */
+    image_urls?: string[];
+    /** Each saved photo's storage path and signed link (null when it has been purged). */
+    image_photos?: Array<{ path: string; url: string | null }>;
     entered_by_name: string | null;
     can_edit: boolean;
     can_see_figures: boolean;
@@ -58,18 +63,23 @@ function money(v: unknown): string {
 export function SalesEntrySummary({
     shiftId,
     itemId,
+    onOpenImage,
     className,
 }: {
     shiftId: string;
     itemId: string;
+    /** Open a receipt in the page's own image viewer. Without it, a photo opens in a new tab. */
+    onOpenImage?: (url: string) => void;
     className?: string;
 }) {
-    const { data, isLoading, isError } = useSalesTask(shiftId, itemId);
+    const { data, isLoading, isError, refetch } = useSalesTask(shiftId, itemId);
+    // Signed photo links expire; a broken one fetches fresh links once.
+    const retried = React.useRef(false);
 
     if (isLoading) {
         return (
-            <div className={cn("mt-2 flex items-center gap-1.5 text-[10px] text-violet-500", className)}>
-                <Loader2 size={11} className="animate-spin" /> Loading sales entry…
+            <div className={cn("flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]", className)}>
+                <Loader2 size={12} className="animate-spin text-[hsl(var(--brand))]" aria-hidden="true" /> Loading sales entry…
             </div>
         );
     }
@@ -78,94 +88,113 @@ export function SalesEntrySummary({
     const sale = data.sale;
     if (!sale) {
         return (
-            <p className={cn("mt-2 text-[10px] font-semibold text-violet-600 dark:text-violet-300", className)}>
-                Not submitted yet — clock-out is blocked until it is.
+            <p className={cn("inline-flex items-center gap-1.5 self-start rounded-full bg-[hsl(var(--warning-light))] px-2.5 py-1 text-[11px] font-semibold text-[hsl(var(--warning-fg))]", className)}>
+                <Clock size={12} aria-hidden="true" /> Not submitted yet — clock-out is blocked until it is
             </p>
         );
     }
 
     const submitted = formatWhen(sale.submitted_at);
     const edited = sale.edit_count > 0 ? formatWhen(sale.updated_at) : null;
+    const photos = data.image_urls?.length ? data.image_urls : data.image_url ? [data.image_url] : [];
+    const flagged = !!sale.variance_flagged;
 
     return (
-        <div className={cn("mt-2 space-y-2 rounded-lg border border-violet-200 bg-white/70 p-2.5 dark:border-violet-500/30 dark:bg-violet-950/20", className)}>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-600 dark:text-slate-300">
-                <span className="inline-flex items-center gap-1 font-bold">
-                    <User size={11} className="text-violet-500" />
-                    {data.entered_by_name || "Unknown"}
-                </span>
-                {submitted && (
-                    <span className="inline-flex items-center gap-1">
-                        <Clock size={11} className="text-violet-500" />
-                        Submitted {submitted}
-                    </span>
-                )}
-                {edited && (
-                    <span className="inline-flex items-center gap-1">
-                        <Pencil size={11} className="text-violet-500" />
-                        Edited {edited} ({sale.edit_count}×)
-                    </span>
-                )}
-                {sale.locked_at && (
-                    <span className="inline-flex items-center gap-1 text-slate-400">
-                        <Lock size={11} /> Locked at clock-out
-                    </span>
-                )}
-                {sale.variance_flagged && data.variance && (
-                    <SalesMismatchBadge amount={data.variance.drawer_variance} />
-                )}
+        // Laid out by its own width (container queries), not the window's: it sits in a
+        // 512px drawer on desktop, where window breakpoints squeezed it into three columns.
+        <section className={cn("@container w-full overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]", className)}>
+            {/* Who and when */}
+            <div className="flex items-start justify-between gap-3 border-b border-[hsl(var(--border))] px-3 py-2.5">
+                <div className="min-w-0 space-y-0.5">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-[hsl(var(--foreground))]">
+                        <User size={13} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                        <span className="truncate">{data.entered_by_name || "Unknown"}</span>
+                    </p>
+                    <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                        {submitted && <span className="inline-flex items-center gap-1"><Clock size={11} aria-hidden="true" />Submitted {submitted}</span>}
+                        {edited && <span className="inline-flex items-center gap-1"><Pencil size={11} aria-hidden="true" />Edited {edited} ({sale.edit_count}×)</span>}
+                        {sale.locked_at && <span className="inline-flex items-center gap-1"><Lock size={11} aria-hidden="true" />Locked</span>}
+                    </p>
+                </div>
+                {flagged && data.variance && <SalesMismatchBadge amount={data.variance.drawer_variance} className="shrink-0" />}
             </div>
 
             {data.can_see_figures && (
-                <div className="flex items-start gap-3">
-                    <dl className="grid flex-1 grid-cols-2 gap-x-4 gap-y-0.5 text-[10px] sm:grid-cols-3">
+                <>
+                    {/* Figures: label over value, so every cell aligns at any width */}
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 px-3 py-3 @sm:grid-cols-3">
                         <Figure label="Clerk" value={sale.operator_label || "—"} />
                         <Figure label="Cash sales" value={money(sale.cash_sales)} />
                         <Figure label="EFTPOS sales" value={money(sale.eftpos_sales)} />
                         <Figure label="Opening float" value={money(sale.opening_float)} />
                         <Figure label="Safe drop" value={money(sale.safe_drop_total)} />
                         <Figure label="Slip value" value={money(sale.safe_drop_slip_total)} />
-                        <Figure
-                            label="Left in drawer"
-                            value={money(sale.drawer_variance)}
-                            tone={sale.variance_flagged ? "bad" : "ok"}
-                        />
+                        <Figure label="Left in drawer" value={money(sale.drawer_variance)} tone={flagged ? "bad" : "ok"} />
                     </dl>
-                    {data.image_url ? (
-                        <a
-                            href={data.image_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="shrink-0 overflow-hidden rounded-md border border-violet-200 shadow-sm transition-transform hover:scale-105"
-                            title="Open docket photo"
-                        >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={data.image_url} alt="Docket" className="h-14 w-11 object-cover" />
-                        </a>
-                    ) : (
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[9px] text-slate-400" title="Photos are removed after 30 days">
-                            <ImageIcon size={11} /> {sale.image_purged_at ? "Photo removed" : "No photo"}
-                        </span>
-                    )}
-                </div>
-            )}
 
-            {data.can_see_figures && data.variance?.reasons?.length ? (
-                <ul className="space-y-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
-                    {data.variance.reasons.map((r) => <li key={r}>{r}</li>)}
-                </ul>
-            ) : null}
-        </div>
+                    {/* Receipts */}
+                    <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
+                        <p className="mb-2 text-[10px] font-black uppercase tracking-[0.1em] text-[hsl(var(--muted-foreground))]">
+                            Receipts{photos.length > 0 && ` (${photos.length})`}
+                        </p>
+                        {photos.length > 0 ? (
+                            <ul className="flex flex-wrap gap-2">
+                                {photos.map((url, i) => (
+                                    <li key={url}>
+                                        <a
+                                            href={url}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            onClick={(e) => {
+                                                if (!onOpenImage) return;
+                                                e.preventDefault();
+                                                onOpenImage(url);
+                                            }}
+                                            className="block h-20 w-16 overflow-hidden rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))] transition-colors hover:border-[hsl(var(--brand))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand))]/20"
+                                            aria-label={`View receipt photo ${i + 1}`}
+                                        >
+                                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                                            <img
+                                                src={url}
+                                                alt=""
+                                                loading="lazy"
+                                                className="h-full w-full object-cover"
+                                                onError={() => {
+                                                    if (retried.current) return;
+                                                    retried.current = true;
+                                                    void refetch();
+                                                }}
+                                            />
+                                        </a>
+                                    </li>
+                                ))}
+                            </ul>
+                        ) : (
+                            <p className="inline-flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                                <ImageIcon size={12} aria-hidden="true" />
+                                {sale.image_purged_at ? "Removed after 30 days — the figures are kept." : "No photo attached."}
+                            </p>
+                        )}
+                    </div>
+
+                    {data.variance?.reasons?.length ? (
+                        <ul className="space-y-0.5 border-t border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))] px-3 py-2.5 text-[11px] font-medium text-[hsl(var(--danger-fg))]">
+                            {data.variance.reasons.map((r) => <li key={r}>{r}</li>)}
+                        </ul>
+                    ) : null}
+                </>
+            )}
+        </section>
     );
 }
 
 function Figure({ label, value, tone }: { label: string; value: string; tone?: "ok" | "bad" }) {
     return (
-        <div className="flex items-baseline justify-between gap-2">
-            <dt className="text-slate-400">{label}</dt>
+        <div className="min-w-0">
+            <dt className="text-[11px] text-[hsl(var(--muted-foreground))]">{label}</dt>
             <dd className={cn(
-                "font-bold tabular-nums text-slate-700 dark:text-slate-200",
-                tone === "bad" && "text-rose-600 dark:text-rose-300",
+                "truncate text-[13px] font-semibold tabular-nums text-[hsl(var(--foreground))]",
+                tone === "bad" && "text-[hsl(var(--danger-fg))]",
             )}>
                 {value}
             </dd>

@@ -44,27 +44,40 @@ async function handleCleanup(request: NextRequest) {
         //    The figures stay; only the image goes.
         let salesPurged = 0;
         try {
-            const { data: oldSales } = await supabase
+            // image_paths (migration 052) holds every photo; before 052 only image_path exists.
+            const oldSalesQuery = (columns: string) => supabase
                 .from('ShiftSale')
-                .select('shift_sale_id, image_path')
+                .select(columns)
                 .not('checklist_item_id', 'is', null)
                 .not('image_path', 'is', null)
                 .lt('submitted_at', cutoffIso)
                 .limit(MAX_ITEMS_PER_RUN);
-            const salePaths = (oldSales ?? []).map((r: { image_path: string }) => r.image_path).filter(Boolean);
+            let { data: oldSales, error: oldSalesError } = await oldSalesQuery('shift_sale_id, image_path, image_paths');
+            if (oldSalesError && /image_paths/.test(oldSalesError.message || '')) {
+                ({ data: oldSales, error: oldSalesError } = await oldSalesQuery('shift_sale_id, image_path'));
+            }
+            if (oldSalesError) throw new Error(oldSalesError.message);
+            const saleRows = (oldSales ?? []) as unknown as Array<{ shift_sale_id: string; image_path: string | null; image_paths?: string[] | null }>;
+            const salePaths = [...new Set(saleRows.flatMap((r) => [r.image_path, ...(r.image_paths ?? [])]))]
+                .filter((p): p is string => !!p);
             if (salePaths.length > 0) {
                 const { error: removeErr } = await supabase.storage.from('sales-dockets').remove(salePaths);
                 if (removeErr) console.warn('[Cron] Sales docket deletion warning:', removeErr.message);
                 const { error: clearErr } = await supabase
                     .from('ShiftSale')
                     .update({ image_path: null, image_purged_at: new Date().toISOString() })
-                    .in('shift_sale_id', (oldSales ?? []).map((r: { shift_sale_id: string }) => r.shift_sale_id));
+                    .in('shift_sale_id', saleRows.map((r) => r.shift_sale_id));
+                // image_paths cleared separately so a database without 052 still purges.
+                await supabase
+                    .from('ShiftSale')
+                    .update({ image_paths: null })
+                    .in('shift_sale_id', saleRows.map((r) => r.shift_sale_id));
                 if (clearErr) console.error('[Cron] Sales docket path reset failed:', clearErr.message);
                 else salesPurged = salePaths.length;
             }
-        } catch (salesErr: any) {
+        } catch (salesErr) {
             // Before migration 051 the columns do not exist; task proofs must still be purged.
-            console.warn('[Cron] Sales docket purge skipped:', salesErr?.message ?? salesErr);
+            console.warn('[Cron] Sales docket purge skipped:', salesErr instanceof Error ? salesErr.message : salesErr);
         }
 
         // 1. Fetch old checklist items that have proof images

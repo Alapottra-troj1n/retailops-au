@@ -2443,7 +2443,7 @@ export default function ManagerRosterPage() {
                                         <Button
                                             size="sm"
                                             variant="outline"
-                                            className="h-8 rounded-lg text-[10px] font-black uppercase gap-1 border-violet-300 bg-violet-50 text-violet-700 hover:bg-violet-100"
+                                            className="h-8 gap-1.5 rounded-lg text-[10px] font-black uppercase text-[hsl(var(--brand))] hover:text-[hsl(var(--brand))]"
                                             disabled={isEditingShiftLocked || addTaskMutation.isPending}
                                             title="Add a Sales Entry task to this shift — the person on it must upload the end-of-shift docket before clock-out"
                                             onClick={() => addTaskMutation.mutate({
@@ -2565,7 +2565,7 @@ export default function ManagerRosterPage() {
                                                         {!isCollapsed && (
                                                             <div className="p-3 space-y-2 bg-white divide-y divide-slate-50">
                                                                 {group.items.map((item) => (
-                                                                    <div key={item.checklist_item_id} className={cn("group flex items-center gap-3 py-2.5 bg-white border border-transparent rounded-xl hover:border-[hsl(var(--brand))]/10 px-2 transition-all", item.item_type === 'sales_entry' && cn(SALES_ENTRY_ROW_CLASS, "border-l-4 border-l-violet-500"))}>
+                                                                    <div key={item.checklist_item_id} className={cn("group flex items-center gap-3 py-2.5 bg-white border border-transparent rounded-xl hover:border-[hsl(var(--brand))]/10 px-2 transition-all", item.item_type === 'sales_entry' && SALES_ENTRY_ROW_CLASS)}>
                                                                         <div className={cn(
                                                                             "w-5 h-5 rounded-full flex items-center justify-center shrink-0 border-2 transition-all",
                                                                             item.status === 'done' ? "bg-emerald-500 border-emerald-500 text-white" : "border-slate-200 text-slate-100"

@@ -36,7 +36,7 @@ export const SALES_VARIANCE_PRESETS = [1, 2, 5, 10, 20] as const;
 /** Shown on the task when the owner adds one with no wording of their own. */
 export const SALES_ENTRY_DEFAULT_TEXT = 'Sales Entry — upload end-of-shift docket';
 export const SALES_ENTRY_DEFAULT_INSTRUCTIONS =
-    'Photograph the end-of-shift report and the safe-drop slip together, check the figures, then submit. Required before clock-out.';
+    'Photograph the end-of-shift report and the safe-drop slip (one photo or several), check the figures, then submit. Required before clock-out.';
 
 export interface SalesVarianceInput {
     cash_sales: number;
@@ -182,3 +182,18 @@ export function validateSalesReminderSettings(
     }
     return { updates };
 }
+
+/* ── Order templates ─────────────────────────────────────────────────────── */
+
+/** True when a template item is an order category row ("… [category_id:…]"). */
+export function isOrderCategoryItem(instructions: unknown): boolean {
+    return typeof instructions === 'string' && /\[category_id:[^\]]+\]/.test(instructions);
+}
+
+/**
+ * An order template builds its shift tasks from its order categories only
+ * (buildTemplateTasks in lib/checklist-engine.ts never copies its items), so a
+ * task added to one would never reach a shift. Refuse it with a reason.
+ */
+export const ORDER_TEMPLATE_TASK_MESSAGE =
+    'Order templates only hold order categories — tasks added here never reach a shift. Add this task (including Sales Entry) to a general template instead.';

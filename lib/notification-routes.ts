@@ -191,7 +191,7 @@ export function getNotificationRoute(
   if (type === 'SALES_ENTRY_REMINDER' || type === 'SALES_ENTRY_REQUIRED') {
     return entityId ? `/employee/shifts?shiftId=${entityId}` : '/employee/shifts';
   }
-  if (type === 'SALES_VARIANCE') {
+  if (type === 'SALES_VARIANCE' || type === 'SALES_SUBMITTED') {
     if (!entityId) return null;
     if (userRole === 'owner') return `/owner/attendance?shift_id=${entityId}`;
     if (userRole === 'manager') return `/manager/attendance?shift_id=${entityId}`;

@@ -87,6 +87,7 @@ export type NotificationType =
     // ---- Sales Entry task (migration 051, lib/sales-entry-server.ts) ----
     | 'SALES_ENTRY_REMINDER'    // To the person on the shift, 30 min before it ends, while sales are not submitted
     | 'SALES_ENTRY_REQUIRED'    // To the person on the shift when the kiosk refuses clock-out for missing sales
+    | 'SALES_SUBMITTED'         // To owners on every Sales Entry submit or edit that matches
     | 'SALES_VARIANCE'          // To owners when the safe drop is off cash sales by the owner's limit (default $2.00) or more
     // ---- Availability ----
     | 'AVAILABILITY_UNAVAILABLE'  // Sent to owners/managers when staff mark a day unavailable

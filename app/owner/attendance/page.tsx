@@ -1782,11 +1782,11 @@ function OwnerAttendanceContent() {
                                                                                 isDone
                                                                                     ? "border-[hsl(var(--success))]/25 bg-[hsl(var(--success-light))]/5"
                                                                                     : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20",
-                                                                                item.item_type === 'sales_entry' && cn(SALES_ENTRY_ROW_CLASS, "border-l-4 border-l-violet-500")
+                                                                                item.item_type === 'sales_entry' && SALES_ENTRY_ROW_CLASS
                                                                             )}
                                                                         >
                                                                             <div className="flex items-start justify-between gap-3">
-                                                                                <div className="flex flex-col gap-1 min-w-0">
+                                                                                <div className="flex flex-1 flex-col gap-1 min-w-0">
                                                                                     <div className="flex items-center gap-1.5 flex-wrap">
                                                                                         <span className={cn(
                                                                                             "font-semibold text-[hsl(var(--foreground))]",
@@ -1814,11 +1814,6 @@ function OwnerAttendanceContent() {
                                                                                             </p>
                                                                                         ) : null;
                                                                                     })()}
-
-                                                                                    {/* Sales Entry: who entered it, when, the figures and the docket photo */}
-                                                                                    {item.item_type === 'sales_entry' && (
-                                                                                        <SalesEntrySummary shiftId={item.shift_id} itemId={item.checklist_item_id} />
-                                                                                    )}
 
                                                                                     {/* Proof Image in Attendance Drawer */}
                                                                                     {item.proof_image_url && (
@@ -1891,6 +1886,15 @@ function OwnerAttendanceContent() {
                                                                                     )}
                                                                                 </div>
                                                                             </div>
+
+                                                                            {/* Sales Entry: full width under the task, not squeezed beside the status */}
+                                                                            {item.item_type === 'sales_entry' && (
+                                                                                <SalesEntrySummary
+                                                                                    shiftId={item.shift_id}
+                                                                                    itemId={item.checklist_item_id}
+                                                                                    onOpenImage={setActiveImageUrl}
+                                                                                />
+                                                                            )}
 
                                                                             {/* Audit Reason Callout */}
                                                                             {item.reason && (

@@ -94,7 +94,7 @@ export function SalesEntrySettingsCard() {
             >
                 <div className="space-y-1">
                     <CardTitle className="flex items-center gap-2 text-base font-bold">
-                        <Receipt size={20} className="text-violet-600" /> Sales Entry <NewFeatureBadge />
+                        <Receipt size={20} /> Sales Entry <NewFeatureBadge />
                     </CardTitle>
                     <CardDescription>
                         Mismatch alert at ${threshold.toFixed(2)}.{" "}
@@ -133,8 +133,8 @@ export function SalesEntrySettingsCard() {
                                         className={cn(
                                             "rounded-lg border px-3 py-1.5 text-sm font-bold tabular-nums transition-colors",
                                             threshold === p
-                                                ? "border-violet-500 bg-violet-600 text-white"
-                                                : "border-[hsl(var(--border))] hover:border-violet-400 hover:bg-violet-50"
+                                                ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]"
+                                                : "border-[hsl(var(--border))] text-[hsl(var(--foreground))] hover:border-[hsl(var(--brand))]/40 hover:bg-[hsl(var(--muted))]/50"
                                         )}
                                     >
                                         ${p.toFixed(2)}
@@ -164,7 +164,6 @@ export function SalesEntrySettingsCard() {
                                     disabled={!typedChanged || mutation.isPending}
                                     loading={mutation.isPending}
                                     onClick={() => "value" in typed && mutation.mutate(typed.value)}
-                                    className="bg-violet-600 text-white hover:bg-violet-700"
                                 >
                                     Save limit
                                 </Button>
@@ -181,7 +180,7 @@ export function SalesEntrySettingsCard() {
                                 <div className="flex items-center justify-between gap-6">
                                     <div className="space-y-0.5">
                                         <Label htmlFor="sales_reminder_enabled" className="flex items-center gap-1.5 text-sm font-semibold cursor-pointer">
-                                            <BellRing size={15} className="text-violet-600" /> Remind staff to enter sales
+                                            <BellRing size={15} className="text-[hsl(var(--muted-foreground))]" /> Remind staff to enter sales
                                         </Label>
                                         <p className="text-xs text-[hsl(var(--muted-foreground))]">
                                             A push notification to the person on the shift if their sales are not submitted yet,

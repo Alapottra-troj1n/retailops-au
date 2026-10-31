@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, Loader2, Lock, Receipt, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, Lock, ScanText, X } from "lucide-react";
 import {
     Dialog,
     DialogBody,
@@ -20,20 +20,35 @@ import { downscale } from "@/components/sales/docket-upload";
 import { apiPut } from "@/lib/api-client";
 import { computeSalesVariance } from "@/lib/sales-entry";
 import { cn } from "@/lib/utils";
-import { SalesMismatchBadge } from "./sales-entry-badges";
 import { formatWhen, salesTaskQueryKey, useSalesTask, type SaleRow } from "./sales-entry-summary";
 
 /* ============================================
-   The person on the shift enters their sales (migration 051).
+   The person on the shift enters their sales (migrations 051, 052).
 
-   1. Photograph the end-of-shift docket with the safe-drop slip beside it.
-   2. The AI (Claude Sonnet via OpenRouter) reads the figures into the form.
-   3. They check, correct anything misread, and submit.
+   1. Add the receipt photos — the end-of-shift report and the safe-drop
+      slip, together or apart, up to 4. The camera takes one per tap; the
+      gallery takes several at once.
+   2. Read them: all photos go to the AI in one call (Sonnet, Opus backup).
+   3. Check the figures, correct anything misread, submit.
 
    Resubmitting — a wrong photo, a misread figure — is allowed until they
-   clock out. A $2.00+ gap between cash sales and the safe drop is shown here
+   clock out. A safe drop off by the owner's limit or more is shown here
    before they submit, and the owner is told when they do.
+   Theme tokens only (DESIGN.md).
    ============================================ */
+
+const MAX_PHOTOS = 4;
+
+/**
+ * One receipt photo in the editor. "saved" is already in storage (from a
+ * submitted entry or an earlier read); "new" is shrunk on the phone and has not
+ * been read yet. Either kind can be removed; a read covers both.
+ */
+type Photo =
+    | { key: string; kind: "saved"; path: string; url: string | null }
+    | { key: string; kind: "new"; blob: Blob; url: string };
+
+const LABEL = "text-[10px] font-black uppercase tracking-[0.1em] text-[hsl(var(--muted-foreground))]";
 
 /** The fields shown for checking. The rest of the AI's reading rides along unseen. */
 const MONEY_FIELDS: Array<{ key: string; label: string; hint?: string }> = [
@@ -89,19 +104,26 @@ export function SalesEntryDialog({
     const { data, isLoading } = useSalesTask(shiftId, itemId, open);
 
     const [draft, setDraft] = React.useState<Draft>({});
-    const [imagePath, setImagePath] = React.useState<string | null>(null);
-    const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+    /** Every photo, in order: saved ones and new ones not read yet. */
+    const [photos, setPhotos] = React.useState<Photo[]>([]);
     const [extraction, setExtraction] = React.useState<{ model: string | null; payload: unknown; confidence: Record<string, number> } | null>(null);
     const [suspect, setSuspect] = React.useState<string[]>([]);
     const [warnings, setWarnings] = React.useState<string[]>([]);
+    const [preparing, setPreparing] = React.useState(false);
     const [reading, setReading] = React.useState(false);
 
     // Seed from the saved entry each time the dialog opens.
     React.useEffect(() => {
         if (!open || !data) return;
-        setDraft(toDraft(data.sale));
-        setImagePath(data.sale?.image_path ?? null);
-        setPreviewUrl(data.image_url);
+        const saved = data.sale;
+        setDraft(toDraft(saved));
+        const fromServer = data.image_photos?.length
+            ? data.image_photos
+            : (Array.isArray(saved?.image_paths) && saved.image_paths.length
+                ? saved.image_paths
+                : saved?.image_path ? [saved.image_path] : []
+            ).map((path: string, i: number) => ({ path, url: data.image_urls?.[i] ?? null }));
+        setPhotos(fromServer.map((p: { path: string; url: string | null }) => ({ key: p.path, kind: "saved" as const, path: p.path, url: p.url })));
         setExtraction(null);
         setSuspect([]);
         setWarnings([]);
@@ -118,26 +140,66 @@ export function SalesEntryDialog({
         threshold,
     );
 
-    const handlePhoto = async (file: File) => {
+    const newCount = photos.filter((p) => p.kind === "new").length;
+    const room = MAX_PHOTOS - photos.length;
+
+    /** Add photos to the end of the list; they are read with the rest on Read. */
+    const addPhotos = async (files: File[]) => {
+        if (room <= 0) {
+            toast.error(`Up to ${MAX_PHOTOS} photos. Remove one to add another.`);
+            return;
+        }
+        if (files.length > room) toast.warning(`Only ${room} more photo${room === 1 ? "" : "s"} can be added — the rest were left out.`);
+        setPreparing(true);
+        try {
+            const shrunk = await Promise.all(files.slice(0, room).map(async (file): Promise<Photo> => {
+                const blob = await downscale(file);
+                return { key: `new-${Date.now()}-${Math.random().toString(36).slice(2)}`, kind: "new", blob, url: URL.createObjectURL(blob) };
+            }));
+            setPhotos((current) => [...current, ...shrunk].slice(0, MAX_PHOTOS));
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : "That photo could not be used.");
+        } finally {
+            setPreparing(false);
+        }
+    };
+
+    /** Remove any photo. A saved one is deleted from storage when the entry is submitted. */
+    const removePhoto = (key: string) => {
+        setPhotos((current) => {
+            const gone = current.find((p) => p.key === key);
+            if (gone?.kind === "new") URL.revokeObjectURL(gone.url);
+            return current.filter((p) => p.key !== key);
+        });
+    };
+
+    /** Read every photo — the kept ones and the new ones — together. */
+    const readPhotos = async () => {
+        if (photos.length === 0) return;
         setReading(true);
         try {
-            const blob = await downscale(file);
             const body = new FormData();
-            body.append("file", blob, "docket.jpg");
+            const kept = photos.filter((p): p is Extract<Photo, { kind: "saved" }> => p.kind === "saved");
+            const added = photos.filter((p): p is Extract<Photo, { kind: "new" }> => p.kind === "new");
+            kept.forEach((p) => body.append("keep_paths", p.path));
+            added.forEach((p, i) => body.append("file", p.blob, `receipt-${i + 1}.jpg`));
             const res = await fetch(`/api/shift/${shiftId}/checklist/${itemId}/sales/extract`, {
                 method: "POST",
                 body,
                 credentials: "include",
             });
             const payload = await res.json();
-            if (!res.ok || !payload.success) throw new Error(payload.error || "The docket could not be read.");
+            if (!res.ok || !payload.success) throw new Error(payload.error || "The receipts could not be read.");
 
             const result = payload.data as {
-                status: string; model: string | null; image_path: string; warnings: string[]; suspectFields: string[];
+                status: string; model: string | null; image_path: string; image_paths?: string[];
+                warnings: string[]; suspectFields: string[];
                 fields: Record<string, { value: string | number | null; confidence: number }>;
             };
-            setImagePath(result.image_path);
-            setPreviewUrl(URL.createObjectURL(blob));
+            // The server returns kept paths first, then the new uploads in order.
+            const paths = result.image_paths?.length ? result.image_paths : [result.image_path];
+            const ordered = [...kept, ...added];
+            setPhotos(ordered.map((p, i) => ({ key: paths[i] ?? p.key, kind: "saved" as const, path: paths[i], url: p.url })));
             setWarnings(result.warnings ?? []);
             setSuspect(result.suspectFields ?? []);
 
@@ -150,13 +212,13 @@ export function SalesEntryDialog({
                 }
                 setDraft(next);
                 setExtraction({ model: result.model, payload: result.fields, confidence });
-                toast.success("Docket read — check the figures, then submit.");
+                toast.success("Receipts read — check the figures, then submit.");
             } else {
                 setExtraction(null);
-                toast.warning("The docket could not be read. Type the figures in.");
+                toast.warning("The receipts could not be read. Type the figures in.");
             }
         } catch (err) {
-            toast.error(err instanceof Error ? err.message : "The docket could not be read.");
+            toast.error(err instanceof Error ? err.message : "The receipts could not be read.");
         } finally {
             setReading(false);
         }
@@ -165,7 +227,8 @@ export function SalesEntryDialog({
     const submit = useMutation({
         mutationFn: () => apiPut(`/shift/${shiftId}/checklist/${itemId}/sales`, {
             ...draft,
-            image_path: imagePath,
+            image_path: savedPaths[0] ?? null,
+            image_paths: savedPaths,
             safe_drop_slip_total: draft.safe_drop_slip_total ?? null,
             extraction_model: extraction?.model ?? draft.extraction_model ?? null,
             extraction_payload: extraction?.payload ?? undefined,
@@ -183,140 +246,208 @@ export function SalesEntryDialog({
     });
 
     const missing = ["cash_sales", "eftpos_sales", "safe_drop_total"].filter((k) => draft[k] === undefined || draft[k] === "");
-    const submitDisabled = !canEdit || !imagePath || missing.length > 0 || submit.isPending || reading;
+    const savedPaths = photos.flatMap((p) => (p.kind === "saved" ? [p.path] : []));
+    const busy = submit.isPending || reading || preparing;
+    const blocker = photos.length === 0
+        ? "Add at least one receipt photo."
+        : newCount > 0
+            ? `Read the new photo${newCount === 1 ? "" : "s"} before submitting.`
+            : missing.length
+                ? "Cash sales, EFTPOS sales and the safe drop are needed."
+                : null;
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-lg">
-                <DialogHeader>
-                    <DialogTitle className="flex items-center gap-2 text-violet-700 dark:text-violet-300">
-                        <Receipt size={18} /> {taskText || "Sales Entry"}
-                    </DialogTitle>
-                    <DialogDescription>
-                        Photograph the end-of-shift report <strong>and</strong> the safe-drop slip together. The figures are read for you — check them, then submit.
+            {/* No auto-focus on open: it drew a focus ring on the first option,
+                which read as a second selection, and opened the phone keyboard. */}
+            <DialogContent variant="sheet" className="sm:max-w-lg" onOpenAutoFocus={(e) => e.preventDefault()}>
+                <DialogHeader className="space-y-1 border-b border-[hsl(var(--border))] text-left">
+                    <DialogTitle className="text-lg font-semibold tracking-tight">Enter sales</DialogTitle>
+                    <DialogDescription className="text-sm text-[hsl(var(--muted-foreground))]">
+                        {data?.sale
+                            ? <>Submitted {formatWhen(data.sale.submitted_at)}{data.sale.edit_count > 0 && <> · edited {formatWhen(data.sale.updated_at)}</>}</>
+                            : taskText || "Photograph your receipts, check the figures, then submit."}
                     </DialogDescription>
                 </DialogHeader>
 
-                <DialogBody className="space-y-4">
+                <DialogBody className="space-y-6 py-5">
                     {isLoading || !data ? (
-                        <div className="flex items-center justify-center py-10 text-violet-500">
-                            <Loader2 className="animate-spin" />
+                        <div className="flex items-center justify-center py-12 text-[hsl(var(--brand))]">
+                            <Loader2 className="animate-spin" aria-label="Loading" />
                         </div>
                     ) : (
                         <>
-                            {data.sale && (
-                                <p className="text-[11px] text-slate-500">
-                                    Submitted {formatWhen(data.sale.submitted_at)}
-                                    {data.sale.edit_count > 0 && <> · edited {formatWhen(data.sale.updated_at)} ({data.sale.edit_count}×)</>}
-                                </p>
-                            )}
                             {!canEdit && data.read_only_reason && (
-                                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-600">
-                                    <Lock size={14} /> {data.read_only_reason}
+                                <div className="flex items-center gap-2 rounded-lg bg-[hsl(var(--muted))] px-3 py-2.5 text-sm text-[hsl(var(--foreground))]">
+                                    <Lock size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" /> {data.read_only_reason}
                                 </div>
                             )}
 
-                            {/* 1. Photo */}
-                            <div className="flex items-center gap-3 rounded-xl border border-violet-200 bg-violet-50/60 p-3 dark:border-violet-500/30 dark:bg-violet-500/10">
-                                {previewUrl ? (
-                                    <a href={previewUrl} target="_blank" rel="noreferrer" className="shrink-0">
-                                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                                        <img src={previewUrl} alt="Docket" className="h-20 w-16 rounded-md border border-violet-200 object-cover" />
-                                    </a>
+                            {/* 1. Receipts */}
+                            <section className="space-y-3">
+                                <div className="flex items-baseline justify-between gap-2">
+                                    <h3 className={LABEL}>Receipts</h3>
+                                    <span className="text-[11px] tabular-nums text-[hsl(var(--muted-foreground))]">
+                                        {photos.length}/{MAX_PHOTOS} photos
+                                    </span>
+                                </div>
+
+                                {photos.length > 0 ? (
+                                    <ul className="grid grid-cols-4 gap-2">
+                                        {photos.map((p, i) => (
+                                            <li key={p.key} className="relative">
+                                                {p.url ? (
+                                                    <a href={p.url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-lg border border-[hsl(var(--border))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand))]/20">
+                                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                        <img src={p.url} alt={`Receipt photo ${i + 1}`} className="aspect-[3/4] w-full object-cover" />
+                                                    </a>
+                                                ) : (
+                                                    <div className="flex aspect-[3/4] w-full items-center justify-center rounded-lg border border-dashed border-[hsl(var(--border))] px-1 text-center text-[10px] text-[hsl(var(--muted-foreground))]">
+                                                        Photo removed after 30 days
+                                                    </div>
+                                                )}
+                                                {p.kind === "new" && (
+                                                    <span className="absolute inset-x-1 bottom-1 rounded bg-[hsl(var(--warning-light))] px-1 py-0.5 text-center text-[9px] font-bold uppercase tracking-wider text-[hsl(var(--warning-fg))]">
+                                                        Not read
+                                                    </span>
+                                                )}
+                                                {canEdit && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => removePhoto(p.key)}
+                                                        disabled={busy}
+                                                        aria-label={`Remove photo ${i + 1}`}
+                                                        className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm transition-colors hover:border-[hsl(var(--danger))]/40 hover:text-[hsl(var(--danger-fg))] disabled:opacity-50"
+                                                    >
+                                                        <X size={14} aria-hidden="true" />
+                                                    </button>
+                                                )}
+                                            </li>
+                                        ))}
+                                    </ul>
                                 ) : (
-                                    <div className="flex h-20 w-16 shrink-0 items-center justify-center rounded-md border border-dashed border-violet-300 text-violet-300">
-                                        <Receipt size={22} />
+                                    <p className="rounded-lg border border-dashed border-[hsl(var(--border))] px-3 py-4 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                                        Photograph the end-of-shift report and the safe-drop slip — together or one each.
+                                    </p>
+                                )}
+
+                                {canEdit && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        {room > 0 ? (
+                                            <PhotoCapture
+                                                size="md"
+                                                label="receipt"
+                                                multiple
+                                                busy={preparing}
+                                                busyLabel="Preparing photos…"
+                                                disabled={reading || submit.isPending}
+                                                onFiles={(files) => void addPhotos(files)}
+                                                labels={photos.length > 0
+                                                    ? { take: "Take another", gallery: "Add more", choose: "Add more photos" }
+                                                    : undefined}
+                                            />
+                                        ) : (
+                                            <p className="text-xs text-[hsl(var(--muted-foreground))]">That is the limit of {MAX_PHOTOS}. Remove one to add another.</p>
+                                        )}
+                                        {newCount > 0 && (
+                                            <Button onClick={() => void readPhotos()} loading={reading} disabled={busy && !reading} className="h-11 sm:h-9">
+                                                {!reading && <ScanText size={16} aria-hidden="true" />}
+                                                {reading ? "Reading…" : photos.length > newCount ? `Read all ${photos.length} photos` : `Read ${newCount} photo${newCount === 1 ? "" : "s"}`}
+                                            </Button>
+                                        )}
                                     </div>
                                 )}
-                                <div className="min-w-0 flex-1 space-y-1.5">
-                                    <p className="text-xs font-bold text-violet-800 dark:text-violet-200">
-                                        {imagePath ? "Docket photo attached" : "Step 1 — photograph the docket"}
+                                {canEdit && photos.length > 0 && (
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                        Tap ✕ to remove a photo. Removed photos are deleted when you submit.
                                     </p>
-                                    {canEdit && (
-                                        <PhotoCapture
-                                            size="sm"
-                                            label="end-of-shift docket"
-                                            busy={reading}
-                                            hasPhoto={!!imagePath}
-                                            onFile={(f) => void handlePhoto(f)}
-                                        />
-                                    )}
-                                    {reading && (
-                                        <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-violet-600">
-                                            <Sparkles size={11} /> Reading the docket…
-                                        </p>
-                                    )}
-                                </div>
-                            </div>
-
-                            {warnings.length > 0 && (
-                                <div className="space-y-0.5 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800">
-                                    {warnings.map((w) => <p key={w}>{w}</p>)}
-                                </div>
-                            )}
+                                )}
+                                {warnings.length > 0 && (
+                                    <div className="space-y-0.5 rounded-lg bg-[hsl(var(--warning-light))] px-3 py-2 text-xs text-[hsl(var(--warning-fg))]">
+                                        {warnings.map((w) => <p key={w}>{w}</p>)}
+                                    </div>
+                                )}
+                            </section>
 
                             {/* 2. Figures */}
-                            <div className="grid grid-cols-3 gap-2">
-                                {TEXT_FIELDS.map((f) => (
-                                    <FieldInput
-                                        key={f.key}
-                                        label={f.label}
-                                        value={draft[f.key] ?? ""}
-                                        disabled={!canEdit}
-                                        onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))}
-                                    />
-                                ))}
-                            </div>
-                            <div className="grid grid-cols-2 gap-2">
-                                {MONEY_FIELDS.map((f) => (
-                                    <FieldInput
-                                        key={f.key}
-                                        label={f.label}
-                                        hint={f.hint}
-                                        money
-                                        value={draft[f.key] ?? ""}
-                                        disabled={!canEdit}
-                                        suspect={suspect.includes(f.key)}
-                                        required={["cash_sales", "eftpos_sales", "safe_drop_total"].includes(f.key)}
-                                        onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))}
-                                    />
-                                ))}
-                            </div>
+                            <section className="space-y-3">
+                                <h3 className={LABEL}>Figures</h3>
+                                <div className="grid grid-cols-3 gap-2">
+                                    {TEXT_FIELDS.map((f) => (
+                                        <FieldInput
+                                            key={f.key}
+                                            label={f.label}
+                                            value={draft[f.key] ?? ""}
+                                            disabled={!canEdit}
+                                            onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))}
+                                        />
+                                    ))}
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                    {MONEY_FIELDS.map((f) => (
+                                        <FieldInput
+                                            key={f.key}
+                                            label={f.label}
+                                            hint={f.hint}
+                                            money
+                                            value={draft[f.key] ?? ""}
+                                            disabled={!canEdit}
+                                            suspect={suspect.includes(f.key)}
+                                            required={["cash_sales", "eftpos_sales", "safe_drop_total"].includes(f.key)}
+                                            onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))}
+                                        />
+                                    ))}
+                                </div>
+                            </section>
 
                             {/* 3. The safe-drop check, live */}
-                            <div className={cn(
-                                "flex items-start gap-2 rounded-xl border p-3 text-xs",
-                                variance.flagged
-                                    ? "border-rose-300 bg-rose-50 text-rose-800"
-                                    : "border-emerald-200 bg-emerald-50 text-emerald-800",
-                            )}>
-                                {variance.flagged ? <AlertTriangle size={16} className="mt-0.5 shrink-0" /> : <CheckCircle2 size={16} className="mt-0.5 shrink-0" />}
+                            <section
+                                aria-live="polite"
+                                className={cn(
+                                    "flex items-start gap-2.5 rounded-xl px-3.5 py-3 text-sm",
+                                    variance.flagged
+                                        ? "bg-[hsl(var(--danger-light))] text-[hsl(var(--danger-fg))]"
+                                        : "bg-[hsl(var(--success-light))] text-[hsl(var(--success-fg))]",
+                                )}
+                            >
+                                {variance.flagged
+                                    ? <AlertTriangle size={18} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                    : <CheckCircle2 size={18} className="mt-0.5 shrink-0" aria-hidden="true" />}
                                 <div className="space-y-0.5">
-                                    <p className="font-bold">
+                                    <p className="font-semibold tabular-nums">
                                         Left in drawer above float: ${variance.drawer_variance.toFixed(2)}
-                                        {variance.flagged && <SalesMismatchBadge amount={variance.drawer_variance} className="ml-2" />}
                                     </p>
                                     {variance.flagged
-                                        ? variance.reasons.map((r) => <p key={r}>{r} The owner will be notified.</p>)
-                                        : <p>Within ${threshold.toFixed(2)} — no mismatch.</p>}
+                                        ? <>
+                                            {variance.reasons.map((r) => <p key={r} className="text-xs">{r}</p>)}
+                                            <p className="text-xs font-medium">The owner is notified when you submit.</p>
+                                        </>
+                                        : <p className="text-xs">Within ${threshold.toFixed(2)} — no mismatch.</p>}
                                 </div>
-                            </div>
+                            </section>
                         </>
                     )}
                 </DialogBody>
 
-                <DialogFooter className="gap-2">
-                    <Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
-                    {canEdit && (
-                        <Button
-                            onClick={() => submit.mutate()}
-                            disabled={submitDisabled}
-                            className="bg-violet-600 text-white hover:bg-violet-700"
-                        >
-                            {submit.isPending && <Loader2 size={14} className="mr-1 animate-spin" />}
-                            {data?.sale ? "Resubmit sales" : "Submit sales"}
-                        </Button>
+                <DialogFooter className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
+                    {canEdit && blocker && (
+                        <p className="text-xs text-[hsl(var(--muted-foreground))] sm:mr-auto">{blocker}</p>
                     )}
+                    <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:gap-3">
+                        <Button variant="outline" onClick={() => onOpenChange(false)} className="h-11 w-full sm:h-10 sm:w-auto">
+                            Close
+                        </Button>
+                        {canEdit && (
+                            <Button
+                                onClick={() => submit.mutate()}
+                                loading={submit.isPending}
+                                disabled={!!blocker || busy}
+                                className="h-11 w-full sm:h-10 sm:w-auto"
+                            >
+                                {data?.sale ? "Resubmit sales" : "Submit sales"}
+                            </Button>
+                        )}
+                    </div>
                 </DialogFooter>
             </DialogContent>
         </Dialog>
@@ -342,19 +473,24 @@ function FieldInput({
     suspect?: boolean;
     required?: boolean;
 }) {
+    const id = React.useId();
     return (
-        <label className="block space-y-0.5" title={hint}>
-            <span className={cn("text-[10px] font-bold uppercase tracking-wider text-slate-500", suspect && "text-amber-600")}>
-                {label}{required && <span className="text-rose-500"> *</span>}
-                {suspect && " — check"}
-            </span>
+        <div className="space-y-1" title={hint}>
+            <label htmlFor={id} className="flex items-center gap-1 text-xs font-medium text-[hsl(var(--foreground))]">
+                {label}
+                {required && <span className="text-[hsl(var(--danger))]" aria-hidden="true">*</span>}
+                {suspect && <span className="ml-auto text-[10px] font-semibold text-[hsl(var(--warning-fg))]">Check</span>}
+            </label>
             <Input
+                id={id}
                 value={value}
                 inputMode={money ? "decimal" : undefined}
                 disabled={disabled}
+                required={required}
+                aria-invalid={suspect || undefined}
                 onChange={(e) => onChange(e.target.value)}
-                className={cn("h-9 text-sm tabular-nums", suspect && "border-amber-400 bg-amber-50")}
+                className={cn("tabular-nums", suspect && "border-[hsl(var(--warning))] bg-[hsl(var(--warning-light))]")}
             />
-        </label>
+        </div>
     );
 }
