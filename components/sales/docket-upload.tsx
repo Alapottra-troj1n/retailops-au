@@ -42,7 +42,7 @@ export interface DocketDraft {
  * file — a HEIC that fails here should tell the user, not upload something the
  * server will refuse.
  */
-async function downscale(file: File): Promise<Blob> {
+export async function downscale(file: File): Promise<Blob> {
     const bitmap = await createImageBitmap(file).catch(() => {
         throw new Error(
             "That image could not be read. If it came from an iPhone, set the camera to “Most Compatible” and try again.",

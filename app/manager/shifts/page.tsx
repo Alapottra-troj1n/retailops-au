@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { SalesEntryTaskRow } from "@/components/sales-entry/sales-entry-task-row";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { Card, CardContent } from "@/components/ui/card";
@@ -1181,6 +1182,16 @@ export default function ManagerShiftsPage() {
                                                 <div className="border border-slate-100 rounded-xl overflow-hidden divide-y divide-slate-100 bg-white">
                                                     {detailsChecklist.map((task: any) => {
                                                         const isEditable = canTickTasks(selectedShiftDetails);
+                                                        // Sales Entry: its own highlighted row and upload dialog, no tick buttons.
+                                                        if (task.item_type === 'sales_entry') {
+                                                            return (
+                                                                <SalesEntryTaskRow
+                                                                    key={task.checklist_item_id}
+                                                                    shiftId={selectedShiftDetails.shift_id}
+                                                                    task={task}
+                                                                />
+                                                            );
+                                                        }
                                                         return (
                                                             <div
                                                                 key={task.checklist_item_id}

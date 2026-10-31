@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Clock, ArrowLeft, LogOut, CheckCircle2, ClipboardList } from "lucide-react";
+import { Clock, ArrowLeft, LogOut, CheckCircle2, ClipboardList, Receipt } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { toast } from "sonner";
 import { EventType } from "@/types/database";
@@ -24,6 +24,8 @@ export default function KioskPage() {
     const [isLoading, setIsLoading] = useState(false);
     const [lastAction, setLastAction] = useState<string>("");
     const [checklistError, setChecklistError] = useState<{ count: number, message: string } | null>(null);
+    // Sales Entry task not submitted (lib/sales-entry-server.ts). Its own pop-up: there is no skip.
+    const [salesRequired, setSalesRequired] = useState(false);
 
     // Timers for auto-reset
     const resetTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -48,6 +50,7 @@ export default function KioskPage() {
         setEmployeeData(null);
         setLastAction("");
         setChecklistError(null);
+        setSalesRequired(false);
         setIsLoading(false);
     };
 
@@ -103,7 +106,9 @@ export default function KioskPage() {
             startAutoReset(3000);
         } catch (err: any) {
             // Handle checklist validation error gracefully without throwing console red flags
-            if (err.message?.includes('Incomplete Checklist')) {
+            if (err.message?.startsWith('Sales Entry Required')) {
+                setSalesRequired(true);
+            } else if (err.message?.includes('Incomplete Checklist')) {
                 setChecklistError({
                     count: 0, // We could extract this if needed
                     message: err.message
@@ -218,6 +223,36 @@ export default function KioskPage() {
                         </div>
                     </div>
                 )}
+
+            {/* Sales Entry Required Modal — clock-out is refused until the docket is submitted */}
+            <Dialog open={salesRequired} onOpenChange={(open) => { if (!open) setSalesRequired(false); }}>
+                <DialogContent className="sm:max-w-md text-center border-violet-300">
+                    <DialogHeader>
+                        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-violet-100 text-violet-600">
+                            <Receipt size={32} />
+                        </div>
+                        <DialogTitle className="text-2xl font-bold text-violet-700">Sales Entry Required</DialogTitle>
+                        <DialogDescription className="text-base mt-2 text-[hsl(var(--foreground))]">
+                            You have not submitted your sales for this shift yet.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <ol className="space-y-2 py-4 text-left text-sm text-[hsl(var(--muted-foreground))]">
+                        <li><span className="font-bold text-violet-700">1.</span> Open <strong>My Shifts</strong> in the app — we have sent you a notification.</li>
+                        <li><span className="font-bold text-violet-700">2.</span> Photograph the end-of-shift report and the safe-drop slip together.</li>
+                        <li><span className="font-bold text-violet-700">3.</span> Check the figures, submit, then clock out here.</li>
+                    </ol>
+
+                    <DialogFooter className="flex-col sm:flex-col gap-2 w-full mt-2">
+                        <Button
+                            className="w-full h-12 text-lg font-bold bg-violet-600 text-white hover:bg-violet-700"
+                            onClick={() => setSalesRequired(false)}
+                        >
+                            I Understand
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
 
             {/* Checklist Error Modal */}
             <Dialog open={!!checklistError} onOpenChange={(open) => { if (!open) setChecklistError(null); }}>

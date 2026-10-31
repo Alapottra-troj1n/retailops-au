@@ -83,6 +83,13 @@ const IDENTITY_FIELDS = [
     'shift_end',
 ] as const;
 
+/**
+ * Read off the separate SAFE DROP slip photographed beside the docket. Not a
+ * docket figure, so it stays out of FIGURE_FIELDS and readFigures; the Sales
+ * Entry task compares it with the docket's SAFE DROP line (lib/sales-entry.ts).
+ */
+const SLIP_FIELDS = ['safe_drop_slip_total'] as const;
+
 const MONEY_FIELDS = [
     'gross_sales', 'rounding', 'nett_sales', 'cash_sales', 'eftpos_sales',
     'opening_float', 'safe_drop_total', 'cash_in_drawer', 'eftpos_in_drawer',
@@ -128,7 +135,7 @@ const EXTRACTION_TOOL = {
     input_schema: {
         type: 'object' as const,
         additionalProperties: false,
-        required: [...IDENTITY_FIELDS, ...FIGURE_FIELDS],
+        required: [...IDENTITY_FIELDS, ...FIGURE_FIELDS, ...SLIP_FIELDS],
         properties: {
             trading_date: stringField('Trading date as YYYY-MM-DD. The docket prints DD/MM/YYYY.'),
             register_number: stringField('Register or lane, verbatim, e.g. "Lane #02".'),
@@ -164,6 +171,8 @@ const EXTRACTION_TOOL = {
             cancel_count: numberField('SECURITY TRANSACTIONS: Cancels count.'),
             cancel_total: numberField('SECURITY TRANSACTIONS: Cancels amount.'),
             no_sale_count: numberField('SECURITY TRANSACTIONS: No Sales count.'),
+
+            safe_drop_slip_total: numberField('The separate small SAFE DROP slip (tax-invoice style, "Value: 32.65"), if one is in the photo. Null when there is no slip.'),
         },
     },
 };
@@ -191,6 +200,9 @@ Rules that matter:
   POSITIVE 32.65 and safe_drop_count as 1.
 - Dates print as DD/MM/YYYY — Australian order. Convert to YYYY-MM-DD.
 - If a field is not on the docket, return null. Do not guess.
+- A separate small SAFE DROP slip may be photographed beside the docket. Its
+  "Value" goes in safe_drop_slip_total; never copy the docket's SAFE DROP line
+  into it. If there is no slip in the photo, return null.
 - Set confidence honestly per field: low where the thermal print is faint,
   smudged, cut off, or ambiguous between digits (8/3, 5/6, 0/8).`;
 
@@ -244,7 +256,7 @@ export function normaliseExtraction(
     const warnings: string[] = [];
     const fields: Record<string, DocketField> = {};
 
-    for (const name of [...IDENTITY_FIELDS, ...FIGURE_FIELDS] as readonly string[]) {
+    for (const name of [...IDENTITY_FIELDS, ...FIGURE_FIELDS, ...SLIP_FIELDS] as readonly string[]) {
         const entry = raw?.[name];
         const isNumeric = name !== 'trading_date' && !name.startsWith('register')
             && name !== 'shift_identifier' && name !== 'receipt_number'
@@ -299,7 +311,7 @@ export function normaliseExtraction(
 /** Every field null — what an unreadable image yields. */
 function emptyFields(): Record<string, DocketField> {
     const fields: Record<string, DocketField> = {};
-    for (const name of [...IDENTITY_FIELDS, ...FIGURE_FIELDS] as readonly string[]) {
+    for (const name of [...IDENTITY_FIELDS, ...FIGURE_FIELDS, ...SLIP_FIELDS] as readonly string[]) {
         fields[name] = { value: null, confidence: 0 };
     }
     return fields;
@@ -317,7 +329,8 @@ export function unreadable(provider: string, model: string | null, warning: stri
     };
 }
 
-export const EXTRACTION_MODEL = 'claude-opus-5';
+/** Direct-Anthropic fallback model (used only when no OpenRouter key is set). Sonnet 5.5, same as OpenRouter. */
+export const EXTRACTION_MODEL = 'claude-sonnet-5-5';
 
 class AnthropicReceiptExtractor implements ReceiptExtractor {
     async extract({ image, mediaType, timezone }: ExtractInput): Promise<DocketExtraction> {
@@ -327,14 +340,13 @@ class AnthropicReceiptExtractor implements ReceiptExtractor {
         try {
             response = await client.messages.create({
                 model: EXTRACTION_MODEL,
-                max_tokens: 8000,
-                // Thinking is on by default on Opus 5; budget_tokens is rejected
-                // on this model. Medium effort suits a legible transcription task.
-                thinking: { type: 'adaptive' },
-                output_config: { effort: 'medium' },
-                system: SYSTEM_PROMPT,
+                max_tokens: 4000,
+                // Same request shape as the OpenRouter path, which is tested
+                // live: no forced tool (Sonnet 5.5 rejects tool_choice "tool"),
+                // the system prompt requires the call instead.
+                system: `${SYSTEM_PROMPT}\n\nAlways answer by calling ${EXTRACTION_TOOL.name} exactly once, even when the photo is unclear (use null for anything you cannot read). Never answer in plain text.`,
                 tools: [EXTRACTION_TOOL],
-                tool_choice: { type: 'tool', name: EXTRACTION_TOOL.name },
+                tool_choice: { type: 'auto' },
                 messages: [
                     {
                         role: 'user',
@@ -435,6 +447,7 @@ class StubReceiptExtractor implements ReceiptExtractor {
             cancel_count: { value: 3, confidence: 0.9 },
             cancel_total: { value: 23.79, confidence: 0.9 },
             no_sale_count: { value: 1, confidence: 0.9 },
+            safe_drop_slip_total: { value: 32.65, confidence: 0.95 },
         };
 
         return normaliseExtraction(sample, 'stub', null, null);
@@ -442,18 +455,209 @@ class StubReceiptExtractor implements ReceiptExtractor {
 }
 
 /**
+ * The OpenRouter key. OPENROUTER_API_KEY is OpenRouter's own spelling;
+ * OPEN_ROUTER_API_KEY is accepted too, because that is how this project's
+ * .env.local and Vercel settings name it.
+ */
+export function openRouterApiKey(): string | undefined {
+    return process.env.OPENROUTER_API_KEY || process.env.OPEN_ROUTER_API_KEY || undefined;
+}
+
+/** OpenRouter model id: Claude Sonnet 5.5. Override with OPENROUTER_MODEL. */
+export const OPENROUTER_DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5';
+/**
+ * Tried once when Sonnet cannot produce a reading — a provider error, no tool
+ * call, or a photo it found unreadable. Override with OPENROUTER_FALLBACK_MODEL;
+ * set it to "none" to switch the second attempt off.
+ */
+export const OPENROUTER_FALLBACK_MODEL = 'anthropic/claude-opus-5.5';
+
+/** The backup model, or null when it is switched off or the same as the primary. */
+export function openRouterFallbackModel(primary: string): string | null {
+    const raw = (process.env.OPENROUTER_FALLBACK_MODEL ?? OPENROUTER_FALLBACK_MODEL).trim();
+    if (!raw || raw.toLowerCase() === 'none' || raw === primary) return null;
+    return raw;
+}
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_TIMEOUT_MS = 60_000;
+
+/** The parts of an OpenRouter chat response this reader looks at. */
+interface OpenRouterResponse {
+    model?: string;
+    error?: { message?: string; metadata?: { provider_name?: string; raw?: string } };
+    choices?: Array<{
+        message?: { tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }> };
+    }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+/**
+ * Claude through OpenRouter's OpenAI-compatible chat API.
+ *
+ * Plain fetch, no SDK: one POST is all this needs. The same tool schema is
+ * offered as a function, so the result goes through normaliseExtraction
+ * exactly like the direct Anthropic path.
+ *
+ * Sonnet 5.5 first. If it does not produce a reading, the same photo goes once
+ * to the backup model (Opus 5.5) — except when the key or the account is the
+ * problem, which no other model would fix. Which model read it is returned in
+ * `model` and saved on the ShiftSale as extraction_model.
+ */
+class OpenRouterReceiptExtractor implements ReceiptExtractor {
+    private readonly model = process.env.OPENROUTER_MODEL || OPENROUTER_DEFAULT_MODEL;
+
+    async extract(input: ExtractInput): Promise<DocketExtraction> {
+        const first = await this.readWith(this.model, input);
+        if (first.result.status !== 'unreadable' || !first.retryable) return first.result;
+
+        const backup = openRouterFallbackModel(this.model);
+        if (!backup) return first.result;
+
+        console.warn(`[receipt-extract] ${this.model} could not read the docket (${first.result.warnings.join(' ')}); retrying with ${backup}`);
+        const second = await this.readWith(backup, input);
+        return second.result;
+    }
+
+    /**
+     * One call to one model. `retryable` is false when the failure is the key
+     * or the account (401/402/403): another model would fail the same way.
+     */
+    private async readWith(
+        model: string,
+        { image, mediaType, timezone }: ExtractInput,
+    ): Promise<{ result: DocketExtraction; retryable: boolean }> {
+        const done = (result: DocketExtraction, retryable = true) => ({ result, retryable });
+        let response: Response;
+        try {
+            response = await fetch(OPENROUTER_URL, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${openRouterApiKey()}`,
+                    'Content-Type': 'application/json',
+                    // ASCII only: fetch rejects any header byte above 255, and an em
+                    // dash here once stopped every request from being sent at all.
+                    'X-Title': 'AU Payroll - docket reader',
+                    ...(process.env.NEXT_PUBLIC_APP_URL ? { 'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL } : {}),
+                },
+                body: JSON.stringify({
+                    model,
+                    max_tokens: 4000,
+                    temperature: 0,
+                    messages: [
+                        {
+                            role: 'system',
+                            content: `${SYSTEM_PROMPT}\n\nAlways answer by calling ${EXTRACTION_TOOL.name} exactly once, even when the photo is unclear (use null for anything you cannot read). Never answer in plain text.`,
+                        },
+                        {
+                            role: 'user',
+                            content: [
+                                { type: 'image_url', image_url: { url: `data:${mediaType};base64,${image.toString('base64')}` } },
+                                {
+                                    type: 'text',
+                                    text: `Transcribe this end-of-shift docket, and the safe-drop slip if one is in the photo. The store trades in ${timezone}; report trading_date as the local calendar date printed on the docket.`,
+                                },
+                            ],
+                        },
+                    ],
+                    tools: [{
+                        type: 'function',
+                        function: {
+                            name: EXTRACTION_TOOL.name,
+                            description: EXTRACTION_TOOL.description,
+                            parameters: EXTRACTION_TOOL.input_schema,
+                        },
+                    }],
+                    // 'auto', not a forced call: Sonnet 5.5 rejects a forced tool
+                    // ("tool_choice: type tool and any are not supported for this
+                    // model" — found by the live test). The system prompt below
+                    // requires the call; a reply without one is handled as unreadable.
+                    tool_choice: 'auto',
+                }),
+                signal: AbortSignal.timeout(OPENROUTER_TIMEOUT_MS),
+            });
+        } catch (error) {
+            // Network failure or timeout. Never a 500: the figures can still be
+            // typed in by hand.
+            console.error('[receipt-extract] OpenRouter request failed:', error);
+            return done(unreadable('openrouter', model, 'The reading service could not be reached. Try again, or enter the figures by hand.'));
+        }
+
+        if (response.status === 429) {
+            return done(unreadable('openrouter', model, 'The reading service is busy. Try again shortly, or enter the figures by hand.'));
+        }
+        if (response.status === 401 || response.status === 403) {
+            console.error('[receipt-extract] OPENROUTER_API_KEY is missing or invalid');
+            return done(unreadable('openrouter', model, 'Docket reading is not configured. Enter the figures by hand.'), false);
+        }
+        if (response.status === 402) {
+            console.error('[receipt-extract] OpenRouter account is out of credit');
+            return done(unreadable('openrouter', model, 'Docket reading is unavailable right now. Enter the figures by hand.'), false);
+        }
+
+        let payload: OpenRouterResponse;
+        try {
+            payload = await response.json();
+        } catch {
+            return done(unreadable('openrouter', model, 'The docket could not be read. Enter the figures by hand.'));
+        }
+
+        if (!response.ok || payload?.error) {
+            // The upstream provider's own reason is in metadata.raw; the top-level
+            // message is only ever "Provider returned error".
+            console.error(
+                '[receipt-extract] OpenRouter error:', model, response.status, payload?.error?.message,
+                payload?.error?.metadata?.provider_name ?? '', payload?.error?.metadata?.raw ?? '',
+            );
+            return done(unreadable('openrouter', model, 'The docket could not be read. Enter the figures by hand.'));
+        }
+
+        const choice = payload?.choices?.[0];
+        const call = choice?.message?.tool_calls?.find(
+            (c) => c?.function?.name === EXTRACTION_TOOL.name,
+        );
+        if (!call) {
+            return done(unreadable('openrouter', model, 'No shift figures were found in that image.'));
+        }
+
+        let args: unknown;
+        try {
+            const raw = call.function?.arguments;
+            args = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        } catch {
+            return done(unreadable('openrouter', model, 'The docket could not be read. Enter the figures by hand.'));
+        }
+        if (typeof args !== 'object' || args === null) {
+            return done(unreadable('openrouter', model, 'The docket could not be read. Enter the figures by hand.'));
+        }
+
+        return done(normaliseExtraction(
+            args as Record<string, unknown>,
+            'openrouter',
+            payload?.model || model,
+            payload?.usage
+                ? { input_tokens: payload.usage.prompt_tokens ?? 0, output_tokens: payload.usage.completion_tokens ?? 0 }
+                : null,
+        ));
+    }
+}
+
+/**
  * The configured extractor.
  *
- * Falls back to the stub when no API key is present, so a developer without one
- * gets a working review flow instead of an error they have to diagnose.
+ * OpenRouter first (the configured production path), then a direct Anthropic
+ * key, then the stub — so a developer without a key gets a working review flow
+ * instead of an error they have to diagnose.
  */
 export function getReceiptExtractor(): ReceiptExtractor {
     if (process.env.RECEIPT_EXTRACT_PROVIDER === 'stub') return new StubReceiptExtractor();
-    if (!process.env.ANTHROPIC_API_KEY) return new StubReceiptExtractor();
-    return new AnthropicReceiptExtractor();
+    if (openRouterApiKey()) return new OpenRouterReceiptExtractor();
+    if (process.env.ANTHROPIC_API_KEY) return new AnthropicReceiptExtractor();
+    return new StubReceiptExtractor();
 }
 
 /** True when a real provider is configured. Drives the UI's upload affordance. */
 export function isExtractionConfigured(): boolean {
-    return process.env.RECEIPT_EXTRACT_PROVIDER === 'stub' || !!process.env.ANTHROPIC_API_KEY;
+    return process.env.RECEIPT_EXTRACT_PROVIDER === 'stub'
+        || !!openRouterApiKey()
+        || !!process.env.ANTHROPIC_API_KEY;
 }

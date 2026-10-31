@@ -14,6 +14,7 @@ import { PushPermissionCard } from "@/components/settings/push-permission-card";
 import { ManagerAttendanceSetting } from "@/components/settings/manager-attendance-setting";
 import { TimesheetSettingsCard } from "@/components/settings/timesheet-settings-card";
 import { TaskReminderSettingsCard } from "@/components/settings/task-reminder-settings-card";
+import { SalesEntrySettingsCard } from "@/components/settings/sales-entry-settings-card";
 
 export default function OwnerSettingsPage() {
     const queryClient = useQueryClient();
@@ -195,9 +196,11 @@ export default function OwnerSettingsPage() {
                 <ManagerAttendanceSetting />
             </div>
 
-            {/* Repeat reminders for unfinished shift tasks (migration 049) */}
-            <div className="mb-6">
+            {/* Repeat reminders for unfinished shift tasks (migration 049) and the
+                Sales Entry mismatch limit (migration 051) */}
+            <div className="mb-6 space-y-6">
                 <TaskReminderSettingsCard />
+                <SalesEntrySettingsCard />
             </div>
 
             {/* Timesheet rules: grace, rounding, auto-approve, pay week, super */}

@@ -238,6 +238,9 @@ export async function POST(
          * is proven to belong to this business first.
          */
         const isComplianceLog = body.item_type === 'compliance_log';
+        // A one-off Sales Entry task: always required, completed only by
+        // submitting the docket (lib/sales-entry.ts).
+        const isSalesEntry = body.item_type === 'sales_entry';
 
         if (isComplianceLog) {
             if (!body.compliance_template_id) {
@@ -263,10 +266,10 @@ export async function POST(
                 business_id: authUser.business_id,
                 task_text: body.task_text,
                 instructions: body.instructions || null,
-                is_required: body.is_required === true,
+                is_required: isSalesEntry || body.is_required === true,
                 sort_order: body.sort_order ?? newSortOrder,
                 status: 'pending',
-                item_type: isComplianceLog ? 'compliance_log' : 'task',
+                item_type: isComplianceLog ? 'compliance_log' : isSalesEntry ? 'sales_entry' : 'task',
                 compliance_template_id: isComplianceLog ? body.compliance_template_id : null,
                 // Typed in by hand: task re-sync never touches it.
                 attach_source: 'adhoc'

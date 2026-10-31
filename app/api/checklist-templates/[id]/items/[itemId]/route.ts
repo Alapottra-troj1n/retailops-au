@@ -23,13 +23,22 @@ export async function PUT(
         const body = await request.json();
         const supabase = await createClient();
 
+        // A Sales Entry task stays required (lib/sales-entry.ts).
+        const { data: existing } = await supabase
+            .from('ChecklistTemplateItem')
+            .select('item_type')
+            .eq('item_id', itemId)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+        const isSalesEntry = (body.item_type ?? existing?.item_type) === 'sales_entry';
+
         const { data: item, error } = await supabase
             .from('ChecklistTemplateItem')
             .update({
                 task_text: body.task_text,
                 instructions: body.instructions,
-                is_required: body.is_required,
-                proof_image_required: body.proof_image_required,
+                is_required: isSalesEntry ? true : body.is_required,
+                proof_image_required: isSalesEntry ? false : body.proof_image_required,
                 is_active: body.is_active,
                 sort_order: body.sort_order,
                 item_type: body.item_type,

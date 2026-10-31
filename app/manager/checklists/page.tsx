@@ -1,6 +1,9 @@
 "use client";
 
 import { DashboardLayout } from "@/components/layout";
+import { TaskTypePicker, type PickableTaskType } from "@/components/sales-entry/task-type-picker";
+import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
+import { SALES_ENTRY_DEFAULT_INSTRUCTIONS, SALES_ENTRY_DEFAULT_TEXT } from "@/lib/sales-entry";
 import { Input } from "@/components/ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,7 +52,8 @@ import {
     Check,
     X,
     Camera,
-    Boxes
+    Boxes,
+    Receipt,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -202,7 +206,7 @@ export default function ChecklistsPage() {
     const [newTaskInstructions, setNewTaskInstructions] = useState("");
     const [newTaskIsRequired, setNewTaskIsRequired] = useState(false);
     const [newTaskProofRequired, setNewTaskProofRequired] = useState(false);
-    const [newTaskType, setNewTaskType] = useState<"task" | "compliance_log">("task");
+    const [newTaskType, setNewTaskType] = useState<PickableTaskType>("task");
     const [newComplianceTemplateId, setNewComplianceTemplateId] = useState("");
     const [editTemplateName, setEditTemplateName] = useState("");
     const [editTemplateCategory, setEditTemplateCategory] = useState("morning");
@@ -560,13 +564,24 @@ export default function ChecklistsPage() {
         });
     };
 
-    const handleAddTask = () => {
-        setNewTaskText("");
-        setNewTaskInstructions("");
-        setNewTaskIsRequired(false);
-        setNewTaskType("task");
+    const handleAddTask = (type: PickableTaskType = "task") => {
+        setNewTaskText(type === "sales_entry" ? SALES_ENTRY_DEFAULT_TEXT : "");
+        setNewTaskInstructions(type === "sales_entry" ? SALES_ENTRY_DEFAULT_INSTRUCTIONS : "");
+        setNewTaskIsRequired(type === "sales_entry");
+        setNewTaskType(type);
         setNewComplianceTemplateId(complianceTemplates[0]?.template_id || "");
         setIsAddTaskDialogOpen(true);
+    };
+
+    /** Switching the type in the dialog. Sales Entry fills in its wording if none was typed, and is always required. */
+    const handleTaskTypeChange = (type: PickableTaskType) => {
+        setNewTaskType(type);
+        if (type === "sales_entry") {
+            setNewTaskIsRequired(true);
+            setNewTaskProofRequired(false);
+            if (!newTaskText.trim()) setNewTaskText(SALES_ENTRY_DEFAULT_TEXT);
+            if (!newTaskInstructions.trim()) setNewTaskInstructions(SALES_ENTRY_DEFAULT_INSTRUCTIONS);
+        }
     };
 
     const handleManageCategories = () => {
@@ -590,7 +605,7 @@ export default function ChecklistsPage() {
             data: {
                 task_text: newTaskText.trim(),
                 instructions: newTaskInstructions.trim() || null,
-                is_required: newTaskIsRequired,
+                is_required: newTaskType === "sales_entry" || newTaskIsRequired,
                 is_active: true,
                 item_type: newTaskType,
                 compliance_template_id: newTaskType === "compliance_log" ? newComplianceTemplateId : null
@@ -1059,11 +1074,22 @@ export default function ChecklistsPage() {
                                     <div className="flex items-center gap-1.5 shrink-0">
                                         <Button
                                             size="sm"
-                                            onClick={handleAddTask}
+                                            onClick={() => handleAddTask()}
                                             className="hidden md:flex h-8 rounded-xl text-xs font-bold px-3 bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white shadow-xs gap-1"
                                         >
                                             <Plus size={14} />
                                             <span>Add Task</span>
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => handleAddTask("sales_entry")}
+                                            className="hidden md:flex h-8 rounded-xl text-xs font-bold px-3 gap-1 border-violet-300 bg-violet-50 text-violet-700 hover:bg-violet-100 hover:text-violet-800"
+                                            title="Add a Sales Entry task — staff photograph the end-of-shift docket before clock-out"
+                                        >
+                                            <Receipt size={14} />
+                                            <span>Sales Entry</span>
+                                            <NewFeatureBadge className="ml-0.5" />
                                         </Button>
                                         <Button
                                             variant="outline"
@@ -1458,6 +1484,7 @@ export default function ChecklistsPage() {
                                                                                         selectedTaskIds.includes(item.item_id)
                                                                                             ? "border-[hsl(var(--brand))] bg-[hsl(var(--brand-light))]/10 shadow-sm ring-1 ring-[hsl(var(--brand))]/30"
                                                                                             : "border-[hsl(var(--border))] hover:border-[hsl(var(--brand))]/50 hover:shadow-md",
+                                                                                        item.item_type === 'sales_entry' && !selectedTaskIds.includes(item.item_id) && SALES_ENTRY_ROW_CLASS,
                                                                                         snapshot.isDragging && "shadow-2xl bg-[hsl(var(--card))] border-[hsl(var(--brand))] scale-[1.02] z-50 ring-2 ring-[hsl(var(--brand))]/20"
                                                                                     )}
                                                                                 >
@@ -1503,6 +1530,12 @@ export default function ChecklistsPage() {
 
                                                                                             {/* Task Title & Instructions inputs - Full width on mobile! */}
                                                                                             <div className="flex-1 min-w-0 space-y-0.5">
+                                                                                                {item.item_type === 'sales_entry' && (
+                                                                                                    <div className="flex items-center gap-1">
+                                                                                                        <SalesEntryChip />
+                                                                                                        <NewFeatureBadge />
+                                                                                                    </div>
+                                                                                                )}
                                                                                                 {/* A textarea that grows, not an input that clips: on a
                                                                                                     phone the box is ~200px and a long task name was cut
                                                                                                     mid-word with no way to read the rest. 16px on phones
@@ -1588,7 +1621,7 @@ export default function ChecklistsPage() {
                                                                                                 </button>
 
                                                                                                 {/* Link Compliance Log action if not already */}
-                                                                                                {item.item_type !== 'compliance_log' && (
+                                                                                                {item.item_type !== 'compliance_log' && item.item_type !== 'sales_entry' && (
                                                                                                     <button
                                                                                                         type="button"
                                                                                                         onClick={() => {
@@ -1692,7 +1725,7 @@ export default function ChecklistsPage() {
                                                                             <Plus size={32} className="text-[hsl(var(--muted-foreground))] opacity-20" />
                                                                         </div>
                                                                         <p className="text-xs sm:text-sm font-bold text-[hsl(var(--muted-foreground))] mb-4">Your checklist is empty.</p>
-                                                                        <Button onClick={handleAddTask} variant="outline" size="sm" className="rounded-xl">
+                                                                        <Button onClick={() => handleAddTask()} variant="outline" size="sm" className="rounded-xl">
                                                                             Add First Task
                                                                         </Button>
                                                                     </div>
@@ -1867,7 +1900,7 @@ export default function ChecklistsPage() {
                     {selectedTemplate && selectedTaskIds.length === 0 && (
                         <button
                             type="button"
-                            onClick={handleAddTask}
+                            onClick={() => handleAddTask()}
                             aria-label="Add Task"
                             className="md:hidden fixed bottom-24 right-5 z-40 w-13 h-13 rounded-full bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white shadow-2xl hover:shadow-[hsl(var(--brand))]/30 flex items-center justify-center transition-all duration-200 active:scale-95 group focus:outline-none focus:ring-4 focus:ring-[hsl(var(--brand))]/30"
                             title="Add Task to Checklist"
@@ -2154,14 +2187,7 @@ export default function ChecklistsPage() {
                         </div>
                         <div className="space-y-2">
                             <label className="text-sm font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest text-[10px]">Task Type</label>
-                            <select
-                                value={newTaskType}
-                                onChange={(e) => setNewTaskType(e.target.value as any)}
-                                className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
-                            >
-                                <option value="task">Standard Checklist Task</option>
-                                <option value="compliance_log">Compliance Log Link</option>
-                            </select>
+                            <TaskTypePicker value={newTaskType} onChange={handleTaskTypeChange} />
                         </div>
                         {newTaskType === 'compliance_log' && (
                             <div className="space-y-2 animate-in fade-in duration-200">
@@ -2184,7 +2210,8 @@ export default function ChecklistsPage() {
                                 <p className="text-xs text-[hsl(var(--muted-foreground))] font-medium">Employees must complete this task before clocking out.</p>
                             </div>
                             <Switch
-                                checked={newTaskIsRequired}
+                                checked={newTaskIsRequired || newTaskType === "sales_entry"}
+                                disabled={newTaskType === "sales_entry"}
                                 onCheckedChange={setNewTaskIsRequired}
                                 className="data-[state=checked]:bg-[hsl(var(--brand))]"
                             />

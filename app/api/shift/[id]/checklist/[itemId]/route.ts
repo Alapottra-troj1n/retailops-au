@@ -125,6 +125,22 @@ export async function PATCH(
             );
         }
 
+        // 2b. A Sales Entry task is completed only by submitting the docket
+        //     figures (PUT …/sales), and it cannot be skipped: no Done, Not
+        //     Done or N/A from here, for anyone. The owner removes the task
+        //     from the shift if it genuinely does not apply.
+        if (currentItem.item_type === 'sales_entry') {
+            if (body.status !== undefined && body.status !== currentItem.status) {
+                return errorResponse(
+                    'This is a Sales Entry task. Upload the end-of-shift docket and submit the figures — it cannot be ticked or skipped.',
+                    400
+                );
+            }
+            if (body.is_required === false) {
+                return errorResponse('A Sales Entry task is always required.', 400);
+            }
+        }
+
         // 3. Authorization & Validation
         const isManager = authUser.role === 'owner' || authUser.role === 'manager';
         const updates: any = { updated_at: new Date().toISOString() };

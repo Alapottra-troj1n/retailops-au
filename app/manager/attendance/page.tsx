@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState, useMemo, useCallback, useEffect } from "react";
+import { SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
+import { SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
 import { DashboardLayout } from "@/components/layout";
@@ -1780,7 +1782,8 @@ function ManagerAttendanceContent() {
                                                                                 "flex flex-col gap-2 p-3 rounded-lg border text-xs transition-colors",
                                                                                 isDone
                                                                                     ? "border-[hsl(var(--success))]/25 bg-[hsl(var(--success-light))]/5"
-                                                                                    : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20"
+                                                                                    : "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20",
+                                                                                item.item_type === 'sales_entry' && cn(SALES_ENTRY_ROW_CLASS, "border-l-4 border-l-violet-500")
                                                                             )}
                                                                         >
                                                                             <div className="flex items-start justify-between gap-3">
@@ -1792,6 +1795,7 @@ function ManagerAttendanceContent() {
                                                                                         )}>
                                                                                             {item.task_text}
                                                                                         </span>
+                                                                                        {item.item_type === 'sales_entry' && <SalesEntryChip />}
                                                                                         {item.is_required && (
                                                                                             <span className="text-[9px] uppercase font-black tracking-wider text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/30 px-1.5 py-0.5 rounded">
                                                                                                 Required
@@ -1807,6 +1811,11 @@ function ManagerAttendanceContent() {
                                                                                         <p className="text-[10px] text-[hsl(var(--muted-foreground))]">
                                                                                             {item.instructions}
                                                                                         </p>
+                                                                                    )}
+
+                                                                                    {/* Sales Entry: who entered it, when, the figures and the docket photo */}
+                                                                                    {item.item_type === 'sales_entry' && (
+                                                                                        <SalesEntrySummary shiftId={item.shift_id} itemId={item.checklist_item_id} />
                                                                                     )}
 
                                                                                     {/* Proof Image in Attendance Drawer */}

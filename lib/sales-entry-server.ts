@@ -1,0 +1,299 @@
+/* ============================================
+   Sales Entry task — the server half (migration 051)
+
+   The clock-out gate, the lock at clock-out, the owner's variance alert and
+   the pre-shift-end push. The pure rules are in lib/sales-entry.ts.
+   ============================================ */
+
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { createAdminClient } from './supabase/admin';
+import { createNotification } from './notifications';
+import { businessNow, normalizeLocalTimestamp } from './business-time';
+import { createBusinessTimestamp } from './timezone-utils';
+import {
+    SALES_ENTRY_ITEM_TYPE,
+    describeLead,
+    isSalesEntryEditable,
+    normaliseSalesReminderSettings,
+    normaliseThreshold,
+    type SalesVariance,
+} from './sales-entry';
+import { getBusinessTimezone, type AuthUser } from './auth';
+import { hasApiAccess } from './permissions/modules';
+import { callerEmployeeId, canManageShiftTasks } from './roster-guards';
+import { isTaskWindowOpen } from './roster-rules';
+
+// Loose on purpose, as in lib/task-reminders.ts: the cron passes its admin
+// client and tests pass a stub; neither needs the generated table types.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Db = { from: (table: string) => any };
+type Client = SupabaseClient | Db;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Row = Record<string, any>;
+
+export const SALES_REQUIRED_MESSAGE =
+    'Sales Entry Required: upload your end-of-shift docket and safe-drop slip in My Shifts before clocking out.';
+
+/* ── Who may do what with one sales task ──────────────────────────────────── */
+
+export interface SalesTaskContext {
+    item: Row;
+    shift: { shift_id: string; employee_id: string | null; shift_status: string; start_time: string; end_time: string; shift_date: string };
+    sale: Row | null;
+    /** The caller is the person rostered on this shift. */
+    isAssignee: boolean;
+    /** May upload, edit and submit: the assignee, while the shift's task window is open and before clock-out. */
+    canWrite: boolean;
+    /** May see the money: the assignee, the owner, or anyone granted Sales. */
+    canSeeFigures: boolean;
+    /** Why canWrite is false, in words the person can act on. */
+    readOnlyReason: string | null;
+}
+
+/**
+ * Loads a sales task and decides access. Null when the caller may not even
+ * know it exists — a colleague's shift reads as not found, as the task route does.
+ *
+ * Read with the admin client: ShiftSale is owner-only under RLS, and staff
+ * must reach their own row. Every check below stands in for that policy.
+ */
+export async function loadSalesTaskContext(
+    authUser: AuthUser,
+    shiftId: string,
+    itemId: string,
+): Promise<SalesTaskContext | null> {
+    const admin = createAdminClient();
+
+    const { data: item } = await admin
+        .from('ShiftChecklistItem')
+        .select('*')
+        .eq('checklist_item_id', itemId)
+        .eq('shift_id', shiftId)
+        .eq('business_id', authUser.business_id)
+        .maybeSingle();
+    if (!item || item.item_type !== SALES_ENTRY_ITEM_TYPE) return null;
+
+    const { data: shift } = await admin
+        .from('Shift')
+        .select('shift_id, employee_id, shift_status, start_time, end_time, shift_date')
+        .eq('shift_id', shiftId)
+        .eq('business_id', authUser.business_id)
+        .maybeSingle();
+    if (!shift) return null;
+
+    const ownId = await callerEmployeeId(authUser, admin);
+    const isAssignee = !!ownId && shift.employee_id === ownId;
+    const isOwner = authUser.role === 'owner' || authUser.base_role === 'owner';
+    const canSeeFigures = isAssignee || isOwner || hasApiAccess(authUser.permissions, 'sales', 'read');
+
+    if (!isAssignee && !canSeeFigures && !canManageShiftTasks(authUser, 'read')) return null;
+    if (isAssignee && !canManageShiftTasks(authUser, 'read') && shift.shift_status !== 'published') return null;
+
+    const { data: sale } = await admin
+        .from('ShiftSale')
+        .select('*')
+        .eq('checklist_item_id', itemId)
+        .maybeSingle();
+
+    const tz = await getBusinessTimezone(authUser.business_id);
+    const windowOpen = isTaskWindowOpen(shift, businessNow(tz));
+
+    let readOnlyReason: string | null = null;
+    if (!isAssignee) readOnlyReason = 'Only the person on this shift can enter its sales.';
+    else if (shift.shift_status !== 'published') readOnlyReason = 'This shift is not published yet.';
+    else if (sale?.locked_at) readOnlyReason = 'Locked — you have clocked out of this shift.';
+    else if (!windowOpen) readOnlyReason = 'This shift has finished — its sales can no longer be changed here.';
+    else if (sale?.entered_by && sale.entered_by !== authUser.user_id) readOnlyReason = 'Only the person who uploaded this entry can change it.';
+
+    const canWrite = readOnlyReason === null && isSalesEntryEditable(sale, windowOpen);
+
+    return { item, shift, sale: sale ?? null, isAssignee, canWrite, canSeeFigures, readOnlyReason };
+}
+
+/** The business's alert threshold, $2.00 on a database that has not run 051. */
+export async function getSalesVarianceThreshold(client: Client, businessId: string): Promise<number> {
+    const { data, error } = await (client as Db)
+        .from('Business')
+        .select('sales_variance_threshold')
+        .eq('business_id', businessId)
+        .maybeSingle();
+    if (error) return normaliseThreshold(null);
+    return normaliseThreshold(data?.sales_variance_threshold);
+}
+
+/**
+ * Is a Sales Entry task on this shift still not submitted?
+ *
+ * Runs BEFORE the general checklist gate so the kiosk can show the sales
+ * pop-up rather than a generic "tasks pending". 'done' is the only way out:
+ * the task route refuses Not Done and N/A for this type, so a reason typed
+ * into a box cannot stand in for the figures.
+ */
+export async function validateClockOutSales(
+    shiftId: string,
+    client: Client,
+): Promise<{ blocked: boolean; pendingTasks: string[] }> {
+    const { data, error } = await (client as Db)
+        .from('ShiftChecklistItem')
+        .select('checklist_item_id, task_text, status')
+        .eq('shift_id', shiftId)
+        .eq('item_type', SALES_ENTRY_ITEM_TYPE);
+    if (error) throw error;
+    const pending = ((data ?? []) as Array<{ task_text: string; status: string }>).filter((i) => i.status !== 'done');
+    return { blocked: pending.length > 0, pendingTasks: pending.map((i) => i.task_text) };
+}
+
+/** Clock-out happened: the entry can no longer be changed by the person on the shift. */
+export async function lockShiftSales(shiftId: string): Promise<void> {
+    const admin = createAdminClient();
+    const { error } = await admin
+        .from('ShiftSale')
+        .update({ locked_at: new Date().toISOString() })
+        .eq('shift_id', shiftId)
+        .is('locked_at', null);
+    if (error) console.error('[sales-entry] Lock at clock-out failed:', error.message);
+}
+
+/** Push to the person on the shift when the kiosk refuses their clock-out. */
+export async function notifySalesEntryRequired(args: {
+    userId: string;
+    businessId: string;
+    shiftId: string;
+}): Promise<void> {
+    await createNotification({
+        business_id: args.businessId,
+        user_ids: [args.userId],
+        type: 'SALES_ENTRY_REQUIRED',
+        title: '🧾 Sales entry required',
+        message: 'Clock-out blocked — upload your end-of-shift docket and safe-drop slip, then try again.',
+        entity_id: args.shiftId,
+        entity_type: 'shift',
+        link_url: `/employee/shifts?shiftId=${args.shiftId}`,
+        supabaseClient: createAdminClient(),
+    });
+}
+
+/** Tell every owner a submitted entry is out by the threshold or more. */
+export async function notifyOwnersOfSalesVariance(args: {
+    businessId: string;
+    actorUserId: string;
+    employeeName: string;
+    shiftId: string;
+    tradingDate: string;
+    operatorLabel: string | null;
+    variance: SalesVariance;
+}): Promise<void> {
+    const admin = createAdminClient();
+    const { data: owners } = await admin
+        .from('User')
+        .select('user_id')
+        .eq('business_id', args.businessId)
+        .eq('role', 'owner');
+    const recipients = (owners ?? [])
+        .map((o: { user_id: string }) => o.user_id)
+        .filter((id: string) => id !== args.actorUserId);
+    if (recipients.length === 0) return;
+
+    const who = args.operatorLabel ? `${args.employeeName} (${args.operatorLabel})` : args.employeeName;
+    await createNotification({
+        business_id: args.businessId,
+        user_ids: recipients,
+        actor_id: args.actorUserId,
+        type: 'SALES_VARIANCE',
+        title: `⚠️ Sales mismatch — $${Math.abs(args.variance.drawer_variance).toFixed(2)}`,
+        message: `${who}, ${args.tradingDate}: ${args.variance.reasons.join(' ')}`,
+        entity_id: args.shiftId,
+        entity_type: 'shift',
+        link_url: `/owner/attendance?shift_id=${args.shiftId}`,
+        supabaseClient: admin,
+    });
+}
+
+/* ── Reminder (shift-reminders cron) ─────────────────────────────────────── */
+
+type Notify = typeof createNotification;
+
+/**
+ * One push, the owner's chosen minutes before the shift ends (default 30;
+ * Settings → Sales Entry, can be switched off), to anyone on a
+ * live shift whose Sales Entry task is still not submitted. The hourly task
+ * reminders (lib/task-reminders.ts) keep covering it as an unfinished task;
+ * this is the pointed "do your sales now" one.
+ */
+export async function sendSalesEntryReminders(
+    client: Client,
+    notify: Notify,
+    now: Date = new Date(),
+): Promise<{ sent: number }> {
+    const db = client as Db;
+    let sent = 0;
+    const nowMs = now.getTime();
+
+    // Degrades to the defaults (on, 30 minutes) before migration 051.
+    let { data: businesses, error } = await db
+        .from('Business')
+        .select('business_id, timezone, sales_reminder_enabled, sales_reminder_lead_minutes');
+    if (error && /sales_reminder/.test(error.message || '')) {
+        ({ data: businesses, error } = await db.from('Business').select('business_id, timezone'));
+    }
+    if (error) throw new Error(error.message);
+
+    for (const business of businesses ?? []) {
+        const settings = normaliseSalesReminderSettings(business);
+        if (!settings.sales_reminder_enabled) continue;
+        const leadMinutes = settings.sales_reminder_lead_minutes;
+        const tz = business.timezone || 'Australia/Sydney';
+        const nowLocal = businessNow(tz, now);
+
+        const { data: items } = await db
+            .from('ShiftChecklistItem')
+            .select('shift_id')
+            .eq('business_id', business.business_id)
+            .eq('item_type', SALES_ENTRY_ITEM_TYPE)
+            .neq('status', 'done');
+        const shiftIds = [...new Set(((items ?? []) as Array<{ shift_id: string }>).map((i) => i.shift_id))];
+        if (shiftIds.length === 0) continue;
+
+        const { data: shifts } = await db
+            .from('Shift')
+            .select('shift_id, business_id, end_time, Employee:employee_id(user_id)')
+            .in('shift_id', shiftIds)
+            .eq('shift_status', 'published')
+            .lte('start_time', nowLocal)
+            .gt('end_time', nowLocal);
+
+        for (const shift of shifts ?? []) {
+            const userId = shift.Employee?.user_id;
+            if (!userId) continue;
+
+            const endLocal = normalizeLocalTimestamp(shift.end_time);
+            const endMs = Date.parse(createBusinessTimestamp(endLocal.slice(0, 10), endLocal.slice(11, 16), tz));
+            if (endMs - nowMs > leadMinutes * 60_000) continue;
+
+            const { data: already } = await db
+                .from('notifications')
+                .select('created_at')
+                .eq('type', 'SALES_ENTRY_REMINDER')
+                .eq('entity_id', shift.shift_id)
+                .eq('user_id', userId)
+                .limit(1)
+                .maybeSingle();
+            if (already) continue;
+
+            await notify({
+                business_id: shift.business_id,
+                user_ids: [userId],
+                type: 'SALES_ENTRY_REMINDER',
+                title: '🧾 Enter your sales',
+                message: `Your shift ends in about ${describeLead(Math.max(5, Math.round((endMs - nowMs) / 60_000 / 5) * 5))}. Upload the end-of-shift docket and safe-drop slip — you cannot clock out until it is submitted.`,
+                entity_id: shift.shift_id,
+                entity_type: 'shift',
+                link_url: `/employee/shifts?shiftId=${shift.shift_id}`,
+                supabaseClient: client,
+            });
+            sent++;
+        }
+    }
+
+    return { sent };
+}

@@ -107,6 +107,10 @@ export async function POST(
 
         const newSortOrder = (lastItem?.sort_order ?? -1) + 1;
 
+        // A Sales Entry task is always required and carries its own photo step
+        // (the docket upload), so the generic proof photo is never asked for.
+        const isSalesEntry = body.item_type === 'sales_entry';
+
         const { data: item, error } = await supabase
             .from('ChecklistTemplateItem')
             .insert({
@@ -114,12 +118,12 @@ export async function POST(
                 business_id: authUser.business_id,
                 task_text: body.task_text,
                 instructions: body.instructions || null,
-                is_required: body.is_required === true,
-                proof_image_required: body.proof_image_required === true,
+                is_required: isSalesEntry || body.is_required === true,
+                proof_image_required: !isSalesEntry && body.proof_image_required === true,
                 is_active: body.is_active !== false,
                 sort_order: body.sort_order ?? newSortOrder,
                 item_type: body.item_type || 'task',
-                compliance_template_id: body.compliance_template_id || null
+                compliance_template_id: isSalesEntry ? null : body.compliance_template_id || null
             })
             .select()
             .single();

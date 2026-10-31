@@ -33,6 +33,7 @@ export type ModuleKey =
     | 'visitor_log'
     | 'order_guide'
     | 'orders'
+    | 'training'
     | 'audit'
     | 'settings'
     | 'messages';
@@ -256,6 +257,16 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         api: ['/api/daily-orders'],
         aliases: ['daily order', 'place order', 'purchase', 'ordering'],
     },
+    training: {
+        label: 'Training',
+        description: 'Training & SOP Hub: the training library, packs, assigning training and the completion dashboard. Everyone sees their own training without this.',
+        icon: 'GraduationCap',
+        paths: ['/manager/training', '/owner/training'],
+        // /api/training/me is a person's OWN training and is open to every
+        // signed-in staff member; the routes under it call getAuthUser().
+        api: ['/api/training'],
+        aliases: ['sop', 'sops', 'lms', 'course', 'courses', 'induction', 'onboarding', 'learning', 'how to'],
+    },
 
     // ── Never grantable ──────────────────────────────────────────────────────
     audit: {
@@ -376,7 +387,7 @@ export const MODULES_BY_GROUP: Record<ModuleGroupKey, ModuleKey[]> = {
     people:     ['employees', 'shifts', 'availability'],
     time:       ['attendance', 'timesheets', 'leave', 'approvals'],
     finance:    ['payroll', 'sales', 'analytics'],
-    operations: ['roster', 'checklists', 'compliance', 'visitor_log', 'order_guide', 'orders'],
+    operations: ['roster', 'checklists', 'compliance', 'visitor_log', 'training', 'order_guide', 'orders'],
 };
 
 export function isModuleKey(value: unknown): value is ModuleKey {

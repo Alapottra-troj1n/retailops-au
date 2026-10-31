@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useState, useMemo, useCallback } from "react";
+import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
+import { SALES_ENTRY_DEFAULT_INSTRUCTIONS, SALES_ENTRY_DEFAULT_TEXT } from "@/lib/sales-entry";
+import { SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { Button } from "@/components/ui/button";
@@ -43,7 +46,7 @@ import { showErrorToast } from "@/components/ui/error-toast";
 import { FormRunner } from "@/components/compliance/form-runner";
 import { OrderReportDetailDialog, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
 import { ShiftOrdersPanel } from "@/components/order-guide/shift-orders-panel";
-import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, Send, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, ArrowDownAZ, ArrowDownZA, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle } from "lucide-react";
+import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, Send, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, ArrowDownAZ, ArrowDownZA, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle, Receipt } from "lucide-react";
 import { Reorder, AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -2111,6 +2114,23 @@ export default function OwnerRosterPage() {
                                             Add Task
                                         </Button>
                                     )}
+                                    {!isTemplatesPanelOpen && !shiftChecklist.some((i: any) => i.item_type === 'sales_entry') && (
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-8 rounded-lg text-[10px] font-black uppercase gap-1 border-violet-300 bg-violet-50 text-violet-700 hover:bg-violet-100"
+                                            disabled={addTaskMutation.isPending}
+                                            title="Add a Sales Entry task to this shift — the person on it must upload the end-of-shift docket before clock-out"
+                                            onClick={() => addTaskMutation.mutate({
+                                                task_text: SALES_ENTRY_DEFAULT_TEXT,
+                                                instructions: SALES_ENTRY_DEFAULT_INSTRUCTIONS,
+                                                is_required: true,
+                                                item_type: 'sales_entry',
+                                            })}
+                                        >
+                                            <Receipt size={12} /> Sales Entry <NewFeatureBadge />
+                                        </Button>
+                                    )}
                                 </div>
                             </div>
 
@@ -2218,7 +2238,7 @@ export default function OwnerRosterPage() {
                                                         {!isCollapsed && (
                                                             <div className="p-3 space-y-2 bg-white divide-y divide-slate-50">
                                                                 {group.items.map((item) => (
-                                                                    <div key={item.checklist_item_id} className="group flex items-center gap-3 py-2.5 bg-white border border-transparent rounded-xl hover:border-[hsl(var(--brand))]/10 px-2 transition-all">
+                                                                    <div key={item.checklist_item_id} className={cn("group flex items-center gap-3 py-2.5 bg-white border border-transparent rounded-xl hover:border-[hsl(var(--brand))]/10 px-2 transition-all", item.item_type === 'sales_entry' && cn(SALES_ENTRY_ROW_CLASS, "border-l-4 border-l-violet-500"))}>
                                                                         <div className={cn(
                                                                             "w-5 h-5 rounded-full flex items-center justify-center shrink-0 border-2 transition-all",
                                                                             item.status === 'done' ? "bg-emerald-500 border-emerald-500 text-white" : "border-slate-200 text-slate-100"
@@ -2255,6 +2275,12 @@ export default function OwnerRosterPage() {
                                                                                 ) : null;
                                                                             })()}
                                                                             <TaskCompletedBy task={item} className="text-[9px] leading-none" />
+                                                                            {item.item_type === 'sales_entry' && (
+                                                                                <>
+                                                                                    <SalesEntryChip className="mt-1" />
+                                                                                    <SalesEntrySummary shiftId={item.shift_id} itemId={item.checklist_item_id} />
+                                                                                </>
+                                                                            )}
                                                                             {item.item_type === 'compliance_log' && (
                                                                                 item.compliance_submission_id ? (
                                                                                     <button
