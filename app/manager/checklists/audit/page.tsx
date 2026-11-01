@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
+import { SalesEntryChip } from "@/components/sales-entry/sales-entry-badges";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { DashboardLayout } from "@/components/layout";
@@ -248,7 +249,7 @@ export default function ChecklistAuditPage() {
                                             </td>
                                         </tr>
                                     ) : filteredRecords.map((record) => (
-                                        <tr key={record.checklist_item_id} className="hover:bg-slate-50/50 transition-colors group">
+                                        <tr key={record.checklist_item_id} className={cn("hover:bg-slate-50/50 transition-colors group", record.item_type === 'sales_entry' && "bg-[hsl(var(--brand))]/[0.04] hover:bg-[hsl(var(--brand))]/[0.07]")}>
                                             <td className="px-6 py-4">
                                                 <div className="flex items-center gap-3">
                                                     <div className="h-9 w-9 rounded-full bg-[hsl(var(--brand-light))]/30 flex items-center justify-center text-[hsl(var(--brand))] font-bold text-xs">
@@ -263,6 +264,7 @@ export default function ChecklistAuditPage() {
                                             <td className="px-6 py-4">
                                                 <div className="max-w-md">
                                                     <p className="font-bold text-slate-700 line-clamp-1">{record.task_text}</p>
+                                                    {record.item_type === 'sales_entry' && <SalesEntryChip className="mt-0.5" />}
                                                     {record.is_required && (
                                                         <span className="inline-flex items-center gap-1 text-[8px] font-black uppercase text-amber-500 mt-0.5">
                                                             <Info size={10} /> Required Task

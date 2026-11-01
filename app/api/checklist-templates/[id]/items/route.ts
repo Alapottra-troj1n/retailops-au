@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { isOrderCategoryItem, ORDER_TEMPLATE_TASK_MESSAGE } from '@/lib/sales-entry';
 import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
@@ -96,6 +97,19 @@ export async function POST(
 
         const supabase = await createClient();
 
+        // An order template takes only its order-category rows; any other task
+        // added to it is never copied to a shift (see ORDER_TEMPLATE_TASK_MESSAGE).
+        const { data: template } = await supabase
+            .from('ChecklistTemplate')
+            .select('category')
+            .eq('template_id', id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+        if (!template) return errorResponse('Template not found', 404);
+        if (template.category === 'ordering' && !isOrderCategoryItem(body.instructions)) {
+            return errorResponse(ORDER_TEMPLATE_TASK_MESSAGE, 400);
+        }
+
         // Get current max sort_order
         const { data: lastItem } = await supabase
             .from('ChecklistTemplateItem')
@@ -107,6 +121,10 @@ export async function POST(
 
         const newSortOrder = (lastItem?.sort_order ?? -1) + 1;
 
+        // A Sales Entry task is always required and carries its own photo step
+        // (the docket upload), so the generic proof photo is never asked for.
+        const isSalesEntry = body.item_type === 'sales_entry';
+
         const { data: item, error } = await supabase
             .from('ChecklistTemplateItem')
             .insert({
@@ -114,12 +132,12 @@ export async function POST(
                 business_id: authUser.business_id,
                 task_text: body.task_text,
                 instructions: body.instructions || null,
-                is_required: body.is_required === true,
-                proof_image_required: body.proof_image_required === true,
+                is_required: isSalesEntry || body.is_required === true,
+                proof_image_required: !isSalesEntry && body.proof_image_required === true,
                 is_active: body.is_active !== false,
                 sort_order: body.sort_order ?? newSortOrder,
                 item_type: body.item_type || 'task',
-                compliance_template_id: body.compliance_template_id || null
+                compliance_template_id: isSalesEntry ? null : body.compliance_template_id || null
             })
             .select()
             .single();

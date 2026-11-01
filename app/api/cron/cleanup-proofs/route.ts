@@ -38,6 +38,48 @@ async function handleCleanup(request: NextRequest) {
 
         console.log(`[Cron] Purging checklist proof images older than ${cutoffIso}...`);
 
+        // 0. Sales Entry task docket photos (migration 051) — same 30-day cycle
+        //    as task proofs. Only photos a sales TASK produced: the owner's own
+        //    docket uploads on the Sales page are kept as they always were.
+        //    The figures stay; only the image goes.
+        let salesPurged = 0;
+        try {
+            // image_paths (migration 052) holds every photo; before 052 only image_path exists.
+            const oldSalesQuery = (columns: string) => supabase
+                .from('ShiftSale')
+                .select(columns)
+                .not('checklist_item_id', 'is', null)
+                .not('image_path', 'is', null)
+                .lt('submitted_at', cutoffIso)
+                .limit(MAX_ITEMS_PER_RUN);
+            let { data: oldSales, error: oldSalesError } = await oldSalesQuery('shift_sale_id, image_path, image_paths');
+            if (oldSalesError && /image_paths/.test(oldSalesError.message || '')) {
+                ({ data: oldSales, error: oldSalesError } = await oldSalesQuery('shift_sale_id, image_path'));
+            }
+            if (oldSalesError) throw new Error(oldSalesError.message);
+            const saleRows = (oldSales ?? []) as unknown as Array<{ shift_sale_id: string; image_path: string | null; image_paths?: string[] | null }>;
+            const salePaths = [...new Set(saleRows.flatMap((r) => [r.image_path, ...(r.image_paths ?? [])]))]
+                .filter((p): p is string => !!p);
+            if (salePaths.length > 0) {
+                const { error: removeErr } = await supabase.storage.from('sales-dockets').remove(salePaths);
+                if (removeErr) console.warn('[Cron] Sales docket deletion warning:', removeErr.message);
+                const { error: clearErr } = await supabase
+                    .from('ShiftSale')
+                    .update({ image_path: null, image_purged_at: new Date().toISOString() })
+                    .in('shift_sale_id', saleRows.map((r) => r.shift_sale_id));
+                // image_paths cleared separately so a database without 052 still purges.
+                await supabase
+                    .from('ShiftSale')
+                    .update({ image_paths: null })
+                    .in('shift_sale_id', saleRows.map((r) => r.shift_sale_id));
+                if (clearErr) console.error('[Cron] Sales docket path reset failed:', clearErr.message);
+                else salesPurged = salePaths.length;
+            }
+        } catch (salesErr) {
+            // Before migration 051 the columns do not exist; task proofs must still be purged.
+            console.warn('[Cron] Sales docket purge skipped:', salesErr instanceof Error ? salesErr.message : salesErr);
+        }
+
         // 1. Fetch old checklist items that have proof images
         const { data: oldItems, error: fetchError } = await supabase
             .from('ShiftChecklistItem')
@@ -53,7 +95,7 @@ async function handleCleanup(request: NextRequest) {
         }
 
         if (!oldItems || oldItems.length === 0) {
-            return successResponse({ purged_count: 0 }, 'No old proof images found to purge.');
+            return successResponse({ purged_count: 0, sales_dockets_purged: salesPurged }, 'No old proof images found to purge.');
         }
 
         console.log(`[Cron] Found ${oldItems.length} items to purge.`);
@@ -110,7 +152,8 @@ async function handleCleanup(request: NextRequest) {
 
         return successResponse({
             purged_count: itemIds.length,
-            purged_files: filePaths
+            purged_files: filePaths,
+            sales_dockets_purged: salesPurged
         }, `Successfully purged ${itemIds.length} old proof images.`, 200);
 
     } catch (err: any) {

@@ -10,6 +10,7 @@ import { getBusinessTimezone } from '@/lib/auth';
 import { getDateInTimezone } from '@/lib/timezone-utils';
 import { generateBusinessPrefix } from '@/lib/utils/employee-id';
 import { getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
+import { validateClockOutSales, notifySalesEntryRequired, lockShiftSales, SALES_REQUIRED_MESSAGE } from '@/lib/sales-entry-server';
 import { detectShiftHasOrdering, notifyOrderStatus } from '@/lib/order-guide-engine';
 
 /**
@@ -136,6 +137,22 @@ export async function POST(request: NextRequest) {
             
             if (shift) {
                 rosteredShift = shift;
+                // 0. Sales Entry task — its own pop-up, ahead of the generic
+                //    checklist message (lib/sales-entry-server.ts). No skip.
+                const salesGate = await validateClockOutSales(shift.shift_id, createAdminClient());
+                if (salesGate.blocked) {
+                    if (employee.user_id) {
+                        notifySalesEntryRequired({ userId: employee.user_id, businessId: employee.business_id, shiftId: shift.shift_id })
+                            .catch(err => console.error('Failed to send sales entry required notification:', err));
+                    }
+                    return errorResponse(SALES_REQUIRED_MESSAGE, 422, {
+                        blocked: true,
+                        sales_required: true,
+                        shift_id: shift.shift_id,
+                        pending_tasks: salesGate.pendingTasks,
+                    });
+                }
+
                 // 1. Regular checklist
                 const { blocked, pendingCount } = await validateClockOutChecklist(shift.shift_id, supabase);
                 if (blocked) {
@@ -205,6 +222,11 @@ export async function POST(request: NextRequest) {
             .single();
 
         if (logError) return errorResponse(logError.message, 400);
+
+        // Clocked out: the sales entry for that shift can no longer be changed.
+        if (event_type === 'CLOCK_OUT' && rosteredShift?.shift_id) {
+            await lockShiftSales(rosteredShift.shift_id);
+        }
 
         // Notify owner and managers of attendance event
         await notifyAttendanceEvent(

@@ -39,7 +39,20 @@ import { cn } from "@/lib/utils";
 
 interface PhotoCaptureProps {
     /** Receives the captured or chosen image. */
-    onFile: (file: File) => void;
+    onFile?: (file: File) => void;
+    /**
+     * Receives every chosen image at once. When given, the gallery and the
+     * desktop picker allow selecting several photos in one go (the camera
+     * still takes one per tap). Used by the Sales Entry receipt upload.
+     */
+    onFiles?: (files: File[]) => void;
+    /** The busy pill's wording. Default "Uploading photo…". */
+    busyLabel?: string;
+    /**
+     * Override the button wording, e.g. "Take another" / "Add more" once a
+     * photo is there. Each falls back to the default for its button.
+     */
+    labels?: { take?: string; gallery?: string; choose?: string };
     /** An upload is in flight: the actions give way to one progress pill. */
     busy?: boolean;
     disabled?: boolean;
@@ -62,6 +75,9 @@ interface PhotoCaptureProps {
 
 export function PhotoCapture({
     onFile,
+    onFiles,
+    busyLabel = "Uploading photo…",
+    labels,
     busy = false,
     disabled = false,
     hasPhoto = false,
@@ -79,14 +95,18 @@ export function PhotoCapture({
     // which fires the moment the camera app hands back, so the change event
     // can arrive after a re-render; it must reach the current closure.
     const onFileRef = React.useRef(onFile);
-    React.useEffect(() => { onFileRef.current = onFile; }, [onFile]);
+    const onFilesRef = React.useRef(onFiles);
+    React.useEffect(() => { onFileRef.current = onFile; onFilesRef.current = onFiles; }, [onFile, onFiles]);
+    const selectMany = !!onFiles;
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const input = e.currentTarget;
-        const file = input.files?.[0] ?? null;
+        const files = Array.from(input.files ?? []);
         // Cleared first so picking the same photo again still fires change.
         input.value = "";
-        if (file) onFileRef.current(file);
+        if (files.length === 0) return;
+        if (onFilesRef.current) onFilesRef.current(files);
+        else onFileRef.current?.(files[0]);
     };
 
     const inert = disabled || busy || isRemoving;
@@ -130,6 +150,7 @@ export function PhotoCapture({
                 ref={libraryRef}
                 type="file"
                 accept="image/*"
+                multiple={selectMany}
                 tabIndex={-1}
                 aria-hidden="true"
                 className="sr-only"
@@ -142,7 +163,7 @@ export function PhotoCapture({
                     className={cn(pill, "cursor-wait border-[hsl(var(--border))] bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]")}
                 >
                     <Loader2 size={iconSize} className="animate-spin text-[hsl(var(--brand))]" aria-hidden="true" />
-                    Uploading photo…
+                    {busyLabel}
                 </span>
             ) : (
                 <>
@@ -157,7 +178,7 @@ export function PhotoCapture({
                         className={cn(pill, primary, "hidden pointer-coarse:inline-flex")}
                     >
                         <Camera size={iconSize} aria-hidden="true" />
-                        {replacing ? "Retake" : "Take photo"}
+                        {labels?.take ?? (replacing ? "Retake" : "Take photo")}
                     </button>
                     <button
                         type="button"
@@ -167,7 +188,7 @@ export function PhotoCapture({
                         className={cn(pill, secondary, "hidden pointer-coarse:inline-flex")}
                     >
                         <Images size={iconSize} aria-hidden="true" />
-                        {replacing ? "Replace" : "Gallery"}
+                        {labels?.gallery ?? (replacing ? "Replace" : "Gallery")}
                     </button>
 
                     {/* Desktop: one action, styled as the main one because it
@@ -180,7 +201,7 @@ export function PhotoCapture({
                         className={cn(pill, primary, "pointer-coarse:hidden")}
                     >
                         <ImagePlus size={iconSize} aria-hidden="true" />
-                        {replacing ? "Replace photo" : "Choose photo"}
+                        {labels?.choose ?? (replacing ? "Replace photo" : selectMany ? "Choose photos" : "Choose photo")}
                     </button>
 
                     {replacing && onRemove && (

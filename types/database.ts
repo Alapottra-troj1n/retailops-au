@@ -465,6 +465,20 @@ export interface ShiftSale {
   reviewed_at: string;
   notes: string | null;
 
+  // ── Sales Entry task (migration 051) — all optional before it runs ──
+  shift_id?: string | null;
+  checklist_item_id?: string | null;
+  entered_by?: string | null;
+  entered_by_employee_id?: string | null;
+  submitted_at?: string | null;
+  locked_at?: string | null;
+  edit_count?: number;
+  safe_drop_slip_total?: number | null;
+  /** cash_sales - safe_drop_total. */
+  drawer_variance?: number | null;
+  variance_flagged?: boolean;
+  image_purged_at?: string | null;
+
   created_at: string;
   updated_at: string | null;
 }
@@ -626,7 +640,7 @@ export interface ChecklistTemplateItem {
   is_active: boolean;
   sort_order: number;
   created_at: string;
-  item_type?: 'task' | 'order' | 'compliance_log';
+  item_type?: 'task' | 'order' | 'compliance_log' | 'sales_entry';
   compliance_template_id?: string | null;
   order_category_id?: string | null;
 }
@@ -743,9 +757,11 @@ export interface ShiftChecklistItem {
   proof_image_url: string | null;
   created_at: string;
   updated_at: string;
-  item_type?: 'task' | 'order' | 'compliance_log';
+  item_type?: 'task' | 'order' | 'compliance_log' | 'sales_entry';
   compliance_template_id?: string | null;
   compliance_submission_id?: string | null;
+  /** The ShiftSale a sales_entry task produced (migration 051). */
+  shift_sale_id?: string | null;
   /**
    * Order category this task belongs to (migration 002).
    * Replaces parsing the category name out of `task_text`, which broke silently
@@ -895,7 +911,7 @@ export type ChecklistTemplateInsert = Omit<ChecklistTemplate, 'template_id' | 'c
 export type ChecklistTemplateItemInsert = Omit<ChecklistTemplateItem, 'item_id' | 'created_at' | 'proof_image_required'> & {
   item_id?: string;
   proof_image_required?: boolean;
-  item_type?: 'task' | 'order' | 'compliance_log';
+  item_type?: 'task' | 'order' | 'compliance_log' | 'sales_entry';
   compliance_template_id?: string | null;
   order_category_id?: string | null;
 };
@@ -913,7 +929,7 @@ export type ShiftChecklistItemInsert = Omit<ShiftChecklistItem, 'checklist_item_
   source_item_id?: string | null;
   proof_image_url?: string | null;
   proof_image_required?: boolean;
-  item_type?: 'task' | 'order' | 'compliance_log';
+  item_type?: 'task' | 'order' | 'compliance_log' | 'sales_entry';
   compliance_template_id?: string | null;
   compliance_submission_id?: string | null;
   order_category_id?: string | null;

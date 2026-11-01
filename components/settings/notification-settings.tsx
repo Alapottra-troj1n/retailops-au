@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
-import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar, ChevronDown, ChevronUp, ClipboardCheck, CalendarOff } from "lucide-react";
+import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar, ChevronDown, ChevronUp, ClipboardCheck, CalendarOff, Receipt } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const NOTIFICATION_CONFIG = [
@@ -46,6 +46,18 @@ const NOTIFICATION_CONFIG = [
         label: "Compliance Logs",
         description: "Notify owners when a compliance log is submitted, and flag out-of-range readings.",
         icon: ClipboardCheck,
+    },
+    {
+        type: "SALES_SUBMITTED",
+        label: "Sales Submitted",
+        description: "Notify owners each time a Sales Entry is submitted or edited.",
+        icon: Receipt,
+    },
+    {
+        type: "SALES_VARIANCE",
+        label: "Sales Mismatch",
+        description: "Notify owners when a Sales Entry's safe drop is off cash sales by the mismatch limit or more (set under Sales Entry).",
+        icon: Receipt,
     },
     {
         type: "AVAILABILITY_UNAVAILABLE",
