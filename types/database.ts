@@ -115,6 +115,10 @@ export interface Business {
   /** Repeat reminders for unfinished shift tasks (migration 049). */
   task_reminders_enabled?: boolean;
   task_reminder_interval_minutes?: number;
+  /** WhatsApp assistant switches (migration 053) — see lib/whatsapp/access.ts. */
+  whatsapp_assistant_enabled?: boolean;
+  whatsapp_allow_managers?: boolean;
+  whatsapp_allow_staff?: boolean;
   /** Timesheet rules (migration 036) — see lib/timesheet-settings.ts. */
   timesheet_auto_approve?: boolean;
   timesheet_auto_approve_tolerance_minutes?: number;

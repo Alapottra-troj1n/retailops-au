@@ -15,6 +15,7 @@ import { ManagerAttendanceSetting } from "@/components/settings/manager-attendan
 import { TimesheetSettingsCard } from "@/components/settings/timesheet-settings-card";
 import { TaskReminderSettingsCard } from "@/components/settings/task-reminder-settings-card";
 import { SalesEntrySettingsCard } from "@/components/settings/sales-entry-settings-card";
+import { WhatsAppAssistantSettingsCard } from "@/components/settings/whatsapp-assistant-settings-card";
 
 export default function OwnerSettingsPage() {
     const queryClient = useQueryClient();
@@ -201,6 +202,11 @@ export default function OwnerSettingsPage() {
             <div className="mb-6 space-y-6">
                 <TaskReminderSettingsCard />
                 <SalesEntrySettingsCard />
+            </div>
+
+            {/* WhatsApp assistant: who may use it (migration 053) */}
+            <div className="mb-6">
+                <WhatsAppAssistantSettingsCard />
             </div>
 
             {/* Timesheet rules: grace, rounding, auto-approve, pay week, super */}
