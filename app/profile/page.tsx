@@ -13,6 +13,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import { Save, User, Phone, Shield, Lock, KeyRound, Building2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { WhatsAppConnectCard } from "@/components/settings/whatsapp-connect-card";
 
 export default function ProfilePage() {
     const queryClient = useQueryClient();
@@ -265,7 +266,7 @@ export default function ProfilePage() {
                             </CardContent>
                         </Card>
 
-
+                        <WhatsAppConnectCard />
                     </TabsContent>
 
                     {role !== 'owner' && (

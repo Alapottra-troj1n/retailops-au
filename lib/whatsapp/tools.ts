@@ -1,0 +1,581 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { AuthUser } from '@/lib/auth';
+import { addDaysToDate, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
+import { createBusinessTimestamp, getTimeInTimezone } from '@/lib/timezone-utils';
+import { canReadArea, type AssistantArea } from './access';
+
+/**
+ * The assistant's tools: READ-ONLY lookups, each scoped to the asking person.
+ *
+ * HOW SCOPE IS ENFORCED
+ *   1. A tool is offered to the model only when canReadArea() allows its area,
+ *      so a staff member's model never even sees get_roster.
+ *   2. run() checks the area again before touching the database — the model
+ *      could name a tool it was not offered.
+ *   3. Every query filters on the actor's business_id, and the 'own_*' tools on
+ *      the actor's employee_id. The admin client bypasses RLS, so these filters
+ *      are the isolation; never take a business or employee id from the model.
+ *
+ * WHAT THE TOOLS RETURN
+ *   Names, dates, times, statuses and counts. Never pay rates, contact details,
+ *   TFN, bank details, leave reasons or supplier credentials.
+ */
+
+export interface ToolContext {
+    admin: SupabaseClient;
+    actor: AuthUser;
+    timezone: string;
+    /** Business-local today, YYYY-MM-DD. */
+    today: string;
+}
+
+interface ToolDef {
+    name: string;
+    description: string;
+    area: AssistantArea;
+    parameters: Record<string, unknown>;
+    run: (ctx: ToolContext, args: Record<string, any>) => Promise<unknown>;
+}
+
+const MAX_RANGE_DAYS = 31;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const dateParam = (description: string) => ({ type: 'string', description: `${description} YYYY-MM-DD.` });
+
+function argDate(raw: unknown, fallback: string): string {
+    return typeof raw === 'string' && DATE_RE.test(raw) ? raw : fallback;
+}
+
+/** A from/to pair, ordered, defaulted and capped. */
+function argRange(args: Record<string, any>, today: string, defaultDays: number): { from: string; to: string } {
+    let from = argDate(args.from, today);
+    let to = argDate(args.to, addDaysToDate(from, defaultDays - 1));
+    if (to < from) [from, to] = [to, from];
+    const cap = addDaysToDate(from, MAX_RANGE_DAYS - 1);
+    if (to > cap) to = cap;
+    return { from, to };
+}
+
+/** "2026-11-01T09:00:00" → "09:00". Shift times are business-local already. */
+function hhmm(localTs: string | null | undefined): string | null {
+    const ts = normalizeLocalTimestamp(localTs);
+    return ts ? ts.slice(11, 16) : null;
+}
+
+function fullName(e: { first_name?: string | null; last_name?: string | null } | null | undefined): string {
+    return `${e?.first_name ?? ''} ${e?.last_name ?? ''}`.trim() || 'Unknown';
+}
+
+/** Employee names for a set of ids, business-scoped. */
+async function namesFor(ctx: ToolContext, ids: Array<string | null | undefined>): Promise<Map<string, string>> {
+    const unique = Array.from(new Set(ids.filter((x): x is string => !!x)));
+    if (unique.length === 0) return new Map();
+    const { data } = await ctx.admin
+        .from('Employee')
+        .select('employee_id, first_name, last_name')
+        .eq('business_id', ctx.actor.business_id)
+        .in('employee_id', unique);
+    return new Map((data ?? []).map((e: any) => [e.employee_id, fullName(e)]));
+}
+
+function fail(what: string, error: { message?: string } | null): never {
+    console.error(`[whatsapp-tools] ${what}:`, error?.message);
+    throw new Error(`Could not load ${what}.`);
+}
+
+/** Published shifts on one date, for the shift-scoped tools. */
+async function publishedShiftsOn(ctx: ToolContext, date: string, employeeId?: string) {
+    let q = ctx.admin
+        .from('Shift')
+        .select('shift_id, employee_id, shift_date, start_time, end_time, shift_type')
+        .eq('business_id', ctx.actor.business_id)
+        .eq('shift_status', 'published')
+        .eq('shift_date', date)
+        .order('start_time', { ascending: true });
+    if (employeeId) q = q.eq('employee_id', employeeId);
+    const { data, error } = await q;
+    if (error) fail('shifts', error);
+    return data ?? [];
+}
+
+const TOOLS: ToolDef[] = [
+    {
+        name: 'get_my_shifts',
+        area: 'own_shifts',
+        description: "The asking person's own published shifts in a date range. Default: the next 14 days.",
+        parameters: {
+            type: 'object',
+            properties: { from: dateParam('First day.'), to: dateParam('Last day, inclusive.') },
+        },
+        async run(ctx, args) {
+            const { from, to } = argRange(args, ctx.today, 14);
+            const { data, error } = await ctx.admin
+                .from('Shift')
+                .select('shift_date, start_time, end_time, shift_type')
+                .eq('business_id', ctx.actor.business_id)
+                .eq('employee_id', ctx.actor.employee_id!)
+                .eq('shift_status', 'published')
+                .gte('shift_date', from)
+                .lte('shift_date', to)
+                .order('start_time', { ascending: true });
+            if (error) fail('your shifts', error);
+            return {
+                from,
+                to,
+                shifts: (data ?? []).map((s: any) => ({
+                    date: localDateOf(s.shift_date),
+                    start: hhmm(s.start_time),
+                    end: hhmm(s.end_time),
+                    type: s.shift_type,
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_shift_coworkers',
+        area: 'own_shifts',
+        description: 'Who else is working on a day the asking person works. Names and shift times only.',
+        parameters: {
+            type: 'object',
+            properties: { date: dateParam('The day.') },
+            required: ['date'],
+        },
+        async run(ctx, args) {
+            const date = argDate(args.date, ctx.today);
+            const mine = await publishedShiftsOn(ctx, date, ctx.actor.employee_id);
+            // Staff see the people on THEIR day, not the whole roster on demand.
+            if (mine.length === 0) return { date, note: 'You are not rostered on this day.' };
+            const all = await publishedShiftsOn(ctx, date);
+            const others = all.filter((s: any) => s.employee_id && s.employee_id !== ctx.actor.employee_id);
+            const names = await namesFor(ctx, others.map((s: any) => s.employee_id));
+            return {
+                date,
+                coworkers: others.map((s: any) => ({
+                    name: names.get(s.employee_id) ?? 'Unknown',
+                    start: hhmm(s.start_time),
+                    end: hhmm(s.end_time),
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_roster',
+        area: 'team_roster',
+        description: 'The business roster for a date range: every shift with who is on it, including drafts and unassigned shifts. Optionally filter by a person\'s name. Default: the next 7 days.',
+        parameters: {
+            type: 'object',
+            properties: {
+                from: dateParam('First day.'),
+                to: dateParam('Last day, inclusive. At most 31 days after from.'),
+                employee_name: { type: 'string', description: 'Part of a first or last name to filter by.' },
+            },
+        },
+        async run(ctx, args) {
+            const { from, to } = argRange(args, ctx.today, 7);
+            const { data, error } = await ctx.admin
+                .from('Shift')
+                .select('employee_id, shift_date, start_time, end_time, shift_type, shift_status')
+                .eq('business_id', ctx.actor.business_id)
+                .gte('shift_date', from)
+                .lte('shift_date', to)
+                .order('start_time', { ascending: true })
+                .limit(400);
+            if (error) fail('the roster', error);
+            const names = await namesFor(ctx, (data ?? []).map((s: any) => s.employee_id));
+            const filter = typeof args.employee_name === 'string' ? args.employee_name.trim().toLowerCase() : '';
+            const shifts = (data ?? [])
+                .map((s: any) => ({
+                    date: localDateOf(s.shift_date),
+                    name: s.employee_id ? names.get(s.employee_id) ?? 'Unknown' : 'Unassigned',
+                    start: hhmm(s.start_time),
+                    end: hhmm(s.end_time),
+                    type: s.shift_type,
+                    status: s.shift_status,
+                }))
+                .filter((s) => !filter || s.name.toLowerCase().includes(filter));
+            return { from, to, shifts };
+        },
+    },
+    {
+        name: 'get_attendance',
+        area: 'team_attendance',
+        description: 'Who is rostered on a day and whether they have clocked in or out. Default: today.',
+        parameters: { type: 'object', properties: { date: dateParam('The day.') } },
+        async run(ctx, args) {
+            const date = argDate(args.date, ctx.today);
+            const shifts = (await publishedShiftsOn(ctx, date)).filter((s: any) => s.employee_id);
+            const { data: logs, error } = await ctx.admin
+                .from('AttendanceLog')
+                .select('employee_id, event_type, timestamp')
+                .eq('business_id', ctx.actor.business_id)
+                .in('event_type', ['CLOCK_IN', 'CLOCK_OUT'])
+                .gte('timestamp', createBusinessTimestamp(date, '00:00', ctx.timezone))
+                .lt('timestamp', createBusinessTimestamp(addDaysToDate(date, 1), '00:00', ctx.timezone))
+                .order('timestamp', { ascending: true });
+            if (error) fail('attendance', error);
+
+            const byEmployee = new Map<string, { in?: string; out?: string }>();
+            for (const l of logs ?? []) {
+                const row = byEmployee.get(l.employee_id) ?? {};
+                if (l.event_type === 'CLOCK_IN' && !row.in) row.in = l.timestamp;
+                if (l.event_type === 'CLOCK_OUT') row.out = l.timestamp;
+                byEmployee.set(l.employee_id, row);
+            }
+            const ids = [...shifts.map((s: any) => s.employee_id), ...byEmployee.keys()];
+            const names = await namesFor(ctx, ids);
+            const rostered = new Set(shifts.map((s: any) => s.employee_id));
+
+            const people = shifts.map((s: any) => {
+                const a = byEmployee.get(s.employee_id) ?? {};
+                return {
+                    name: names.get(s.employee_id) ?? 'Unknown',
+                    rostered: `${hhmm(s.start_time)}–${hhmm(s.end_time)}`,
+                    clocked_in: a.in ? getTimeInTimezone(a.in, ctx.timezone) : null,
+                    clocked_out: a.out ? getTimeInTimezone(a.out, ctx.timezone) : null,
+                    status: !a.in ? 'not clocked in' : a.out && a.out > a.in ? 'finished' : 'on shift',
+                };
+            });
+            const unrostered = [...byEmployee.keys()]
+                .filter((id) => !rostered.has(id))
+                .map((id) => ({ name: names.get(id) ?? 'Unknown', note: 'clocked in without a rostered shift' }));
+            return { date, people, unrostered };
+        },
+    },
+    {
+        name: 'get_my_leave',
+        area: 'own_leave',
+        description: "The asking person's leave balances for this year and their recent and upcoming leave requests.",
+        parameters: { type: 'object', properties: {} },
+        async run(ctx) {
+            const year = Number(ctx.today.slice(0, 4));
+            const [balRes, reqRes] = await Promise.all([
+                ctx.admin
+                    .from('LeaveBalance')
+                    .select('accrued_hours, taken_hours, pending_hours, LeaveType(name)')
+                    .eq('business_id', ctx.actor.business_id)
+                    .eq('employee_id', ctx.actor.employee_id!)
+                    .eq('year', year),
+                ctx.admin
+                    .from('LeaveRequest')
+                    .select('start_date, end_date, total_hours, status, LeaveType(name)')
+                    .eq('business_id', ctx.actor.business_id)
+                    .eq('employee_id', ctx.actor.employee_id!)
+                    .gte('end_date', addDaysToDate(ctx.today, -60))
+                    .order('start_date', { ascending: true })
+                    .limit(20),
+            ]);
+            if (balRes.error) fail('your leave balances', balRes.error);
+            if (reqRes.error) fail('your leave requests', reqRes.error);
+            return {
+                year,
+                balances: (balRes.data ?? []).map((b: any) => ({
+                    type: b.LeaveType?.name ?? 'Leave',
+                    remaining_hours: Math.max(0, (b.accrued_hours || 0) - (b.taken_hours || 0)),
+                    pending_hours: b.pending_hours || 0,
+                })),
+                requests: (reqRes.data ?? []).map((r: any) => ({
+                    type: r.LeaveType?.name ?? 'Leave',
+                    from: r.start_date,
+                    to: r.end_date,
+                    hours: r.total_hours,
+                    status: r.status,
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_team_leave',
+        area: 'team_leave',
+        description: 'Leave requests across the team that overlap a date range, optionally by status. Default: the next 30 days, any status.',
+        parameters: {
+            type: 'object',
+            properties: {
+                from: dateParam('First day.'),
+                to: dateParam('Last day, inclusive.'),
+                status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'cancelled'] },
+            },
+        },
+        async run(ctx, args) {
+            const { from, to } = argRange(args, ctx.today, 30);
+            let q = ctx.admin
+                .from('LeaveRequest')
+                .select('employee_id, start_date, end_date, total_hours, status, LeaveType(name)')
+                .eq('business_id', ctx.actor.business_id)
+                .lte('start_date', to)
+                .gte('end_date', from)
+                .order('start_date', { ascending: true })
+                .limit(100);
+            if (typeof args.status === 'string') q = q.eq('status', args.status);
+            const { data, error } = await q;
+            if (error) fail('team leave', error);
+            const names = await namesFor(ctx, (data ?? []).map((r: any) => r.employee_id));
+            // No reason field: it can carry medical detail, and the app shows
+            // it only on the request itself.
+            return {
+                from,
+                to,
+                requests: (data ?? []).map((r: any) => ({
+                    name: names.get(r.employee_id) ?? 'Unknown',
+                    type: r.LeaveType?.name ?? 'Leave',
+                    from: r.start_date,
+                    to: r.end_date,
+                    hours: r.total_hours,
+                    status: r.status,
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_pending_approvals',
+        area: 'team_approvals',
+        description: 'Everything waiting for a manager or owner decision: leave requests, shift swaps and attendance corrections.',
+        parameters: { type: 'object', properties: {} },
+        async run(ctx) {
+            const biz = ctx.actor.business_id;
+            const [leaveRes, swapRes, editRes] = await Promise.all([
+                ctx.admin
+                    .from('LeaveRequest')
+                    .select('employee_id, start_date, end_date, total_hours, LeaveType(name)')
+                    .eq('business_id', biz)
+                    .eq('status', 'pending')
+                    .order('start_date', { ascending: true })
+                    .limit(30),
+                ctx.admin
+                    .from('ShiftSwapRequest')
+                    .select('requester_id, target_employee_id, Shift:shift_id(start_time, end_time)')
+                    .eq('business_id', biz)
+                    .eq('status', 'pending_approval')
+                    .limit(30),
+                ctx.admin
+                    .from('AttendanceEditRequest')
+                    .select('employee_id, requested_actual_start, requested_actual_end, created_at')
+                    .eq('business_id', biz)
+                    .eq('status', 'pending')
+                    .limit(30),
+            ]);
+            if (leaveRes.error) fail('pending leave', leaveRes.error);
+            if (swapRes.error) fail('pending swaps', swapRes.error);
+            // Attendance corrections are optional on older databases.
+            const edits = editRes.error ? [] : editRes.data ?? [];
+
+            const names = await namesFor(ctx, [
+                ...(leaveRes.data ?? []).map((r: any) => r.employee_id),
+                ...(swapRes.data ?? []).flatMap((s: any) => [s.requester_id, s.target_employee_id]),
+                ...edits.map((e: any) => e.employee_id),
+            ]);
+            return {
+                leave: (leaveRes.data ?? []).map((r: any) => ({
+                    name: names.get(r.employee_id) ?? 'Unknown',
+                    type: r.LeaveType?.name ?? 'Leave',
+                    from: r.start_date,
+                    to: r.end_date,
+                    hours: r.total_hours,
+                })),
+                shift_swaps: (swapRes.data ?? []).map((s: any) => ({
+                    from_person: names.get(s.requester_id) ?? 'Unknown',
+                    to_person: s.target_employee_id ? names.get(s.target_employee_id) ?? 'Unknown' : 'Open offer',
+                    shift_date: localDateOf(s.Shift?.start_time),
+                    shift: `${hhmm(s.Shift?.start_time)}–${hhmm(s.Shift?.end_time)}`,
+                })),
+                attendance_corrections: edits.map((e: any) => ({
+                    name: names.get(e.employee_id) ?? 'Unknown',
+                    requested_start: e.requested_actual_start ? getTimeInTimezone(e.requested_actual_start, ctx.timezone) : null,
+                    requested_end: e.requested_actual_end ? getTimeInTimezone(e.requested_actual_end, ctx.timezone) : null,
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_my_tasks',
+        area: 'own_tasks',
+        description: "The tasks, order checks, compliance logs and sales entries on the asking person's own shift(s) for a day. Default: today.",
+        parameters: { type: 'object', properties: { date: dateParam('The day.') } },
+        async run(ctx, args) {
+            const date = argDate(args.date, ctx.today);
+            const shifts = await publishedShiftsOn(ctx, date, ctx.actor.employee_id);
+            if (shifts.length === 0) return { date, note: 'You are not rostered on this day.' };
+            const { data, error } = await ctx.admin
+                .from('ShiftChecklistItem')
+                .select('shift_id, task_text, status, is_required, item_type, sort_order')
+                .eq('business_id', ctx.actor.business_id)
+                .in('shift_id', shifts.map((s: any) => s.shift_id))
+                .order('sort_order', { ascending: true });
+            if (error) fail('your tasks', error);
+            return {
+                date,
+                shifts: shifts.map((s: any) => ({
+                    shift: `${hhmm(s.start_time)}–${hhmm(s.end_time)}`,
+                    tasks: (data ?? [])
+                        .filter((t: any) => t.shift_id === s.shift_id)
+                        .map((t: any) => ({
+                            task: t.task_text,
+                            kind: t.item_type ?? 'task',
+                            status: t.status,
+                            required: t.is_required,
+                        })),
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_task_progress',
+        area: 'team_tasks',
+        description: 'Task, compliance log and sales entry progress on every published shift for a day, with what is still pending. Default: today.',
+        parameters: { type: 'object', properties: { date: dateParam('The day.') } },
+        async run(ctx, args) {
+            const date = argDate(args.date, ctx.today);
+            const shifts = await publishedShiftsOn(ctx, date);
+            if (shifts.length === 0) return { date, shifts: [] };
+            const { data, error } = await ctx.admin
+                .from('ShiftChecklistItem')
+                .select('shift_id, task_text, status, item_type, is_required')
+                .eq('business_id', ctx.actor.business_id)
+                .in('shift_id', shifts.map((s: any) => s.shift_id));
+            if (error) fail('task progress', error);
+            const names = await namesFor(ctx, shifts.map((s: any) => s.employee_id));
+            return {
+                date,
+                shifts: shifts.map((s: any) => {
+                    const items = (data ?? []).filter((t: any) => t.shift_id === s.shift_id);
+                    const pending = items.filter((t: any) => t.status === 'pending');
+                    return {
+                        name: s.employee_id ? names.get(s.employee_id) ?? 'Unknown' : 'Unassigned',
+                        shift: `${hhmm(s.start_time)}–${hhmm(s.end_time)}`,
+                        total: items.length,
+                        done: items.filter((t: any) => t.status === 'done').length,
+                        not_done: items.filter((t: any) => t.status === 'not_done').length,
+                        pending: pending.length,
+                        pending_items: pending.slice(0, 10).map((t: any) => ({
+                            task: t.task_text,
+                            kind: t.item_type ?? 'task',
+                            required: t.is_required,
+                        })),
+                    };
+                }),
+            };
+        },
+    },
+    {
+        name: 'get_orders',
+        area: 'team_orders',
+        description: "The day's stock order by category: what is to order, what has been ordered, and any issues. Default: today.",
+        parameters: { type: 'object', properties: { date: dateParam('The order day.') } },
+        async run(ctx, args) {
+            const date = argDate(args.date, ctx.today);
+            const { data, error } = await ctx.admin
+                .from('DailyOrderTask')
+                .select('stock_status, order_status, suggested_qty, final_qty, comment_reason, item:OrderGuideItem(product_name, unit), category:OrderCategory(category_name)')
+                .eq('business_id', ctx.actor.business_id)
+                .eq('order_date', date)
+                .limit(500);
+            if (error) fail('orders', error);
+
+            const byCategory = new Map<string, any[]>();
+            for (const row of data ?? []) {
+                const name = (row as any).category?.category_name ?? 'Uncategorised';
+                byCategory.set(name, [...(byCategory.get(name) ?? []), row]);
+            }
+            return {
+                date,
+                categories: [...byCategory.entries()].map(([category, rows]) => ({
+                    category,
+                    items: rows.length,
+                    pending: rows.filter((r) => r.order_status === 'pending').length,
+                    ordered: rows.filter((r) => r.order_status === 'ordered').length,
+                    not_required: rows.filter((r) => r.order_status === 'not_required').length,
+                    issues: rows
+                        .filter((r) => r.order_status === 'issue')
+                        .map((r) => ({ product: r.item?.product_name ?? 'Item', note: r.comment_reason })),
+                    to_order: rows
+                        .filter((r) => r.order_status === 'pending' && (r.stock_status === 'low' || r.stock_status === 'out_of_stock'))
+                        .slice(0, 25)
+                        .map((r) => ({
+                            product: r.item?.product_name ?? 'Item',
+                            qty: r.final_qty ?? r.suggested_qty,
+                            unit: r.item?.unit ?? null,
+                            stock: r.stock_status,
+                        })),
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_sales_summary',
+        area: 'sales',
+        description: 'Takings per trading day from saved shift dockets: nett, cash and EFTPOS sales, and any flagged cash variances. Default: the last 7 days.',
+        parameters: {
+            type: 'object',
+            properties: { from: dateParam('First trading day.'), to: dateParam('Last trading day, inclusive.') },
+        },
+        async run(ctx, args) {
+            const { from, to } = argRange(
+                { from: args.from ?? addDaysToDate(ctx.today, -6), to: args.to ?? ctx.today },
+                ctx.today,
+                7
+            );
+            const { data, error } = await ctx.admin
+                .from('ShiftSale')
+                .select('trading_date, nett_sales, cash_sales, eftpos_sales, variance_flagged')
+                .eq('business_id', ctx.actor.business_id)
+                .gte('trading_date', from)
+                .lte('trading_date', to)
+                .order('trading_date', { ascending: true });
+            if (error) fail('sales', error);
+
+            const days = new Map<string, { shifts: number; nett: number; cash: number; eftpos: number; flagged: number }>();
+            for (const s of data ?? []) {
+                const d = days.get(s.trading_date) ?? { shifts: 0, nett: 0, cash: 0, eftpos: 0, flagged: 0 };
+                d.shifts += 1;
+                d.nett += Number(s.nett_sales) || 0;
+                d.cash += Number(s.cash_sales) || 0;
+                d.eftpos += Number(s.eftpos_sales) || 0;
+                if (s.variance_flagged) d.flagged += 1;
+                days.set(s.trading_date, d);
+            }
+            const round = (n: number) => Math.round(n * 100) / 100;
+            const list = [...days.entries()].map(([date, d]) => ({
+                date,
+                shifts: d.shifts,
+                nett_sales: round(d.nett),
+                cash_sales: round(d.cash),
+                eftpos_sales: round(d.eftpos),
+                flagged_variances: d.flagged,
+            }));
+            return {
+                from,
+                to,
+                currency: 'AUD',
+                days: list,
+                total_nett_sales: round(list.reduce((sum, d) => sum + d.nett_sales, 0)),
+            };
+        },
+    },
+];
+
+/** The tools this person may use, in OpenAI/OpenRouter function format. */
+export function toolsFor(actor: AuthUser) {
+    return TOOLS.filter((t) => canReadArea(actor, t.area)).map((t) => ({
+        type: 'function' as const,
+        function: { name: t.name, description: t.description, parameters: t.parameters },
+    }));
+}
+
+/** Names only, for tests and the system prompt. */
+export function toolNamesFor(actor: AuthUser): string[] {
+    return TOOLS.filter((t) => canReadArea(actor, t.area)).map((t) => t.name);
+}
+
+/**
+ * Run one tool call. Re-checks the area: the model may name a tool it was not
+ * offered, and that must be refused here, not trusted.
+ */
+export async function runTool(ctx: ToolContext, name: string, args: Record<string, any>): Promise<unknown> {
+    const tool = TOOLS.find((t) => t.name === name);
+    if (!tool) return { error: `Unknown tool ${name}.` };
+    if (!canReadArea(ctx.actor, tool.area)) return { error: 'You do not have access to this information.' };
+    try {
+        return await tool.run(ctx, args ?? {});
+    } catch (err: any) {
+        return { error: err?.message || 'That lookup failed.' };
+    }
+}
