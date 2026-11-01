@@ -1027,13 +1027,24 @@ export const MOBILE_BAR_KEYS: Partial<Record<NavRole, ModuleKey[]>> = {
 };
 
 /**
+ * The bar for any role without its own entry above (owner, supervisor, custom).
+ * Employees is deliberately left off — it lives under More.
+ */
+export const DEFAULT_MOBILE_BAR_KEYS: ModuleKey[] = ['dashboard', 'roster', 'attendance', 'checklists'];
+
+/**
  * The modules for the bottom bar: the role's pick list where one exists, then
  * the flat list in order to fill whatever slots remain. A picked module the
  * role cannot actually reach is skipped rather than shown as a dead tab.
+ *
+ * A pick list also caps the bar at its own length, so a role that picks three
+ * gets three tabs (plus More) instead of the flat list's next entry sneaking
+ * into the fourth slot. Backfill only replaces picks the role cannot reach.
  */
 export function mobileBarItems(entries: NavEntry[], role: string, limit: number): FlatNavItem[] {
     const flat = flattenNavEntries(entries);
-    const picks = MOBILE_BAR_KEYS[role as NavRole] ?? [];
+    const picks = MOBILE_BAR_KEYS[role as NavRole] ?? DEFAULT_MOBILE_BAR_KEYS;
+    if (picks.length > 0) limit = Math.min(limit, picks.length);
 
     const chosen: FlatNavItem[] = [];
     for (const key of picks) {
