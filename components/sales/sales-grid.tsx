@@ -235,12 +235,24 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete }
                                             <>
                                                 {columns.map((column) => {
                                                     const clerk = day.by_clerk.find((c) => c.bucket_key === column.bucket_key);
+                                                    const matchingRec = records.find((r) => r.operator_label.toLowerCase() === column.label.toLowerCase());
+                                                    const recStamp = matchingRec?.entered_at || matchingRec?.submitted_at || matchingRec?.created_at;
+                                                    const cellTitle = matchingRec
+                                                        ? `${column.label}: ${matchingRec.entered_by_name ? `Entered by ${matchingRec.entered_by_name}` : "Entered"}${recStamp ? ` at ${new Date(recStamp).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit", hour12: true })}` : ""}`
+                                                        : undefined;
+
                                                     return (
                                                         <React.Fragment key={column.bucket_key}>
-                                                            <td className="border-b border-l border-border px-4 py-3 text-right tabular-nums">
+                                                            <td
+                                                                className="border-b border-l border-border px-4 py-3 text-right tabular-nums"
+                                                                title={cellTitle}
+                                                            >
                                                                 {clerk ? formatCurrency(clerk.cash_sales) : "—"}
                                                             </td>
-                                                            <td className="border-b border-border px-4 py-3 text-right tabular-nums">
+                                                            <td
+                                                                className="border-b border-border px-4 py-3 text-right tabular-nums"
+                                                                title={cellTitle}
+                                                            >
                                                                 {clerk ? formatCurrency(clerk.card_sales) : "—"}
                                                             </td>
                                                         </React.Fragment>

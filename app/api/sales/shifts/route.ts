@@ -71,7 +71,52 @@ export async function GET(request: NextRequest) {
             return query;
         }, 'ShiftSale');
 
-        return successResponse(shifts);
+        // Resolve entered_by and entered_by_employee_id to human names
+        const userIds = Array.from(new Set(shifts.map((s: any) => s.entered_by).filter(Boolean)));
+        const empIds = Array.from(new Set(shifts.map((s: any) => s.entered_by_employee_id).filter(Boolean)));
+
+        const userNameMap: Record<string, string> = {};
+        if (userIds.length > 0) {
+            const { data: users } = await supabase
+                .from('User')
+                .select('user_id, first_name, last_name')
+                .in('user_id', userIds);
+            if (users) {
+                for (const u of users) {
+                    const name = [u.first_name, u.last_name].filter(Boolean).join(' ').trim();
+                    if (name) userNameMap[u.user_id] = name;
+                }
+            }
+        }
+
+        const empNameMap: Record<string, string> = {};
+        if (empIds.length > 0) {
+            const { data: employees } = await supabase
+                .from('Employee')
+                .select('employee_id, first_name, last_name')
+                .in('employee_id', empIds);
+            if (employees) {
+                for (const e of employees) {
+                    const name = [e.first_name, e.last_name].filter(Boolean).join(' ').trim();
+                    if (name) empNameMap[e.employee_id] = name;
+                }
+            }
+        }
+
+        const enrichedShifts = shifts.map((s: any) => {
+            const enteredByName =
+                (s.entered_by_employee_id && empNameMap[s.entered_by_employee_id]) ||
+                (s.entered_by && userNameMap[s.entered_by]) ||
+                null;
+            const enteredAt = s.submitted_at || s.created_at || null;
+            return {
+                ...s,
+                entered_by_name: enteredByName,
+                entered_at: enteredAt,
+            };
+        });
+
+        return successResponse(enrichedShifts);
     } catch (error: any) {
         console.error('List shift sales error:', error);
         return errorResponse('Internal server error', 500);
@@ -175,6 +220,8 @@ export async function POST(request: NextRequest) {
             extraction_confidence: body.extraction_confidence ?? null,
             reviewed_by: authUser.user_id,
             reviewed_at: new Date().toISOString(),
+            entered_by: authUser.user_id,
+            submitted_at: new Date().toISOString(),
             notes: body.notes || null,
         };
 

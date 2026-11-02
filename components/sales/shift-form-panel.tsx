@@ -70,6 +70,12 @@ export interface ShiftRecord {
     trading_date: string;
     operator_label: string;
     notes: string | null;
+    entered_by?: string | null;
+    entered_by_employee_id?: string | null;
+    entered_by_name?: string | null;
+    entered_at?: string | null;
+    submitted_at?: string | null;
+    created_at?: string | null;
     [figure: string]: unknown;
 }
 
@@ -798,6 +804,19 @@ export function ShiftFormPanel({
                                         onChange={(e) => setRow(row.key, "operator_label", e.target.value)}
                                         disabled={disabled}
                                     />
+                                    {(() => {
+                                        const rec = records.find((r) => r.shift_sale_id === row.shift_sale_id);
+                                        if (!rec || (!rec.entered_by_name && !rec.submitted_at && !rec.created_at)) return null;
+                                        const stamp = rec.entered_at || rec.submitted_at || rec.created_at;
+                                        return (
+                                            <p className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))] truncate">
+                                                {rec.entered_by_name ? `Entered by ${rec.entered_by_name}` : "Entered"}
+                                                {stamp && (
+                                                    <> · {new Date(stamp).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit", hour12: true })}</>
+                                                )}
+                                            </p>
+                                        );
+                                    })()}
                                 </div>
 
                                 <div>

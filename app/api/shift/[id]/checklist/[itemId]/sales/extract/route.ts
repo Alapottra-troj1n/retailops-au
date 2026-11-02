@@ -114,6 +114,11 @@ export async function POST(
             timezone,
         });
 
+        // Ensure trading_date is never taken or returned by extraction in shift sales tasks
+        if (extraction.fields && 'trading_date' in extraction.fields) {
+            delete extraction.fields.trading_date;
+        }
+
         return successResponse(
             {
                 ...extraction,
