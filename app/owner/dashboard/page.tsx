@@ -15,15 +15,15 @@ import {
     DollarSign, AlertTriangle, TrendingUp,
     Clock, ClipboardList, ArrowRight, CheckCircle2,
     Users, User, Filter, BarChart3, Calendar,
-    Search, Check, X, ChevronDown
+    Search, Check, X, ChevronDown, CreditCard, Banknote
 } from "lucide-react";
 import {
     ResponsiveContainer, BarChart, Bar, AreaChart, Area,
     XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine
 } from "recharts";
 
-type PeriodOption = "weekly" | "fortnightly" | "monthly";
-type LabourCostPeriod = "today" | "weekly" | "fortnightly" | "monthly";
+type PeriodOption = "daily" | "weekly" | "fortnightly" | "monthly";
+type LabourCostPeriod = "daily" | "weekly" | "fortnightly" | "monthly";
 
 export default function OwnerDashboardPage() {
     const { user: authUser } = useAuth();
@@ -39,8 +39,9 @@ export default function OwnerDashboardPage() {
     }, []);
 
     // Filters state
-    const [labourCostFilter, setLabourCostFilter] = useState<LabourCostPeriod>("today");
+    const [labourCostFilter, setLabourCostFilter] = useState<LabourCostPeriod>("daily");
     const [labourVsRevenuePeriod, setLabourVsRevenuePeriod] = useState<PeriodOption>("weekly");
+    const [salesReportPeriod, setSalesReportPeriod] = useState<PeriodOption>("weekly");
     const [trendPeriod, setTrendPeriod] = useState<PeriodOption>("weekly");
     const [trendEmployeeId, setTrendEmployeeId] = useState<string>("all");
     const [employeeSearch, setEmployeeSearch] = useState<string>("");
@@ -64,7 +65,18 @@ export default function OwnerDashboardPage() {
         staleTime: 60 * 1000,
     });
 
-    // 3. Fetch Average Labour Time Trend Report with period and employee filter
+    // 3. Fetch Sales Report analytics with period filter
+    const {
+        data: salesReport,
+        isLoading: isSalesLoading,
+        isFetching: isSalesFetching,
+    } = useQuery({
+        queryKey: ["owner-sales-report", salesReportPeriod],
+        queryFn: () => apiGet<any>(`/analytics/sales-report?period=${salesReportPeriod}`),
+        staleTime: 60 * 1000,
+    });
+
+    // 4. Fetch Average Labour Time Trend Report with period and employee filter
     const {
         data: trendReport,
         isLoading: isTrendLoading,
@@ -78,7 +90,7 @@ export default function OwnerDashboardPage() {
         staleTime: 60 * 1000,
     });
 
-    // 4. Fetch Employees list for the employee filter dropdown
+    // 5. Fetch Employees list for the employee filter dropdown
     const { data: employeesResponse } = useQuery({
         queryKey: ["employees-list-dropdown"],
         queryFn: () => apiGet<any>("/employees?paginate=false"),
@@ -129,21 +141,24 @@ export default function OwnerDashboardPage() {
 
     // Multi-period labour stats for the Estimated Labour Cost card
     const periodLabourMap = labourAnalytics?.labour_by_period;
-    const activeLabourMetrics = periodLabourMap?.[labourCostFilter] ?? {
-        cost: summary?.estimated_labour_cost_today ?? 0,
-        revenue: 0,
-        hours: 0,
-        labour_percentage: 0,
-    };
+    const activeLabourMetrics = periodLabourMap?.[labourCostFilter]
+        ?? (labourCostFilter === "daily" ? (periodLabourMap?.["daily"] ?? periodLabourMap?.["today"]) : undefined)
+        ?? {
+            cost: summary?.estimated_labour_cost_today ?? 0,
+            revenue: 0,
+            hours: 0,
+            labour_percentage: 0,
+        };
 
     const labourCostPeriodLabels: Record<LabourCostPeriod, string> = {
-        today: "Today",
+        daily: "Today",
         weekly: "This Week (7d)",
         fortnightly: "Fortnight (14d)",
         monthly: "Month (30d)",
     };
 
     const periodPillLabels: Record<PeriodOption, string> = {
+        daily: "Daily",
         weekly: "Weekly",
         fortnightly: "Fortnightly",
         monthly: "Monthly",
@@ -225,7 +240,7 @@ export default function OwnerDashboardPage() {
                     {/* Filter Segmented Pills */}
                     <div className="mt-4 pt-3 border-t border-[hsl(var(--border))]">
                         <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[hsl(var(--muted))]/40">
-                            {(["today", "weekly", "fortnightly", "monthly"] as LabourCostPeriod[]).map((period) => (
+                            {(["daily", "weekly", "fortnightly", "monthly"] as LabourCostPeriod[]).map((period) => (
                                 <button
                                     key={period}
                                     type="button"
@@ -237,7 +252,7 @@ export default function OwnerDashboardPage() {
                                             : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                                     )}
                                 >
-                                    {period === "fortnightly" ? "Fort." : period === "weekly" ? "Week" : period === "monthly" ? "Month" : "Today"}
+                                    {period === "fortnightly" ? "Fort." : period === "weekly" ? "Week" : period === "monthly" ? "Month" : "Daily"}
                                 </button>
                             ))}
                         </div>
@@ -377,9 +392,9 @@ export default function OwnerDashboardPage() {
                                 </p>
                             </div>
 
-                            {/* Filter Segmented Control: Weekly | Fortnightly | Monthly */}
+                            {/* Filter Segmented Control: Daily | Weekly | Fortnightly | Monthly */}
                             <div className="flex items-center self-start sm:self-auto gap-1 p-1 rounded-xl bg-[hsl(var(--muted))]/40 border border-[hsl(var(--border))]/50">
-                                {((["weekly", "fortnightly", "monthly"]) as PeriodOption[]).map((period) => (
+                                {((["daily", "weekly", "fortnightly", "monthly"]) as PeriodOption[]).map((period) => (
                                     <button
                                         key={period}
                                         type="button"
@@ -511,16 +526,272 @@ export default function OwnerDashboardPage() {
                                             );
                                         }}
                                     />
-                                    <Bar dataKey="revenue" fill="hsl(var(--brand))" radius={[4, 4, 0, 0]} name="Revenue" />
-                                    <Bar dataKey="labour" fill="hsl(var(--danger))" opacity={0.7} radius={[4, 4, 0, 0]} name="Labour Cost" />
+                                    <Bar dataKey="revenue" fill="hsl(var(--brand))" radius={[4, 4, 0, 0]} maxBarSize={56} name="Revenue" />
+                                    <Bar dataKey="labour" fill="hsl(var(--danger))" opacity={0.7} radius={[4, 4, 0, 0]} maxBarSize={56} name="Labour Cost" />
                                 </BarChart>
                             </ResponsiveContainer>
                         )}
                     </div>
+
+                    {/* Bottom Legend and Info Bar */}
+                    <div className="mt-4 pt-3 border-t border-[hsl(var(--border))] flex items-center justify-between text-xs text-[hsl(var(--muted-foreground))]">
+                        <div className="flex items-center gap-4">
+                            <div className="flex items-center gap-1.5">
+                                <span className="h-2.5 w-2.5 rounded-sm bg-[hsl(var(--brand))]" />
+                                <span className="font-medium">Revenue</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <span className="h-2.5 w-2.5 rounded-sm bg-[hsl(var(--danger))] opacity-70" />
+                                <span className="font-medium">Labour Cost</span>
+                            </div>
+                        </div>
+                        <span className="font-medium">
+                            {labourAnalytics?.chart_data?.length ?? 0} trading days recorded
+                        </span>
+                    </div>
                 </div>
 
-                {/* SECTION 2: AVERAGE LABOUR TIME TREND REPORT (WITH SEARCH & FILTER OPTIONS) */}
+                {/* SECTION 2: SALES REPORT GRAPH CHART WITH PERIOD FILTER */}
                 <div className="rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 sm:p-6 shadow-sm flex flex-col justify-between">
+                    <div>
+                        {/* Header with Title and Period Filter Pills */}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                    <h3 className="text-lg font-bold tracking-tight text-[hsl(var(--foreground))]">
+                                        Sales Report
+                                    </h3>
+                                    {isSalesFetching && !isSalesLoading && (
+                                        <span className="text-xs text-[hsl(var(--muted-foreground))] animate-pulse">
+                                            Updating...
+                                        </span>
+                                    )}
+                                </div>
+                                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                    Gross revenue breakdown &amp; payment tender ({salesReportPeriod})
+                                </p>
+                            </div>
+
+                            {/* Filter Segmented Control: Daily | Weekly | Fortnightly | Monthly */}
+                            <div className="flex items-center self-start sm:self-auto gap-1 p-1 rounded-xl bg-[hsl(var(--muted))]/40 border border-[hsl(var(--border))]/50 shrink-0 sm:ml-auto">
+                                {((["daily", "weekly", "fortnightly", "monthly"]) as PeriodOption[]).map((period) => (
+                                    <button
+                                        key={period}
+                                        type="button"
+                                        onClick={() => setSalesReportPeriod(period)}
+                                        className={cn(
+                                            "px-2.5 py-1 text-xs font-bold rounded-lg transition-all text-center",
+                                            salesReportPeriod === period
+                                                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-xs"
+                                                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                                        )}
+                                    >
+                                        {periodPillLabels[period]}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Key Summary Chips */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-6 p-3 rounded-xl bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))]/40">
+                            <div>
+                                <span className="text-xs font-medium text-[hsl(var(--muted-foreground))] block">
+                                    Total Sales
+                                </span>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                    <span className="h-2 w-2 rounded-full bg-[hsl(var(--brand))]" />
+                                    <span className="text-sm sm:text-base font-bold tabular-nums">
+                                        ${(salesReport?.total_sales || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <span className="text-xs font-medium text-[hsl(var(--muted-foreground))] block">
+                                    Card (EFTPOS)
+                                </span>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                    <span className="h-2 w-2 rounded-full bg-[hsl(var(--brand))]" />
+                                    <span className="text-sm sm:text-base font-bold tabular-nums">
+                                        ${(salesReport?.card_sales || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                    <span className="text-xs text-[hsl(var(--muted-foreground))] hidden sm:inline">
+                                        ({salesReport?.card_percentage ?? 0}%)
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <span className="text-xs font-medium text-[hsl(var(--muted-foreground))] block">
+                                    Cash Takings
+                                </span>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                    <span className="h-2 w-2 rounded-full bg-[hsl(var(--success))]" />
+                                    <span className="text-sm sm:text-base font-bold tabular-nums text-[hsl(var(--success-fg))]">
+                                        ${(salesReport?.cash_sales || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                    <span className="text-xs text-[hsl(var(--muted-foreground))] hidden sm:inline">
+                                        ({salesReport?.cash_percentage ?? 0}%)
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <span className="text-xs font-medium text-[hsl(var(--muted-foreground))] block">
+                                    Daily Average
+                                </span>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                    <span className="h-2 w-2 rounded-full bg-[hsl(var(--muted-foreground))]" />
+                                    <span className="text-sm sm:text-base font-bold tabular-nums">
+                                        ${(salesReport?.avg_daily_sales || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Chart Container */}
+                    <div className="h-72 sm:h-80 w-full">
+                        {isSalesLoading ? (
+                            <div className="h-full flex items-center justify-center text-xs text-[hsl(var(--muted-foreground))] animate-pulse">
+                                Loading sales report data...
+                            </div>
+                        ) : !salesReport?.chart_data || salesReport.chart_data.length === 0 ? (
+                            <div className="h-full flex flex-col items-center justify-center text-center p-6 text-xs text-[hsl(var(--muted-foreground))]">
+                                <CreditCard size={28} className="text-[hsl(var(--muted-foreground))]/60 mb-2" />
+                                <p className="font-semibold text-[hsl(var(--foreground))]">No sales data for this period</p>
+                                <p className="mt-1 max-w-xs">Record daily sales in the sales register or upload shift sales dockets to view takings analytics.</p>
+                            </div>
+                        ) : (
+                            <ResponsiveContainer width="100%" height="100%">
+                                <BarChart
+                                    data={salesReport?.chart_data || []}
+                                    margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
+                                >
+                                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                                    <XAxis
+                                        dataKey="date"
+                                        axisLine={false}
+                                        tickLine={false}
+                                        tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                                        interval={salesReportPeriod === "monthly" ? 2 : 0}
+                                    />
+                                    <YAxis
+                                        axisLine={false}
+                                        tickLine={false}
+                                        tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                                        tickFormatter={(val) => `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`}
+                                    />
+                                    <Tooltip
+                                        cursor={{ fill: "hsl(var(--muted))", opacity: 0.3 }}
+                                        content={({ active, payload }) => {
+                                            if (!active || !payload?.length) return null;
+                                            const d = payload[0].payload;
+                                            return (
+                                                <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-lg min-w-48 text-xs">
+                                                    <p className="font-bold text-[hsl(var(--foreground))] mb-1.5 border-b border-[hsl(var(--border))] pb-1">
+                                                        {d.dayOfWeek ? `${d.dayOfWeek}, ` : ""}{d.fullDate || d.date}
+                                                    </p>
+                                                    <div className="space-y-1.5">
+                                                        <div className="flex items-center justify-between">
+                                                            <span className="text-[hsl(var(--muted-foreground))]">Total Sales:</span>
+                                                            <span className="font-bold tabular-nums text-[hsl(var(--foreground))]">
+                                                                ${d.total_sales?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex items-center justify-between">
+                                                            <span className="text-[hsl(var(--muted-foreground))] flex items-center gap-1.5">
+                                                                <span className="h-2 w-2 rounded-full bg-[hsl(var(--brand))]" />
+                                                                Card (EFTPOS):
+                                                            </span>
+                                                            <span className="font-bold tabular-nums text-[hsl(var(--brand))]">
+                                                                ${d.card_sales?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex items-center justify-between">
+                                                            <span className="text-[hsl(var(--muted-foreground))] flex items-center gap-1.5">
+                                                                <span className="h-2 w-2 rounded-full bg-[hsl(var(--success))]" />
+                                                                Cash Takings:
+                                                            </span>
+                                                            <span className="font-bold tabular-nums text-[hsl(var(--success-fg))]">
+                                                                ${d.cash_sales?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                            </span>
+                                                        </div>
+                                                        {(d.gst_collected > 0 || d.transactions > 0) && (
+                                                            <div className="pt-1.5 border-t border-[hsl(var(--border))]/50 space-y-1">
+                                                                {d.gst_collected > 0 && (
+                                                                    <div className="flex items-center justify-between text-[hsl(var(--muted-foreground))]">
+                                                                        <span>GST Included:</span>
+                                                                        <span className="font-medium tabular-nums">
+                                                                            ${d.gst_collected?.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                                        </span>
+                                                                    </div>
+                                                                )}
+                                                                {d.transactions > 0 && (
+                                                                    <div className="flex items-center justify-between text-[hsl(var(--muted-foreground))]">
+                                                                        <span>Transactions:</span>
+                                                                        <span className="font-medium tabular-nums">{d.transactions} orders</span>
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        }}
+                                    />
+                                    {salesReport?.avg_daily_sales > 0 && (
+                                        <ReferenceLine
+                                            y={salesReport.avg_daily_sales}
+                                            stroke="hsl(var(--muted-foreground))"
+                                            strokeDasharray="4 4"
+                                            strokeOpacity={0.6}
+                                            label={{
+                                                value: `Avg: $${Math.round(salesReport.avg_daily_sales).toLocaleString()}`,
+                                                position: "right",
+                                                fill: "hsl(var(--muted-foreground))",
+                                                fontSize: 10,
+                                            }}
+                                        />
+                                    )}
+                                    <Bar dataKey="card_sales" stackId="tender" fill="hsl(var(--brand))" maxBarSize={56} name="Card (EFTPOS)" />
+                                    <Bar dataKey="cash_sales" stackId="tender" fill="hsl(var(--success))" radius={[4, 4, 0, 0]} maxBarSize={56} name="Cash" />
+                                </BarChart>
+                            </ResponsiveContainer>
+                        )}
+                    </div>
+
+                    {/* Bottom Legend and Actions Bar */}
+                    <div className="mt-4 pt-3 border-t border-[hsl(var(--border))] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-4 text-[hsl(var(--muted-foreground))]">
+                            <div className="flex items-center gap-1.5">
+                                <span className="h-2.5 w-2.5 rounded-sm bg-[hsl(var(--brand))]" />
+                                <span className="font-medium">Card (EFTPOS)</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <span className="h-2.5 w-2.5 rounded-sm bg-[hsl(var(--success))]" />
+                                <span className="font-medium">Cash</span>
+                            </div>
+                            {salesReport?.avg_daily_sales > 0 && (
+                                <div className="flex items-center gap-1.5 sm:flex">
+                                    <span className="w-3 border-b-2 border-dashed border-[hsl(var(--muted-foreground))]" />
+                                    <span className="font-medium">Daily Avg</span>
+                                </div>
+                            )}
+                        </div>
+
+                        <Link
+                            href="/owner/sales"
+                            className="inline-flex items-center gap-1 font-bold text-[hsl(var(--brand))] hover:text-[hsl(var(--brand-hover))] transition-colors"
+                        >
+                            <span>View Sales Register</span>
+                            <ArrowRight size={13} />
+                        </Link>
+                    </div>
+                </div>
+
+                {/* SECTION 3: AVERAGE LABOUR TIME TREND REPORT (WITH SEARCH & FILTER OPTIONS) */}
+                <div className="xl:col-span-2 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 sm:p-6 shadow-sm flex flex-col justify-between">
                     <div>
                         {/* 1. Header with Title & Period Filter Pills */}
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -542,7 +813,7 @@ export default function OwnerDashboardPage() {
 
                             {/* Time Period Filter Pills pinned to right edge */}
                             <div className="flex items-center self-start sm:self-auto gap-1 p-1 rounded-xl bg-[hsl(var(--muted))]/40 border border-[hsl(var(--border))]/50 shrink-0 sm:ml-auto">
-                                {((["weekly", "fortnightly", "monthly"]) as PeriodOption[]).map((period) => (
+                                {((["daily", "weekly", "fortnightly", "monthly"]) as PeriodOption[]).map((period) => (
                                     <button
                                         key={period}
                                         type="button"
@@ -562,7 +833,7 @@ export default function OwnerDashboardPage() {
 
                         {/* 2. Employee Search & Filter Controls Bar */}
                         <div className="flex flex-wrap items-center justify-between gap-2.5 mb-5 p-2.5 rounded-xl bg-[hsl(var(--muted))]/20 border border-[hsl(var(--border))]/40">
-                            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                            <div className="flex items-center gap-2 flex-1 min-w-50">
                                 <span className="text-xs font-semibold text-[hsl(var(--muted-foreground))] shrink-0 flex items-center gap-1.5">
                                     <Filter size={13} className="text-[hsl(var(--brand))]" />
                                     Employee:
@@ -867,8 +1138,8 @@ export default function OwnerDashboardPage() {
                                         strokeWidth={2.5}
                                         fillOpacity={1}
                                         fill="url(#labourHoursGradient)"
-                                        dot={{ r: 3, fill: "hsl(var(--brand))", strokeWidth: 1.5, stroke: "hsl(var(--card))" }}
-                                        activeDot={{ r: 5, fill: "hsl(var(--brand))" }}
+                                        dot={{ r: 4, fill: "hsl(var(--brand))", strokeWidth: 1.5, stroke: "hsl(var(--card))" }}
+                                        activeDot={{ r: 6, fill: "hsl(var(--brand))" }}
                                         name="Hours"
                                     />
                                 </AreaChart>

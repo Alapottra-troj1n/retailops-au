@@ -23,6 +23,17 @@ describe('Owner Dashboard Labour Analytics Logic', () => {
             expect(days[6]).toBe('2026-11-02');
         });
 
+        it('generates exactly 1 day for daily view ending on anchor', () => {
+            const anchor = '2026-11-02';
+            const daysForPeriod = 1;
+            const days: string[] = [];
+            for (let i = 0; i < daysForPeriod; i++) {
+                days.push(shiftDateKey(anchor, i - (daysForPeriod - 1)));
+            }
+            expect(days).toHaveLength(1);
+            expect(days[0]).toBe('2026-11-02');
+        });
+
         it('handles leap years and month boundaries accurately', () => {
             expect(shiftDateKey('2024-03-01', -1)).toBe('2024-02-29'); // Leap year
             expect(shiftDateKey('2025-03-01', -1)).toBe('2025-02-28'); // Non-leap year
@@ -85,6 +96,41 @@ describe('Owner Dashboard Labour Analytics Logic', () => {
             expect(getStatus(28.0, 10000)).toBe('normal');
             expect(getStatus(20.0, 10000)).toBe('critical_low');
             expect(getStatus(0, 0)).toBe('normal');
+        });
+    });
+
+    describe('Sales Report Metrics & Tender Split', () => {
+        it('aggregates card and cash tender splits accurately', () => {
+            const cardSales = 11200.00;
+            const cashSales = 3650.00;
+            const totalSales = cardSales + cashSales;
+
+            const cardPct = Number(((cardSales / totalSales) * 100).toFixed(1));
+            const cashPct = Number(((cashSales / totalSales) * 100).toFixed(1));
+
+            expect(totalSales).toBe(14850.00);
+            expect(cardPct).toBe(75.4);
+            expect(cashPct).toBe(24.6);
+            expect(Number((cardPct + cashPct).toFixed(1))).toBe(100.0);
+        });
+
+        it('computes average daily sales and transaction value correctly', () => {
+            const totalSales = 14000.00;
+            const daysCount = 7;
+            const transactionCount = 280;
+
+            const avgDaily = Number((totalSales / daysCount).toFixed(2));
+            const avgBasket = Number((totalSales / transactionCount).toFixed(2));
+
+            expect(avgDaily).toBe(2000.00);
+            expect(avgBasket).toBe(50.00);
+        });
+
+        it('handles zero sales safely in tender percentages', () => {
+            const totalSales = 0;
+            const cardSales = 0;
+            const cardPct = totalSales > 0 ? (cardSales / totalSales) * 100 : 0;
+            expect(cardPct).toBe(0);
         });
     });
 

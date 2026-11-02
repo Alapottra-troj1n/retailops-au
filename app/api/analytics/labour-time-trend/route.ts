@@ -32,9 +32,11 @@ export async function GET(request: NextRequest) {
             ? 'monthly'
             : (periodParam === 'fortnightly' || periodParam === 'fortnight')
                 ? 'fortnightly'
-                : 'weekly';
+                : (periodParam === 'daily' || periodParam === 'today' || periodParam === 'day')
+                    ? 'daily'
+                    : 'weekly';
 
-        const daysForPeriod = periodKey === 'monthly' ? 30 : periodKey === 'fortnightly' ? 14 : 7;
+        const daysForPeriod = periodKey === 'monthly' ? 30 : periodKey === 'fortnightly' ? 14 : periodKey === 'daily' ? 1 : 7;
         const periodStartStr = shiftDateKey(nowInBusiness, -(daysForPeriod - 1));
         const periodEndStr = nowInBusiness;
 
@@ -139,9 +141,11 @@ export async function GET(request: NextRequest) {
             const dayNum = dateObj.getDate();
             const monthStr = dateObj.toLocaleDateString('en-AU', { month: 'short' });
 
-            const label = daysForPeriod <= 7
-                ? `${dayOfWeek} ${dayNum}`
-                : `${dayNum} ${monthStr}`;
+            const label = daysForPeriod === 1
+                ? `Today (${dayOfWeek})`
+                : daysForPeriod <= 7
+                    ? `${dayOfWeek} ${dayNum}`
+                    : `${dayNum} ${monthStr}`;
 
             chartData.push({
                 date: label,

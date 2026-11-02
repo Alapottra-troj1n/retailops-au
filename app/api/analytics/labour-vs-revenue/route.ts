@@ -34,9 +34,11 @@ export async function GET(request: NextRequest) {
             ? 'monthly'
             : (periodParam === 'fortnightly' || periodParam === 'fortnight')
                 ? 'fortnightly'
-                : 'weekly';
+                : (periodParam === 'daily' || periodParam === 'today' || periodParam === 'day')
+                    ? 'daily'
+                    : 'weekly';
 
-        const daysForPeriod = periodKey === 'monthly' ? 30 : periodKey === 'fortnightly' ? 14 : 7;
+        const daysForPeriod = periodKey === 'monthly' ? 30 : periodKey === 'fortnightly' ? 14 : periodKey === 'daily' ? 1 : 7;
 
         // Query up to 30 days ago to cover all periods for summary cards simultaneously
         const queryStart = customFrom || shiftDateKey(nowInBusiness, -29);
@@ -124,9 +126,11 @@ export async function GET(request: NextRequest) {
             const dayNum = dateObj.getDate();
             const monthStr = dateObj.toLocaleDateString('en-AU', { month: 'short' });
 
-            const label = daysForPeriod <= 7
-                ? `${dayOfWeek} ${dayNum}`
-                : `${dayNum} ${monthStr}`;
+            const label = daysForPeriod === 1
+                ? `Today (${dayOfWeek})`
+                : daysForPeriod <= 7
+                    ? `${dayOfWeek} ${dayNum}`
+                    : `${dayNum} ${monthStr}`;
 
             chartData.push({
                 date: label,
@@ -198,6 +202,7 @@ export async function GET(request: NextRequest) {
             chart_data: chartData,
             labour_by_period: {
                 today: todayMetrics,
+                daily: todayMetrics,
                 weekly: calcPeriodMetrics(7),
                 fortnightly: calcPeriodMetrics(14),
                 monthly: calcPeriodMetrics(30)
