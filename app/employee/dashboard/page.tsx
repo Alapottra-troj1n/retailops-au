@@ -8,7 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/badge";
 import { apiGet } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
-import { CalendarDays, Clock, Umbrella, DollarSign, ClipboardList } from "lucide-react";
+import { CalendarDays, Clock, ClipboardList } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
@@ -17,6 +17,7 @@ import { formatDecimalHours } from "@/lib/utils";
 import { useClientNow } from "@/hooks/use-client-now";
 import { businessNow } from "@/lib/business-time";
 import { classifyShiftsByTime, formatShiftDate, shiftClock, shiftTimeStatus } from "@/lib/shift-utils";
+import { DEFAULT_WEEK_START, getStartOfWeek, shiftDateKey, toDateKey } from "@/lib/calendar-period";
 
 /** How many upcoming shifts the dashboard counts before showing "10+". */
 const UPCOMING_LIMIT = 10;
@@ -141,6 +142,16 @@ export default function EmployeeDashboardPage() {
                 },
                 () => queryClient.invalidateQueries({ queryKey: ["my-swap-requests"] })
             )
+            .on(
+                'postgres_changes',
+                {
+                    event: '*',
+                    schema: 'public',
+                    table: 'TimeSheet',
+                    filter: user?.employee_id ? `employee_id=eq.${user.employee_id}` : undefined
+                },
+                () => queryClient.invalidateQueries({ queryKey: ["my-timesheets"] })
+            )
             .subscribe();
 
         return () => {
@@ -149,14 +160,22 @@ export default function EmployeeDashboardPage() {
         };
     }, [user?.employee_id, queryClient]);
 
-    const { data: leaveBalances = [] } = useQuery({
-        queryKey: ["my-leave-balances"],
-        queryFn: () => apiGet<any[]>("/leave/balances"),
-    });
+    // Pay week boundaries in business timezone (Monday – Sunday default)
+    const weekRange = useMemo(() => {
+        if (!today) return { start: "", end: "" };
+        const [y, m, d] = today.split("-").map(Number);
+        const todayDate = new Date(y, m - 1, d);
+        const startDate = getStartOfWeek(todayDate, DEFAULT_WEEK_START);
+        const start = toDateKey(startDate);
+        const end = shiftDateKey(start, 6);
+        return { start, end };
+    }, [today]);
 
     const { data: timesheets = [] } = useQuery({
-        queryKey: ["my-timesheets"],
-        queryFn: () => apiGet<any[]>("/timesheets"),
+        queryKey: ["my-timesheets", "this-week", weekRange.start, weekRange.end],
+        queryFn: () => apiGet<any[]>("/timesheets", { from: weekRange.start, to: weekRange.end }),
+        enabled: !!weekRange.start && !!weekRange.end,
+        placeholderData: keepPreviousData,
     });
 
     const { data: swapRequests = [] } = useQuery({
@@ -178,11 +197,13 @@ export default function EmployeeDashboardPage() {
     const upcomingCount = upcomingShifts.upcoming.length;
     const upcomingCountLabel = upcomingData?.hasMore && upcomingCount >= UPCOMING_LIMIT ? `${UPCOMING_LIMIT}+` : upcomingCount;
 
-    // Total leave balance
-    const totalLeaveHours = leaveBalances.reduce((sum: number, lb: any) => sum + (lb.balance_hours || 0), 0);
-
-    // Latest timesheet gross pay
-    const latestTimesheet = timesheets[0];
+    // Actual hours worked this week from timesheets
+    const thisWeekHours = useMemo(() => {
+        if (!weekRange.start || !weekRange.end) return 0;
+        return timesheets
+            .filter((t: any) => t.date >= weekRange.start && t.date <= weekRange.end && t.status !== "rejected")
+            .reduce((sum: number, t: any) => sum + (Number(t.actual_hours) || 0), 0);
+    }, [timesheets, weekRange]);
 
     const getShiftStatus = (shift: any) => {
         if (!shift) return "upcoming";
@@ -212,7 +233,7 @@ export default function EmployeeDashboardPage() {
             pageDescription="Your work at a glance"
         >
             {/* Metric Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mb-4 sm:mb-8">
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-4 mb-4 sm:mb-8">
                 <MetricCard
                     compact
                     title="Upcoming Shifts"
@@ -221,21 +242,9 @@ export default function EmployeeDashboardPage() {
                 />
                 <MetricCard
                     compact
-                    title="Leave Balance"
-                    value={formatDecimalHours(totalLeaveHours)}
-                    icon={<Umbrella size={24} />}
-                />
-                <MetricCard
-                    compact
                     title="This Week Hours"
-                    value={formatDecimalHours(timesheets.reduce((s: number, t: any) => s + (t.actual_hours || 0), 0))}
+                    value={formatDecimalHours(thisWeekHours)}
                     icon={<Clock size={24} />}
-                />
-                <MetricCard
-                    compact
-                    title="Last Pay"
-                    value={latestTimesheet ? `$${latestTimesheet.gross_pay?.toFixed(2)}` : "—"}
-                    icon={<DollarSign size={24} />}
                 />
             </div>
 
@@ -275,23 +284,6 @@ export default function EmployeeDashboardPage() {
                     )}
                 </CardContent>
             </Card>
-
-            {/* Leave Balances */}
-            {leaveBalances.length > 0 && (
-                <Card>
-                    <CardContent className="p-4 sm:p-6">
-                        <h2 className="text-base sm:text-lg font-semibold mb-3 sm:mb-4">Leave Balances</h2>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4">
-                            {leaveBalances.map((lb: any) => (
-                                <div key={lb.balance_id} className="rounded-xl bg-[hsl(var(--muted))] p-3 sm:p-4 text-center">
-                                    <p className="text-lg sm:text-2xl font-bold text-[hsl(var(--foreground))]">{formatDecimalHours(lb.balance_hours)}</p>
-                                    <p className="text-[11px] sm:text-xs text-[hsl(var(--muted-foreground))] mt-0.5 sm:mt-1 truncate">{lb.leave_type || "Leave"}</p>
-                                </div>
-                            ))}
-                        </div>
-                    </CardContent>
-                </Card>
-            )}
         </DashboardLayout>
     );
 }
