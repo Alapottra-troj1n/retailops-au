@@ -2086,364 +2086,317 @@ export default function OwnerRosterPage() {
 
                         <TabsContent value="checklist" className="m-0 flex flex-col min-h-0 h-[min(30rem,calc(92dvh-12rem))]">
                             <div className="px-4 sm:px-6 py-4 flex-1 min-h-0 flex flex-col overflow-hidden">
-                                <div className="flex items-center justify-between mb-4 shrink-0">
-                                <h3 className="font-bold text-sm">Tasks Snapshot</h3>
-                                <div className="flex items-center gap-2">
-                                    <Button
-                                        variant={isTemplatesPanelOpen ? "secondary" : "outline"}
-                                        size="sm"
-                                        className={cn(
-                                            "h-8 rounded-lg text-[10px] font-black uppercase transition-all duration-150",
-                                            isTemplatesPanelOpen && "bg-slate-100 text-slate-900 border-slate-200"
+                                <div className="flex items-center justify-between gap-3 mb-3.5 shrink-0 min-w-0">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <h3 className="font-bold text-sm text-slate-800 tracking-tight truncate">
+                                            {isTemplatesPanelOpen ? "Templates Library" : "Tasks Snapshot"}
+                                        </h3>
+                                        {!isTemplatesPanelOpen && shiftChecklist.length > 0 && (
+                                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 tabular-nums shrink-0">
+                                                {shiftChecklist.length}
+                                            </span>
                                         )}
-                                        onClick={() => {
-                                            if (!isTemplatesPanelOpen) {
-                                                setCollapsedTemplateCategories({});
-                                            }
-                                            setIsTemplatesPanelOpen(!isTemplatesPanelOpen);
-                                        }}
-                                    >
-                                        {isTemplatesPanelOpen ? "Back to Tasks" : "Attach Template"}
-                                    </Button>
-                                    {!isTemplatesPanelOpen && (
-                                        <Button
-                                            size="sm"
-                                            className="h-8 rounded-lg text-[10px] font-black uppercase"
-                                            onClick={() => setIsAddTaskOpen(true)}
-                                        >
-                                            Add Task
-                                        </Button>
-                                    )}
-                                    {!isTemplatesPanelOpen && !shiftChecklist.some((i: any) => i.item_type === 'sales_entry') && (
-                                        <Button
-                                            size="sm"
-                                            variant="outline"
-                                            className="h-8 gap-1.5 rounded-lg text-[10px] font-black uppercase text-[hsl(var(--brand))] hover:text-[hsl(var(--brand))]"
-                                            disabled={addTaskMutation.isPending}
-                                            title="Add a Sales Entry task to this shift — the person on it must upload the end-of-shift docket before clock-out"
-                                            onClick={() => addTaskMutation.mutate({
-                                                task_text: SALES_ENTRY_DEFAULT_TEXT,
-                                                instructions: SALES_ENTRY_DEFAULT_INSTRUCTIONS,
-                                                is_required: true,
-                                                item_type: 'sales_entry',
-                                            })}
-                                        >
-                                            <Receipt size={12} /> Sales Entry <NewFeatureBadge />
-                                        </Button>
-                                    )}
-                                </div>
-                            </div>
-
-                            <div className="flex-1 min-h-0 flex gap-4 overflow-hidden">
-                                {/* Left pane: Checklist dropzone & tasks list */}
-                                <div
-                                    className={cn(
-                                        "flex-1 flex flex-col min-w-0 transition-all duration-200 rounded-2xl p-1 relative",
-                                        isTemplatesPanelOpen ? "hidden" : "flex",
-                                        isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent",
-                                        attachTemplateMutation.isPending && "pointer-events-none opacity-60"
-                                    )}
-                                    onDragOver={(e) => {
-                                        e.preventDefault();
-                                        setIsDraggingOverChecklist(true);
-                                    }}
-                                    onDragLeave={() => {
-                                        setIsDraggingOverChecklist(false);
-                                    }}
-                                    onDrop={(e) => {
-                                        e.preventDefault();
-                                        setIsDraggingOverChecklist(false);
-                                        if (attachTemplateMutation.isPending) return;
-                                        const templateId = e.dataTransfer.getData("text/plain");
-                                        if (templateId) {
-                                            console.log('[RosterPage] Template dropped:', templateId);
-                                            attachTemplateMutation.mutate([templateId]);
-                                        }
-                                    }}
-                                >
-                                    {isDraggingOverChecklist && (
-                                        <div className="absolute inset-0 bg-[hsl(var(--brand))]/5 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
-                                            <div className="w-10 h-10 rounded-full bg-[hsl(var(--brand))]/10 flex items-center justify-center text-[hsl(var(--brand))]">
-                                                <ClipboardList size={20} />
+                                    </div>
+                                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth py-0.5 shrink-0">
+                                        <div className="relative group/tip inline-flex">
+                                            <Button
+                                                type="button"
+                                                variant={isTemplatesPanelOpen ? "secondary" : "outline"}
+                                                size="icon"
+                                                className={cn(
+                                                    "h-8 w-8 rounded-lg transition-all duration-150 shrink-0",
+                                                    isTemplatesPanelOpen
+                                                        ? "bg-slate-100 text-slate-900 border-slate-200 hover:bg-slate-200"
+                                                        : "text-slate-600 hover:text-slate-900 hover:bg-slate-100 border-slate-200"
+                                                )}
+                                                aria-label={isTemplatesPanelOpen ? "Back to Tasks" : "Attach Template"}
+                                                title={isTemplatesPanelOpen ? "Back to Tasks" : "Attach Template"}
+                                                onClick={() => {
+                                                    if (!isTemplatesPanelOpen) {
+                                                        setCollapsedTemplateCategories({});
+                                                    }
+                                                    setIsTemplatesPanelOpen(!isTemplatesPanelOpen);
+                                                }}
+                                            >
+                                                {isTemplatesPanelOpen ? (
+                                                    <ChevronLeft size={16} />
+                                                ) : (
+                                                    <ClipboardList size={16} />
+                                                )}
+                                            </Button>
+                                            <div className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-50 hidden md:group-hover/tip:flex flex-col items-center">
+                                                <div className="w-1.5 h-1.5 bg-slate-900 rotate-45 -mb-1" />
+                                                <span className="px-2 py-1 text-[10px] font-bold tracking-wide text-white bg-slate-900 rounded-md shadow-lg whitespace-nowrap">
+                                                    {isTemplatesPanelOpen ? "Back to Tasks" : "Attach Template"}
+                                                </span>
                                             </div>
-                                            <span className="text-xs font-bold text-[hsl(var(--brand))]">Drop template to attach</span>
                                         </div>
-                                    )}
-                                    {attachTemplateMutation.isPending && (
-                                        <div className="absolute inset-0 bg-white/70 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
-                                            <RefreshCcw size={20} className="text-[hsl(var(--brand))] animate-spin" />
-                                            <span className="text-[10px] font-bold text-slate-500">Attaching template...</span>
-                                        </div>
-                                    )}
 
-                                    <div className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
-                                        {isLoadingChecklist ? (
-                                            <div className="space-y-2 py-4">
-                                                {[1, 2, 3].map(i => <div key={i} className="h-12 bg-slate-50 rounded-xl animate-pulse" />)}
+                                        {!isTemplatesPanelOpen && (
+                                            <div className="relative group/tip inline-flex">
+                                                <Button
+                                                    type="button"
+                                                    size="icon"
+                                                    className="h-8 w-8 rounded-lg bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/90 text-white shadow-sm shrink-0"
+                                                    aria-label="Add Task"
+                                                    title="Add Task"
+                                                    onClick={() => setIsAddTaskOpen(true)}
+                                                >
+                                                    <Plus size={16} strokeWidth={2.5} />
+                                                </Button>
+                                                <div className="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-50 hidden md:group-hover/tip:flex flex-col items-center">
+                                                    <div className="w-1.5 h-1.5 bg-slate-900 rotate-45 -mb-1" />
+                                                    <span className="px-2 py-1 text-[10px] font-bold tracking-wide text-white bg-slate-900 rounded-md shadow-lg whitespace-nowrap">
+                                                        Add Task
+                                                    </span>
+                                                </div>
                                             </div>
-                                        ) : shiftChecklist.length === 0 ? (
-                                            <div className="flex flex-col items-center justify-center py-12 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-100 h-full min-h-55">
-                                                <ClipboardList size={32} className="text-slate-300 mb-2" />
-                                                <p className="text-xs font-bold text-slate-400">No tasks for this shift yet.</p>
-                                                <p className="text-[10px] text-slate-400 max-w-45 mt-1">Add tasks manually or attach a template.</p>
+                                        )}
+
+                                        {!isTemplatesPanelOpen && !shiftChecklist.some((i: any) => i.item_type === 'sales_entry') && (
+                                            <div className="relative group/tip inline-flex">
+                                                <Button
+                                                    type="button"
+                                                    size="icon"
+                                                    variant="outline"
+                                                    className="h-8 w-8 rounded-lg text-[hsl(var(--brand))] hover:text-[hsl(var(--brand))] border-[hsl(var(--brand))]/30 bg-[hsl(var(--brand))]/4 hover:bg-[hsl(var(--brand))]/10 shrink-0 relative"
+                                                    aria-label="Sales Entry"
+                                                    title="Sales Entry"
+                                                    disabled={addTaskMutation.isPending}
+                                                    onClick={() => addTaskMutation.mutate({
+                                                        task_text: SALES_ENTRY_DEFAULT_TEXT,
+                                                        instructions: SALES_ENTRY_DEFAULT_INSTRUCTIONS,
+                                                        is_required: true,
+                                                        item_type: 'sales_entry',
+                                                    })}
+                                                >
+                                                    <Receipt size={15} />
+                                                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[hsl(var(--brand))] ring-2 ring-white" />
+                                                </Button>
+                                                <div className="pointer-events-none absolute top-full right-0 mt-1.5 z-50 hidden md:group-hover/tip:flex flex-col items-end">
+                                                    <div className="w-1.5 h-1.5 bg-slate-900 rotate-45 -mb-1 mr-3" />
+                                                    <span className="px-2 py-1 text-[10px] font-bold tracking-wide text-white bg-slate-900 rounded-md shadow-lg whitespace-nowrap flex items-center gap-1.5">
+                                                        <span>Sales Entry</span>
+                                                        <span className="px-1 py-0.5 rounded bg-[hsl(var(--brand))] text-[8px] font-black uppercase text-white leading-none">NEW</span>
+                                                    </span>
+                                                </div>
                                             </div>
-                                        ) : (
-                                            groupedChecklist.map((group) => {
-                                                const isCollapsed = collapsedGroups[group.id] === true;
-                                                return (
-                                                    <div key={group.id} className="border border-slate-100 rounded-2xl overflow-hidden shadow-sm bg-white mb-3">
-                                                        <div className="w-full flex items-center justify-between px-4 py-2 bg-slate-50/50 hover:bg-slate-50 transition-colors border-b border-slate-100/50">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => toggleGroup(group.id)}
-                                                                className="flex-1 flex items-center justify-between text-left focus:outline-none pr-4 py-1.5"
-                                                            >
-                                                                <div className="flex items-center gap-2">
-                                                                    <span className="text-xs font-black uppercase text-slate-700 tracking-wider">
-                                                                        {group.name}
-                                                                    </span>
-                                                                    <Badge variant="secondary" className="bg-slate-200/50 text-slate-600 text-[9px] font-black tracking-tight px-1.5 py-0.5 rounded-full">
-                                                                        {group.items.length}
-                                                                    </Badge>
-                                                                </div>
-                                                            </button>
-                                                            <div className="flex items-center gap-1 shrink-0">
-                                                                {group.id !== 'custom' && (
-                                                                    <Button
-                                                                        variant="ghost"
-                                                                        size="icon"
-                                                                        className="h-7 w-7 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            removeTemplateTasksMutation.mutate(group.id);
-                                                                        }}
-                                                                        disabled={isEditingShiftLocked}
-                                                                    >
-                                                                        <Trash2 size={14} />
-                                                                    </Button>
-                                                                )}
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => toggleGroup(group.id)}
-                                                                    className="h-7 w-7 flex items-center justify-center text-slate-400 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
-                                                                >
-                                                                    <ChevronDown
-                                                                        size={16}
-                                                                        className={cn("transition-transform duration-200", isCollapsed ? "" : "rotate-180")}
-                                                                    />
-                                                                </button>
-                                                            </div>
-                                                        </div>
-
-                                                        {!isCollapsed && (
-                                                            <div className="p-3 space-y-2 bg-white divide-y divide-slate-50">
-                                                                {group.items.map((item) => (
-                                                                    <div key={item.checklist_item_id} className={cn("group flex items-center gap-3 py-2.5 bg-white border border-transparent rounded-xl hover:border-[hsl(var(--brand))]/10 px-2 transition-all", item.item_type === 'sales_entry' && SALES_ENTRY_ROW_CLASS)}>
-                                                                        <div className={cn(
-                                                                            "w-5 h-5 rounded-full flex items-center justify-center shrink-0 border-2 transition-all",
-                                                                            item.status === 'done' ? "bg-emerald-500 border-emerald-500 text-white" : "border-slate-200 text-slate-100"
-                                                                        )}>
-                                                                            {item.status === 'done' ? <Check size={12} strokeWidth={4} /> : <div className="w-1.5 h-1.5 rounded-full bg-slate-200" />}
-                                                                        </div>
-
-                                                                        <div className="flex-1 min-w-0">
-                                                                            {/* Plain text on a phone. The global rule forces every input to 16px
-                                                                                there (to stop iOS zooming), which made a 12px bold task name
-                                                                                render as a 16px bold heading in a row built for something
-                                                                                smaller. Renaming stays on desktop and in Task Management. */}
-                                                                            {isMobile ? (
-                                                                                <p className="text-sm font-semibold leading-snug text-slate-700 break-words">{item.task_text}</p>
-                                                                            ) : (
-                                                                                <input
-                                                                                    className="w-full bg-transparent border-none font-bold text-xs p-0 focus:ring-0 text-slate-700 placeholder-slate-400"
-                                                                                    defaultValue={item.task_text}
-                                                                                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                                                                                    onBlur={(e) => {
-                                                                                        if (e.target.value !== item.task_text) {
-                                                                                            updateTaskMutation.mutate({
-                                                                                                itemId: item.checklist_item_id,
-                                                                                                data: { task_text: e.target.value }
-                                                                                            });
-                                                                                        }
-                                                                                    }}
-                                                                                />
-                                                                                )}
-                                                                            {item.instructions && (() => {
-                                                                                const display = item.instructions.replace(/\s*\[category_id:[^\]]+\]\s*/gi, '').trim();
-                                                                                return display ? (
-                                                                                    <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{display}</p>
-                                                                                ) : null;
-                                                                            })()}
-                                                                            <TaskCompletedBy task={item} className="text-[9px] leading-none" />
-                                                                            {item.item_type === 'sales_entry' && (
-                                                                                <>
-                                                                                    <SalesEntryChip className="mt-1" />
-                                                                                    <SalesEntrySummary shiftId={item.shift_id} itemId={item.checklist_item_id} />
-                                                                                </>
-                                                                            )}
-                                                                            {item.item_type === 'compliance_log' && (
-                                                                                item.compliance_submission_id ? (
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={(e) => {
-                                                                                            e.stopPropagation();
-                                                                                            setViewingLog({
-                                                                                                templateId: item.compliance_template_id,
-                                                                                                itemId: item.checklist_item_id,
-                                                                                                submissionId: item.compliance_submission_id,
-                                                                                            });
-                                                                                        }}
-                                                                                        className="mt-1 block text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
-                                                                                    >
-                                                                                        View submitted log →
-                                                                                    </button>
-                                                                                ) : (
-                                                                                    <p className="mt-1 text-[10px] font-medium text-slate-400">Compliance log · not submitted yet</p>
-                                                                                )
-                                                                            )}
-                                                                            {item.item_type === 'order' && (() => {
-                                                                                const placed = orderReportForTask(item);
-                                                                                return placed ? (
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={(e) => { e.stopPropagation(); setViewingOrder(placed); }}
-                                                                                        className="mt-1 block text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
-                                                                                    >
-                                                                                        View submitted order →
-                                                                                    </button>
-                                                                                ) : (
-                                                                                    <p className="mt-1 text-[10px] font-medium text-slate-400">Order · not placed yet</p>
-                                                                                );
-                                                                            })()}
-                                                                        </div>
-
-                                                                        <div className="flex items-center gap-3 shrink-0">
-                                                                            <div className="flex flex-col items-center">
-                                                                                <span className="text-[8px] font-black uppercase text-slate-400 mb-0.5 tracking-wider">Req</span>
-                                                                                <Switch
-                                                                                    checked={item.is_required}
-                                                                                    onCheckedChange={(val) => {
-                                                                                        updateTaskMutation.mutate({
-                                                                                            itemId: item.checklist_item_id,
-                                                                                            data: { is_required: val }
-                                                                                        });
-                                                                                    }}
-                                                                                    className="scale-[0.55] data-[state=checked]:bg-[hsl(var(--brand))]"
-                                                                                />
-                                                                            </div>
-                                                                            <Button
-                                                                                variant="ghost"
-                                                                                size="icon"
-                                                                                className="h-7 w-7 rounded-full text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                                onClick={() => deleteTaskMutation.mutate(item.checklist_item_id)}
-                                                                            >
-                                                                                <Trash2 size={14} />
-                                                                            </Button>
-                                                                        </div>
-                                                                    </div>
-                                                                ))}
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })
                                         )}
                                     </div>
                                 </div>
 
-                                {/* Right pane: Scrollable and searchable templates sidebar */}
-                                {isTemplatesPanelOpen && (
-                                    <div className={cn(
-                                        "w-full flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
-                                        attachTemplateMutation.isPending && "pointer-events-none opacity-50"
-                                    )}>
-                                        <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-2 shrink-0">Templates List</span>
-                                        <div className="relative mb-2 shrink-0">
-                                            <input
-                                                type="text"
-                                                placeholder="Search templates..."
-                                                value={templateSearchQuery}
-                                                onChange={(e) => setTemplateSearchQuery(e.target.value)}
-                                                className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))]"
-                                            />
-                                        </div>
+                                <div className="flex-1 min-h-0 flex gap-4 overflow-hidden">
+                                    {/* Left pane: Checklist dropzone & tasks list */}
+                                    <div
+                                        className={cn(
+                                            "flex-1 flex flex-col min-w-0 transition-all duration-200 rounded-2xl p-1 relative",
+                                            isTemplatesPanelOpen ? "hidden" : "flex",
+                                            isDraggingOverChecklist ? "bg-slate-50/80 border-2 border-dashed border-[hsl(var(--brand))]/30 scale-[0.99]" : "border-2 border-transparent",
+                                            attachTemplateMutation.isPending && "pointer-events-none opacity-60"
+                                        )}
+                                        onDragOver={(e) => {
+                                            e.preventDefault();
+                                            setIsDraggingOverChecklist(true);
+                                        }}
+                                        onDragLeave={() => {
+                                            setIsDraggingOverChecklist(false);
+                                        }}
+                                        onDrop={(e) => {
+                                            e.preventDefault();
+                                            setIsDraggingOverChecklist(false);
+                                            if (attachTemplateMutation.isPending) return;
+                                            const templateId = e.dataTransfer.getData("text/plain");
+                                            if (templateId) {
+                                                console.log('[RosterPage] Template dropped:', templateId);
+                                                attachTemplateMutation.mutate([templateId]);
+                                            }
+                                        }}
+                                    >
+                                        {isDraggingOverChecklist && (
+                                            <div className="absolute inset-0 bg-[hsl(var(--brand))]/5 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
+                                                <div className="w-10 h-10 rounded-full bg-[hsl(var(--brand))]/10 flex items-center justify-center text-[hsl(var(--brand))]">
+                                                    <ClipboardList size={20} />
+                                                </div>
+                                                <span className="text-xs font-bold text-[hsl(var(--brand))]">Drop template to attach</span>
+                                            </div>
+                                        )}
+                                        {attachTemplateMutation.isPending && (
+                                            <div className="absolute inset-0 bg-white/70 pointer-events-none rounded-xl flex flex-col items-center justify-center gap-2 z-10 animate-fade-in">
+                                                <RefreshCcw size={20} className="text-[hsl(var(--brand))] animate-spin" />
+                                                <span className="text-[10px] font-bold text-slate-500">Attaching template...</span>
+                                            </div>
+                                        )}
 
-                                        {/* Auto-filter Toggle checkbox */}
-                                        <div className="flex items-center justify-between mb-2 shrink-0 px-1">
-                                            <label className="flex items-center gap-1.5 cursor-pointer select-none text-[10px] font-bold text-slate-500 hover:text-slate-700">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={isAutoFilterEnabled}
-                                                    onChange={(e) => setIsAutoFilterEnabled(e.target.checked)}
-                                                    className="h-3.5 w-3.5 rounded border-slate-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
-                                                />
-                                                Filter by shift ({shiftType})
-                                            </label>
-                                        </div>
-
-                                        <div className="flex-1 overflow-y-auto space-y-4 pr-1 custom-scrollbar">
-                                            {filteredTemplates.length === 0 ? (
-                                                <div className="p-3 text-center text-xs text-slate-400">No templates found</div>
+                                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                                            {isLoadingChecklist ? (
+                                                <div className="space-y-2 py-4">
+                                                    {[1, 2, 3].map(i => <div key={i} className="h-12 bg-slate-50 rounded-xl animate-pulse" />)}
+                                                </div>
+                                            ) : shiftChecklist.length === 0 ? (
+                                                <div className="flex flex-col items-center justify-center py-12 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-100 h-full min-h-55">
+                                                    <ClipboardList size={32} className="text-slate-300 mb-2" />
+                                                    <p className="text-xs font-bold text-slate-400">No tasks for this shift yet.</p>
+                                                    <p className="text-[10px] text-slate-400 max-w-45 mt-1">Add tasks manually or attach a template.</p>
+                                                </div>
                                             ) : (
-                                                CATEGORIES.map(cat => {
-                                                    const catTemplates = templatesByCategory[cat.id] || [];
-                                                    if (catTemplates.length === 0) return null;
-                                                    const isCollapsed = collapsedTemplateCategories[cat.id] !== false;
+                                                groupedChecklist.map((group) => {
+                                                    const isCollapsed = collapsedGroups[group.id] === true;
                                                     return (
-                                                        <div key={cat.id} className="space-y-1.5">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => toggleTemplateCategory(cat.id)}
-                                                                className="w-full px-1.5 text-[9px] font-black uppercase tracking-wider text-slate-400 hover:text-slate-600 bg-slate-100/60 hover:bg-slate-200/40 py-1 rounded flex items-center justify-between transition-colors focus:outline-none"
-                                                            >
-                                                                <div className="flex items-center gap-1">
-                                                                    {isCollapsed ? <ChevronRight size={10} strokeWidth={3} /> : <ChevronDown size={10} strokeWidth={3} />}
-                                                                    <span>{cat.label}</span>
+                                                        <div key={group.id} className="border border-slate-100 rounded-2xl overflow-hidden shadow-sm bg-white mb-3">
+                                                            <div className="w-full flex items-center justify-between px-4 py-2 bg-slate-50/50 hover:bg-slate-50 transition-colors border-b border-slate-100/50">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => toggleGroup(group.id)}
+                                                                    className="flex-1 flex items-center justify-between text-left focus:outline-none pr-4 py-1.5"
+                                                                >
+                                                                    <div className="flex items-center gap-2">
+                                                                        <span className="text-xs font-black uppercase text-slate-700 tracking-wider">
+                                                                            {group.name}
+                                                                        </span>
+                                                                        <Badge variant="secondary" className="bg-slate-200/50 text-slate-600 text-[9px] font-black tracking-tight px-1.5 py-0.5 rounded-full">
+                                                                            {group.items.length}
+                                                                        </Badge>
+                                                                    </div>
+                                                                </button>
+                                                                <div className="flex items-center gap-1 shrink-0">
+                                                                    {group.id !== 'custom' && (
+                                                                        <Button
+                                                                            type="button"
+                                                                            variant="ghost"
+                                                                            size="icon"
+                                                                            className="h-7 w-7 text-red-500 md:text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                removeTemplateTasksMutation.mutate(group.id);
+                                                                            }}
+                                                                            disabled={isEditingShiftLocked}
+                                                                            title="Remove template tasks"
+                                                                            aria-label="Remove template tasks"
+                                                                        >
+                                                                            <Trash2 size={14} />
+                                                                        </Button>
+                                                                    )}
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => toggleGroup(group.id)}
+                                                                        className="h-7 w-7 flex items-center justify-center text-slate-400 hover:bg-slate-100 rounded-lg transition-colors focus:outline-none"
+                                                                    >
+                                                                        <ChevronDown
+                                                                            size={16}
+                                                                            className={cn("transition-transform duration-200", isCollapsed ? "" : "rotate-180")}
+                                                                        />
+                                                                    </button>
                                                                 </div>
-                                                                <span className="text-[8px] bg-slate-200 text-slate-600 px-1 rounded">{catTemplates.length}</span>
-                                                            </button>
+                                                            </div>
 
                                                             {!isCollapsed && (
-                                                                <div className="space-y-1.5 pl-0.5 animate-in fade-in-5 duration-150">
-                                                                    {catTemplates.map(t => (
-                                                                        <div
-                                                                            key={t.template_id}
-                                                                            draggable="true"
-                                                                            onDragStart={(e) => {
-                                                                                e.dataTransfer.setData("text/plain", t.template_id);
-                                                                                e.dataTransfer.effectAllowed = "copy";
-                                                                            }}
-                                                                            onClick={() => {
-                                                                                console.log('[RosterPage] Template clicked:', t.name);
-                                                                                attachTemplateMutation.mutate([t.template_id]);
-                                                                            }}
-                                                                            className="group flex items-center justify-between px-2.5 py-2 text-xs font-bold text-slate-700 bg-slate-50 hover:bg-[hsl(var(--brand-light))]/60 border border-slate-100 hover:border-[hsl(var(--brand))]/20 rounded-xl cursor-grab active:cursor-grabbing transition-all select-none"
-                                                                        >
-                                                                            <div className="flex items-center gap-1.5 min-w-0">
-                                                                                <div className="text-slate-300 group-hover:text-[hsl(var(--brand))]/40 shrink-0">
-                                                                                    <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
-                                                                                        <circle cx="2" cy="2" r="1" />
-                                                                                        <circle cx="2" cy="5" r="1" />
-                                                                                        <circle cx="2" cy="8" r="1" />
-                                                                                        <circle cx="5" cy="2" r="1" />
-                                                                                        <circle cx="5" cy="5" r="1" />
-                                                                                        <circle cx="5" cy="8" r="1" />
-                                                                                    </svg>
-                                                                                </div>
-                                                                                <span className="truncate pr-1">{t.name}</span>
+                                                                <div className="p-3 space-y-2 bg-white divide-y divide-slate-50">
+                                                                    {group.items.map((item) => (
+                                                                        <div key={item.checklist_item_id} className={cn("group flex items-center gap-3 py-2.5 bg-white border border-transparent rounded-xl hover:border-[hsl(var(--brand))]/10 px-2 transition-all", item.item_type === 'sales_entry' && SALES_ENTRY_ROW_CLASS)}>
+                                                                            <div className={cn(
+                                                                                "w-5 h-5 rounded-full flex items-center justify-center shrink-0 border-2 transition-all",
+                                                                                item.status === 'done' ? "bg-emerald-500 border-emerald-500 text-white" : "border-slate-200 text-slate-100"
+                                                                            )}>
+                                                                                {item.status === 'done' ? <Check size={12} strokeWidth={4} /> : <div className="w-1.5 h-1.5 rounded-full bg-slate-200" />}
                                                                             </div>
-                                                                            <Button
-                                                                                type="button"
-                                                                                variant="ghost"
-                                                                                size="icon"
-                                                                                className="h-5 w-5 rounded-md text-slate-400 hover:text-[hsl(var(--brand))] hover:bg-white shrink-0"
-                                                                                onClick={(e) => {
-                                                                                    e.stopPropagation();
-                                                                                    attachTemplateMutation.mutate([t.template_id]);
-                                                                                }}
-                                                                            >
-                                                                                <Plus size={12} strokeWidth={3} />
-                                                                            </Button>
+
+                                                                            <div className="flex-1 min-w-0">
+                                                                                {/* Plain text on a phone. The global rule forces every input to 16px
+                                                                                there (to stop iOS zooming), which made a 12px bold task name
+                                                                                render as a 16px bold heading in a row built for something
+                                                                                smaller. Renaming stays on desktop and in Task Management. */}
+                                                                                {isMobile ? (
+                                                                                    <p className="text-sm font-semibold leading-snug text-slate-700 wrap-break-word">{item.task_text}</p>
+                                                                                ) : (
+                                                                                    <input
+                                                                                        className="w-full bg-transparent border-none font-bold text-xs p-0 focus:ring-0 text-slate-700 placeholder-slate-400"
+                                                                                        defaultValue={item.task_text}
+                                                                                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                                                        onBlur={(e) => {
+                                                                                            if (e.target.value !== item.task_text) {
+                                                                                                updateTaskMutation.mutate({
+                                                                                                    itemId: item.checklist_item_id,
+                                                                                                    data: { task_text: e.target.value }
+                                                                                                });
+                                                                                            }
+                                                                                        }}
+                                                                                    />
+                                                                                )}
+                                                                                {item.instructions && (() => {
+                                                                                    const display = item.instructions.replace(/\s*\[category_id:[^\]]+\]\s*/gi, '').trim();
+                                                                                    return display ? (
+                                                                                        <p className="text-[9px] text-slate-400 mt-0.5 leading-none font-medium">{display}</p>
+                                                                                    ) : null;
+                                                                                })()}
+                                                                                <TaskCompletedBy task={item} className="text-[9px] leading-none" />
+                                                                                {item.item_type === 'sales_entry' && (
+                                                                                    <>
+                                                                                        <SalesEntryChip className="mt-1" />
+                                                                                        <SalesEntrySummary shiftId={item.shift_id} itemId={item.checklist_item_id} />
+                                                                                    </>
+                                                                                )}
+                                                                                {item.item_type === 'compliance_log' && (
+                                                                                    item.compliance_submission_id ? (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={(e) => {
+                                                                                                e.stopPropagation();
+                                                                                                setViewingLog({
+                                                                                                    templateId: item.compliance_template_id,
+                                                                                                    itemId: item.checklist_item_id,
+                                                                                                    submissionId: item.compliance_submission_id,
+                                                                                                });
+                                                                                            }}
+                                                                                            className="mt-1 block text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
+                                                                                        >
+                                                                                            View submitted log →
+                                                                                        </button>
+                                                                                    ) : (
+                                                                                        <p className="mt-1 text-[10px] font-medium text-slate-400">Compliance log · not submitted yet</p>
+                                                                                    )
+                                                                                )}
+                                                                                {item.item_type === 'order' && (() => {
+                                                                                    const placed = orderReportForTask(item);
+                                                                                    return placed ? (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={(e) => { e.stopPropagation(); setViewingOrder(placed); }}
+                                                                                            className="mt-1 block text-[10px] font-bold text-[hsl(var(--brand))] hover:underline"
+                                                                                        >
+                                                                                            View submitted order →
+                                                                                        </button>
+                                                                                    ) : (
+                                                                                        <p className="mt-1 text-[10px] font-medium text-slate-400">Order · not placed yet</p>
+                                                                                    );
+                                                                                })()}
+                                                                            </div>
+
+                                                                            <div className="flex items-center gap-3 shrink-0">
+                                                                                <div className="flex flex-col items-center">
+                                                                                    <span className="text-[8px] font-black uppercase text-slate-400 mb-0.5 tracking-wider">Req</span>
+                                                                                    <Switch
+                                                                                        checked={item.is_required}
+                                                                                        onCheckedChange={(val) => {
+                                                                                            updateTaskMutation.mutate({
+                                                                                                itemId: item.checklist_item_id,
+                                                                                                data: { is_required: val }
+                                                                                            });
+                                                                                        }}
+                                                                                        className="scale-[0.55] data-[state=checked]:bg-[hsl(var(--brand))]"
+                                                                                    />
+                                                                                </div>
+                                                                                <Button
+                                                                                    type="button"
+                                                                                    variant="ghost"
+                                                                                    size="icon"
+                                                                                    className="h-7 w-7 rounded-full text-red-500 md:text-slate-300 hover:text-red-600 hover:bg-red-50 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all shrink-0"
+                                                                                    onClick={() => deleteTaskMutation.mutate(item.checklist_item_id)}
+                                                                                    title="Delete task"
+                                                                                    aria-label="Delete task"
+                                                                                >
+                                                                                    <Trash2 size={14} />
+                                                                                </Button>
+                                                                            </div>
                                                                         </div>
                                                                     ))}
                                                                 </div>
@@ -2453,12 +2406,116 @@ export default function OwnerRosterPage() {
                                                 })
                                             )}
                                         </div>
-                                        <div className="mt-2 text-[9px] text-slate-400 leading-tight shrink-0 bg-slate-50 p-2 rounded-lg border border-slate-100/50">
-                                            💡 Tap a template to attach its tasks to this shift snapshot.
-                                        </div>
                                     </div>
-                                )}
-                            </div>
+
+                                    {/* Right pane: Scrollable and searchable templates sidebar */}
+                                    {isTemplatesPanelOpen && (
+                                        <div className={cn(
+                                            "w-full flex flex-col h-full overflow-hidden animate-in slide-in-from-right-3 duration-200",
+                                            attachTemplateMutation.isPending && "pointer-events-none opacity-50"
+                                        )}>
+                                            <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block mb-2 shrink-0">Templates List</span>
+                                            <div className="relative mb-2 shrink-0">
+                                                <input
+                                                    type="text"
+                                                    placeholder="Search templates..."
+                                                    value={templateSearchQuery}
+                                                    onChange={(e) => setTemplateSearchQuery(e.target.value)}
+                                                    className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))]"
+                                                />
+                                            </div>
+
+                                            {/* Auto-filter Toggle checkbox */}
+                                            <div className="flex items-center justify-between mb-2 shrink-0 px-1">
+                                                <label className="flex items-center gap-1.5 cursor-pointer select-none text-[10px] font-bold text-slate-500 hover:text-slate-700">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isAutoFilterEnabled}
+                                                        onChange={(e) => setIsAutoFilterEnabled(e.target.checked)}
+                                                        className="h-3.5 w-3.5 rounded border-slate-300 text-[hsl(var(--brand))] focus:ring-[hsl(var(--brand))]"
+                                                    />
+                                                    Filter by shift ({shiftType})
+                                                </label>
+                                            </div>
+
+                                            <div className="flex-1 overflow-y-auto space-y-4 pr-1 custom-scrollbar">
+                                                {filteredTemplates.length === 0 ? (
+                                                    <div className="p-3 text-center text-xs text-slate-400">No templates found</div>
+                                                ) : (
+                                                    CATEGORIES.map(cat => {
+                                                        const catTemplates = templatesByCategory[cat.id] || [];
+                                                        if (catTemplates.length === 0) return null;
+                                                        const isCollapsed = collapsedTemplateCategories[cat.id] !== false;
+                                                        return (
+                                                            <div key={cat.id} className="space-y-1.5">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => toggleTemplateCategory(cat.id)}
+                                                                    className="w-full px-1.5 text-[9px] font-black uppercase tracking-wider text-slate-400 hover:text-slate-600 bg-slate-100/60 hover:bg-slate-200/40 py-1 rounded flex items-center justify-between transition-colors focus:outline-none"
+                                                                >
+                                                                    <div className="flex items-center gap-1">
+                                                                        {isCollapsed ? <ChevronRight size={10} strokeWidth={3} /> : <ChevronDown size={10} strokeWidth={3} />}
+                                                                        <span>{cat.label}</span>
+                                                                    </div>
+                                                                    <span className="text-[8px] bg-slate-200 text-slate-600 px-1 rounded">{catTemplates.length}</span>
+                                                                </button>
+
+                                                                {!isCollapsed && (
+                                                                    <div className="space-y-1.5 pl-0.5 animate-in fade-in-5 duration-150">
+                                                                        {catTemplates.map(t => (
+                                                                            <div
+                                                                                key={t.template_id}
+                                                                                draggable="true"
+                                                                                onDragStart={(e) => {
+                                                                                    e.dataTransfer.setData("text/plain", t.template_id);
+                                                                                    e.dataTransfer.effectAllowed = "copy";
+                                                                                }}
+                                                                                onClick={() => {
+                                                                                    console.log('[RosterPage] Template clicked:', t.name);
+                                                                                    attachTemplateMutation.mutate([t.template_id]);
+                                                                                }}
+                                                                                className="group flex items-center justify-between px-2.5 py-2 text-xs font-bold text-slate-700 bg-slate-50 hover:bg-[hsl(var(--brand-light))]/60 border border-slate-100 hover:border-[hsl(var(--brand))]/20 rounded-xl cursor-grab active:cursor-grabbing transition-all select-none"
+                                                                            >
+                                                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                                                    <div className="text-slate-300 group-hover:text-[hsl(var(--brand))]/40 shrink-0">
+                                                                                        <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
+                                                                                            <circle cx="2" cy="2" r="1" />
+                                                                                            <circle cx="2" cy="5" r="1" />
+                                                                                            <circle cx="2" cy="8" r="1" />
+                                                                                            <circle cx="5" cy="2" r="1" />
+                                                                                            <circle cx="5" cy="5" r="1" />
+                                                                                            <circle cx="5" cy="8" r="1" />
+                                                                                        </svg>
+                                                                                    </div>
+                                                                                    <span className="truncate pr-1">{t.name}</span>
+                                                                                </div>
+                                                                                <Button
+                                                                                    type="button"
+                                                                                    variant="ghost"
+                                                                                    size="icon"
+                                                                                    className="h-5 w-5 rounded-md text-slate-400 hover:text-[hsl(var(--brand))] hover:bg-white shrink-0"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        attachTemplateMutation.mutate([t.template_id]);
+                                                                                    }}
+                                                                                >
+                                                                                    <Plus size={12} strokeWidth={3} />
+                                                                                </Button>
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })
+                                                )}
+                                            </div>
+                                            <div className="mt-2 text-[9px] text-slate-400 leading-tight shrink-0 bg-slate-50 p-2 rounded-lg border border-slate-100/50">
+                                                💡 Tap a template to attach its tasks to this shift snapshot.
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
 
                                 {/* Orders placed from this shift. Listed on their own, not
                                     only on ordering tasks — see ShiftOrdersPanel. */}
