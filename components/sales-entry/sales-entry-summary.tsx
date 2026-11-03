@@ -22,6 +22,15 @@ export type SaleRow = Record<string, any>;
 export interface SalesTaskResponse {
     item: SaleRow;
     sale: SaleRow | null;
+    clerks?: Array<{
+        shift_sale_id?: string;
+        operator_label: string;
+        cash_sales: string;
+        eftpos_sales: string;
+        notes?: string;
+        entered_by_name?: string | null;
+        entered_at?: string | null;
+    }>;
     image_url: string | null;
     /** Every receipt photo (migration 052), signed for 5 minutes. */
     image_urls?: string[];

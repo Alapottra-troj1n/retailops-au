@@ -113,6 +113,12 @@ export const DOCKET_SECTIONS: SectionSpec[] = [
                 kind: "money",
                 hint: "Cash moved to the safe. Sales are unchanged — only the drawer is lighter.",
             },
+            {
+                name: "safe_drop_slip_total",
+                label: "Safe drop slip value",
+                kind: "money",
+                hint: "The small SAFE DROP slip: Value",
+            },
             { name: "cash_in_drawer", label: "Cash counted in drawer", kind: "money" },
             { name: "eftpos_in_drawer", label: "Card settled", kind: "money" },
         ],

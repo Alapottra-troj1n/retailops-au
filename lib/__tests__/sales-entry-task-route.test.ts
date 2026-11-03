@@ -1,0 +1,260 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { NextRequest } from 'next/server';
+
+type Result = { data?: unknown; error?: { message: string; code?: string } | null };
+type Op = { table: string; op: string; payload?: any; filters: Array<[string, unknown]> };
+
+let ops: Op[] = [];
+let tables: Record<string, Result> = {};
+let tablesByOp: Record<string, Partial<Record<string, Result>>> = {};
+
+const { auditEntries } = vi.hoisted(() => ({ auditEntries: [] as any[] }));
+const { syncCalls } = vi.hoisted(() => ({ syncCalls: [] as string[] }));
+
+function makeQuery(table: string, result: Result) {
+    const filters: Array<[string, unknown]> = [];
+    let op = 'select';
+    let payload: any;
+    const record = () => { ops.push({ table, op, payload, filters }); };
+    const resultFor = () => tablesByOp[table]?.[op] ?? result;
+
+    const q: Record<string, unknown> = {
+        select: () => q,
+        insert: (p: any) => { op = 'insert'; payload = p; return q; },
+        update: (p: any) => { op = 'update'; payload = p; return q; },
+        delete: () => { op = 'delete'; return q; },
+        eq: (c: string, v: unknown) => { filters.push([c, v]); return q; },
+        is: (c: string, v: unknown) => { filters.push([`is:${c}`, v]); return q; },
+        in: (c: string, v: unknown[]) => { filters.push([`in:${c}`, v]); return q; },
+        order: () => q,
+        single: () => { record(); return Promise.resolve(resultFor()); },
+        maybeSingle: () => { record(); return Promise.resolve(resultFor()); },
+        then: (res: (v: Result) => unknown, rej: (e: unknown) => unknown) => {
+            record();
+            return Promise.resolve(resultFor()).then(res, rej);
+        },
+    };
+    return q;
+}
+
+vi.mock('@/lib/supabase/admin', () => ({
+    createAdminClient: () => ({
+        from: (t: string) => makeQuery(t, tables[t] ?? { data: [], error: null }),
+    }),
+}));
+
+vi.mock('@/lib/permissions', () => ({
+    requireAnyPermission: async () => ({
+        user_id: 'user-emp-1',
+        business_id: 'biz-1',
+        role: 'employee',
+        first_name: 'John',
+        last_name: 'Doe',
+    }),
+}));
+
+vi.mock('@/lib/sales-entry-server', () => ({
+    loadSalesTaskContext: async (_auth: any, shiftId: string, itemId: string) => ({
+        item: { checklist_item_id: itemId, item_type: 'sales_entry', status: 'pending' },
+        shift: { shift_id: shiftId, shift_date: '2026-11-03', employee_id: 'emp-1' },
+        sale: null,
+        isAssignee: true,
+        canWrite: true,
+        canSeeFigures: true,
+        readOnlyReason: null,
+    }),
+    getSalesVarianceThreshold: async () => 2.0,
+    notifyOwnersOfSalesSubmission: async () => {},
+}));
+
+vi.mock('@/lib/sales-rollup', () => ({
+    syncDailySalesForDates: async (_admin: any, _biz: string, dates: (string | null)[]) => {
+        dates.filter(Boolean).forEach((d) => syncCalls.push(d!));
+        return [];
+    },
+}));
+
+vi.mock('@/lib/audit', () => ({
+    logAudit: async (entry: any) => { auditEntries.push(entry); },
+}));
+
+import { PUT, GET } from '@/app/api/shift/[id]/checklist/[itemId]/sales/route';
+
+const req = (body: unknown) => ({ json: async () => body }) as unknown as NextRequest;
+
+describe('Shift Sales Entry Task API (/api/shift/[id]/checklist/[itemId]/sales)', () => {
+    beforeEach(() => {
+        ops = [];
+        tables = {};
+        tablesByOp = {};
+        auditEntries.length = 0;
+        syncCalls.length = 0;
+    });
+
+    describe('PUT: Manual entry without photo (photo is optional)', () => {
+        it('allows submitting manual sales with no photo uploaded', async () => {
+            tablesByOp.ShiftSale = {
+                insert: {
+                    data: {
+                        shift_sale_id: 'sale-1',
+                        operator_label: 'Clerk 1',
+                        cash_sales: 50,
+                        eftpos_sales: 100,
+                        source: 'manual',
+                        image_path: null,
+                    },
+                    error: null,
+                },
+            };
+            tablesByOp.ShiftChecklistItem = {
+                update: { data: { checklist_item_id: 'item-1', status: 'done' }, error: null },
+            };
+
+            const res = await PUT(
+                req({
+                    operator_label: 'Clerk 1',
+                    cash_sales: '50.00',
+                    eftpos_sales: '100.00',
+                    notes: 'Lunch shift',
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            expect(res.status).toBe(201);
+            const json = await res.json();
+            expect(json.success).toBe(true);
+
+            // Verified that ShiftSale insert received manual source and no image
+            const insertOp = ops.find((o) => o.table === 'ShiftSale' && o.op === 'insert');
+            expect(insertOp).toBeDefined();
+            expect(insertOp?.payload.source).toBe('manual');
+            expect(insertOp?.payload.image_path).toBeNull();
+            expect(insertOp?.payload.operator_label).toBe('Clerk 1');
+            expect(insertOp?.payload.cash_sales).toBe(50);
+            expect(insertOp?.payload.eftpos_sales).toBe(100);
+
+            // Verified checklist task is marked done
+            const taskUpdate = ops.find((o) => o.table === 'ShiftChecklistItem' && o.op === 'update');
+            expect(taskUpdate).toBeDefined();
+            expect(taskUpdate?.payload.status).toBe('done');
+
+            // Verified daily sales rollup was called
+            expect(syncCalls).toContain('2026-11-03');
+        });
+
+        it('defaults operator_label to Clerk 1 when empty', async () => {
+            tablesByOp.ShiftSale = {
+                insert: {
+                    data: {
+                        shift_sale_id: 'sale-1',
+                        operator_label: 'Clerk 1',
+                        cash_sales: 20,
+                        eftpos_sales: 30,
+                    },
+                    error: null,
+                },
+            };
+            tablesByOp.ShiftChecklistItem = {
+                update: { data: { checklist_item_id: 'item-1', status: 'done' }, error: null },
+            };
+
+            const res = await PUT(
+                req({
+                    operator_label: '',
+                    cash_sales: '20.00',
+                    eftpos_sales: '30.00',
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            expect(res.status).toBe(201);
+            const insertOp = ops.find((o) => o.table === 'ShiftSale' && o.op === 'insert');
+            expect(insertOp?.payload.operator_label).toBe('Clerk 1');
+        });
+
+        it('supports multiple clerks in the submission payload', async () => {
+            tablesByOp.ShiftSale = {
+                insert: {
+                    data: {
+                        shift_sale_id: 'sale-1',
+                        operator_label: 'Clerk 1',
+                        cash_sales: 50,
+                        eftpos_sales: 100,
+                    },
+                    error: null,
+                },
+            };
+            tablesByOp.ShiftChecklistItem = {
+                update: { data: { checklist_item_id: 'item-1', status: 'done' }, error: null },
+            };
+
+            const res = await PUT(
+                req({
+                    clerks: [
+                        { operator_label: 'Clerk 1', cash_sales: '50.00', eftpos_sales: '100.00', notes: 'First drawer' },
+                        { operator_label: 'Clerk 2', cash_sales: '30.00', eftpos_sales: '70.00', notes: 'Second drawer' },
+                    ],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            expect(res.status).toBe(201);
+            const inserts = ops.filter((o) => o.table === 'ShiftSale' && o.op === 'insert');
+            expect(inserts).toHaveLength(2);
+
+            // Clerk 1 carries the checklist_item_id link
+            expect(inserts[0].payload.operator_label).toBe('Clerk 1');
+            expect(inserts[0].payload.checklist_item_id).toBe('item-1');
+
+            // Clerk 2 is linked to the shift with null checklist_item_id
+            expect(inserts[1].payload.operator_label).toBe('Clerk 2');
+            expect(inserts[1].payload.shift_id).toBe('shift-1');
+            expect(inserts[1].payload.checklist_item_id).toBeNull();
+        });
+
+        it('rejects submission if all clerk tender fields are empty', async () => {
+            const res = await PUT(
+                req({
+                    operator_label: 'Clerk 1',
+                    cash_sales: '',
+                    eftpos_sales: '',
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            expect(res.status).toBe(400);
+            const json = await res.json();
+            expect(json.error).toMatch(/Enter cash sales, card sales, or both/i);
+        });
+    });
+
+    describe('GET: Retrieves saved sales and clerks list', () => {
+        it('returns clerks list with formatted sales and attribution', async () => {
+            tablesByOp.ShiftSale = {
+                select: {
+                    data: [
+                        {
+                            shift_sale_id: 'sale-sibling-2',
+                            operator_label: 'Clerk 2',
+                            cash_sales: 30,
+                            eftpos_sales: 70,
+                            notes: '',
+                            submitted_at: '2026-11-03T04:00:00Z',
+                        },
+                    ],
+                    error: null,
+                },
+            };
+
+            const res = await GET(
+                req({}),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            expect(res.status).toBe(200);
+            const json = await res.json();
+            expect(json.success).toBe(true);
+            expect(json.data.clerks).toBeDefined();
+        });
+    });
+});

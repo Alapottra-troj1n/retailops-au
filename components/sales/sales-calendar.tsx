@@ -303,6 +303,14 @@ export function SalesCalendar({
                                             Cash {formatCurrency(money(record.cash_sales))} · Card{" "}
                                             {formatCurrency(money(record.eftpos_sales))}
                                         </p>
+                                        {(record.entered_by_name || record.entered_at || record.submitted_at || record.created_at) && (
+                                            <p className="truncate text-xs text-muted-foreground mt-0.5">
+                                                {record.entered_by_name ? `Entered by ${record.entered_by_name}` : "Entered"}
+                                                {(record.entered_at || record.submitted_at || record.created_at) && (
+                                                    <> at {new Date(record.entered_at || record.submitted_at || record.created_at!).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit", hour12: true })}</>
+                                                )}
+                                            </p>
+                                        )}
                                         {typeof record.notes === "string" && record.notes && (
                                             <p className="truncate text-xs text-muted-foreground">
                                                 {record.notes}

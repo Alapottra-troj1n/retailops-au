@@ -39,7 +39,30 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         if (error) return errorResponse(error.message);
         if (!data) return errorResponse('Shift not found', 404);
 
-        return successResponse({ shift: data, reconciliation: reconcileShift(readFigures(data)) });
+        let enteredByName: string | null = null;
+        if (data.entered_by_employee_id) {
+            const { data: emp } = await supabase
+                .from('Employee')
+                .select('first_name, last_name')
+                .eq('employee_id', data.entered_by_employee_id)
+                .maybeSingle();
+            if (emp) enteredByName = [emp.first_name, emp.last_name].filter(Boolean).join(' ').trim();
+        } else if (data.entered_by) {
+            const { data: user } = await supabase
+                .from('User')
+                .select('first_name, last_name')
+                .eq('user_id', data.entered_by)
+                .maybeSingle();
+            if (user) enteredByName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
+        }
+
+        const enrichedShift = {
+            ...data,
+            entered_by_name: enteredByName,
+            entered_at: data.submitted_at || data.created_at || null,
+        };
+
+        return successResponse({ shift: enrichedShift, reconciliation: reconcileShift(readFigures(data)) });
     } catch (error: any) {
         console.error('Get shift sale error:', error);
         return errorResponse('Internal server error', 500);

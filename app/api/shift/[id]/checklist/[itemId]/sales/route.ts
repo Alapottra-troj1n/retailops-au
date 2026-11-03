@@ -95,6 +95,40 @@ export async function GET(
             enteredByName = person ? [person.first_name, person.last_name].filter(Boolean).join(' ') : null;
         }
 
+        if (!enteredByName && ctx.shift.employee_id) {
+            const { data: emp } = await admin
+                .from('Employee')
+                .select('first_name, last_name')
+                .eq('business_id', authUser.business_id)
+                .eq('employee_id', ctx.shift.employee_id)
+                .maybeSingle();
+            if (emp) {
+                enteredByName = [emp.first_name, emp.last_name].filter(Boolean).join(' ') || null;
+            }
+        }
+
+        const { data: siblingSales } = await admin
+            .from('ShiftSale')
+            .select('*')
+            .eq('shift_id', id)
+            .is('checklist_item_id', null)
+            .order('created_at', { ascending: true });
+
+        const allSales = [
+            ...(ctx.sale ? [ctx.sale] : []),
+            ...(siblingSales ?? []),
+        ];
+
+        const clerks = allSales.map((s) => ({
+            shift_sale_id: s.shift_sale_id,
+            operator_label: s.operator_label || '',
+            cash_sales: s.cash_sales !== null && s.cash_sales !== undefined ? String(s.cash_sales) : '',
+            eftpos_sales: s.eftpos_sales !== null && s.eftpos_sales !== undefined ? String(s.eftpos_sales) : '',
+            notes: s.notes || '',
+            entered_by_name: enteredByName,
+            entered_at: s.submitted_at || s.created_at,
+        }));
+
         // 30-minute links: a drawer stays open while the owner reads. Purged by the
         // 30-day cleanup, or never uploaded: that photo is skipped
         // and the figures stand on their own.
@@ -111,6 +145,7 @@ export async function GET(
         return successResponse({
             item: ctx.item,
             sale: publicSale(ctx.sale, ctx.canSeeFigures),
+            clerks,
             image_url: imageUrls[0] ?? null,
             image_urls: imageUrls,
             // Each saved photo with its path, so the editor can remove one and keep the rest.
@@ -158,81 +193,105 @@ export async function PUT(
         const admin = createAdminClient();
         const previous = ctx.sale;
 
-        // The photo is the evidence the task asks for. It must be one this
-        // business uploaded — a path is only a string, so prove the prefix.
-        // 1–4 photos (image_paths), or one (image_path) from an older client.
+        // Photos are OPTIONAL. If provided, validate them:
         const sentPaths: unknown[] = Array.isArray(body.image_paths) && body.image_paths.length > 0
             ? body.image_paths
-            : [body.image_path];
+            : body.image_path ? [body.image_path] : [];
         const imagePaths = sentPaths
             .map((p) => (typeof p === 'string' ? p.trim() : ''))
             .filter(Boolean);
-        if (imagePaths.length === 0) return errorResponse('Upload a photo of the end-of-shift docket first.', 400);
         if (imagePaths.length > MAX_DOCKET_PHOTOS) return errorResponse(`Up to ${MAX_DOCKET_PHOTOS} photos per entry.`, 400);
-        const imagePath = imagePaths[0];
         if (imagePaths.some((p) => !p.startsWith(`${authUser.business_id}/`) || p.includes('..'))) {
             return errorResponse('That photo does not belong to this business.', 400);
         }
+        const hasPhotos = imagePaths.length > 0;
+        const imagePath = hasPhotos ? imagePaths[0] : null;
 
-        for (const key of ['cash_sales', 'eftpos_sales', 'safe_drop_total'] as const) {
-            const raw = body[key];
-            if (raw === undefined || raw === null || raw === '' || !Number.isFinite(Number(raw))) {
-                const label = key === 'cash_sales' ? 'Cash sales' : key === 'eftpos_sales' ? 'EFTPOS sales' : 'Safe drop';
-                return errorResponse(`${label} is required — type 0 if there was none.`, 400);
+        // Parse clerks: support body.clerks (array) or top-level single clerk fields
+        interface RawClerk {
+            shift_sale_id?: string;
+            operator_label?: string;
+            cash_sales?: unknown;
+            eftpos_sales?: unknown;
+            notes?: string | null;
+        }
+
+        const rawClerks: RawClerk[] = Array.isArray(body.clerks) && body.clerks.length > 0
+            ? body.clerks
+            : [{
+                operator_label: body.operator_label,
+                cash_sales: body.cash_sales,
+                eftpos_sales: body.eftpos_sales,
+                notes: body.notes,
+            }];
+
+        // Filter blank rows
+        const clerks = rawClerks.filter((c) => {
+            const label = (c.operator_label ?? '').trim();
+            const cash = c.cash_sales !== undefined && c.cash_sales !== null && String(c.cash_sales).trim() !== '';
+            const eftpos = c.eftpos_sales !== undefined && c.eftpos_sales !== null && String(c.eftpos_sales).trim() !== '';
+            const notes = (c.notes ?? '').trim();
+            return label !== '' || cash || eftpos || notes !== '';
+        });
+
+        if (clerks.length === 0) {
+            return errorResponse('Enter clerk sales figures before submitting.', 400);
+        }
+
+        // Default empty clerk names to Clerk 1, Clerk 2, etc.
+        for (const [idx, c] of clerks.entries()) {
+            if (!c.operator_label || !c.operator_label.trim()) {
+                c.operator_label = `Clerk ${idx + 1}`;
             }
         }
 
-        const figures = readFigures(body);
-        const slipRaw = body.safe_drop_slip_total;
-        const safeDropSlipTotal = slipRaw === undefined || slipRaw === null || slipRaw === '' || !Number.isFinite(Number(slipRaw))
-            ? null
-            : Number(slipRaw);
-
-        const tradingDate = isDateKey(body.trading_date) ? body.trading_date : ctx.shift.shift_date;
-        const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
-        const variance = computeSalesVariance(
-            { cash_sales: figures.cash_sales, safe_drop_total: figures.safe_drop_total, safe_drop_slip_total: safeDropSlipTotal },
-            threshold,
-        );
-        const reconciliation = reconcileShift(figures);
-
-        const identity: Record<string, string | null> = {};
-        for (const key of IDENTITY_KEYS) {
-            const v = body[key];
-            identity[key] = typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : null;
+        for (const c of clerks) {
+            const label = (c.operator_label ?? '').trim();
+            const hasTender =
+                (c.cash_sales !== undefined && c.cash_sales !== null && String(c.cash_sales).trim() !== '') ||
+                (c.eftpos_sales !== undefined && c.eftpos_sales !== null && String(c.eftpos_sales).trim() !== '');
+            if (!hasTender) {
+                return errorResponse(`Enter cash sales, card sales, or both for ${label}.`, 400);
+            }
         }
+
+        const firstClerk = clerks[0];
+        const figures = readFigures({
+            cash_sales: firstClerk.cash_sales,
+            eftpos_sales: firstClerk.eftpos_sales,
+        });
+
+        const tradingDate = ctx.shift.shift_date || (isDateKey(body.trading_date) ? body.trading_date : new Date().toISOString().slice(0, 10));
         const employeeName = [authUser.first_name, authUser.last_name].filter(Boolean).join(' ') || 'Staff';
+        const operatorLabel = (firstClerk.operator_label || '').trim() || 'Clerk 1';
 
         const now = new Date().toISOString();
-        const payload = {
+        const primaryPayload = {
             business_id: authUser.business_id,
             trading_date: tradingDate,
-            register_number: identity.register_number,
-            shift_number: body.shift_number === undefined || body.shift_number === null || body.shift_number === '' || !Number.isFinite(Number(body.shift_number))
-                ? null
-                : Math.trunc(Number(body.shift_number)),
-            shift_identifier: identity.shift_identifier,
-            receipt_number: identity.receipt_number,
-            // NOT NULL: the docket's own label, else the person who ran the drawer.
-            operator_label: identity.operator_label || employeeName,
+            register_number: null,
+            shift_number: null,
+            shift_identifier: null,
+            receipt_number: null,
+            operator_label: operatorLabel,
             ...figures,
-            source: 'image' as const,
-            image_bucket: 'sales-dockets',
+            source: hasPhotos ? ('image' as const) : ('manual' as const),
+            image_bucket: hasPhotos ? 'sales-dockets' : null,
             image_path: imagePath,
-            image_paths: imagePaths,
-            extraction_model: typeof body.extraction_model === 'string' ? body.extraction_model.slice(0, 120) : null,
-            extraction_payload: body.extraction_payload ?? null,
-            extraction_confidence: body.extraction_confidence ?? null,
-            notes: typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim().slice(0, 1000) : null,
+            image_paths: hasPhotos ? imagePaths : [],
+            extraction_model: hasPhotos && typeof body.extraction_model === 'string' ? body.extraction_model.slice(0, 120) : null,
+            extraction_payload: hasPhotos ? (body.extraction_payload ?? null) : null,
+            extraction_confidence: hasPhotos ? (body.extraction_confidence ?? null) : null,
+            notes: typeof firstClerk.notes === 'string' && firstClerk.notes.trim() ? firstClerk.notes.trim().slice(0, 1000) : null,
             reviewed_by: authUser.user_id,
             reviewed_at: now,
             shift_id: ctx.shift.shift_id,
             checklist_item_id: itemId,
             entered_by: authUser.user_id,
             entered_by_employee_id: ctx.shift.employee_id,
-            safe_drop_slip_total: safeDropSlipTotal,
-            drawer_variance: variance.drawer_variance,
-            variance_flagged: variance.flagged,
+            safe_drop_slip_total: null,
+            drawer_variance: null,
+            variance_flagged: false,
         };
 
         const writeSale = (row: Record<string, unknown>) => previous
@@ -248,22 +307,79 @@ export async function PUT(
                 .select()
                 .single();
 
-        let { data: sale, error } = await writeSale(payload);
+        let { data: sale, error } = await writeSale(primaryPayload);
         if (error && /image_paths/.test(error.message || '')) {
-            // Migration 052 not run yet: keep the first photo rather than fail the submit.
-            console.warn('[sales-entry] image_paths column missing (run migration 052); saving the first photo only');
-            const single: Record<string, unknown> = { ...payload };
+            const single: Record<string, unknown> = { ...primaryPayload };
             delete single.image_paths;
             ({ data: sale, error } = await writeSale(single));
         }
         if (error) {
-            if (error.code === '23505') {
-                return errorResponse(
-                    `This docket (shift ${payload.shift_number ?? ''} on ${payload.register_number ?? 'this register'}) has already been recorded. Check the photo is today's docket.`,
-                    409,
-                );
-            }
             return errorResponse(error.message, 400);
+        }
+
+        // Secondary clerks (if more than 1 clerk)
+        const { data: existingSiblings } = await admin
+            .from('ShiftSale')
+            .select('shift_sale_id')
+            .eq('shift_id', ctx.shift.shift_id)
+            .is('checklist_item_id', null);
+
+        const siblingIds = (existingSiblings ?? []).map((s) => s.shift_sale_id);
+        const keptSiblingIds: string[] = [];
+
+        for (const [idx, extra] of clerks.slice(1).entries()) {
+            const extraFigures = readFigures({
+                cash_sales: extra.cash_sales,
+                eftpos_sales: extra.eftpos_sales,
+            });
+            const extraPayload = {
+                business_id: authUser.business_id,
+                trading_date: tradingDate,
+                register_number: null,
+                shift_number: null,
+                shift_identifier: null,
+                receipt_number: null,
+                operator_label: (extra.operator_label || '').trim() || `Clerk ${idx + 2}`,
+                ...extraFigures,
+                source: hasPhotos ? ('image' as const) : ('manual' as const),
+                image_bucket: hasPhotos ? 'sales-dockets' : null,
+                image_path: imagePath,
+                image_paths: hasPhotos ? imagePaths : [],
+                notes: typeof extra.notes === 'string' && extra.notes.trim() ? extra.notes.trim().slice(0, 1000) : null,
+                reviewed_by: authUser.user_id,
+                reviewed_at: now,
+                shift_id: ctx.shift.shift_id,
+                checklist_item_id: null,
+                entered_by: authUser.user_id,
+                entered_by_employee_id: ctx.shift.employee_id,
+            };
+
+            const existingId = extra.shift_sale_id && siblingIds.includes(extra.shift_sale_id)
+                ? extra.shift_sale_id
+                : (idx < siblingIds.length ? siblingIds[idx] : null);
+
+            if (existingId) {
+                await admin
+                    .from('ShiftSale')
+                    .update({ ...extraPayload, updated_at: now })
+                    .eq('shift_sale_id', existingId);
+                keptSiblingIds.push(existingId);
+            } else {
+                const { data: newSibling } = await admin
+                    .from('ShiftSale')
+                    .insert({ ...extraPayload, submitted_at: now })
+                    .select('shift_sale_id')
+                    .single();
+                if (newSibling) keptSiblingIds.push(newSibling.shift_sale_id);
+            }
+        }
+
+        const toDelete = siblingIds.filter((sid) => !keptSiblingIds.includes(sid));
+        if (toDelete.length > 0) {
+            await admin
+                .from('ShiftSale')
+                .delete()
+                .in('shift_sale_id', toDelete);
         }
 
         // Complete the task — only ever here, never by a tick.
@@ -299,6 +415,13 @@ export async function PUT(
             reason: previous ? 'Sales Entry task resubmitted' : 'Sales Entry task submitted',
         });
 
+        const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
+        const variance = computeSalesVariance(
+            { cash_sales: figures.cash_sales, safe_drop_total: 0, safe_drop_slip_total: null },
+            threshold,
+        );
+        const reconciliation = reconcileShift(figures);
+
         // The owner hears about every submit and every edit. Awaited: an
         // unawaited send can be frozen on Vercel once the response goes out,
         // and a failed send must never fail the submission itself.
@@ -309,7 +432,7 @@ export async function PUT(
                 employeeName,
                 shiftId: ctx.shift.shift_id,
                 tradingDate,
-                operatorLabel: identity.operator_label,
+                operatorLabel,
                 cashSales: figures.cash_sales,
                 eftposSales: figures.eftpos_sales,
                 variance,
