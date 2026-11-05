@@ -1,4 +1,4 @@
-const CACHE_NAME = 'au-payroll-cache-v2';
+const CACHE_NAME = 'au-payroll-cache-v3';
 const ASSETS_TO_CACHE = [
   '/manifest.json',
   '/icons/icon-192x192.png',
@@ -82,20 +82,50 @@ self.addEventListener('push', (event) => {
   }
 });
 
+/*
+ * The browser renewed (or dropped) this device's push subscription. Without
+ * this handler the server kept pushing to the dead endpoint, the push service
+ * answered 410, the row was deleted, and the device got nothing until someone
+ * pressed Enable again. Re-subscribe with the same key and tell the server,
+ * naming the old endpoint so it is removed. If this fails, the app re-syncs
+ * the next time it is opened (PushNotificationManager).
+ */
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const previous = event.oldSubscription;
+      let next = event.newSubscription;
+      if (!next) {
+        const key = previous && previous.options && previous.options.applicationServerKey;
+        if (!key) return;
+        next = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      }
+      await fetch('/api/notifications/subscribe', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscription: next.toJSON(), previous_endpoint: previous ? previous.endpoint : null }),
+      });
+    } catch (err) {
+      console.error('pushsubscriptionchange failed:', err);
+    }
+  })());
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const url = event.notification.data?.url || '/';
 
   event.waitUntil(
-    clients.matchAll({ type: 'window' }).then((clientList) => {
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      const target = new URL(url, self.location.origin).href;
       for (const client of clientList) {
-        if (client.url === url && 'focus' in client) {
-          return client.focus();
-        }
+        if (client.url === target && 'focus' in client) return client.focus();
       }
-      if (clients.openWindow) {
-        return clients.openWindow(url);
-      }
+      // An app window is open on another page: bring it forward on this link.
+      const open = clientList.find((c) => 'navigate' in c && 'focus' in c);
+      if (open) return open.focus().then((c) => (c || open).navigate(target));
+      if (clients.openWindow) return clients.openWindow(target);
     })
   );
 });

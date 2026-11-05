@@ -5,7 +5,7 @@ import { sendEmail } from './email';
 import { sendPushNotification } from './push-notifications';
 import { getSiteUrl } from './utils/url';
 import { resolveNotificationLink } from './notification-links';
-import { getNotificationRoute } from './notification-routes';
+import { getNotificationRoute, type UserRole } from './notification-routes';
 import { normalizeLocalTimestamp, localDateOf } from './business-time';
 
 /**
@@ -111,6 +111,12 @@ export interface CreateNotificationParams {
     entity_id?: string | null;
     entity_type?: string | null;
     link_url?: string | null;
+    /**
+     * Ignored since 2026-11-05: notifications are always written with the
+     * admin client. A caller's own client failed whenever there was no
+     * signed-in user (the kiosk, crons, webhooks): the insert was refused and
+     * the push never sent. Kept so existing callers still compile.
+     */
     supabaseClient?: any;
     /**
      * Recipients who are a PARTY to the event — the requester, the target or
@@ -123,7 +129,7 @@ export interface CreateNotificationParams {
 }
 
 export async function createNotification(params: CreateNotificationParams) {
-    const { business_id, user_ids, actor_id, type, title, message, entity_id, entity_type, link_url, supabaseClient, party_user_ids } = params;
+    const { business_id, user_ids, actor_id, type, title, message, entity_id, entity_type, link_url, party_user_ids } = params;
     const parties = new Set((party_user_ids ?? []).filter(Boolean) as string[]);
 
     if (!user_ids || user_ids.length === 0) {
@@ -131,7 +137,30 @@ export async function createNotification(params: CreateNotificationParams) {
     }
 
     try {
-        const supabase = supabaseClient || await createClient();
+        // Always the admin client — see `supabaseClient` above. Recipients are
+        // checked against the business below instead of by RLS.
+        const supabase = createAdminClient();
+
+        // One read of the recipients: who belongs to this business (anyone in
+        // another business is dropped — the admin client would otherwise let a
+        // caller's mistake reach a stranger's phone), and each one's role, for
+        // the link their push opens.
+        const roleById = new Map<string, UserRole>();
+        {
+            const { data: people } = await supabase
+                .from('User')
+                .select('user_id, business_id, role')
+                .in('user_id', user_ids);
+            const outsiders = new Set<string>();
+            for (const person of (people ?? []) as Array<{ user_id: string; business_id?: string | null; role?: string | null }>) {
+                if (person.role) roleById.set(person.user_id, person.role as UserRole);
+                if (person.business_id && person.business_id !== business_id) outsiders.add(person.user_id);
+            }
+            if (outsiders.size > 0) {
+                console.error(`[Notify] ${type}: dropped ${outsiders.size} recipient(s) outside business ${business_id}`);
+            }
+            params = { ...params, user_ids: user_ids.filter((id) => !outsiders.has(id)) };
+        }
 
         // ── Step 1: Business-level manager notification policy ────────────────
         // The owner can disable an entire notification category for all managers
@@ -160,7 +189,7 @@ export async function createNotification(params: CreateNotificationParams) {
             'LEAVE_REQUESTED':          'notify_managers_leave',
         };
 
-        let filteredUserIds = [...user_ids];
+        let filteredUserIds = [...params.user_ids];
         const toggleColumn = MANAGER_TOGGLE_MAP[type];
 
         if (toggleColumn) {
@@ -248,15 +277,9 @@ export async function createNotification(params: CreateNotificationParams) {
         // Swapping the first path segment for the role produced /owner/shifts
         // and /supervisor/shifts, neither of which exists; resolveNotificationLink
         // checks the real pages and falls back to the role's dashboard.
-        const resolvePushUrl = async (recipientId: string): Promise<string> => {
+        const resolvePushUrl = (recipientId: string): string => {
             try {
-                const { data: userRecord } = await supabase
-                    .from('User')
-                    .select('role')
-                    .eq('user_id', recipientId)
-                    .maybeSingle();
-
-                const role = userRecord?.role || 'employee';
+                const role = roleById.get(recipientId) || 'employee';
                 const link = link_url || getNotificationRoute(type, entity_id ?? null, role);
                 return resolveNotificationLink(link, role);
             } catch (err) {
@@ -265,18 +288,14 @@ export async function createNotification(params: CreateNotificationParams) {
             }
         };
 
-        // Trigger mobile push notifications and await them so they are sent before the serverless container suspends execution
+        // Awaited, so the pushes are out before a serverless function is
+        // frozen. Callers that must answer fast wrap the whole call in
+        // afterResponse() (lib/after-response.ts) rather than not awaiting it.
         await Promise.allSettled(
-            filteredUserIds.map(async (user_id) => {
-                const targetUrl = await resolvePushUrl(user_id);
-                return sendPushNotification(
-                    user_id,
-                    title,
-                    message,
-                    targetUrl
-                );
-            })
-        ).catch(err => console.error('Background push error:', err));
+            filteredUserIds.map((user_id) =>
+                sendPushNotification(user_id, title, message, resolvePushUrl(user_id))
+            )
+        );
 
         return { success: true };
     } catch (err) {

@@ -22,6 +22,7 @@ import {
     searchNav,
     visibleChildren,
 } from "@/lib/nav/groups";
+import { releasePushSubscription } from "@/components/push-notification-manager";
 
 interface MobileNavProps {
     role: "owner" | "manager" | "supervisor" | "employee" | "custom";
@@ -87,6 +88,8 @@ export function MobileNav({ role }: MobileNavProps) {
     const handleLogout = async () => {
         closeDrawer();
         try {
+            // Stop this device getting the leaving person's pushes.
+            await releasePushSubscription();
             await fetch("/api/auth/logout", { method: "POST" });
             queryClient.clear();
             router.push("/login");

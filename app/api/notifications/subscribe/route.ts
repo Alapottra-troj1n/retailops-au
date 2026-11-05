@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { getAuthUser } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 
@@ -30,7 +31,7 @@ export async function POST(request: NextRequest) {
         }
 
         const body = await request.json();
-        const { subscription } = body;
+        const { subscription, previous_endpoint } = body;
 
         if (!subscription || typeof subscription !== 'object' || !subscription.endpoint) {
             return errorResponse('Valid subscription with endpoint is required', 400);
@@ -64,9 +65,51 @@ export async function POST(request: NextRequest) {
             return errorResponse('Could not save the push subscription. Please try again.', 400);
         }
 
+        // A device belongs to whoever is signed in on it now. Without this, a
+        // shared phone kept getting the previous person's alerts, and a
+        // browser that renewed its subscription (sw.js pushsubscriptionchange)
+        // left the dead one behind. Admin client: the other rows are not ours.
+        try {
+            const admin = createAdminClient();
+            await admin.from('push_subscriptions').delete().eq('endpoint', endpoint).neq('user_id', authUser.user_id);
+            if (typeof previous_endpoint === 'string' && previous_endpoint && previous_endpoint !== endpoint) {
+                await admin.from('push_subscriptions').delete().eq('endpoint', previous_endpoint);
+            }
+        } catch (cleanupErr) {
+            console.warn('[notifications/subscribe] Old device rows not cleared:', cleanupErr);
+        }
+
         return successResponse({ message: 'Subscribed successfully' });
     } catch (err) {
         console.error('Push subscribe error:', err);
+        return errorResponse('Internal server error', 500);
+    }
+}
+
+/**
+ * DELETE /api/notifications/subscribe   body: { endpoint }
+ *
+ * Signing out releases this device: the person who just left stops getting
+ * pushes on it. Called by the app before /api/auth/logout. The browser keeps
+ * its permission, and whoever signs in next takes the device over.
+ */
+export async function DELETE(request: NextRequest) {
+    try {
+        const authUser = await getAuthUser();
+        if (!authUser) return errorResponse('Authentication required', 401);
+        const body = await request.json().catch(() => ({}));
+        const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : '';
+        if (!endpoint) return errorResponse('endpoint is required', 400);
+        const admin = createAdminClient();
+        const { error } = await admin
+            .from('push_subscriptions')
+            .delete()
+            .eq('user_id', authUser.user_id)
+            .eq('endpoint', endpoint);
+        if (error) return errorResponse('Could not remove this device.', 400);
+        return successResponse({ message: 'Device removed' });
+    } catch (err) {
+        console.error('Push unsubscribe error:', err);
         return errorResponse('Internal server error', 500);
     }
 }

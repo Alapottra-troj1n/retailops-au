@@ -10,6 +10,7 @@ import { useExitImpersonation } from "@/hooks/use-exit-impersonation";
 import { NotificationBell } from "@/components/ui/notification-bell";
 import { ImpersonatePickerDialog } from "./impersonate-picker-dialog";
 import { motion, AnimatePresence } from "framer-motion";
+import { releasePushSubscription } from "@/components/push-notification-manager";
 
 function BusinessClock() {
     const { user } = useAuth();
@@ -147,6 +148,8 @@ export function TopNav() {
     const handleLogout = async () => {
         setProfileOpen(false);
         try {
+            // Stop this device getting the leaving person's pushes.
+            await releasePushSubscription();
             await fetch("/api/auth/logout", { method: "POST" });
         } catch (err) {
             console.error("Logout failed:", err);

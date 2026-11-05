@@ -15,6 +15,44 @@ function urlBase64ToUint8Array(base64String: string) {
   return outputArray;
 }
 
+/**
+ * Was this subscription made with the server's current VAPID key? One made
+ * under an old or different key is refused by the push service for ever, while
+ * the browser keeps reporting it as fine — a device that silently never gets a
+ * push. Unknown (older Safari exposes no key): treated as a match.
+ */
+function subscribedWithKey(sub: PushSubscription, vapidPublicKey: string): boolean {
+  const current = sub.options?.applicationServerKey;
+  if (!current) return true;
+  const want = urlBase64ToUint8Array(vapidPublicKey);
+  const have = new Uint8Array(current);
+  if (have.length !== want.length) return false;
+  return have.every((byte, i) => byte === want[i]);
+}
+
+/**
+ * Signing out: stop pushing this person's alerts to this device. Awaited by
+ * the logout buttons before /api/auth/logout; never blocks the logout itself.
+ */
+export async function releasePushSubscription(): Promise<void> {
+  try {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    const reg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    if (!sub) return;
+    await fetch('/api/notifications/subscribe', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    });
+  } catch (e) {
+    console.warn('[PushManager] Could not release this device on sign-out:', e);
+  }
+}
+
 export function PushNotificationManager() {
   const [isSupported, setIsSupported] = useState(false);
 
@@ -134,30 +172,41 @@ export function PushNotificationManager() {
     if (isAuthenticated && user?.user_id && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window) {
       setIsSupported(true);
 
-      // Silently sync the subscription to the backend.
+      // Silently sync the subscription to the backend: on load, and again when
+      // the app comes back to the foreground (at most every 10 minutes), so a
+      // subscription the browser renewed or the server dropped is restored
+      // without anyone pressing Enable again.
+      const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      let lastSync = 0;
       const syncSubscription = async () => {
-        if (Notification.permission === 'granted') {
-          try {
-            const reg = await navigator.serviceWorker.ready;
-            const sub = await reg.pushManager.getSubscription();
-            if (sub) {
-              await fetch('/api/notifications/subscribe', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ subscription: sub }),
-              });
-            } else {
-              // We have permission, but no subscription exists (e.g., SW was re-registered or sub lost)
-
-              await subscribeToPush(true);
-            }
-          } catch (e) {
-            console.error('Silent push subscription sync failed:', e);
+        if (Notification.permission !== 'granted') return;
+        lastSync = Date.now();
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const sub = await reg.pushManager.getSubscription();
+          if (sub && (!vapidPublicKey || subscribedWithKey(sub, vapidPublicKey))) {
+            const res = await fetch('/api/notifications/subscribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ subscription: sub }),
+            });
+            if (!res.ok) console.warn('[PushManager] Subscription sync refused:', res.status);
+          } else {
+            // Permission but no subscription, or one made under another VAPID
+            // key (dead for good): make a fresh one. subscribeToPush replaces it.
+            await subscribeToPush(true);
           }
+        } catch (e) {
+          console.error('Silent push subscription sync failed:', e);
         }
       };
 
       syncSubscription();
+
+      const onVisible = () => {
+        if (document.visibilityState === 'visible' && Date.now() - lastSync > 10 * 60_000) void syncSubscription();
+      };
+      document.addEventListener('visibilitychange', onVisible);
 
       const checkPermission = async () => {
         const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -195,6 +244,7 @@ export function PushNotificationManager() {
       return () => {
         clearTimeout(timer);
         window.removeEventListener('appinstalled', checkPermission);
+        document.removeEventListener('visibilitychange', onVisible);
       };
     }
   }, [isAuthenticated, user?.user_id]);

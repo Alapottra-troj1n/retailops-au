@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createNotification } from '@/lib/notifications';
+import { afterResponse } from '@/lib/after-response';
 import { getBusinessTimezone } from '@/lib/auth';
 import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
@@ -231,11 +232,12 @@ export async function PATCH(
         // Only on a change of status, so re-saving a reason doesn't re-alert.
         // Looked up and sent with the admin client: staff save their own tasks
         // through their cookie client, which can't be relied on to see the
-        // owner's User row. Awaited, so a serverless runtime doesn't freeze the
-        // send once the response has gone.
+        // owner's User row. Sent AFTER the response (lib/after-response.ts):
+        // the person's tap returns at once, and the platform keeps the
+        // function alive until the owners' pushes are out.
         const statusChanged = item.status !== currentItem.status;
         if (statusChanged && (item.status === 'not_done' || item.status === 'not_applicable')) {
-            try {
+            await afterResponse('task status notification', async () => {
                 const admin = createAdminClient();
                 const [{ data: shiftWithEmployee }, { data: owners }] = await Promise.all([
                     admin
@@ -277,9 +279,7 @@ export async function PATCH(
                         supabaseClient: admin,
                     });
                 }
-            } catch (notifyErr) {
-                console.error('[Notify] Failed to send task notification:', notifyErr);
-            }
+            });
         }
 
         return successResponse(item, 'Task updated successfully');

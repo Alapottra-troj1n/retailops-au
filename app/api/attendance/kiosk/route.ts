@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { afterResponse } from '@/lib/after-response';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { EventType } from '@/types/database';
@@ -142,8 +143,7 @@ export async function POST(request: NextRequest) {
                 const salesGate = await validateClockOutSales(shift.shift_id, createAdminClient());
                 if (salesGate.blocked) {
                     if (employee.user_id) {
-                        notifySalesEntryRequired({ userId: employee.user_id, businessId: employee.business_id, shiftId: shift.shift_id })
-                            .catch(err => console.error('Failed to send sales entry required notification:', err));
+                        await afterResponse('sales entry required notification', () => notifySalesEntryRequired({ userId: employee.user_id, businessId: employee.business_id, shiftId: shift.shift_id }));
                     }
                     return errorResponse(SALES_REQUIRED_MESSAGE, 422, {
                         blocked: true,
@@ -158,14 +158,14 @@ export async function POST(request: NextRequest) {
                 if (blocked) {
                     // Send blocked notification
                     if (employee.user_id) {
-                        notifyChecklistStatus(
+                        await afterResponse('checklist blocked notification', () => notifyChecklistStatus(
                             employee.user_id,
                             employee.business_id,
                             'CLOCK_OUT_BLOCKED',
                             shift.shift_type,
                             pendingCount,
                             shift.shift_id
-                        ).catch(err => console.error('Failed to send checklist blocked notification:', err));
+                        ));
                     }
 
                     return errorResponse(
@@ -191,12 +191,12 @@ export async function POST(request: NextRequest) {
                     }
 
                     if (employee.user_id) {
-                        notifyOrderStatus(
+                        await afterResponse('order clock out notification', () => notifyOrderStatus(
                             employee.user_id,
                             employee.business_id,
                             'clock_out',
                             { pendingCount: orderPendingCount, categories: pendingCategories, shiftId: shift.shift_id }
-                        ).catch(err => console.error('Failed to send order clock out notification:', err));
+                        ));
                     }
 
                     return errorResponse(
@@ -229,13 +229,14 @@ export async function POST(request: NextRequest) {
         }
 
         // Notify owner and managers of attendance event
-        await notifyAttendanceEvent(
+        // After the response: the kiosk answers at once, and the push still goes out.
+        await afterResponse('attendance notification', () => notifyAttendanceEvent(
             employee.employee_id,
             event_type as EventType,
             body.timestamp || localTimestamp,
             employee.business_id,
             device_info || 'Kiosk'
-        ).catch(err => console.error('Failed to send attendance notification:', err));
+        ));
 
         return successResponse({
             log,
@@ -248,7 +249,7 @@ export async function POST(request: NextRequest) {
     } finally {
         // Note: We MUST await this so the Next.js runtime doesn't kill it early.
         if (event_type === 'CLOCK_IN' && employee?.user_id) {
-            await (async () => {
+            await afterResponse('clock-in checklist reminder', async () => {
                 const tz = await getBusinessTimezone(employee.business_id);
                 const today = getDateInTimezone(new Date().toISOString(), tz);
                 const { data: shifts } = await supabase
@@ -287,7 +288,7 @@ export async function POST(request: NextRequest) {
                         );
                     }
                 }
-            })().catch(err => console.error('Failed to send checklist reminder:', err));
+            });
         }
     }
 }
