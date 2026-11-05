@@ -224,3 +224,20 @@ Owner's choices: totals count **approved only**; on reject the **employee fixes 
 
 Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two-shift case reproduced with the old picker. 88 files, 1758 tests pass.
 **Still by design:** the kiosk cannot take the photo, so the person must submit from their phone (gap 4 above), and there is no skip.
+
+### Round 10 — 2026-11-05: forgotten clock-outs (owner's rules)
+**What really happened before:** the next day the kiosk offered "Clock In (New Shift)" (`lib/attendance-logic.ts`: different day and more than 14 h since the last event), so nobody was stuck. But yesterday's shift stayed clocked in for ever, its Sales Entry stayed pending for ever, and nobody was told.
+
+**Owner's rules, now built (`lib/forgotten-clock-out.ts`):**
+- **Still clocked in after the shift ended:** the person gets `SHIFT_STILL_CLOCKED_IN` at 15 min and again at 2 h ("Your shift ended at 20:30… Enter your sales first, then clock out").
+- **Declared forgotten** when they clock in again for a new shift (kiosk and `/attendance/me`, after the response) or, via the cron sweep, when the 16 h task window closes and they are still clocked in. Then:
+  - an unsubmitted (or rejected) Sales Entry becomes `not_done` with the reason **"Not submitted — forgot to clock out"**;
+  - owners get `FORGOT_CLOCK_OUT` ("⚠️ Wenuka forgot to clock out… Correct the hours in Attendance. Their sales were NOT submitted — enter them on the Sales page.");
+  - the person gets one too.
+  - It happens once per shift (deduped on the notification).
+- **The open clock-in is not closed automatically**, so no hours are invented; the owner corrects it in Attendance.
+- **The sales gate ignores a task with that note**, so a later clock-out is not blocked by it.
+- **Sales reminders repeat every 10 minutes**, from the owner's lead time (Settings, stored 30) until submitted, clocked out, or 1 h after the end. They are only sent to someone clocked in for the shift (`isStillClockedIn`).
+- Cron: `sweepForgottenClockOuts` runs **last** in `/api/cron/shift-reminders` (every 5 min).
+- New notification types `SHIFT_STILL_CLOCKED_IN` and `FORGOT_CLOCK_OUT` (routes; a "Forgot to Clock Out" toggle in notification settings).
+- Tests: `lib/__tests__/forgotten-clock-out.test.ts` (12). 89 files, 1770 tests pass. **Not tested live.**

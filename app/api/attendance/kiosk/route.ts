@@ -1,5 +1,7 @@
 import { NextRequest } from 'next/server';
 import { afterResponse } from '@/lib/after-response';
+import { finaliseShiftOfOpenClockIn } from '@/lib/forgotten-clock-out';
+import { createNotification } from '@/lib/notifications';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { EventType } from '@/types/database';
@@ -231,6 +233,21 @@ export async function POST(request: NextRequest) {
         // Clocked out: the sales entry for that shift can no longer be changed.
         if (event_type === 'CLOCK_OUT' && rosteredShift?.shift_id) {
             await lockShiftSales(rosteredShift.shift_id);
+        }
+
+        // A new clock-in while the last one was never closed ("Clock In (New
+        // Shift)"): that shift's clock-out was forgotten. Record it — sales not
+        // submitted, owners and the person told (lib/forgotten-clock-out.ts).
+        if (event_type === 'CLOCK_IN' && lastLog && lastLog.event_type !== 'CLOCK_OUT' && lastLog.timestamp) {
+            const openClockIn = { timestamp: lastLog.timestamp };
+            await afterResponse('forgotten clock-out', () => finaliseShiftOfOpenClockIn(createAdminClient(), createNotification, {
+                employeeId: employee.employee_id,
+                businessId: employee.business_id,
+                employeeName: [employee.first_name, employee.last_name].filter(Boolean).join(' ') || 'A staff member',
+                userId: employee.user_id ?? null,
+                openClockIn,
+                tz,
+            }));
         }
 
         // Notify owner and managers of attendance event

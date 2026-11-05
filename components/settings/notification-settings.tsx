@@ -60,6 +60,12 @@ const NOTIFICATION_CONFIG = [
         icon: Receipt,
     },
     {
+        type: "FORGOT_CLOCK_OUT",
+        label: "Forgot to Clock Out",
+        description: "Notify owners when someone did not clock out of a shift, and say if its sales were not submitted.",
+        icon: Receipt,
+    },
+    {
         type: "SALES_REJECTED",
         label: "Sales Rejected",
         description: "Notify staff when the owner rejects their Sales Entry, with the reason, so they can fix it.",
