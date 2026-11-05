@@ -3,10 +3,12 @@
 **Source of truth:** `igatraing.pdf` (Training & SOP Hub Requirements v1.0, 22 June 2026).
 `Training_Module_Brief.md` is the older, larger idea and is **not** being built. `Training_Module_Requirements.md` was deleted.
 
-**Status (2026-10-31):** backend only — database migration, rules, engine, API routes, permission module, unit tests.
-**No UI yet** (no pages, no sidebar entry, no icon). **Paused here.**
+**Status (2026-11-05):** backend (2026-10-31) **and UI (2026-11-05)** built.
+**Migration 050 has been run on Supabase** (user confirmed 2026-11-05).
+**Tested live by the user on 2026-11-05 — no issues found.**
 
-> ⚠️ **Migration 050 has NOT been run on Supabase.** Run it when the UI is built, before the screens or API are used.
+**Update (2026-11-05, later):** all of the PDF's "Future Enhancements" (§13), plus required training on shifts (§6), are now built. See "Enhancements (migration 055)" below.
+> ⚠️ **Migration `055_training_enhancements.sql` has NOT been run on Supabase.** Until it is: training pages still load and staff can still complete training, but saving an item or pack fails, and the reminder cron's training part fails, logs the error and carries on.
 
 ---
 
@@ -20,6 +22,9 @@
 | `lib/__tests__/training-rules.test.ts` | Unit tests for the rules. |
 | `lib/permissions/modules.ts` | Added module `training` (Operations group). |
 | `app/api/training/**` | 13 handlers across 9 route files — see below. |
+| `components/training/*` | The UI — see "UI" below. |
+| `app/{owner,manager,supervisor}/training/page.tsx` | `<TrainingHub role=… />` |
+| `app/employee/training/page.tsx` | `<MyTraining />` in the employee layout. |
 
 ## Tables (migration 050)
 
@@ -37,7 +42,7 @@ RLS: owner/manager manage everything in their business; staff can read their own
 
 | Method & path | Who | Does |
 |---|---|---|
-| `GET /api/training` | owner, manager, supervisor, custom `training:read` | Everything for management screens in one call (categories, items, packs, staff, custom roles, assignments, `can_manage`, `can_delete`). |
+| `GET /api/training` | owner, manager, supervisor, custom `training:read` | Everything for management screens in one call (categories, items, packs, staff, custom roles, assignments) plus flags `can_manage`, `can_delete`, `can_assign`, `can_unassign`, `my_employee_id`. Each flag runs the same `requirePermission` as the matching write route (added 2026-11-05 for the UI). |
 | `GET /api/training/items` (`?active=true`) | same | Library list. |
 | `POST /api/training/items` | owner, manager, custom `edit` | Create item (AC1). |
 | `PATCH /api/training/items/[id]` | owner, manager, custom `edit` | Edit (full item sent). Inactive = hidden from staff (AC9). |
@@ -65,14 +70,67 @@ Every write is recorded in `AuditLog`.
 7. **Embedding:** YouTube links become `youtube-nocookie.com/embed/…`; Google Drive and Docs links become `/preview`. Anything else returns `embed_url: null`.
 8. **`training` permission module** shows up as a row in the custom-role permission grid. `/api/training/me/*` is open to every staff member regardless.
 
+## UI (2026-11-05)
+
+| File | What it is |
+|---|---|
+| `components/training/training-hub.tsx` | Owner / manager / supervisor / custom-role page. Tabs: **Progress**, **Library**, **Packs**, **My training** (not for owners). Library and Packs tabs live in this file. |
+| `progress-tab.tsx` | Dashboard (AC8): totals (click to filter), filters for role, category and status, one row per person with progress bar and overdue / to-sign-off badges. Expand a person to sign off, undo a sign-off, set or change the due date, or un-assign. Built in the browser from `GET /api/training` with the same rules as the server; only current staff are counted. |
+| `my-training.tsx` | My Training (AC2): To do / Overdue / Completed counts; sections Overdue, Required, For your role, Completed. |
+| `training-viewer.tsx` | Opens one item (AC3–AC5): YouTube / Drive embed, or an "Open in new tab" card; steps; checklist tick boxes (all must be ticked); "I have watched/read and understood this". Also used as a manager **Preview** (records nothing). |
+| `item-editor.tsx` | Add or edit an item (AC1). Pasting a link picks "Hosted on" automatically; it tells you whether staff will see it in the app or in a new tab. |
+| `pack-editor.tsx` | Add or edit a pack: ordered items (move up/down), roles, active. |
+| `assign-dialog.tsx` | Assign items or a pack to people, roles or everyone, with an optional due date. Shows "N people × M items". Opens pre-filled from a library row, a pack row or a person row. |
+| `categories-dialog.tsx` | Add, rename, delete categories (with item counts). |
+| `role-chips.tsx`, `status-pill.tsx`, `content-icon.ts`, `types.ts` | Shared bits. |
+
+What each role sees comes from the API flags. Owner / manager: everything. Supervisor: Progress, assign, sign off, due dates, un-assign; Library and Packs read-only, with Preview. Custom role: as its Training level allows.
+
+**Nav** (`lib/nav/groups.ts`): Training is under Operations for owner and manager and in `CUSTOM_GROUPS`. Employees get a "My Training" row; supervisors get a "Training" row and a card on the supervisor dashboard. A Staff member with a Training add-on also gets a "Team Training" row (`School` icon). For supervisors, `PAGE_OVERLAP` training is `'same'`. Icons `GraduationCap` and `School` were added to `module-icons.tsx`.
+
+**Not built in the UI:** nobody is notified when training is assigned (no push or announcement); the PDF puts this under "Future".
+
+## Enhancements (migration 055, 2026-11-05)
+
+| PDF §13 item | What was built |
+|---|---|
+| Simple quiz questions | `TrainingItem.quiz` (1–20 multiple-choice questions, 2–6 answers each) and `quiz_pass_percent` (default 80). Built in `quiz-builder.tsx` inside the item editor. Staff answer in the viewer, and **the server marks the answers**: `GET /me/[id]` sends questions without answers, and `POST` grades them. A fail returns `{ passed: false, score, wrong }` (HTTP 200, so the page can mark the wrong questions) and completes nothing. `quiz_score` and `quiz_attempts` are kept on the assignment and shown on Progress. Supervisors' hub data never includes the answers. |
+| Automatic assignment for a role | `TrainingPack.auto_assign` and `auto_due_days`. `syncAutoAssignments` in the engine gives the pack to everyone in its roles (no roles = everyone) who hasn't had it. `TrainingPackEnrolment` records who has, so each person gets a pack **once**: un-assigning is not undone, and a pack edited later doesn't push its new items to people already enrolled. It runs when a pack is saved, when the hub loads, when someone opens My Training (for that person only), and hourly from the cron. Auto-assigned rows have `assigned_by` null and `pack_id` set, and show as "auto-assigned". |
+| Retraining / refreshers | `TrainingItem.retrain_months` (1, 3, 6, 12 or 24). **Worked out, never stored**: a completion runs out `retrain_months` after its business-local completion date. From 14 days before that date the status is `refresher_due`, and after it `overdue`. Staff complete it again from the same viewer. That sets a new `completed_at` and **clears the old sign-off**. Every completion is copied to the new `TrainingCompletion` table, so earlier proof is kept. 055 backfills that table from existing completions. |
+| Manager sign-off | Already built in v1. Sign-off and undo are now copied onto the matching `TrainingCompletion` row. |
+| Export to CSV | "Export CSV" on Progress. One row per person and one column per item, over whatever the filters show. Cells read e.g. "Completed 2026-11-05 (signed off)", "Overdue (due …)", "Refresher due …". Excel-friendly (UTF-8 BOM), and cells starting with `= + - @` are neutralised so a spreadsheet can't run them as formulas. Built in the browser; no API. |
+| More secure hosting | `TrainingItem.is_sensitive`. A sensitive item is **never "for everyone"**: with no roles chosen, only people it's assigned to can open it. Supervisors and view-only custom roles get it from the hub without its link or steps. Every opening is written to AuditLog (as `UPDATE`, reason "Sensitive training opened: …", because AuditAction has no "view"). The editor warns that YouTube and open links can be forwarded, and recommends Drive shared with specific Google accounts. **Limitation: the app controls who sees the link, not who the link works for.** Truly private hosting is a choice made on Google Drive or the video host. |
+| Notifications for overdue training | `lib/training-reminders.ts`, run from the existing 5-minute `shift-reminders` cron (no new pg_cron job). It only acts on the tick in the first 5 minutes of each hour, between 09:00 and 20:59 business time. Staff get one push each ("You have 2 overdue and 1 refresher due training"); the overdue part repeats weekly while still overdue, and the refresher part goes once per completion. Owners and active managers get one summary when items **first** go overdue. `overdue_notified_at` and `refresher_notified_at` on the assignment stop repeats. Staff also get `TRAINING_ASSIGNED` when training is assigned by hand or automatically: one push per person, never failing the assignment. |
+| §6 Required training on a shift | `training-due-banner.tsx`: "Required training: N to do, M overdue" with the next item's title. Shown in the employee shift details panel (only for shifts not yet finished) and on the employee dashboard. Hidden when nothing is outstanding or training can't be loaded. |
+
+New notification types (`lib/notifications.ts`), all routed to the training page for the recipient's role in `notification-routes.ts`, and all switchable in Settings → Notifications:
+- `TRAINING_ASSIGNED`
+- `TRAINING_DUE`
+- `TRAINING_OVERDUE_SUMMARY`
+
+Reads use `select('*')` (`ITEM_COLUMNS` / `ASSIGNMENT_COLUMNS` / packs), so a database without 055 still loads. The new fields are optional in the types.
+
+Tests: `lib/__tests__/training-enhancements.test.ts` (21) covers:
+- quiz checks and grading
+- answers never being sent to staff
+- refresher dates (month-end clamping, business-local dates) and the status changes
+- sensitive items never being for everyone
+- reminder picking (first notice, weekly repeat, once per completion, inactive items skipped)
+- the hourly daytime tick
+
 ## Not done yet / known gaps
 
-- **UI:** pages `/owner/training`, `/manager/training`, `/supervisor/training`, `/employee/training`; sidebar entries in `lib/nav/groups.ts` (owner + manager Operations, `CUSTOM_GROUPS`, employee, supervisor); `GraduationCap` icon in `components/layout/module-icons.tsx`. Until then, a custom role granted Training gets a nav link to a page that doesn't exist yet.
-- **Run migration 050** in Supabase before using the API.
-- **PDF "Future" items, not built:** quizzes, auto-assign on joining a role, retraining / expiry, overdue notifications, CSV export, more secure hosting.
-- Showing "Required Training" on a shift (PDF §6, optional) is not built.
+- **Run migration 055** on Supabase.
+- The cron and auto-assign haven't run against real data yet.
+
 
 ## Verification
+
+2026-11-05 (enhancements): `tsc` clean; `eslint` clean on every training file (the remaining errors in `shift-reminders/route.ts`, `notification-settings.tsx`, `employee/dashboard` and `employee/shifts` were already there, with the same counts as before); `vitest` 1750/1750 pass; `next build` succeeds. **Migration 055 has not been run and these features haven't been tried live.**
+
+2026-11-05 (UI): `tsc` clean; `eslint` on the new and changed files clean; `vitest` 1729/1729 pass; `next build` succeeds and lists all four `/…/training` pages. **2026-11-05: the user tested it live in the browser and found no issues.**
+
+2026-10-31 (backend):
 
 - `npx tsc --noEmit` clean. `eslint` on the new files clean.
 - `npx vitest run`: all tests pass, including `training-rules.test.ts`.

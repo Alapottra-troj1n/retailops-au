@@ -99,7 +99,11 @@ export type NotificationType =
     // toggle for a category nothing ever emitted (LEAVE_REPORT.md §1).
     | 'LEAVE_REQUESTED'           // Sent to owners (+ managers, per business toggle) when leave is requested
     | 'LEAVE_APPROVED'            // Sent to the employee when their leave is approved
-    | 'LEAVE_REJECTED';           // Sent to the employee when their leave is rejected or cancelled for them
+    | 'LEAVE_REJECTED'
+    // ---- Training (migration 055, lib/training-engine.ts, lib/training-reminders.ts) ----
+    | 'TRAINING_ASSIGNED'         // To staff when training is assigned to them (by hand or by an auto-assign pack)
+    | 'TRAINING_DUE'              // To staff when their training becomes overdue, or a refresher falls due
+    | 'TRAINING_OVERDUE_SUMMARY';  // To owners/managers when staff training became overdue that day           // Sent to the employee when their leave is rejected or cancelled for them
 
 export interface CreateNotificationParams {
     business_id: string;

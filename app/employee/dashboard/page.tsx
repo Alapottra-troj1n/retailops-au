@@ -3,6 +3,7 @@
 import React from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
+import { TrainingDueBanner } from "@/components/training/training-due-banner";
 import { MetricCard } from "@/components/ui/card";
 import { Card, CardContent } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/badge";
@@ -247,6 +248,9 @@ export default function EmployeeDashboardPage() {
                     icon={<Clock size={24} />}
                 />
             </div>
+
+            {/* Outstanding training — renders nothing when there is none */}
+            <TrainingDueBanner className="mb-4 sm:mb-6" />
 
             {/* Next Shift Card */}
             <Card className="mb-4 sm:mb-6">

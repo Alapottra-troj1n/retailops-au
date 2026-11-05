@@ -7,6 +7,7 @@ import { SalesEntryTaskRow } from "@/components/sales-entry/sales-entry-task-row
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
+import { TrainingDueBanner } from "@/components/training/training-due-banner";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
@@ -1135,6 +1136,9 @@ export default function EmployeeShiftsPage() {
                                         </div>
                                     </div>
                                 )}
+
+                                {/* Required training (PDF §6) — only on shifts still to come or under way; hidden when nothing is outstanding */}
+                                {getShiftStatus(selectedShiftDetails) !== 'completed' && <TrainingDueBanner />}
 
                                 {/* Shift Actions */}
                                 {(!isMobile || detailsChecklist.length === 0) && getShiftStatus(selectedShiftDetails) === 'upcoming' && (

@@ -185,6 +185,16 @@ export function getNotificationRoute(
     return null;
   }
 
+  // Training: staff open their own list; owners and managers the hub's
+  // Progress tab. A manager's or supervisor's own training is the hub's
+  // "My training" tab, so their own reminders land on the hub too.
+  if (type === 'TRAINING_ASSIGNED' || type === 'TRAINING_DUE' || type === 'TRAINING_OVERDUE_SUMMARY') {
+    if (userRole === 'owner') return '/owner/training';
+    if (userRole === 'manager') return '/manager/training';
+    if (userRole === 'supervisor') return '/supervisor/training';
+    return '/employee/training';
+  }
+
   // Sales Entry task: the person on the shift goes to their shift's tasks; a
   // variance takes the owner to the shift in Attendance, where the sales task
   // card shows who entered what and when.

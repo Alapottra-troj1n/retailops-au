@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { CalendarDays, Clock, ChevronRight } from "lucide-react";
+import { CalendarDays, Clock, ChevronRight, GraduationCap } from "lucide-react";
 import { DashboardLayout } from "@/components/layout";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -18,6 +18,12 @@ const cards = [
         description: "Manually mark and correct employee clock in / clock out records.",
         icon: Clock,
     },
+    {
+        href: "/supervisor/training",
+        title: "Training",
+        description: "See who has finished their training, assign more and sign it off.",
+        icon: GraduationCap,
+    },
 ];
 
 export default function SupervisorDashboardPage() {
@@ -28,7 +34,7 @@ export default function SupervisorDashboardPage() {
         <DashboardLayout
             role="supervisor"
             pageTitle="Supervisor Dashboard"
-            pageDescription={`Welcome back${name}. Review rosters and manage attendance.`}
+            pageDescription={`Welcome back${name}. Review rosters, manage attendance and track training.`}
         >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-3xl">
                 {cards.map((card) => {
