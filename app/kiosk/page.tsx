@@ -26,6 +26,8 @@ export default function KioskPage() {
     const [checklistError, setChecklistError] = useState<{ count: number, message: string } | null>(null);
     // Sales Entry task not submitted (lib/sales-entry-server.ts). Its own pop-up: there is no skip.
     const [salesRequired, setSalesRequired] = useState(false);
+    /** Set when the owner sent the sales back: the pop-up says so, with their reason. */
+    const [salesRejection, setSalesRejection] = useState<{ reason: string | null } | null>(null);
 
     // Timers for auto-reset
     const resetTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -51,6 +53,7 @@ export default function KioskPage() {
         setLastAction("");
         setChecklistError(null);
         setSalesRequired(false);
+        setSalesRejection(null);
         setIsLoading(false);
     };
 
@@ -107,7 +110,15 @@ export default function KioskPage() {
         } catch (err: any) {
             // Handle checklist validation error gracefully without throwing console red flags
             if (err.message?.startsWith('Sales Entry Required')) {
+                const details = (err as { details?: { sales_rejected?: boolean; rejection_reason?: string | null } }).details;
+                const rejected = details?.sales_rejected || err.message.includes('sent your sales back');
+                // The reason rides in the message too (the API client drops object details).
+                const quoted = /sent your sales back\. "([\s\S]*)" Fix it/.exec(err.message)?.[1] ?? null;
+                setSalesRejection(rejected ? { reason: details?.rejection_reason ?? quoted } : null);
                 setSalesRequired(true);
+                // The PIN screen's 15 s reset was still running behind this
+                // pop-up and could close it before it was read.
+                startAutoReset(30000);
             } else if (err.message?.includes('Incomplete Checklist')) {
                 setChecklistError({
                     count: 0, // We could extract this if needed
@@ -231,16 +242,26 @@ export default function KioskPage() {
                         <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))]">
                             <Receipt size={32} />
                         </div>
-                        <DialogTitle className="text-2xl font-bold text-[hsl(var(--foreground))]">Sales entry required</DialogTitle>
+                        <DialogTitle className="text-2xl font-bold text-[hsl(var(--foreground))]">
+                            {salesRejection ? "Sales sent back" : "Sales entry required"}
+                        </DialogTitle>
                         <DialogDescription className="text-base mt-2 text-[hsl(var(--foreground))]">
-                            You have not submitted your sales for this shift yet.
+                            {salesRejection
+                                ? <>The owner sent your sales back{salesRejection.reason ? <>: “{salesRejection.reason}”</> : "."} Fix them before you clock out.</>
+                                : "You have not submitted your sales for this shift yet."}
                         </DialogDescription>
                     </DialogHeader>
 
                     <ol className="space-y-2 py-4 text-left text-sm text-[hsl(var(--muted-foreground))]">
                         <li><span className="font-bold text-[hsl(var(--brand))]">1.</span> Open <strong>My Shifts</strong> in the app — we have sent you a notification.</li>
-                        <li><span className="font-bold text-[hsl(var(--brand))]">2.</span> Photograph the end-of-shift report and the safe-drop slip.</li>
-                        <li><span className="font-bold text-[hsl(var(--brand))]">3.</span> Check the figures, submit, then clock out here.</li>
+                        {salesRejection ? (
+                            <li><span className="font-bold text-[hsl(var(--brand))]">2.</span> Open the sales entry, fix it, and tap <strong>Resubmit for approval</strong>, then clock out here.</li>
+                        ) : (
+                            <>
+                                <li><span className="font-bold text-[hsl(var(--brand))]">2.</span> Photograph the end-of-shift report and the safe-drop slip.</li>
+                                <li><span className="font-bold text-[hsl(var(--brand))]">3.</span> Check the figures, submit, then clock out here.</li>
+                            </>
+                        )}
                     </ol>
 
                     <DialogFooter className="flex-col sm:flex-col gap-2 w-full mt-2">

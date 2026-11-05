@@ -10,7 +10,7 @@ import { groupAttendanceIntoSessions } from '@/lib/attendance-grouper';
 import { getTodayRangeInTimezone, getDateInTimezone } from '@/lib/timezone-utils';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
-import { validateClockOutSales, notifySalesEntryRequired, lockShiftSales, SALES_REQUIRED_MESSAGE } from '@/lib/sales-entry-server';
+import { validateClockOutSales, notifySalesEntryRequired, lockShiftSales } from '@/lib/sales-entry-server';
 import { detectShiftHasOrdering, notifyOrderStatus } from '@/lib/order-guide-engine';
 
 export async function GET(request: NextRequest) {
@@ -169,8 +169,11 @@ export async function POST(request: NextRequest) {
                 .eq('shift_date', targetDate)
                 .eq('shift_status', 'published');
 
-            const { resolveActiveOrClosestShift } = await import('@/lib/shift-utils');
-            const shift = resolveActiveOrClosestShift(shifts || [], tz);
+            // The shift they clocked IN for — not the one starting soonest
+            // (lib/shift-utils.ts resolveClockOutShift: two shifts in a day).
+            const { resolveClockOutShift } = await import('@/lib/shift-utils');
+            const openClockIn = lastLog && lastLog.event_type !== 'CLOCK_OUT' ? lastLog.timestamp : null;
+            const shift = resolveClockOutShift(shifts || [], tz, openClockIn);
 
             if (shift) {
                 clockOutShiftId = shift.shift_id;
@@ -179,11 +182,13 @@ export async function POST(request: NextRequest) {
                 const salesGate = await validateClockOutSales(shift.shift_id, createAdminClient());
                 if (salesGate.blocked) {
                     if (authUser.user_id) {
-                        await afterResponse('sales entry required notification', () => notifySalesEntryRequired({ userId: authUser.user_id, businessId: authUser.business_id, shiftId: shift.shift_id }));
+                        await afterResponse('sales entry required notification', () => notifySalesEntryRequired({ userId: authUser.user_id, businessId: authUser.business_id, shiftId: shift.shift_id, rejected: salesGate.rejected, rejectionReason: salesGate.rejectionReason }));
                     }
-                    return errorResponse(SALES_REQUIRED_MESSAGE, 422, {
+                    return errorResponse(salesGate.message, 422, {
                         blocked: true,
                         sales_required: true,
+                        sales_rejected: salesGate.rejected,
+                        rejection_reason: salesGate.rejectionReason,
                         shift_id: shift.shift_id,
                         pending_tasks: salesGate.pendingTasks,
                     });

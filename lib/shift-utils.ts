@@ -126,6 +126,55 @@ export function resolveActiveOrClosestShift(shifts: any[], timezone: string, now
     return closestShift;
 }
 
+/**
+ * The shift a CLOCK-OUT belongs to: the one the person clocked IN for.
+ *
+ * resolveActiveOrClosestShift picks by "start time nearest to now", which is
+ * wrong at clock-out on a day with two shifts. Finishing 05:00–13:00 at 13:10
+ * with a 16:00 shift later, 16:00 is the nearer START, so the clock-out was
+ * checked against the EVENING shift — its sales entry and tasks, not yet due —
+ * and refused, while the morning entry just submitted was ignored.
+ *
+ * Here each shift is measured against the clock-in time (else now) as a whole
+ * span: 0 inside start–end, otherwise the gap to the nearer edge. Ties go to
+ * the earlier shift.
+ *
+ * @param clockedInAt the open shift's clock-in, as stored (business-local or ISO). Null = use now.
+ */
+export function resolveClockOutShift(
+    shifts: any[],
+    timezone: string,
+    clockedInAt: string | null | undefined,
+    now: Date = new Date(),
+): any | null {
+    if (!shifts || shifts.length === 0) return null;
+    if (shifts.length === 1) return shifts[0];
+
+    const parse = (isoStr: string) => {
+        if (!isoStr) return new Date(0);
+        if (isoStr.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(isoStr)) return new Date(isoStr);
+        const [datePart, timePart] = isoStr.split('T');
+        const hhmm = (timePart || '00:00').substring(0, 5);
+        return new Date(createBusinessTimestamp(datePart, hhmm, timezone));
+    };
+
+    const ref = clockedInAt ? parse(clockedInAt).getTime() : now.getTime();
+    let best: any = null;
+    let bestGap = Infinity;
+    let bestStart = Infinity;
+    for (const shift of shifts) {
+        const start = parse(shift.start_time).getTime();
+        const end = parse(shift.end_time).getTime();
+        const gap = ref >= start && ref <= end ? 0 : Math.min(Math.abs(ref - start), Math.abs(ref - end));
+        if (gap < bestGap || (gap === bestGap && start < bestStart)) {
+            best = shift;
+            bestGap = gap;
+            bestStart = start;
+        }
+    }
+    return best;
+}
+
 /** How long a finished shift still counts as the active one for someone yet to clock out. */
 export const LATE_CLOCK_OUT_WINDOW_MS = 16 * 60 * 60 * 1000;
 
