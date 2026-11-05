@@ -198,7 +198,11 @@ export function getNotificationRoute(
   // Sales Entry task: the person on the shift goes to their shift's tasks; a
   // variance takes the owner to the shift in Attendance, where the sales task
   // card shows who entered what and when.
-  if (type === 'SALES_ENTRY_REMINDER' || type === 'SALES_ENTRY_REQUIRED' || type === 'SALES_APPROVED' || type === 'SALES_REJECTED') {
+  // A forgotten clock-out: owners correct the hours in Attendance; the person sees the shift.
+  if (type === 'FORGOT_CLOCK_OUT' && (userRole === 'owner' || userRole === 'manager')) {
+    return entityId ? `/${userRole}/attendance?shift_id=${entityId}` : `/${userRole}/attendance`;
+  }
+  if (type === 'SALES_ENTRY_REMINDER' || type === 'SALES_ENTRY_REQUIRED' || type === 'SALES_APPROVED' || type === 'SALES_REJECTED' || type === 'SHIFT_STILL_CLOCKED_IN' || type === 'FORGOT_CLOCK_OUT') {
     return entityId ? `/employee/shifts?shiftId=${entityId}` : '/employee/shifts';
   }
   // The owner lands on the Sales page with that entry open to approve or reject.

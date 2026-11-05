@@ -9,6 +9,7 @@ import { dispatchDueMessages } from '@/lib/staff-messages';
 import { sendTaskReminders } from '@/lib/task-reminders';
 import { sendSalesEntryReminders } from '@/lib/sales-entry-server';
 import { sendTrainingReminders } from '@/lib/training-reminders';
+import { sweepForgottenClockOuts } from '@/lib/forgotten-clock-out';
 
 /** A stored business-local timestamp as a UTC ISO instant, using its own date part. */
 function localToUtc(value: string, tz: string): string {
@@ -95,6 +96,8 @@ async function handleReminders(request: NextRequest) {
             trainingReminders = { error: trainingErr instanceof Error ? trainingErr.message : String(trainingErr) };
         }
 
+        let forgottenClockOuts: { reminded: number; finalised: number } | { error: string } = { reminded: 0, finalised: 0 };
+
         // 1. Fetch all businesses to process them timezone-by-timezone
         const { data: businesses, error: bizError } = await supabase
             .from('Business')
@@ -102,7 +105,7 @@ async function handleReminders(request: NextRequest) {
 
         if (bizError) throw bizError;
         if (!businesses || businesses.length === 0) {
-            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages, taskReminders, salesReminders, trainingReminders }, 'No businesses found');
+            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages, taskReminders, salesReminders, trainingReminders, forgottenClockOuts }, 'No businesses found');
         }
 
         let notifiedClockIn = 0;
@@ -251,7 +254,18 @@ async function handleReminders(request: NextRequest) {
             }
         }
 
-        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages, taskReminders, salesReminders, trainingReminders }, 'Reminders check complete');
+        // Last, after the regular reminders. Shift ended but still clocked in: remind the person (15 min, 2 h), and
+        // once the task window has closed, record the forgotten clock-out —
+        // sales marked not submitted, owners and person told
+        // (lib/forgotten-clock-out.ts). Isolated like the others.
+        try {
+            forgottenClockOuts = await sweepForgottenClockOuts(supabase, createNotification, now);
+        } catch (forgotErr) {
+            console.error('[shift-reminders] Forgotten clock-out sweep failed:', forgotErr);
+            forgottenClockOuts = { error: forgotErr instanceof Error ? forgotErr.message : String(forgotErr) };
+        }
+
+        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages, taskReminders, salesReminders, trainingReminders, forgottenClockOuts }, 'Reminders check complete');
     } catch (err: any) {
         console.error('[cron/shift-reminders] Error:', err);
         return errorResponse(err.message || 'Internal server error', 500);

@@ -91,6 +91,9 @@ export type NotificationType =
     | 'SALES_VARIANCE'          // To owners when the safe drop is off cash sales by the owner's limit (default $2.00) or more
     | 'SALES_APPROVED'          // To the person who entered the sales, when the owner approves it (migration 054)
     | 'SALES_REJECTED'          // To the person who entered the sales, when the owner rejects it, with the reason
+    // ---- Forgotten clock-outs (lib/forgotten-clock-out.ts) ----
+    | 'SHIFT_STILL_CLOCKED_IN'  // To the person, 15 min and 2 h after their shift ended, while still clocked in
+    | 'FORGOT_CLOCK_OUT'        // To owners and the person, once per shift, when the clock-out was forgotten (sales recorded as not submitted)
     // ---- Availability ----
     | 'AVAILABILITY_UNAVAILABLE'  // Sent to owners/managers when staff mark a day unavailable
     // ---- Leave ----

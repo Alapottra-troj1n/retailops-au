@@ -20,6 +20,7 @@ import {
 } from './sales-entry';
 import { getBusinessTimezone, type AuthUser } from './auth';
 import { approvalStatusOf } from './sales-approval';
+import { FORGOT_CLOCK_OUT_NOTE, isStillClockedIn } from './forgotten-clock-out';
 import { hasApiAccess } from './permissions/modules';
 import { callerEmployeeId, canManageShiftTasks } from './roster-guards';
 import { isTaskWindowOpen } from './roster-rules';
@@ -31,6 +32,10 @@ type Db = { from: (table: string) => any };
 type Client = SupabaseClient | Db;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
+
+/** The sales reminder repeats this often, and stops this long after the shift ends. */
+export const SALES_REMINDER_REPEAT_MS = 10 * 60_000;
+export const SALES_REMINDER_AFTER_END_MS = 60 * 60_000;
 
 export const SALES_REQUIRED_MESSAGE =
     'Sales Entry Required: upload your end-of-shift docket and safe-drop slip in My Shifts before clocking out.';
@@ -150,12 +155,14 @@ export async function validateClockOutSales(
     const db = client as Db;
     const { data, error } = await db
         .from('ShiftChecklistItem')
-        .select('checklist_item_id, task_text, status')
+        .select('checklist_item_id, task_text, status, reason')
         .eq('shift_id', shiftId)
         .eq('item_type', SALES_ENTRY_ITEM_TYPE);
     if (error) throw error;
-    const tasks = (data ?? []) as Array<{ checklist_item_id: string; task_text: string; status: string }>;
-    const open = tasks.filter((t) => t.status !== 'done');
+    const tasks = (data ?? []) as Array<{ checklist_item_id: string; task_text: string; status: string; reason?: string | null }>;
+    // Already recorded as not submitted because the clock-out was forgotten
+    // (lib/forgotten-clock-out.ts): the owner has been told; it no longer blocks.
+    const open = tasks.filter((t) => t.status !== 'done' && t.reason !== FORGOT_CLOCK_OUT_NOTE);
     if (open.length === 0) return { blocked: false, pendingTasks: [], rejected: false, rejectionReason: null, message: '' };
 
     // The saved sale is the record, not only the task's status. A submission
@@ -388,13 +395,14 @@ export async function sendSalesEntryReminders(
         const shiftIds = [...new Set(((items ?? []) as Array<{ shift_id: string }>).map((i) => i.shift_id))];
         if (shiftIds.length === 0) continue;
 
+        // Shifts under way, and those ended in the last hour (still clocked in).
         const { data: shifts } = await db
             .from('Shift')
-            .select('shift_id, business_id, end_time, Employee:employee_id(user_id)')
+            .select('shift_id, business_id, employee_id, start_time, end_time, Employee:employee_id(user_id)')
             .in('shift_id', shiftIds)
             .eq('shift_status', 'published')
             .lte('start_time', nowLocal)
-            .gt('end_time', nowLocal);
+            .gt('end_time', businessNow(tz, new Date(nowMs - SALES_REMINDER_AFTER_END_MS)));
 
         for (const shift of shifts ?? []) {
             const userId = shift.Employee?.user_id;
@@ -404,22 +412,35 @@ export async function sendSalesEntryReminders(
             const endMs = Date.parse(createBusinessTimestamp(endLocal.slice(0, 10), endLocal.slice(11, 16), tz));
             if (endMs - nowMs > leadMinutes * 60_000) continue;
 
-            const { data: already } = await db
+            // Repeats every 10 minutes from the owner's lead time (default 30)
+            // until the sales are in, the person clocks out, or an hour after
+            // the end (then the "still clocked in" reminders take over).
+            const { data: last } = await db
                 .from('notifications')
                 .select('created_at')
                 .eq('type', 'SALES_ENTRY_REMINDER')
                 .eq('entity_id', shift.shift_id)
                 .eq('user_id', userId)
+                .order('created_at', { ascending: false })
                 .limit(1)
                 .maybeSingle();
-            if (already) continue;
+            // 9 minutes, not 10: the cron ticks every 5, so "10 minutes later" can land a little early.
+            if (last && nowMs - Date.parse(last.created_at) < SALES_REMINDER_REPEAT_MS - 60_000) continue;
 
+            // Someone who never clocked in, or already clocked out, is not nagged.
+            const startLocal = normalizeLocalTimestamp(shift.start_time);
+            const startMs = Date.parse(createBusinessTimestamp(startLocal.slice(0, 10), startLocal.slice(11, 16), tz));
+            if (shift.employee_id && !(await isStillClockedIn(db, shift.employee_id, startMs))) continue;
+
+            const minutesLeft = Math.round((endMs - nowMs) / 60_000);
             await notify({
                 business_id: shift.business_id,
                 user_ids: [userId],
                 type: 'SALES_ENTRY_REMINDER',
-                title: '🧾 Enter your sales',
-                message: `Your shift ends in about ${describeLead(Math.max(5, Math.round((endMs - nowMs) / 60_000 / 5) * 5))}. Upload the end-of-shift docket and safe-drop slip — you cannot clock out until it is submitted.`,
+                title: minutesLeft > 0 ? '🧾 Enter your sales' : '🧾 Sales not entered yet',
+                message: minutesLeft > 0
+                    ? `Your shift ends in about ${describeLead(Math.max(5, Math.round(minutesLeft / 5) * 5))}. Upload the end-of-shift docket and safe-drop slip — you cannot clock out until it is submitted.`
+                    : `Your shift ended at ${endLocal.slice(11, 16)}. Upload the end-of-shift docket and safe-drop slip in My Shifts, then clock out.`,
                 entity_id: shift.shift_id,
                 entity_type: 'shift',
                 link_url: `/employee/shifts?shiftId=${shift.shift_id}`,
