@@ -34,6 +34,8 @@ type Row = Record<string, any>;
 
 export const SALES_REQUIRED_MESSAGE =
     'Sales Entry Required: upload your end-of-shift docket and safe-drop slip in My Shifts before clocking out.';
+/** Starts with "Sales Entry Required" so the kiosk shows its sales pop-up for both. */
+export const SALES_REJECTED_PREFIX = 'Sales Entry Required: the owner sent your sales back.';
 
 /* ── Who may do what with one sales task ──────────────────────────────────── */
 
@@ -144,15 +146,59 @@ export async function getSalesVarianceThreshold(client: Client, businessId: stri
 export async function validateClockOutSales(
     shiftId: string,
     client: Client,
-): Promise<{ blocked: boolean; pendingTasks: string[] }> {
-    const { data, error } = await (client as Db)
+): Promise<{ blocked: boolean; pendingTasks: string[]; rejected: boolean; rejectionReason: string | null; message: string }> {
+    const db = client as Db;
+    const { data, error } = await db
         .from('ShiftChecklistItem')
         .select('checklist_item_id, task_text, status')
         .eq('shift_id', shiftId)
         .eq('item_type', SALES_ENTRY_ITEM_TYPE);
     if (error) throw error;
-    const pending = ((data ?? []) as Array<{ task_text: string; status: string }>).filter((i) => i.status !== 'done');
-    return { blocked: pending.length > 0, pendingTasks: pending.map((i) => i.task_text) };
+    const tasks = (data ?? []) as Array<{ checklist_item_id: string; task_text: string; status: string }>;
+    const open = tasks.filter((t) => t.status !== 'done');
+    if (open.length === 0) return { blocked: false, pendingTasks: [], rejected: false, rejectionReason: null, message: '' };
+
+    // The saved sale is the record, not only the task's status. A submission
+    // whose "mark done" step failed used to block the clock-out the person had
+    // just been told was allowed. Read with every column so a database before
+    // 054 (no approval_status) still works.
+    const { data: sales } = await db
+        .from('ShiftSale')
+        .select('*')
+        .in('checklist_item_id', open.map((t) => t.checklist_item_id));
+    const saleByItem = new Map(((sales ?? []) as Row[]).map((s) => [s.checklist_item_id, s]));
+
+    const stillOpen: typeof open = [];
+    let rejectionReason: string | null = null;
+    let rejected = false;
+    for (const task of open) {
+        const sale = saleByItem.get(task.checklist_item_id);
+        if (sale && approvalStatusOf(sale) === 'rejected') {
+            rejected = true;
+            rejectionReason = rejectionReason ?? (sale.rejection_reason || null);
+            stillOpen.push(task);
+        } else if (sale) {
+            // Submitted: repair the task so every other screen agrees.
+            const { error: healError } = await db
+                .from('ShiftChecklistItem')
+                .update({ status: 'done', shift_sale_id: sale.shift_sale_id, completed_at: sale.submitted_at ?? new Date().toISOString() })
+                .eq('checklist_item_id', task.checklist_item_id);
+            if (healError) console.warn('[sales-entry] Task status not repaired at clock-out:', healError.message);
+        } else {
+            stillOpen.push(task);
+        }
+    }
+
+    if (stillOpen.length === 0) return { blocked: false, pendingTasks: [], rejected: false, rejectionReason: null, message: '' };
+    return {
+        blocked: true,
+        pendingTasks: stillOpen.map((t) => t.task_text),
+        rejected,
+        rejectionReason,
+        message: rejected
+            ? `${SALES_REJECTED_PREFIX}${rejectionReason ? ` "${rejectionReason}"` : ''} Fix it in My Shifts and resubmit, then clock out.`
+            : SALES_REQUIRED_MESSAGE,
+    };
 }
 
 /** Clock-out happened: the entry can no longer be changed by the person on the shift. */
@@ -171,13 +217,18 @@ export async function notifySalesEntryRequired(args: {
     userId: string;
     businessId: string;
     shiftId: string;
+    /** The owner sent the entry back: say so rather than "upload your docket". */
+    rejectionReason?: string | null;
+    rejected?: boolean;
 }): Promise<void> {
     await createNotification({
         business_id: args.businessId,
         user_ids: [args.userId],
         type: 'SALES_ENTRY_REQUIRED',
-        title: '🧾 Sales entry required',
-        message: 'Clock-out blocked — upload your end-of-shift docket and safe-drop slip, then try again.',
+        title: args.rejected ? '🧾 Sales sent back — fix before clock-out' : '🧾 Sales entry required',
+        message: args.rejected
+            ? `Clock-out blocked — the owner sent your sales back${args.rejectionReason ? `: "${args.rejectionReason}"` : '.'} Fix and resubmit, then try again.`
+            : 'Clock-out blocked — upload your end-of-shift docket and safe-drop slip, then try again.',
         entity_id: args.shiftId,
         entity_type: 'shift',
         link_url: `/employee/shifts?shiftId=${args.shiftId}`,

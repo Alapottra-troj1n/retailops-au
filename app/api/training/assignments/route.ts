@@ -68,7 +68,7 @@ export async function GET(request: NextRequest) {
                 const person = personById.get(a.employee_id)!;
                 return {
                     ...a,
-                    display_status: assignmentStatus(a, today),
+                    display_status: assignmentStatus(a, today, item, timezone),
                     awaiting_signoff: awaitingSignoff(a, item),
                     item_title: item?.title ?? 'Deleted item',
                     item_active: item?.is_active ?? false,

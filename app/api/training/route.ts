@@ -10,6 +10,9 @@ import {
     loadItems,
     loadPacks,
     loadStaff,
+    publicQuiz,
+    syncAutoAssignments,
+    type TrainingItem,
 } from '@/lib/training-engine';
 
 /**
@@ -31,25 +34,50 @@ export async function GET() {
 
         const db = createAdminClient();
         const bid = authUser.business_id;
+        const timezone = await getBusinessTimezone(bid);
+        const today = businessToday(timezone);
 
-        const [categories, items, packs, staff, customRoles, assignments, timezone] = await Promise.all([
+        // Anyone newly in an auto-assign pack's roles gets it before the page
+        // shows who has what. A no-op when there are no auto-assign packs.
+        await syncAutoAssignments(db, bid, today);
+
+        const [categories, items, packs, staff, customRoles, assignments] = await Promise.all([
             ensureCategories(db, bid),
             loadItems(db, bid),
             loadPacks(db, bid),
             loadStaff(db, bid),
             loadCustomRoles(db, bid),
             loadAssignments(db, bid),
-            getBusinessTimezone(bid),
         ]);
 
-        const canManage = await requirePermission('training', 'write', 'owner', 'manager');
+        // Each flag asks the same question the matching write route asks, so a
+        // button is shown exactly when pressing it would be allowed.
+        const [canManage, canDelete, canAssign, canUnassign] = await Promise.all([
+            requirePermission('training', 'write', 'owner', 'manager'),            // items / packs / categories
+            requirePermission('training', 'delete', 'owner', 'manager'),           // delete items / packs / categories
+            requirePermission('training', 'write', 'owner', 'manager', 'supervisor'),  // assign, sign off, due dates
+            requirePermission('training', 'delete', 'owner', 'manager', 'supervisor'), // un-assign
+        ]);
+
+        // Someone who can read the hub but not edit the library (a supervisor,
+        // a view-only custom role) sees what a sensitive item IS, not its link
+        // or content (PDF §10), and never a quiz's answers.
+        const shown = canManage ? items : items.map((i: TrainingItem) => ({
+            ...i,
+            quiz: publicQuiz(i.quiz).map(q => ({ ...q, answer: -1 })),
+            ...(i.is_sensitive ? { url: null, steps: null, description: i.description } : {}),
+        }));
 
         return successResponse({
-            today: businessToday(timezone),
+            today,
+            timezone,
             can_manage: !!canManage,
-            can_delete: authUser.role === 'owner' || authUser.role === 'manager' || authUser.permissions?.training === 'write',
+            can_delete: !!canDelete,
+            can_assign: !!canAssign,
+            can_unassign: !!canUnassign,
+            my_employee_id: authUser.employee_id ?? null,
             categories,
-            items,
+            items: shown,
             packs,
             staff: staff.map(({ employee_id, name, role, role_label, custom_role_ids }) => ({ employee_id, name, role, role_label, custom_role_ids })),
             custom_roles: customRoles,

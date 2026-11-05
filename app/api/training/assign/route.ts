@@ -6,7 +6,7 @@ import { businessToday } from '@/lib/business-time';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { selectRecipients } from '@/lib/staff-messages-rules';
-import { assignItems, loadStaff, validateAssignInput } from '@/lib/training-engine';
+import { assignItems, loadStaff, notifyAssigned, validateAssignInput } from '@/lib/training-engine';
 
 /**
  * POST /api/training/assign
@@ -85,18 +85,21 @@ export async function POST(request: NextRequest) {
             packId: input.pack_id,
         });
 
+        // Tell each person once, however many items they got. Never fails the request.
+        await notifyAssigned(db, bid, result.byEmployee, authUser.user_id);
+
         await logAudit({
             businessId: bid,
             tableName: 'TrainingAssignment',
             recordId: input.pack_id ?? activeIds[0],
             action: 'INSERT',
             changedBy: authUser.user_id,
-            afterValue: { item_ids: activeIds, pack_id: input.pack_id, audience: input.audience, due_date: input.due_date, ...result },
+            afterValue: { item_ids: activeIds, pack_id: input.pack_id, audience: input.audience, due_date: input.due_date, created: result.created, skipped: result.skipped },
             reason: `Training assigned: ${result.created} new, ${result.skipped} already assigned`,
         });
 
         return successResponse(
-            { ...result, people: people.length, items: activeIds.length },
+            { created: result.created, skipped: result.skipped, people: people.length, items: activeIds.length },
             result.skipped > 0 ? `Assigned ${result.created} — ${result.skipped} already assigned` : `Assigned ${result.created}`,
             201
         );

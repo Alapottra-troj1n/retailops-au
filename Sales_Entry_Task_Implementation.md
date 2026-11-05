@@ -211,3 +211,16 @@ Owner's choices: totals count **approved only**; on reject the **employee fixes 
 - **Per-photo state on the tile:** while reading, the photo dims and a thin blue scan line sweeps down it (`animate-receipt-scan` in `app/globals.css`, off under reduced motion) with a "Reading" badge. An unread photo gets an amber border and a "Not read" badge.
 - **Remove button:** a 24px dark translucent ✕ disc inside the photo's top-right corner, inside a 44px hit area; it turns rose on hover and fades while busy. Previously a white disc hung outside the corner.
 - Verified by rendering (temporary preview, since deleted) at 390/360px and 1280px: the resting, preparing and reading states. The failed state was not captured because headless timing would not reach it.
+
+### Round 9 — 2026-11-05: clock-out problems reported by users
+**Live data (read only):** 12 sales tasks in 21 days, 2 submitted and 10 pending. No submitted-but-pending tasks, no shift with two sales tasks, and every rostered person has an app login. One person had **two sales-task shifts on 3 Nov (05:00–13:00 and 16:00–00:00)**. A deeper attendance query was refused by the permission system and was not retried.
+
+| # | Problem | Why it happened | Fix |
+|---|---|---|---|
+| 1 | **Clock-out checked the wrong shift** on a day with two shifts | `resolveActiveOrClosestShift` picks the shift whose **start** is nearest to *now*. At 13:10 after 05:00–13:00, the 16:00 start is nearer, so the gate asked for the **evening** shift's sales and tasks (not yet due) and refused. The morning entry was ignored, and `lockShiftSales` locked the wrong shift. The same applied to the general checklist and order gates. | New `resolveClockOutShift(shifts, tz, openClockIn)` in `lib/shift-utils.ts`: measures from the open clock-in time to each shift's whole span. Used for CLOCK_OUT in `/api/attendance/kiosk` and `/api/attendance/me`. The old picker is kept for clock-in and orders. |
+| 2 | Told "submitted, you can clock out", but the kiosk still refused | The submit route only **logged** a failure to mark the task `done`. The gate read only the task status. | The gate (`validateClockOutSales`) now trusts the saved ShiftSale: a submitted, not-rejected entry passes and the task is repaired to `done`. The submit route tries the update twice. |
+| 3 | After the owner rejected an entry, the kiosk said "You have not submitted your sales" | Rejection sets the task back to `pending`; the gate and the pop-up had one message. | The gate returns `rejected` plus the reason; the message starts `Sales Entry Required: the owner sent your sales back. "…"`. The kiosk pop-up reads "Sales sent back" with the reason and "Resubmit for approval" steps, and the blocked push says the same. |
+| 4 | The kiosk sales pop-up could close itself after a few seconds | The PIN screen's 15 s auto-reset kept running behind the pop-up. | The pop-up restarts the reset at 30 s. |
+
+Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two-shift case reproduced with the old picker. 88 files, 1758 tests pass.
+**Still by design:** the kiosk cannot take the photo, so the person must submit from their phone (gap 4 above), and there is no skip.

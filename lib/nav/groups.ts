@@ -208,6 +208,7 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('compliance', 'Operations', 'ClipboardCheck', [
             m('compliance', 'Compliance', '/owner/compliance'),
             m('visitor_log', 'Visitor Logs', '/owner/visitor-log'),
+            m('training', 'Training', '/owner/training'),
         ]),
         entry('messages', 'Announcements', 'Megaphone', [
             m('messages', 'Announcements', '/owner/announcements'),
@@ -268,6 +269,7 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('compliance', 'Operations', 'ClipboardCheck', [
             m('compliance', 'Compliance', '/manager/compliance'),
             m('visitor_log', 'Visitor Logs', '/manager/visitor-log'),
+            m('training', 'Training', '/manager/training'),
         ]),
         entry('messages', 'Announcements', 'Megaphone', [
             m('messages', 'Announcements', '/manager/announcements'),
@@ -344,9 +346,18 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         entry('orders', 'Orders', 'ShoppingCart', [
             m('orders', 'Orders', '/employee/orders'),
         ]),
+        /*
+          Their OWN training — assigned items and items meant for their role.
+          The library and the team's progress are /manager/training, which a
+          Staff member reaches only through a custom role granting Training
+          (then it appears as "Team Training" — see withAddOnEntries).
+        */
+        entry('training', 'My Training', 'GraduationCap', [
+            m('training', 'My Training', '/employee/training'),
+        ]),
     ],
 
-    // Three entries is not a problem to solve. Nesting here would produce
+    // Four entries is not a problem to solve. Nesting here would produce
     // groups of one, which cost a click and give nothing back.
     supervisor: [
         entry('dashboard', 'Dashboard', 'LayoutDashboard', [
@@ -357,6 +368,11 @@ export const NAV: Record<NavRole, NavEntry[]> = {
         ]),
         entry('attendance', 'Attendance', 'Clock', [
             m('attendance', 'Attendance', '/supervisor/attendance'),
+        ]),
+        // Progress, assigning and sign-off, plus their own training. Library
+        // editing stays with owners and managers (the API decides).
+        entry('training', 'Training', 'GraduationCap', [
+            m('training', 'Training', '/supervisor/training'),
         ]),
     ],
 };
@@ -385,6 +401,7 @@ const CUSTOM_GROUPS: {
         id: 'compliance', label: 'Operations', icon: 'ClipboardCheck', members: [
             { key: 'compliance', label: 'Compliance' },
             { key: 'visitor_log', label: 'Visitor Logs' },
+            { key: 'training', label: 'Training' },
         ],
     },
     {
@@ -486,7 +503,9 @@ export function buildCustomNavEntries(
 type PageOverlap = 'same' | 'upgrade';
 const PAGE_OVERLAP: Partial<Record<NavRole, Partial<Record<ModuleKey, PageOverlap>>>> = {
     employee: { visitor_log: 'same', shifts: 'same', orders: 'upgrade' },
-    supervisor: { roster: 'upgrade', attendance: 'upgrade' },
+    // /supervisor/training is the same TrainingHub as /manager/training, and the
+    // API grants an add-on's extra rights on either — so one entry.
+    supervisor: { roster: 'upgrade', attendance: 'upgrade', training: 'same' },
 };
 
 /**
@@ -500,6 +519,7 @@ const TEAM_ICONS: Partial<Record<ModuleKey, string>> = {
     timesheets: 'Files',
     leave: 'CalendarOff',
     compliance: 'ClipboardCheck',
+    training: 'School',
 };
 
 /** Exposed for tests: the overlap recorded for a base role and module. */

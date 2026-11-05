@@ -5,7 +5,7 @@ import { requirePermission } from '@/lib/permissions';
 import { businessToday } from '@/lib/business-time';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
-import { isValidDate } from '@/lib/training-engine';
+import { isValidDate, mirrorSignoff } from '@/lib/training-engine';
 
 /**
  * PATCH /api/training/assignments/[id]
@@ -74,6 +74,11 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
             .select('*')
             .single();
         if (error) return errorResponse(error.message, 400);
+
+        // Keep the completion history (migration 055) in step with the sign-off.
+        if (body.action === 'sign_off' || body.action === 'undo_sign_off') {
+            await mirrorSignoff(db, bid, id, before.completed_at, data.signed_off_by, data.signed_off_at);
+        }
 
         await logAudit({
             businessId: bid,

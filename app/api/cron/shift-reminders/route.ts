@@ -8,6 +8,7 @@ import { assertCronRequest } from '@/lib/cron-auth';
 import { dispatchDueMessages } from '@/lib/staff-messages';
 import { sendTaskReminders } from '@/lib/task-reminders';
 import { sendSalesEntryReminders } from '@/lib/sales-entry-server';
+import { sendTrainingReminders } from '@/lib/training-reminders';
 
 /** A stored business-local timestamp as a UTC ISO instant, using its own date part. */
 function localToUtc(value: string, tz: string): string {
@@ -83,6 +84,17 @@ async function handleReminders(request: NextRequest) {
             salesReminders = { error: salesErr instanceof Error ? salesErr.message : String(salesErr) };
         }
 
+        // Overdue / refresher-due training and auto-assign packs (migration 055,
+        // lib/training-reminders.ts). Acts once an hour in each business's
+        // daytime; other ticks return at once. Isolated like the others.
+        let trainingReminders: Awaited<ReturnType<typeof sendTrainingReminders>> | { error: string } = { businesses: 0, staff: 0, managers: 0, autoAssigned: 0 };
+        try {
+            trainingReminders = await sendTrainingReminders(supabase, now);
+        } catch (trainingErr) {
+            console.error('[shift-reminders] Training reminders failed:', trainingErr);
+            trainingReminders = { error: trainingErr instanceof Error ? trainingErr.message : String(trainingErr) };
+        }
+
         // 1. Fetch all businesses to process them timezone-by-timezone
         const { data: businesses, error: bizError } = await supabase
             .from('Business')
@@ -90,7 +102,7 @@ async function handleReminders(request: NextRequest) {
 
         if (bizError) throw bizError;
         if (!businesses || businesses.length === 0) {
-            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages, taskReminders, salesReminders }, 'No businesses found');
+            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages, taskReminders, salesReminders, trainingReminders }, 'No businesses found');
         }
 
         let notifiedClockIn = 0;
@@ -239,7 +251,7 @@ async function handleReminders(request: NextRequest) {
             }
         }
 
-        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages, taskReminders, salesReminders }, 'Reminders check complete');
+        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages, taskReminders, salesReminders, trainingReminders }, 'Reminders check complete');
     } catch (err: any) {
         console.error('[cron/shift-reminders] Error:', err);
         return errorResponse(err.message || 'Internal server error', 500);

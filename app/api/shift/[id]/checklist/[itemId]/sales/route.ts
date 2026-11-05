@@ -506,8 +506,12 @@ export async function PUT(
                 .in('shift_sale_id', toDelete);
         }
 
-        // Complete the task — only ever here, never by a tick.
-        const { error: itemError } = await admin
+        // Complete the task — only ever here, never by a tick. Tried twice: a
+        // failure here once left the person told "you can clock out" while the
+        // task still read pending. The clock-out gate also trusts the saved
+        // sale and repairs the status (validateClockOutSales), so a failure
+        // that survives both tries can no longer block a clock-out.
+        const completeTask = () => admin
             .from('ShiftChecklistItem')
             .update({
                 status: 'done',
@@ -519,7 +523,9 @@ export async function PUT(
             })
             .eq('checklist_item_id', itemId)
             .eq('shift_id', id);
-        if (itemError) console.error('[sales-entry] Task completion failed:', itemError.message);
+        let { error: itemError } = await completeTask();
+        if (itemError) ({ error: itemError } = await completeTask());
+        if (itemError) console.error('[sales-entry] Task completion failed twice:', itemError.message);
 
         // A replaced photo is not evidence of anything any more.
         const replaced = photoPaths(previous).filter((p) => !imagePaths.includes(p));

@@ -3,7 +3,9 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
-import { keepOwnIds, loadPacks, validatePackInput } from '@/lib/training-engine';
+import { getBusinessTimezone } from '@/lib/auth';
+import { businessToday } from '@/lib/business-time';
+import { keepOwnIds, loadPacks, syncAutoAssignments, validatePackInput } from '@/lib/training-engine';
 
 /**
  * GET /api/training/packs
@@ -45,7 +47,7 @@ export async function POST(request: NextRequest) {
         const { data: pack, error } = await db
             .from('TrainingPack')
             .insert({ ...input, custom_role_ids, business_id: bid, created_by: authUser.user_id })
-            .select('pack_id, name, description, roles, custom_role_ids, is_active')
+            .select('pack_id, name, description, roles, custom_role_ids, is_active, auto_assign, auto_due_days')
             .single();
         if (error) return errorResponse(error.message, 400);
 
@@ -69,7 +71,14 @@ export async function POST(request: NextRequest) {
             reason: `Training pack added: ${pack.name}`,
         });
 
-        return successResponse(result, 'Training pack added', 201);
+        // An auto-assign pack goes out now to everyone already in its roles,
+        // not only to people who join later (PDF §13).
+        let auto_assigned = 0;
+        if (result.auto_assign && result.is_active) {
+            ({ created: auto_assigned } = await syncAutoAssignments(db, bid, businessToday(await getBusinessTimezone(bid))));
+        }
+
+        return successResponse({ ...result, auto_assigned }, 'Training pack added', 201);
     } catch (err) {
         console.error('[training/packs POST]', err);
         return errorResponse('Could not add the training pack.', 500);

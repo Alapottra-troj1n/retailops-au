@@ -1,7 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { loadCandidates } from '@/lib/staff-messages';
+import { createNotification } from '@/lib/notifications';
 import {
     DEFAULT_CATEGORIES,
+    addDays,
+    isForRole,
     type TrainingAssignment,
     type TrainingCategory,
     type TrainingItem,
@@ -17,10 +20,11 @@ export * from '@/lib/training-rules';
  * routes use the admin client, so that scoping is the tenant boundary.
  */
 
-const ITEM_COLUMNS =
-    'item_id, title, category_id, content_type, source, url, description, steps, roles, custom_role_ids, estimated_minutes, version, requires_signoff, is_active, created_at, updated_at';
-const ASSIGNMENT_COLUMNS =
-    'assignment_id, item_id, employee_id, pack_id, assigned_date, due_date, status, completed_at, assigned_by, signed_off_by, signed_off_at';
+// `*` rather than a column list: migration 055 adds columns (quiz, refreshers,
+// auto-assign), and naming them here would break every training read on a
+// database it has not reached yet. The types mark those columns optional.
+const ITEM_COLUMNS = '*';
+const ASSIGNMENT_COLUMNS = '*';
 
 /** The business's categories, seeding the defaults (PDF §11) the first time. */
 export async function ensureCategories(db: SupabaseClient, businessId: string): Promise<TrainingCategory[]> {
@@ -61,7 +65,7 @@ export async function loadItems(db: SupabaseClient, businessId: string): Promise
 export async function loadPacks(db: SupabaseClient, businessId: string): Promise<TrainingPack[]> {
     const [packs, links] = await Promise.all([
         db.from('TrainingPack')
-            .select('pack_id, name, description, roles, custom_role_ids, is_active')
+            .select('*')
             .eq('business_id', businessId)
             .order('name'),
         db.from('TrainingPackItem')
@@ -76,7 +80,17 @@ export async function loadPacks(db: SupabaseClient, businessId: string): Promise
     for (const l of (links.data ?? []) as Array<{ pack_id: string; item_id: string }>) {
         itemsByPack.set(l.pack_id, [...(itemsByPack.get(l.pack_id) ?? []), l.item_id]);
     }
-    return ((packs.data ?? []) as Omit<TrainingPack, 'item_ids'>[]).map(p => ({ ...p, item_ids: itemsByPack.get(p.pack_id) ?? [] }));
+    return ((packs.data ?? []) as Array<Omit<TrainingPack, 'item_ids'> & Record<string, unknown>>).map(p => ({
+        pack_id: p.pack_id,
+        name: p.name,
+        description: p.description,
+        roles: p.roles,
+        custom_role_ids: p.custom_role_ids,
+        is_active: p.is_active,
+        auto_assign: p.auto_assign ?? false,
+        auto_due_days: p.auto_due_days ?? null,
+        item_ids: itemsByPack.get(p.pack_id) ?? [],
+    }));
 }
 
 export async function loadAssignments(
@@ -171,11 +185,12 @@ export async function assignItems(
         itemIds: string[];
         employeeIds: string[];
         dueDate: string | null;
-        assignedBy: string;
+        /** Null for an auto-assigned pack (no person did it). */
+        assignedBy: string | null;
         assignedDate: string;
         packId?: string | null;
     }
-): Promise<{ created: number; skipped: number }> {
+): Promise<{ created: number; skipped: number; byEmployee: Map<string, number> }> {
     const rows = params.itemIds.flatMap(item_id => params.employeeIds.map(employee_id => ({
         business_id: params.businessId,
         item_id,
@@ -185,13 +200,172 @@ export async function assignItems(
         due_date: params.dueDate,
         assigned_by: params.assignedBy,
     })));
-    if (rows.length === 0) return { created: 0, skipped: 0 };
+    if (rows.length === 0) return { created: 0, skipped: 0, byEmployee: new Map() };
 
     const { data, error } = await db
         .from('TrainingAssignment')
         .upsert(rows, { onConflict: 'item_id,employee_id', ignoreDuplicates: true })
-        .select('assignment_id');
+        .select('assignment_id, employee_id');
     if (error) throw error;
+    const byEmployee = new Map<string, number>();
+    for (const r of (data ?? []) as Array<{ employee_id: string }>) {
+        byEmployee.set(r.employee_id, (byEmployee.get(r.employee_id) ?? 0) + 1);
+    }
     const created = (data ?? []).length;
-    return { created, skipped: rows.length - created };
+    return { created, skipped: rows.length - created, byEmployee };
+}
+
+// ── Notifications ──────────────────────────────────────────────────────────
+
+/**
+ * "You have new training" — one push per person, however many items they got.
+ * Never throws: an assignment must not fail because a phone could not be told.
+ */
+export async function notifyAssigned(
+    db: SupabaseClient,
+    businessId: string,
+    byEmployee: Map<string, number>,
+    actorId: string | null
+): Promise<void> {
+    if (byEmployee.size === 0) return;
+    try {
+        const { data } = await db
+            .from('Employee')
+            .select('employee_id, user_id')
+            .eq('business_id', businessId)
+            .in('employee_id', [...byEmployee.keys()]);
+        // Grouped by count so each distinct message is one call.
+        const groups = new Map<number, string[]>();
+        for (const e of (data ?? []) as Array<{ employee_id: string; user_id: string | null }>) {
+            if (!e.user_id) continue;
+            const n = byEmployee.get(e.employee_id) ?? 0;
+            if (n > 0) groups.set(n, [...(groups.get(n) ?? []), e.user_id]);
+        }
+        for (const [n, userIds] of groups) {
+            await createNotification({
+                business_id: businessId,
+                user_ids: userIds,
+                actor_id: actorId,
+                type: 'TRAINING_ASSIGNED',
+                title: 'New training',
+                message: n === 1 ? 'You have a new training item to complete.' : `You have ${n} new training items to complete.`,
+                entity_type: 'training',
+                party_user_ids: userIds,
+            });
+        }
+    } catch (err) {
+        console.error('[training] assignment notification failed:', err);
+    }
+}
+
+// ── Completion history (migration 055) ─────────────────────────────────────
+
+/**
+ * Keeps a copy of a completion. The assignment row only holds the latest, so a
+ * refresher would otherwise overwrite the earlier proof. Never throws — before
+ * migration 055 there is no table, and completing must still work.
+ */
+export async function recordCompletion(
+    db: SupabaseClient,
+    row: { business_id: string; assignment_id: string; item_id: string; employee_id: string; completed_at: string; item_version: string | null; quiz_score: number | null }
+): Promise<void> {
+    const { error } = await db.from('TrainingCompletion').insert(row);
+    if (error) console.error('[training] completion history not written:', error.message);
+}
+
+/** Mirrors a sign-off (or its undoing) onto the history row for the same completion. Never throws. */
+export async function mirrorSignoff(
+    db: SupabaseClient,
+    businessId: string,
+    assignmentId: string,
+    completedAt: string | null,
+    signedOffBy: string | null,
+    signedOffAt: string | null
+): Promise<void> {
+    if (!completedAt) return;
+    const { error } = await db
+        .from('TrainingCompletion')
+        .update({ signed_off_by: signedOffBy, signed_off_at: signedOffAt })
+        .eq('business_id', businessId)
+        .eq('assignment_id', assignmentId)
+        .eq('completed_at', completedAt);
+    if (error) console.error('[training] completion history sign-off not mirrored:', error.message);
+}
+
+// ── Auto-assign (migration 055) ────────────────────────────────────────────
+
+/**
+ * Gives every active auto-assign pack to the people in its roles who have not
+ * had it yet (PDF §13 "automatic assignment when a new staff member is added
+ * to a role"). TrainingPackEnrolment records who has had each pack, so a pack
+ * is given once per person: un-assigning part of it is not undone here, and a
+ * person who leaves the role keeps what they were given.
+ *
+ * Runs when the hub or My Training loads, after a pack is saved, and from the
+ * reminder cron — so someone added to a role gets the pack the next time any
+ * of those happens. `onlyEmployeeId` limits it to one person (My Training).
+ *
+ * Never throws: it is a background tidy-up, and before migration 055 there are
+ * no auto-assign columns at all.
+ */
+export async function syncAutoAssignments(
+    db: SupabaseClient,
+    businessId: string,
+    today: string,
+    opts: { onlyEmployeeId?: string; notify?: boolean } = {}
+): Promise<{ created: number }> {
+    try {
+        const packs = (await loadPacks(db, businessId)).filter(p => p.auto_assign && p.is_active && p.item_ids.length > 0);
+        if (packs.length === 0) return { created: 0 };
+
+        let people = await loadCandidates(db, businessId);
+        if (opts.onlyEmployeeId) people = people.filter(p => p.employee_id === opts.onlyEmployeeId);
+        if (people.length === 0) return { created: 0 };
+
+        const [{ data: enrolled, error: enrolError }, { data: activeItems, error: itemError }] = await Promise.all([
+            db.from('TrainingPackEnrolment').select('pack_id, employee_id').eq('business_id', businessId).in('pack_id', packs.map(p => p.pack_id)),
+            db.from('TrainingItem').select('item_id').eq('business_id', businessId).eq('is_active', true),
+        ]);
+        if (enrolError) throw enrolError;
+        if (itemError) throw itemError;
+        const done = new Set(((enrolled ?? []) as Array<{ pack_id: string; employee_id: string }>).map(e => `${e.pack_id}:${e.employee_id}`));
+        const active = new Set(((activeItems ?? []) as Array<{ item_id: string }>).map(i => i.item_id));
+
+        let created = 0;
+        const byEmployee = new Map<string, number>();
+        for (const pack of packs) {
+            const newcomers = people.filter(p => !done.has(`${pack.pack_id}:${p.employee_id}`) && isForRole(pack, p));
+            if (newcomers.length === 0) continue;
+            const itemIds = pack.item_ids.filter(id => active.has(id));
+
+            // Enrol first: if two syncs race, the primary key lets only one of
+            // them through, and that one does the assigning.
+            const { data: claimed, error: claimError } = await db
+                .from('TrainingPackEnrolment')
+                .upsert(newcomers.map(p => ({ pack_id: pack.pack_id, employee_id: p.employee_id, business_id: businessId })),
+                    { onConflict: 'pack_id,employee_id', ignoreDuplicates: true })
+                .select('employee_id');
+            if (claimError) throw claimError;
+            const mine = ((claimed ?? []) as Array<{ employee_id: string }>).map(c => c.employee_id);
+            if (mine.length === 0 || itemIds.length === 0) continue;
+
+            const result = await assignItems(db, {
+                businessId,
+                itemIds,
+                employeeIds: mine,
+                dueDate: pack.auto_due_days ? addDays(today, pack.auto_due_days) : null,
+                assignedBy: null,
+                assignedDate: today,
+                packId: pack.pack_id,
+            });
+            created += result.created;
+            for (const [id, n] of result.byEmployee) byEmployee.set(id, (byEmployee.get(id) ?? 0) + n);
+        }
+
+        if (opts.notify !== false) await notifyAssigned(db, businessId, byEmployee, null);
+        return { created };
+    } catch (err) {
+        console.error('[training] auto-assign sync failed:', err instanceof Error ? err.message : err);
+        return { created: 0 };
+    }
 }

@@ -49,6 +49,16 @@ export const URL_MAX = 2000;
 export const PACK_NAME_MAX = 120;
 export const CATEGORY_NAME_MAX = 60;
 
+/** Refresher intervals offered (PDF §13 "retraining due dates"). */
+export const RETRAIN_OPTIONS = [1, 3, 6, 12, 24] as const;
+export const RETRAIN_LABEL: Record<number, string> = { 1: 'Every month', 3: 'Every 3 months', 6: 'Every 6 months', 12: 'Every year', 24: 'Every 2 years' };
+/** A refresher shows up as due this many days before the completion runs out. */
+export const REFRESHER_WINDOW_DAYS = 14;
+
+export const QUIZ_MAX_QUESTIONS = 20;
+export const QUIZ_MAX_OPTIONS = 6;
+export const QUIZ_TEXT_MAX = 300;
+
 /** Content kept inside the app — no link needed. */
 export const IN_APP_TYPES: ContentType[] = ['checklist', 'quick_guide'];
 export const needsUrl = (type: ContentType) => !IN_APP_TYPES.includes(type);
@@ -60,6 +70,15 @@ export interface TrainingCategory {
     name: string;
     sort_order: number;
 }
+
+/** One multiple-choice question. `answer` is the index of the right option and never leaves the server. */
+export interface QuizQuestion {
+    question: string;
+    options: string[];
+    answer: number;
+}
+/** What staff are sent: the question without its answer. */
+export type PublicQuizQuestion = Omit<QuizQuestion, 'answer'>;
 
 export interface TrainingItem {
     item_id: string;
@@ -78,6 +97,11 @@ export interface TrainingItem {
     is_active: boolean;
     created_at: string;
     updated_at: string;
+    // Migration 055 — absent until it is run, so treat as optional.
+    quiz?: QuizQuestion[] | null;
+    quiz_pass_percent?: number;
+    retrain_months?: number | null;
+    is_sensitive?: boolean;
 }
 
 export interface TrainingPack {
@@ -88,16 +112,25 @@ export interface TrainingPack {
     custom_role_ids: string[];
     is_active: boolean;
     item_ids: string[];
+    // Migration 055.
+    auto_assign?: boolean;
+    auto_due_days?: number | null;
 }
 
 export type StoredStatus = 'not_started' | 'completed';
-/** What people see: overdue is worked out, never stored. */
-export type AssignmentStatus = 'not_started' | 'overdue' | 'completed';
+/**
+ * What people see. Worked out, never stored:
+ *   overdue        past its due date (or its refresher date) and not done
+ *   refresher_due  done before, but that completion runs out within
+ *                  REFRESHER_WINDOW_DAYS — it needs doing again
+ */
+export type AssignmentStatus = 'not_started' | 'overdue' | 'completed' | 'refresher_due';
 
 export const STATUS_LABEL: Record<AssignmentStatus, string> = {
     not_started: 'Not started',
     overdue: 'Overdue',
     completed: 'Completed',
+    refresher_due: 'Refresher due',
 };
 
 export interface TrainingAssignment {
@@ -112,6 +145,9 @@ export interface TrainingAssignment {
     assigned_by: string | null;
     signed_off_by: string | null;
     signed_off_at: string | null;
+    // Migration 055.
+    quiz_score?: number | null;
+    quiz_attempts?: number;
 }
 
 // ── Validation ─────────────────────────────────────────────────────────────
@@ -153,6 +189,39 @@ export interface ItemInput {
     version: string | null;
     requires_signoff: boolean;
     is_active: boolean;
+    quiz: QuizQuestion[] | null;
+    quiz_pass_percent: number;
+    retrain_months: number | null;
+    is_sensitive: boolean;
+}
+
+/** Checks the quiz part of an item: 1–20 questions, 2–6 options each, one right answer. */
+export function validateQuiz(raw: unknown): Result<QuizQuestion[] | null> {
+    if (raw === undefined || raw === null) return { ok: true, value: null };
+    if (!Array.isArray(raw)) return { ok: false, error: 'The quiz is not in the right shape.' };
+    if (raw.length === 0) return { ok: true, value: null };
+    if (raw.length > QUIZ_MAX_QUESTIONS) return { ok: false, error: `Keep the quiz to ${QUIZ_MAX_QUESTIONS} questions.` };
+
+    const out: QuizQuestion[] = [];
+    for (let i = 0; i < raw.length; i++) {
+        const q = (raw[i] ?? {}) as Record<string, unknown>;
+        const n = i + 1;
+        const question = typeof q.question === 'string' ? q.question.trim() : '';
+        if (!question) return { ok: false, error: `Question ${n} needs wording.` };
+        if (question.length > QUIZ_TEXT_MAX) return { ok: false, error: `Question ${n} is too long.` };
+        const rawOptions = Array.isArray(q.options) ? q.options : [];
+        if (rawOptions.some(o => typeof o !== 'string' || !o.trim())) return { ok: false, error: `Fill in or remove the empty answer in question ${n}.` };
+        const options = rawOptions.map(o => String(o).trim());
+        if (options.length < 2) return { ok: false, error: `Question ${n} needs at least two answers.` };
+        if (options.length > QUIZ_MAX_OPTIONS) return { ok: false, error: `Question ${n} can have up to ${QUIZ_MAX_OPTIONS} answers.` };
+        if (options.some(o => o.length > QUIZ_TEXT_MAX)) return { ok: false, error: `An answer in question ${n} is too long.` };
+        const answer = Number(q.answer);
+        if (q.answer === null || q.answer === undefined || !Number.isInteger(answer) || answer < 0 || answer >= options.length) {
+            return { ok: false, error: `Mark the right answer for question ${n}.` };
+        }
+        out.push({ question, options, answer });
+    }
+    return { ok: true, value: out };
 }
 
 /** Checks a create/edit request for a training item. */
@@ -202,6 +271,23 @@ export function validateItemInput(raw: unknown): Result<ItemInput> {
 
     const category_id = typeof b.category_id === 'string' && b.category_id ? b.category_id : null;
 
+    const quiz = validateQuiz(b.quiz);
+    if (!quiz.ok) return quiz;
+
+    let quiz_pass_percent = 80;
+    if (b.quiz_pass_percent !== undefined && b.quiz_pass_percent !== null && b.quiz_pass_percent !== '') {
+        const p = Number(b.quiz_pass_percent);
+        if (!Number.isInteger(p) || p < 1 || p > 100) return { ok: false, error: 'The pass mark must be between 1 and 100%.' };
+        quiz_pass_percent = p;
+    }
+
+    let retrain_months: number | null = null;
+    if (b.retrain_months !== undefined && b.retrain_months !== null && b.retrain_months !== '') {
+        const m = Number(b.retrain_months);
+        if (!(RETRAIN_OPTIONS as readonly number[]).includes(m)) return { ok: false, error: 'Choose how often the refresher is due.' };
+        retrain_months = m;
+    }
+
     return {
         ok: true,
         value: {
@@ -218,6 +304,10 @@ export function validateItemInput(raw: unknown): Result<ItemInput> {
             version,
             requires_signoff: b.requires_signoff === true,
             is_active: b.is_active !== false,
+            quiz: quiz.value,
+            quiz_pass_percent,
+            retrain_months,
+            is_sensitive: b.is_sensitive === true,
         },
     };
 }
@@ -229,6 +319,8 @@ export interface PackInput {
     custom_role_ids: string[];
     is_active: boolean;
     item_ids: string[];
+    auto_assign: boolean;
+    auto_due_days: number | null;
 }
 
 /** Checks a create/edit request for a training pack. */
@@ -244,6 +336,13 @@ export function validatePackInput(raw: unknown): Result<PackInput> {
     const item_ids = asStringArray(b.item_ids);
     if (item_ids.length === 0) return { ok: false, error: 'Add at least one training item to the pack.' };
 
+    let auto_due_days: number | null = null;
+    if (b.auto_due_days !== undefined && b.auto_due_days !== null && b.auto_due_days !== '') {
+        const d = Number(b.auto_due_days);
+        if (!Number.isInteger(d) || d < 1 || d > 365) return { ok: false, error: 'Days to finish must be between 1 and 365.' };
+        auto_due_days = d;
+    }
+
     return {
         ok: true,
         value: {
@@ -253,6 +352,8 @@ export function validatePackInput(raw: unknown): Result<PackInput> {
             custom_role_ids: asStringArray(b.custom_role_ids),
             is_active: b.is_active !== false,
             item_ids,
+            auto_assign: b.auto_assign === true,
+            auto_due_days,
         },
     };
 }
@@ -373,17 +474,107 @@ export interface TrainingPerson {
     custom_role_ids: string[];
 }
 
-/** Is this item (or pack) meant for this person's role? No roles set = everyone. */
-export function isForRole(target: { roles: string[]; custom_role_ids: string[] }, person: TrainingPerson): boolean {
-    if (target.roles.length === 0 && target.custom_role_ids.length === 0) return true;
+/**
+ * Is this item (or pack) meant for this person's role? No roles set = everyone —
+ * except a sensitive item, which is never "everyone": with no roles it reaches
+ * only the people it is assigned to (PDF §10).
+ */
+export function isForRole(
+    target: { roles: string[]; custom_role_ids: string[]; is_sensitive?: boolean },
+    person: TrainingPerson
+): boolean {
+    if (target.roles.length === 0 && target.custom_role_ids.length === 0) return !target.is_sensitive;
     return target.roles.includes(person.role) || person.custom_role_ids.some(id => target.custom_role_ids.includes(id));
 }
 
-/** Overdue = past its due date and not completed (PDF §15). `today` is business-local YYYY-MM-DD. */
-export function assignmentStatus(a: Pick<TrainingAssignment, 'status' | 'due_date'>, today: string): AssignmentStatus {
-    if (a.status === 'completed') return 'completed';
+/** YYYY-MM-DD plus `months`, clamped to the month's last day (31 Jan + 1 → 28/29 Feb). */
+export function addMonths(date: string, months: number): string {
+    const [y, m, d] = date.split('-').map(Number);
+    const total = (m - 1) + months;
+    const year = y + Math.floor(total / 12);
+    const month = ((total % 12) + 12) % 12;
+    const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    return `${year}-${String(month + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
+}
+
+export function addDays(date: string, days: number): string {
+    const t = new Date(`${date}T00:00:00Z`);
+    t.setUTCDate(t.getUTCDate() + days);
+    return t.toISOString().slice(0, 10);
+}
+
+/** The business-local date of a timestamp. Falls back to the UTC date without a zone. */
+export function localDate(iso: string, timeZone?: string | null): string {
+    if (!timeZone) return iso.slice(0, 10);
+    try {
+        return new Date(iso).toLocaleDateString('en-CA', { timeZone });
+    } catch {
+        return iso.slice(0, 10);
+    }
+}
+
+/** When a completion runs out and the refresher is due, or null if the item has no refresher. */
+export function refresherDate(
+    a: Pick<TrainingAssignment, 'status' | 'completed_at'>,
+    item: Pick<TrainingItem, 'retrain_months'> | undefined,
+    timeZone?: string | null
+): string | null {
+    if (a.status !== 'completed' || !a.completed_at || !item?.retrain_months) return null;
+    return addMonths(localDate(a.completed_at, timeZone), item.retrain_months);
+}
+
+/**
+ * Where an assignment stands (PDF §15). `today` is business-local YYYY-MM-DD.
+ *   not done:  overdue once past its due date, otherwise not started
+ *   done:      completed — unless the item has a refresher and the completion
+ *              runs out within REFRESHER_WINDOW_DAYS (refresher due) or already
+ *              has (overdue)
+ */
+export function assignmentStatus(
+    a: Pick<TrainingAssignment, 'status' | 'due_date'> & Partial<Pick<TrainingAssignment, 'completed_at'>>,
+    today: string,
+    item?: Pick<TrainingItem, 'retrain_months'>,
+    timeZone?: string | null
+): AssignmentStatus {
+    if (a.status === 'completed') {
+        const renew = refresherDate({ status: a.status, completed_at: a.completed_at ?? null }, item, timeZone);
+        if (!renew) return 'completed';
+        if (renew < today) return 'overdue';
+        if (addDays(renew, -REFRESHER_WINDOW_DAYS) <= today) return 'refresher_due';
+        return 'completed';
+    }
     if (a.due_date && a.due_date < today) return 'overdue';
     return 'not_started';
+}
+
+/** The date it is due by: the refresher date for a completed refresher item, otherwise its due date. */
+export function effectiveDueDate(
+    a: Pick<TrainingAssignment, 'status' | 'due_date' | 'completed_at'>,
+    item?: Pick<TrainingItem, 'retrain_months'>,
+    timeZone?: string | null
+): string | null {
+    return refresherDate(a, item, timeZone) ?? (a.status === 'completed' ? null : a.due_date);
+}
+
+// ── Quiz ───────────────────────────────────────────────────────────────────
+
+export const publicQuiz = (quiz: QuizQuestion[] | null | undefined): PublicQuizQuestion[] =>
+    (quiz ?? []).map(({ question, options }) => ({ question, options }));
+
+/** Marks a set of answers. `wrong` lists the questions (0-based) answered wrongly or not at all. */
+export function gradeQuiz(
+    quiz: QuizQuestion[],
+    answers: unknown,
+    passPercent: number
+): { score: number; passed: boolean; wrong: number[] } {
+    const given = Array.isArray(answers) ? answers : [];
+    const wrong: number[] = [];
+    quiz.forEach((q, i) => {
+        const a = given[i];
+        if (typeof a !== 'number' || a !== q.answer) wrong.push(i);
+    });
+    const score = quiz.length === 0 ? 100 : Math.round(((quiz.length - wrong.length) / quiz.length) * 100);
+    return { score, passed: score >= passPercent, wrong };
 }
 
 /** Completed but still waiting for a manager to sign it off. */

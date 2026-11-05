@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
-import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar, ChevronDown, ChevronUp, ClipboardCheck, CalendarOff, Receipt } from "lucide-react";
+import { Bell, Clock, ArrowLeftRight, FileText, UserPlus, Calendar, ChevronDown, ChevronUp, ClipboardCheck, CalendarOff, Receipt, GraduationCap } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const NOTIFICATION_CONFIG = [
@@ -70,6 +70,24 @@ const NOTIFICATION_CONFIG = [
         label: "Sales Approved",
         description: "Notify staff when the owner approves their Sales Entry.",
         icon: Receipt,
+    },
+    {
+        type: "TRAINING_ASSIGNED",
+        label: "New Training",
+        description: "Notify staff when training is assigned to them.",
+        icon: GraduationCap,
+    },
+    {
+        type: "TRAINING_DUE",
+        label: "Training Due",
+        description: "Remind staff when their training is overdue or a refresher is due.",
+        icon: GraduationCap,
+    },
+    {
+        type: "TRAINING_OVERDUE_SUMMARY",
+        label: "Overdue Training (team)",
+        description: "Tell owners and managers when staff training becomes overdue.",
+        icon: GraduationCap,
     },
     {
         type: "AVAILABILITY_UNAVAILABLE",
