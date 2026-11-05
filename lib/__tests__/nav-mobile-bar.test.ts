@@ -16,9 +16,7 @@ describe('mobileBarItems', () => {
 
     it('keeps the default first-four for a role with no pick list', () => {
         const entries = navEntriesFor('owner');
-        const expected = flattenNavEntries(entries).slice(0, 4).map((i) => i.key);
-
-        expect(mobileBarItems(entries, 'owner', 4).map((i) => i.key)).toEqual(expected);
+        expect(mobileBarItems(entries, 'owner', 4).map((i) => i.key)).toEqual(['dashboard', 'roster', 'attendance', 'checklists']);
     });
 
     it('skips a picked module the role cannot reach and fills from the flat list', () => {

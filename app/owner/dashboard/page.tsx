@@ -421,7 +421,7 @@ export default function OwnerDashboardPage() {
                                 <div className="flex items-center gap-1.5 mt-0.5">
                                     <span className="h-2 w-2 rounded-full bg-[hsl(var(--brand))]" />
                                     <span className="text-sm sm:text-base font-bold tabular-nums">
-                                        ${labourAnalytics?.total_revenue?.toLocaleString() ?? "0"}
+                                        ${(labourAnalytics?.total_revenue ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
                                 </div>
                             </div>
@@ -433,7 +433,7 @@ export default function OwnerDashboardPage() {
                                 <div className="flex items-center gap-1.5 mt-0.5">
                                     <span className="h-2 w-2 rounded-full bg-[hsl(var(--danger))]" />
                                     <span className="text-sm sm:text-base font-bold tabular-nums">
-                                        ${labourAnalytics?.total_labour?.toLocaleString() ?? "0"}
+                                        ${(labourAnalytics?.total_labour ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
                                 </div>
                             </div>
@@ -501,15 +501,25 @@ export default function OwnerDashboardPage() {
                                                                 <span className="h-2 w-2 rounded-full bg-[hsl(var(--brand))]" />
                                                                 Revenue:
                                                             </span>
-                                                            <span className="font-bold tabular-nums">${d.revenue?.toLocaleString()}</span>
+                                                            <span className="font-bold tabular-nums">
+                                                                ${Number(d.revenue || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                            </span>
                                                         </div>
                                                         <div className="flex items-center justify-between">
                                                             <span className="text-[hsl(var(--muted-foreground))] flex items-center gap-1.5">
                                                                 <span className="h-2 w-2 rounded-full bg-[hsl(var(--danger))]" />
                                                                 Labour:
                                                             </span>
-                                                            <span className="font-bold tabular-nums">${d.labour?.toLocaleString()}</span>
+                                                            <span className="font-bold tabular-nums">
+                                                                ${Number(d.labour || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                            </span>
                                                         </div>
+                                                        {d.hours !== undefined && (
+                                                            <div className="flex items-center justify-between text-[11px] text-[hsl(var(--muted-foreground))]">
+                                                                <span>Hours:</span>
+                                                                <span className="font-semibold tabular-nums text-[hsl(var(--foreground))]">{d.hours} hrs</span>
+                                                            </div>
+                                                        )}
                                                         <div className="flex items-center justify-between pt-1 border-t border-[hsl(var(--border))]/50">
                                                             <span className="text-[hsl(var(--muted-foreground))]">Labour %:</span>
                                                             <span className={cn(
@@ -518,7 +528,7 @@ export default function OwnerDashboardPage() {
                                                                     ? "text-[hsl(var(--danger))]"
                                                                     : "text-[hsl(var(--success))]"
                                                             )}>
-                                                                {d.labour_percentage}%
+                                                                {Number(d.labour_percentage || 0).toFixed(1)}%
                                                             </span>
                                                         </div>
                                                     </div>

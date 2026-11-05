@@ -60,6 +60,18 @@ const NOTIFICATION_CONFIG = [
         icon: Receipt,
     },
     {
+        type: "SALES_REJECTED",
+        label: "Sales Rejected",
+        description: "Notify staff when the owner rejects their Sales Entry, with the reason, so they can fix it.",
+        icon: Receipt,
+    },
+    {
+        type: "SALES_APPROVED",
+        label: "Sales Approved",
+        description: "Notify staff when the owner approves their Sales Entry.",
+        icon: Receipt,
+    },
+    {
         type: "AVAILABILITY_UNAVAILABLE",
         label: "Unavailability",
         description: "Notify when a team member marks a day as unavailable.",

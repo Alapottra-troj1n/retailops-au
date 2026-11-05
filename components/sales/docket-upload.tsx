@@ -33,6 +33,8 @@ export interface DocketDraft {
     warnings: string[];
     image_bucket: string;
     image_path: string;
+    /** Every clerk docket on the photo (lib/receipt-extract.ts). */
+    clerks?: Array<Record<string, { value: string | number | null; confidence: number }>>;
 }
 
 /**
@@ -136,7 +138,7 @@ export function DocketUpload({ onExtracted, disabled }: DocketUploadProps) {
                 variant="outline"
                 disabled={disabled || busy}
                 onClick={() => inputRef.current?.click()}
-                className={cn("w-full", busy && "cursor-wait")}
+                className={cn("h-11 w-full sm:h-10", busy && "cursor-wait")}
             >
                 {busy ? (
                     <>
@@ -150,15 +152,15 @@ export function DocketUpload({ onExtracted, disabled }: DocketUploadProps) {
             </Button>
 
             {busy && (
-                <p className="mt-2 text-center text-xs text-muted-foreground">
+                <p role="status" className="mt-2 text-center text-xs text-[hsl(var(--muted-foreground))]">
                     This takes a few seconds. You can still type the figures in yourself.
                 </p>
             )}
 
             {error && (
-                <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm dark:border-amber-800 dark:bg-amber-950/40">
-                    <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <span className="text-amber-900 dark:text-amber-100">{error}</span>
+                <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg bg-[hsl(var(--warning-light))] px-3 py-2 text-sm text-[hsl(var(--warning-fg))]">
+                    <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[hsl(var(--warning))]" aria-hidden="true" />
+                    <span>{error}</span>
                 </div>
             )}
         </div>

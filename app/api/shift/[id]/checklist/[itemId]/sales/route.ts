@@ -8,8 +8,10 @@ import { syncDailySalesForDates } from '@/lib/sales-rollup';
 import { readFigures, reconcileShift } from '@/lib/sales-engine';
 import { isDateKey } from '@/lib/utils/docket';
 import { MAX_DOCKET_PHOTOS } from '@/lib/receipt-extract';
-import { computeSalesVariance } from '@/lib/sales-entry';
+import { checkClerkSafeDrop, clerkFiguresFromRow, type ClerkSafeDropCheck, type SalesVariance } from '@/lib/sales-entry';
+import { approvalStatusOf } from '@/lib/sales-approval';
 import {
+    isOwnerUser,
     getSalesVarianceThreshold,
     loadSalesTaskContext,
     notifyOwnersOfSalesSubmission,
@@ -36,6 +38,66 @@ function photoPaths(sale: Record<string, any> | null | undefined): string[] {
     return sale.image_path ? [sale.image_path] : [];
 }
 
+/** Every submit (and every fix after a rejection) waits for the owner again (054). */
+const PENDING_APPROVAL = {
+    approval_status: 'pending',
+    approval_decided_by: null,
+    approval_decided_at: null,
+    rejection_reason: null,
+} as const;
+
+/** Drops the columns an older database does not have (052 image_paths, 054 approval). */
+function withoutMissingColumns(row: Record<string, unknown>, message: string | undefined): Record<string, unknown> {
+    const out = { ...row };
+    if (/image_paths/.test(message || '')) delete out.image_paths;
+    if (/approval_|rejection_reason/.test(message || '')) {
+        for (const k of Object.keys(PENDING_APPROVAL)) delete out[k];
+    }
+    return out;
+}
+
+/**
+ * Writes a ShiftSale row; on a database missing 052 or 054 columns, drops
+ * them and tries again (at most once per missing set).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function writeAdapting(write: (row: Record<string, unknown>) => PromiseLike<{ data: any; error: { message: string } | null }>, row: Record<string, unknown>) {
+    let current = row;
+    let result = await write(current);
+    for (let i = 0; i < 2 && result.error && /image_paths|approval_|rejection_reason/.test(result.error.message || ''); i++) {
+        current = withoutMissingColumns(current, result.error.message);
+        result = await write(current);
+    }
+    return result;
+}
+
+/** A sent money field: a number, or null when left blank. */
+function moneyOrNull(raw: unknown): number | null {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+type ClerkCheck = ClerkSafeDropCheck & { pos: number | null; drop: number | null };
+
+/** "Mismatch warning for Clerk 2: safe drop was short by $3.00 (…)." */
+function mismatchSentence(c: ClerkCheck): string {
+    const d = Math.abs(c.difference ?? 0).toFixed(2);
+    return `Mismatch warning for ${c.operator_label}: safe drop was ${(c.difference ?? 0) > 0 ? 'short' : 'over'} by $${d} (POS cash $${(c.pos ?? 0).toFixed(2)}, safe drop $${(c.drop ?? 0).toFixed(2)}).`;
+}
+
+/** The per-clerk checks folded into the one variance the summary card shows. */
+function overallVariance(checks: ClerkCheck[]): SalesVariance {
+    const worst = [...checks].sort((a, b) => Math.abs(b.difference ?? 0) - Math.abs(a.difference ?? 0))[0];
+    const flagged = checks.filter((c) => c.flagged);
+    return {
+        drawer_variance: worst?.difference ?? 0,
+        slip_difference: null,
+        flagged: flagged.length > 0,
+        reasons: flagged.map(mismatchSentence),
+    };
+}
+
 /** Fields the person may send. Everything else on ShiftSale is server-set. */
 const IDENTITY_KEYS = ['register_number', 'shift_identifier', 'receipt_number', 'operator_label'] as const;
 
@@ -52,6 +114,9 @@ function publicSale(sale: Record<string, any> | null, withFigures: boolean) {
         edit_count: sale.edit_count ?? 0,
         locked_at: sale.locked_at,
         variance_flagged: !!sale.variance_flagged,
+        approval_status: approvalStatusOf(sale),
+        approval_decided_at: sale.approval_decided_at ?? null,
+        rejection_reason: sale.rejection_reason ?? null,
     };
     if (!withFigures) return meta;
     const rest = { ...sale };
@@ -107,6 +172,16 @@ export async function GET(
             }
         }
 
+        let decidedByName: string | null = null;
+        if (ctx.sale?.approval_decided_by) {
+            const { data: decider } = await admin
+                .from('User')
+                .select('first_name, last_name')
+                .eq('user_id', ctx.sale.approval_decided_by)
+                .maybeSingle();
+            decidedByName = decider ? [decider.first_name, decider.last_name].filter(Boolean).join(' ') || null : null;
+        }
+
         const { data: siblingSales } = await admin
             .from('ShiftSale')
             .select('*')
@@ -119,10 +194,25 @@ export async function GET(
             ...(siblingSales ?? []),
         ];
 
-        const clerks = allSales.map((s) => ({
+        const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
+        const checks: ClerkCheck[] = allSales.map((s) => {
+            const { pos_cash_sales, safe_drop_total } = clerkFiguresFromRow(s);
+            return {
+                ...checkClerkSafeDrop({ operator_label: s.operator_label || 'Clerk', pos_cash_sales, safe_drop_total }, threshold),
+                pos: pos_cash_sales,
+                drop: safe_drop_total,
+            };
+        });
+
+        const clerks = allSales.map((s, i) => ({
             shift_sale_id: s.shift_sale_id,
             operator_label: s.operator_label || '',
+            // Counted cash: the safe drop when there was one.
             cash_sales: s.cash_sales !== null && s.cash_sales !== undefined ? String(s.cash_sales) : '',
+            pos_cash_sales: checks[i].pos === null ? '' : String(checks[i].pos),
+            safe_drop_total: checks[i].drop === null ? '' : String(checks[i].drop),
+            difference: checks[i].difference,
+            mismatch: checks[i].flagged,
             eftpos_sales: s.eftpos_sales !== null && s.eftpos_sales !== undefined ? String(s.eftpos_sales) : '',
             notes: s.notes || '',
             entered_by_name: enteredByName,
@@ -140,8 +230,6 @@ export async function GET(
             : [];
         const imageUrls = photos.map((p) => p.url).filter((u): u is string => !!u);
 
-        const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
-
         return successResponse({
             item: ctx.item,
             sale: publicSale(ctx.sale, ctx.canSeeFigures),
@@ -151,17 +239,29 @@ export async function GET(
             // Each saved photo with its path, so the editor can remove one and keep the rest.
             image_photos: photos,
             entered_by_name: enteredByName,
+            // The person behind the entry, for the owner's approval view.
+            entered_by_employee_id: ctx.sale?.entered_by_employee_id ?? ctx.shift.employee_id ?? null,
+            shift: {
+                shift_id: ctx.shift.shift_id,
+                shift_date: ctx.shift.shift_date,
+                start_time: ctx.shift.start_time,
+                end_time: ctx.shift.end_time,
+            },
+            approval: ctx.sale
+                ? {
+                    status: approvalStatusOf(ctx.sale),
+                    decided_at: ctx.sale.approval_decided_at ?? null,
+                    decided_by_name: decidedByName,
+                    rejection_reason: ctx.sale.rejection_reason ?? null,
+                }
+                : null,
+            // Only the owner approves or rejects, and only an entry still waiting.
+            can_decide: isOwnerUser(authUser) && !!ctx.sale && approvalStatusOf(ctx.sale) === 'pending',
             can_edit: ctx.canWrite,
             can_see_figures: ctx.canSeeFigures,
             read_only_reason: ctx.readOnlyReason,
             threshold,
-            variance: ctx.canSeeFigures && ctx.sale
-                ? computeSalesVariance({
-                    cash_sales: Number(ctx.sale.cash_sales ?? 0),
-                    safe_drop_total: Number(ctx.sale.safe_drop_total ?? 0),
-                    safe_drop_slip_total: ctx.sale.safe_drop_slip_total === null ? null : Number(ctx.sale.safe_drop_slip_total),
-                }, threshold)
-                : null,
+            variance: ctx.canSeeFigures && ctx.sale ? overallVariance(checks) : null,
         });
     } catch (err) {
         console.error('Fetch sales task error:', err);
@@ -211,10 +311,17 @@ export async function PUT(
         interface RawClerk {
             shift_sale_id?: string;
             operator_label?: string;
+            /** Counted cash, from older clients: read as the POS cash when pos_cash_sales is absent. */
             cash_sales?: unknown;
+            /** POS CASH Sales as printed. */
+            pos_cash_sales?: unknown;
+            /** Less SAFE DROP: the cash picked up from this clerk. */
+            safe_drop_total?: unknown;
             eftpos_sales?: unknown;
             notes?: string | null;
         }
+        const posOf = (c: RawClerk) => (c.pos_cash_sales !== undefined ? c.pos_cash_sales : c.cash_sales);
+        const filled = (v: unknown) => v !== undefined && v !== null && String(v).trim() !== '';
 
         const rawClerks: RawClerk[] = Array.isArray(body.clerks) && body.clerks.length > 0
             ? body.clerks
@@ -228,8 +335,8 @@ export async function PUT(
         // Filter blank rows
         const clerks = rawClerks.filter((c) => {
             const label = (c.operator_label ?? '').trim();
-            const cash = c.cash_sales !== undefined && c.cash_sales !== null && String(c.cash_sales).trim() !== '';
-            const eftpos = c.eftpos_sales !== undefined && c.eftpos_sales !== null && String(c.eftpos_sales).trim() !== '';
+            const cash = filled(posOf(c)) || filled(c.safe_drop_total);
+            const eftpos = filled(c.eftpos_sales);
             const notes = (c.notes ?? '').trim();
             return label !== '' || cash || eftpos || notes !== '';
         });
@@ -247,19 +354,40 @@ export async function PUT(
 
         for (const c of clerks) {
             const label = (c.operator_label ?? '').trim();
-            const hasTender =
-                (c.cash_sales !== undefined && c.cash_sales !== null && String(c.cash_sales).trim() !== '') ||
-                (c.eftpos_sales !== undefined && c.eftpos_sales !== null && String(c.eftpos_sales).trim() !== '');
+            const hasTender = filled(posOf(c)) || filled(c.safe_drop_total) || filled(c.eftpos_sales);
             if (!hasTender) {
                 return errorResponse(`Enter cash sales, card sales, or both for ${label}.`, 400);
             }
         }
 
-        const firstClerk = clerks[0];
-        const figures = readFigures({
-            cash_sales: firstClerk.cash_sales,
-            eftpos_sales: firstClerk.eftpos_sales,
+        // Per clerk: the SAFE DROP is the cash actually picked up, so it is what
+        // counts as cash sales; the POS CASH Sales line is kept only to check it.
+        const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
+        const perClerk = clerks.map((c) => {
+            const pos = moneyOrNull(posOf(c));
+            const drop = moneyOrNull(c.safe_drop_total);
+            const check: ClerkCheck = {
+                ...checkClerkSafeDrop({ operator_label: (c.operator_label || '').trim(), pos_cash_sales: pos, safe_drop_total: drop }, threshold),
+                pos,
+                drop,
+            };
+            const figures = readFigures({
+                cash_sales: pos === null && drop === null ? null : check.counted_cash,
+                eftpos_sales: c.eftpos_sales,
+                safe_drop_total: drop,
+            });
+            return {
+                check,
+                figures,
+                safeDrop: {
+                    drawer_variance: check.difference,
+                    variance_flagged: check.flagged,
+                },
+            };
         });
+
+        const firstClerk = clerks[0];
+        const figures = perClerk[0].figures;
 
         const tradingDate = ctx.shift.shift_date || (isDateKey(body.trading_date) ? body.trading_date : new Date().toISOString().slice(0, 10));
         const employeeName = [authUser.first_name, authUser.last_name].filter(Boolean).join(' ') || 'Staff';
@@ -290,8 +418,8 @@ export async function PUT(
             entered_by: authUser.user_id,
             entered_by_employee_id: ctx.shift.employee_id,
             safe_drop_slip_total: null,
-            drawer_variance: null,
-            variance_flagged: false,
+            ...perClerk[0].safeDrop,
+            ...PENDING_APPROVAL,
         };
 
         const writeSale = (row: Record<string, unknown>) => previous
@@ -307,12 +435,7 @@ export async function PUT(
                 .select()
                 .single();
 
-        let { data: sale, error } = await writeSale(primaryPayload);
-        if (error && /image_paths/.test(error.message || '')) {
-            const single: Record<string, unknown> = { ...primaryPayload };
-            delete single.image_paths;
-            ({ data: sale, error } = await writeSale(single));
-        }
+        const { data: sale, error } = await writeAdapting(writeSale, primaryPayload);
         if (error) {
             return errorResponse(error.message, 400);
         }
@@ -328,10 +451,7 @@ export async function PUT(
         const keptSiblingIds: string[] = [];
 
         for (const [idx, extra] of clerks.slice(1).entries()) {
-            const extraFigures = readFigures({
-                cash_sales: extra.cash_sales,
-                eftpos_sales: extra.eftpos_sales,
-            });
+            const extraFigures = perClerk[idx + 1].figures;
             const extraPayload = {
                 business_id: authUser.business_id,
                 trading_date: tradingDate,
@@ -341,6 +461,8 @@ export async function PUT(
                 receipt_number: null,
                 operator_label: (extra.operator_label || '').trim() || `Clerk ${idx + 2}`,
                 ...extraFigures,
+                ...perClerk[idx + 1].safeDrop,
+                ...PENDING_APPROVAL,
                 source: hasPhotos ? ('image' as const) : ('manual' as const),
                 image_bucket: hasPhotos ? 'sales-dockets' : null,
                 image_path: imagePath,
@@ -358,20 +480,22 @@ export async function PUT(
                 ? extra.shift_sale_id
                 : (idx < siblingIds.length ? siblingIds[idx] : null);
 
-            if (existingId) {
-                await admin
+            const writeSibling = (row: Record<string, unknown>) => existingId
+                ? admin
                     .from('ShiftSale')
-                    .update({ ...extraPayload, updated_at: now })
-                    .eq('shift_sale_id', existingId);
-                keptSiblingIds.push(existingId);
-            } else {
-                const { data: newSibling } = await admin
+                    .update({ ...row, updated_at: now })
+                    .eq('shift_sale_id', existingId)
+                    .select('shift_sale_id')
+                    .single()
+                : admin
                     .from('ShiftSale')
-                    .insert({ ...extraPayload, submitted_at: now })
+                    .insert({ ...row, submitted_at: now })
                     .select('shift_sale_id')
                     .single();
-                if (newSibling) keptSiblingIds.push(newSibling.shift_sale_id);
-            }
+            const { data: written, error: siblingError } = await writeAdapting(writeSibling, extraPayload);
+            if (siblingError) console.error('[sales-entry] Clerk row not saved:', siblingError.message);
+            const savedId = existingId ?? written?.shift_sale_id;
+            if (savedId) keptSiblingIds.push(savedId);
         }
 
         const toDelete = siblingIds.filter((sid) => !keptSiblingIds.includes(sid));
@@ -415,11 +539,8 @@ export async function PUT(
             reason: previous ? 'Sales Entry task resubmitted' : 'Sales Entry task submitted',
         });
 
-        const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
-        const variance = computeSalesVariance(
-            { cash_sales: figures.cash_sales, safe_drop_total: 0, safe_drop_slip_total: null },
-            threshold,
-        );
+        const checks = perClerk.map((c) => c.check);
+        const variance = overallVariance(checks);
         const reconciliation = reconcileShift(figures);
 
         // The owner hears about every submit and every edit. Awaited: an
@@ -436,6 +557,13 @@ export async function PUT(
                 cashSales: figures.cash_sales,
                 eftposSales: figures.eftpos_sales,
                 variance,
+                clerks: perClerk.map((c) => ({
+                    operator_label: c.check.operator_label,
+                    cash_sales: c.figures.cash_sales,
+                    eftpos_sales: c.figures.eftpos_sales,
+                    flagged: c.check.flagged,
+                    warning: c.check.flagged ? mismatchSentence(c.check) : null,
+                })),
                 resubmitted: !!previous,
             });
         } catch (e) {
@@ -445,7 +573,7 @@ export async function PUT(
         return successResponse(
             { sale: publicSale(sale, true), variance, reconciliation },
             variance.flagged
-                ? 'Sales submitted. The safe drop does not match cash sales — the owner has been told.'
+                ? `Sales submitted. ${variance.reasons.join(' ')} The owner has been told.`
                 : previous ? 'Sales updated.' : 'Sales submitted.',
             previous ? 200 : 201,
         );

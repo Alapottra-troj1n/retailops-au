@@ -181,4 +181,157 @@ describe('Owner Dashboard Labour Analytics Logic', () => {
             expect(avgHours).toBe(0);
         });
     });
+
+    describe('Labour & Revenue Reconciliation Engine', () => {
+        it('reconciles revenue when only ShiftSale dockets exist', async () => {
+            const { reconcileDailyRevenue } = await import('@/lib/labour-revenue-calc');
+            const dates = ['2026-11-04'];
+            const shiftSales = [
+                { trading_date: '2026-11-04', cash_sales: 450.50, eftpos_sales: 1250.00 }
+            ];
+            const salesData: any[] = [];
+
+            const result = reconcileDailyRevenue(salesData, shiftSales, dates);
+            expect(result['2026-11-04']).toBe(1700.50);
+        });
+
+        it('reconciles revenue when only SalesData exists', async () => {
+            const { reconcileDailyRevenue } = await import('@/lib/labour-revenue-calc');
+            const dates = ['2026-11-04'];
+            const shiftSales: any[] = [];
+            const salesData = [
+                { sales_date: '2026-11-04', total_sales: 2400.00 }
+            ];
+
+            const result = reconcileDailyRevenue(salesData, shiftSales, dates);
+            expect(result['2026-11-04']).toBe(2400.00);
+        });
+
+        it('reconciles higher sales figure when both ShiftSale and SalesData exist', async () => {
+            const { reconcileDailyRevenue } = await import('@/lib/labour-revenue-calc');
+            const dates = ['2026-11-04'];
+            const shiftSales = [
+                { trading_date: '2026-11-04', cash_sales: 500, eftpos_sales: 1500 } // 2000
+            ];
+            const salesData = [
+                { sales_date: '2026-11-04', total_sales: 2200 } // 2200 (e.g. additional online sales)
+            ];
+
+            const result = reconcileDailyRevenue(salesData, shiftSales, dates);
+            expect(result['2026-11-04']).toBe(2200.00);
+        });
+
+        it('calculates labour cost from attendance logs when timesheet is not yet generated', async () => {
+            const { calculateAttendanceHoursByDate, calculateDailyLabour } = await import('@/lib/labour-revenue-calc');
+            const timezone = 'Australia/Brisbane';
+            const nowIso = '2026-11-04T05:00:00Z'; // 15:00 in Brisbane
+
+            // Emp 1 clocked in at 09:00 Brisbane (23:00 UTC previous day), took 30m break, clocked out at 15:00 Brisbane (05:00 UTC) = 5.5h
+            const logs = [
+                { employee_id: 'emp-1', event_type: 'CLOCK_IN', timestamp: '2026-11-03T23:00:00Z' },
+                { employee_id: 'emp-1', event_type: 'BREAK_START', timestamp: '2026-11-04T02:00:00Z' },
+                { employee_id: 'emp-1', event_type: 'BREAK_END', timestamp: '2026-11-04T02:30:00Z' },
+                { employee_id: 'emp-1', event_type: 'CLOCK_OUT', timestamp: '2026-11-04T05:00:00Z' },
+            ];
+
+            const attHours = calculateAttendanceHoursByDate(logs, timezone, nowIso);
+            expect(attHours['emp-1']['2026-11-04']).toBe(5.5);
+
+            const labour = calculateDailyLabour({
+                dates: ['2026-11-04'],
+                timesheets: [], // No generated timesheet for today
+                attendanceHoursByEmp: attHours,
+                shiftHoursByEmp: {},
+                employeeRateMap: {
+                    'emp-1': [{ weekday_rate: 30, effective_from: '2026-01-01' }]
+                },
+                nowInBusiness: '2026-11-04',
+            });
+
+            expect(labour.hoursByDate['2026-11-04']).toBe(5.5);
+            expect(labour.labourByDate['2026-11-04']).toBe(165.00); // 5.5 * $30 = $165.00
+        });
+
+        it('uses approved TimeSheet gross_pay when present and avoids double counting', async () => {
+            const { calculateDailyLabour } = await import('@/lib/labour-revenue-calc');
+            const labour = calculateDailyLabour({
+                dates: ['2026-11-02'],
+                timesheets: [
+                    { employee_id: 'emp-1', date: '2026-11-02', gross_pay: 240.00, actual_hours: 8.0 }
+                ],
+                attendanceHoursByEmp: {
+                    'emp-1': { '2026-11-02': 8.0 } // also has attendance logs
+                },
+                shiftHoursByEmp: {
+                    'emp-1': { '2026-11-02': 8.0 }
+                },
+                employeeRateMap: {
+                    'emp-1': [{ weekday_rate: 30 }]
+                },
+                nowInBusiness: '2026-11-04',
+            });
+
+            // Must use the official $240.00 gross_pay from TimeSheet, NOT add attendance again
+            expect(labour.labourByDate['2026-11-02']).toBe(240.00);
+            expect(labour.hoursByDate['2026-11-02']).toBe(8.0);
+        });
+
+        it('applies weekend penalty rates accurately for Saturday and Sunday shifts', async () => {
+            const { calculateDailyLabour } = await import('@/lib/labour-revenue-calc');
+            // 2026-11-07 is Saturday, 2026-11-08 is Sunday
+            const dates = ['2026-11-07', '2026-11-08'];
+            const labour = calculateDailyLabour({
+                dates,
+                timesheets: [],
+                attendanceHoursByEmp: {},
+                shiftHoursByEmp: {
+                    'emp-1': { '2026-11-07': 4.0, '2026-11-08': 4.0 }
+                },
+                employeeRateMap: {
+                    'emp-1': [{
+                        weekday_rate: 30,
+                        saturday_multiplier: 1.25, // $37.50/hr
+                        sunday_multiplier: 1.5,    // $45.00/hr
+                    }]
+                },
+                nowInBusiness: '2026-11-04',
+            });
+
+            // Saturday: 4h * $37.50 = $150.00
+            expect(labour.labourByDate['2026-11-07']).toBe(150.00);
+            // Sunday: 4h * $45.00 = $180.00
+            expect(labour.labourByDate['2026-11-08']).toBe(180.00);
+        });
+
+        it('calculates multi-period metrics consistently', async () => {
+            const { calcPeriodMetrics } = await import('@/lib/labour-revenue-calc');
+            const labourByDate: Record<string, number> = {
+                '2026-11-04': 200,
+                '2026-11-03': 300,
+                '2026-11-02': 250,
+            };
+            const salesByDate: Record<string, number> = {
+                '2026-11-04': 1000,
+                '2026-11-03': 1200,
+                '2026-11-02': 800,
+            };
+            const hoursByDate: Record<string, number> = {
+                '2026-11-04': 6.5,
+                '2026-11-03': 10.0,
+                '2026-11-02': 8.0,
+            };
+
+            const todayMetrics = calcPeriodMetrics(1, labourByDate, salesByDate, hoursByDate, '2026-11-04');
+            expect(todayMetrics.cost).toBe(200);
+            expect(todayMetrics.revenue).toBe(1000);
+            expect(todayMetrics.hours).toBe(6.5);
+            expect(todayMetrics.labour_percentage).toBe(20.0);
+
+            const threeDayMetrics = calcPeriodMetrics(3, labourByDate, salesByDate, hoursByDate, '2026-11-04');
+            expect(threeDayMetrics.cost).toBe(750);
+            expect(threeDayMetrics.revenue).toBe(3000);
+            expect(threeDayMetrics.hours).toBe(24.5);
+            expect(threeDayMetrics.labour_percentage).toBe(25.0);
+        });
+    });
 });

@@ -34,6 +34,7 @@ import {
 } from "@/lib/sales-engine";
 import { SalesGrid, downloadSummaryCsv } from "./sales-grid";
 import { SalesCalendar } from "./sales-calendar";
+import { SalesApprovals } from "./sales-approvals";
 import { ShiftFormDialog } from "./shift-form-dialog";
 import { useSalesRecords, recordsTotal } from "./use-sales-records";
 import type { ShiftRecord } from "./shift-form-panel";
@@ -221,6 +222,12 @@ export function SalesPage({ role }: { role: "owner" }) {
                 </div>
             }
         >
+            {/* Staff sales entries waiting for the owner (migration 054). */}
+            {role === "owner" && (
+                <React.Suspense fallback={null}>
+                    <SalesApprovals />
+                </React.Suspense>
+            )}
             <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-3">
                     {/* View toggle — same control, icons and placement as the

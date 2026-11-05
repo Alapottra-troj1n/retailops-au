@@ -18,6 +18,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js';
 import { computeGrossProfit, roundMoney, toAmount } from './sales-engine';
+import { approvedSalesQuery } from './sales-approval';
 
 export interface DailySyncResult {
     trading_date: string;
@@ -53,11 +54,12 @@ export async function syncDailySales(
     businessId: string,
     tradingDate: string,
 ): Promise<DailySyncResult> {
-    const { data: shifts, error: shiftsError } = await supabase
+    // Approved rows only: a Sales Entry waiting for the owner (054) is not takings yet.
+    const { data: shifts, error: shiftsError } = await approvedSalesQuery(() => supabase
         .from('ShiftSale')
         .select('cash_sales, eftpos_sales')
         .eq('business_id', businessId)
-        .eq('trading_date', tradingDate);
+        .eq('trading_date', tradingDate));
 
     if (shiftsError) throw new Error(`Failed to read shifts for ${tradingDate}: ${shiftsError.message}`);
 

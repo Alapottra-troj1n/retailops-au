@@ -188,12 +188,13 @@ export function getNotificationRoute(
   // Sales Entry task: the person on the shift goes to their shift's tasks; a
   // variance takes the owner to the shift in Attendance, where the sales task
   // card shows who entered what and when.
-  if (type === 'SALES_ENTRY_REMINDER' || type === 'SALES_ENTRY_REQUIRED') {
+  if (type === 'SALES_ENTRY_REMINDER' || type === 'SALES_ENTRY_REQUIRED' || type === 'SALES_APPROVED' || type === 'SALES_REJECTED') {
     return entityId ? `/employee/shifts?shiftId=${entityId}` : '/employee/shifts';
   }
+  // The owner lands on the Sales page with that entry open to approve or reject.
   if (type === 'SALES_VARIANCE' || type === 'SALES_SUBMITTED') {
     if (!entityId) return null;
-    if (userRole === 'owner') return `/owner/attendance?shift_id=${entityId}`;
+    if (userRole === 'owner') return `/owner/sales?review=${entityId}`;
     if (userRole === 'manager') return `/manager/attendance?shift_id=${entityId}`;
     return null;
   }
