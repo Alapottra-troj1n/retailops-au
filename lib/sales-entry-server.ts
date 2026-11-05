@@ -19,6 +19,7 @@ import {
     type SalesVariance,
 } from './sales-entry';
 import { getBusinessTimezone, type AuthUser } from './auth';
+import { approvalStatusOf } from './sales-approval';
 import { hasApiAccess } from './permissions/modules';
 import { callerEmployeeId, canManageShiftTasks } from './roster-guards';
 import { isTaskWindowOpen } from './roster-rules';
@@ -35,6 +36,11 @@ export const SALES_REQUIRED_MESSAGE =
     'Sales Entry Required: upload your end-of-shift docket and safe-drop slip in My Shifts before clocking out.';
 
 /* ── Who may do what with one sales task ──────────────────────────────────── */
+
+/** The business owner: the only one who approves or rejects a sales entry. */
+export function isOwnerUser(authUser: Pick<AuthUser, 'role' | 'base_role'>): boolean {
+    return authUser.role === 'owner' || authUser.base_role === 'owner';
+}
 
 export interface SalesTaskContext {
     item: Row;
@@ -83,7 +89,7 @@ export async function loadSalesTaskContext(
 
     const ownId = await callerEmployeeId(authUser, admin);
     const isAssignee = !!ownId && shift.employee_id === ownId;
-    const isOwner = authUser.role === 'owner' || authUser.base_role === 'owner';
+    const isOwner = isOwnerUser(authUser);
     const canSeeFigures = isAssignee || isOwner || hasApiAccess(authUser.permissions, 'sales', 'read');
 
     if (!isAssignee && !canSeeFigures && !canManageShiftTasks(authUser, 'read')) return null;
@@ -98,14 +104,20 @@ export async function loadSalesTaskContext(
     const tz = await getBusinessTimezone(authUser.business_id);
     const windowOpen = isTaskWindowOpen(shift, businessNow(tz));
 
+    // Owner approval (054): a rejected entry is reopened for the person to fix,
+    // even after clock-out; an approved one is final.
+    const approval = sale ? approvalStatusOf(sale) : null;
+    const reopened = approval === 'rejected';
+
     let readOnlyReason: string | null = null;
     if (!isAssignee) readOnlyReason = 'Only the person on this shift can enter its sales.';
     else if (shift.shift_status !== 'published') readOnlyReason = 'This shift is not published yet.';
-    else if (sale?.locked_at) readOnlyReason = 'Locked — you have clocked out of this shift.';
-    else if (!windowOpen) readOnlyReason = 'This shift has finished — its sales can no longer be changed here.';
     else if (sale?.entered_by && sale.entered_by !== authUser.user_id) readOnlyReason = 'Only the person who uploaded this entry can change it.';
+    else if (approval === 'approved' && sale?.approval_decided_at) readOnlyReason = 'Approved by the owner — it can no longer be changed.';
+    else if (!reopened && sale?.locked_at) readOnlyReason = 'Locked — you have clocked out of this shift.';
+    else if (!reopened && !windowOpen) readOnlyReason = 'This shift has finished — its sales can no longer be changed here.';
 
-    const canWrite = readOnlyReason === null && isSalesEntryEditable(sale, windowOpen);
+    const canWrite = readOnlyReason === null && (reopened || isSalesEntryEditable(sale, windowOpen));
 
     return { item, shift, sale: sale ?? null, isAssignee, canWrite, canSeeFigures, readOnlyReason };
 }
@@ -192,6 +204,8 @@ export async function notifyOwnersOfSalesSubmission(args: {
     cashSales: number;
     eftposSales: number;
     variance: SalesVariance;
+    /** Every clerk on the entry. A clerk whose safe drop is off gets its own warning. */
+    clerks?: Array<{ operator_label: string; cash_sales: number; eftpos_sales: number; flagged: boolean; warning: string | null }>;
     resubmitted: boolean;
 }): Promise<void> {
     const admin = createAdminClient();
@@ -209,6 +223,49 @@ export async function notifyOwnersOfSalesSubmission(args: {
         .filter((id: string) => id !== args.actorUserId);
     if (recipients.length === 0) return;
 
+    const clerks = args.clerks ?? [];
+    const verbFor = args.resubmitted ? 'updated' : 'submitted';
+    const send = async (type: 'SALES_VARIANCE' | 'SALES_SUBMITTED', title: string, message: string) => {
+        const sent = await createNotification({
+            business_id: args.businessId,
+            user_ids: recipients,
+            actor_id: args.actorUserId,
+            type,
+            title,
+            message: `${message} Tap to approve or reject.`,
+            entity_id: args.shiftId,
+            entity_type: 'shift',
+            link_url: `/owner/sales?review=${args.shiftId}`,
+            supabaseClient: admin,
+        });
+        if (sent && 'success' in sent && sent.success === false) {
+            console.error('[sales-entry] Owner notification failed:', 'error' in sent ? sent.error : sent);
+        }
+    };
+
+    // One warning per clerk whose safe drop is off: "⚠️ Mismatch warning for Clerk 2".
+    const flaggedClerks = clerks.filter((c) => c.flagged);
+    if (flaggedClerks.length > 0) {
+        for (const clerk of flaggedClerks) {
+            await send(
+                'SALES_VARIANCE',
+                `⚠️ Mismatch warning for ${clerk.operator_label}`,
+                `${args.employeeName} ${verbFor} sales for ${args.tradingDate}. ${clerk.warning ?? ''}`.trim(),
+            );
+        }
+        return;
+    }
+    if (clerks.length > 1) {
+        const cash = clerks.reduce((sum, c) => sum + c.cash_sales, 0);
+        const card = clerks.reduce((sum, c) => sum + c.eftpos_sales, 0);
+        await send(
+            'SALES_SUBMITTED',
+            `🧾 Sales ${verbFor} — $${(cash + card).toFixed(2)}`,
+            `${args.employeeName} ${verbFor} sales for ${args.tradingDate} (${clerks.map((c) => c.operator_label).join(', ')}): cash $${cash.toFixed(2)}, EFTPOS $${card.toFixed(2)}. Safe drops match.`,
+        );
+        return;
+    }
+
     const who = args.operatorLabel ? `${args.employeeName} (${args.operatorLabel})` : args.employeeName;
     const total = (args.cashSales + args.eftposSales).toFixed(2);
     const verb = args.resubmitted ? 'updated' : 'submitted';
@@ -224,10 +281,10 @@ export async function notifyOwnersOfSalesSubmission(args: {
             : `🧾 Sales ${verb} — $${total}`,
         message: flagged
             ? `${who} ${verb} sales for ${args.tradingDate}. ${args.variance.reasons.join(' ')}`
-            : `${who} ${verb} sales for ${args.tradingDate}: cash $${args.cashSales.toFixed(2)}, EFTPOS $${args.eftposSales.toFixed(2)}. Safe drop matches.`,
+            : `${who} ${verb} sales for ${args.tradingDate}: cash $${args.cashSales.toFixed(2)}, EFTPOS $${args.eftposSales.toFixed(2)}. Safe drop matches. Tap to approve or reject.`,
         entity_id: args.shiftId,
         entity_type: 'shift',
-        link_url: `/owner/attendance?shift_id=${args.shiftId}`,
+        link_url: `/owner/sales?review=${args.shiftId}`,
         supabaseClient: admin,
     });
     if (result && 'success' in result && result.success === false) {

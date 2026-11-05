@@ -76,10 +76,36 @@ export async function GET(request: NextRequest) {
             timesheetQuery = timesheetQuery.eq('employee_id', employeeIdParam);
         }
 
-        const { data: timesheets, error: tsError } = await timesheetQuery;
-        if (tsError) return errorResponse(tsError.message, 500);
+        // Build shifts query as fallback for ungenerated dates (e.g. today)
+        let shiftsQuery = supabase
+            .from('Shift')
+            .select(`
+                shift_id,
+                shift_date,
+                start_time,
+                end_time,
+                employee_id,
+                shift_status
+            `)
+            .eq('business_id', authUser.business_id)
+            .eq('shift_status', 'published')
+            .not('employee_id', 'is', null)
+            .gte('shift_date', periodStartStr)
+            .lte('shift_date', periodEndStr);
 
-        const records = timesheets || [];
+        if (isEmployeeFiltered && employeeIdParam) {
+            shiftsQuery = shiftsQuery.eq('employee_id', employeeIdParam);
+        }
+
+        const [tsResult, shiftsResult] = await Promise.all([
+            timesheetQuery,
+            shiftsQuery
+        ]);
+
+        if (tsResult.error) return errorResponse(tsResult.error.message, 500);
+
+        const records = tsResult.data || [];
+        const shifts = shiftsResult.data || [];
 
         // Group records by date
         const recordsByDate: Record<string, typeof records> = {};
@@ -90,8 +116,18 @@ export async function GET(request: NextRequest) {
             }
         }
 
+        // Group shifts by date
+        const shiftsByDate: Record<string, typeof shifts> = {};
+        for (const s of shifts) {
+            if (s.shift_date) {
+                const d = s.shift_date.slice(0, 10);
+                if (!shiftsByDate[d]) shiftsByDate[d] = [];
+                shiftsByDate[d].push(s);
+            }
+        }
+
         let totalPeriodHours = 0;
-        let totalPeriodShifts = records.length;
+        let totalPeriodShifts = 0;
         const allDistinctStaff = new Set<string>();
 
         const chartData: Array<{
@@ -111,19 +147,39 @@ export async function GET(request: NextRequest) {
 
             let dayHours = 0;
             const dayStaffSet = new Set<string>();
+            let dayShiftCount = dayRecords.length;
 
-            for (const r of dayRecords) {
-                const actualH = Number(r.actual_hours ?? 0);
-                const rosteredH = Number(r.rostered_hours ?? 0);
-                const h = actualH > 0 ? actualH : (rosteredH > 0 ? rosteredH : 0);
-                dayHours += h;
-                if (r.employee_id) {
-                    dayStaffSet.add(r.employee_id);
-                    allDistinctStaff.add(r.employee_id);
+            if (dayRecords.length > 0) {
+                for (const r of dayRecords) {
+                    const actualH = Number(r.actual_hours ?? 0);
+                    const rosteredH = Number(r.rostered_hours ?? 0);
+                    const h = actualH > 0 ? actualH : (rosteredH > 0 ? rosteredH : 0);
+                    dayHours += h;
+                    if (r.employee_id) {
+                        dayStaffSet.add(r.employee_id);
+                        allDistinctStaff.add(r.employee_id);
+                    }
+                }
+            } else {
+                // If timesheets not yet generated (e.g. today or ungenerated recent dates), fallback to published shifts
+                const dayShifts = shiftsByDate[dateStr] || [];
+                dayShiftCount = dayShifts.length;
+                for (const s of dayShifts) {
+                    if (s.start_time && s.end_time) {
+                        const start = new Date(s.start_time).getTime();
+                        const end = new Date(s.end_time).getTime();
+                        const h = Math.max(0, (end - start) / 3600000);
+                        dayHours += h;
+                        if (s.employee_id) {
+                            dayStaffSet.add(s.employee_id);
+                            allDistinctStaff.add(s.employee_id);
+                        }
+                    }
                 }
             }
 
             totalPeriodHours += dayHours;
+            totalPeriodShifts += dayShiftCount;
             const staffCount = dayStaffSet.size;
 
             // When viewing an individual employee: avg_hours is their total hours for that day.

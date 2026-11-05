@@ -8,8 +8,21 @@ import {
     getReceiptExtractor,
     ACCEPTED_MEDIA_TYPES,
     MAX_IMAGE_BYTES,
+    isExtractionConfigured,
     type DocketMediaType,
 } from '@/lib/receipt-extract';
+
+/**
+ * GET /api/sales/dockets/extract
+ *
+ * Whether a real AI reader is configured, so the Add daily sales form offers
+ * the photo button only when a photo will actually be read (never the stub).
+ */
+export async function GET() {
+    const authUser = await requirePermission('sales', 'write', 'owner');
+    if (!authUser) return errorResponse('Unauthorized. Owner access required.', 401);
+    return successResponse({ configured: isExtractionConfigured() });
+}
 
 /**
  * POST /api/sales/dockets/extract

@@ -89,6 +89,8 @@ export type NotificationType =
     | 'SALES_ENTRY_REQUIRED'    // To the person on the shift when the kiosk refuses clock-out for missing sales
     | 'SALES_SUBMITTED'         // To owners on every Sales Entry submit or edit that matches
     | 'SALES_VARIANCE'          // To owners when the safe drop is off cash sales by the owner's limit (default $2.00) or more
+    | 'SALES_APPROVED'          // To the person who entered the sales, when the owner approves it (migration 054)
+    | 'SALES_REJECTED'          // To the person who entered the sales, when the owner rejects it, with the reason
     // ---- Availability ----
     | 'AVAILABILITY_UNAVAILABLE'  // Sent to owners/managers when staff mark a day unavailable
     // ---- Leave ----

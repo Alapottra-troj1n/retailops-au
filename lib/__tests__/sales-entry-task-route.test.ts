@@ -10,6 +10,7 @@ let tablesByOp: Record<string, Partial<Record<string, Result>>> = {};
 
 const { auditEntries } = vi.hoisted(() => ({ auditEntries: [] as any[] }));
 const { syncCalls } = vi.hoisted(() => ({ syncCalls: [] as string[] }));
+const { notifyCalls } = vi.hoisted(() => ({ notifyCalls: [] as any[] }));
 
 function makeQuery(table: string, result: Result) {
     const filters: Array<[string, unknown]> = [];
@@ -64,7 +65,8 @@ vi.mock('@/lib/sales-entry-server', () => ({
         readOnlyReason: null,
     }),
     getSalesVarianceThreshold: async () => 2.0,
-    notifyOwnersOfSalesSubmission: async () => {},
+    isOwnerUser: (u: any) => u?.role === 'owner',
+    notifyOwnersOfSalesSubmission: async (args: any) => { notifyCalls.push(args); },
 }));
 
 vi.mock('@/lib/sales-rollup', () => ({
@@ -89,6 +91,7 @@ describe('Shift Sales Entry Task API (/api/shift/[id]/checklist/[itemId]/sales)'
         tablesByOp = {};
         auditEntries.length = 0;
         syncCalls.length = 0;
+        notifyCalls.length = 0;
     });
 
     describe('PUT: Manual entry without photo (photo is optional)', () => {
@@ -255,6 +258,74 @@ describe('Shift Sales Entry Task API (/api/shift/[id]/checklist/[itemId]/sales)'
             const json = await res.json();
             expect(json.success).toBe(true);
             expect(json.data.clerks).toBeDefined();
+        });
+    });
+
+    describe('PUT: safe drop per clerk (the cash picked up counts as cash sales)', () => {
+        it('counts the safe drop as cash sales and warns the owner about Clerk 2 only', async () => {
+            tablesByOp.ShiftSale = {
+                insert: { data: { shift_sale_id: 'sale-1', operator_label: 'Clerk 1' }, error: null },
+            };
+            tablesByOp.ShiftChecklistItem = {
+                update: { data: { checklist_item_id: 'item-1', status: 'done' }, error: null },
+            };
+
+            const res = await PUT(
+                req({
+                    clerks: [
+                        // $1.00 short: under the $2 limit, no warning.
+                        { operator_label: 'Clerk 1', pos_cash_sales: '33.65', safe_drop_total: '32.65', eftpos_sales: '372.30' },
+                        // $3.00 short: warned.
+                        { operator_label: 'Clerk 2', pos_cash_sales: '120.00', safe_drop_total: '117.00', eftpos_sales: '80.00' },
+                    ],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            expect(res.status).toBe(201);
+            const inserts = ops.filter((o) => o.table === 'ShiftSale' && o.op === 'insert');
+            expect(inserts[0].payload.cash_sales).toBe(32.65);
+            expect(inserts[0].payload.safe_drop_total).toBe(32.65);
+            expect(inserts[0].payload.drawer_variance).toBe(1);
+            expect(inserts[0].payload.variance_flagged).toBe(false);
+            expect(inserts[1].payload.cash_sales).toBe(117);
+            expect(inserts[1].payload.drawer_variance).toBe(3);
+            expect(inserts[1].payload.variance_flagged).toBe(true);
+            // Both clerk rows wait for the owner (054).
+            expect(inserts[0].payload.approval_status).toBe('pending');
+            expect(inserts[1].payload.approval_status).toBe('pending');
+
+            expect(notifyCalls).toHaveLength(1);
+            const flagged = notifyCalls[0].clerks.filter((c: any) => c.flagged);
+            expect(flagged).toHaveLength(1);
+            expect(flagged[0].operator_label).toBe('Clerk 2');
+            expect(flagged[0].warning).toMatch(/^Mismatch warning for Clerk 2: safe drop was short by \$3\.00/);
+
+            const json = await res.json();
+            expect(json.message).toContain('Mismatch warning for Clerk 2');
+        });
+
+        it('flags exactly $2.00 and keeps the POS cash when no safe drop is entered', async () => {
+            tablesByOp.ShiftSale = { insert: { data: { shift_sale_id: 'sale-1' }, error: null } };
+            tablesByOp.ShiftChecklistItem = { update: { data: {}, error: null } };
+
+            await PUT(
+                req({
+                    clerks: [
+                        { operator_label: 'Clerk 1', pos_cash_sales: '50.00', safe_drop_total: '52.00', eftpos_sales: '' },
+                        { operator_label: 'Clerk 2', pos_cash_sales: '40.00', safe_drop_total: '', eftpos_sales: '10' },
+                    ],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            const inserts = ops.filter((o) => o.table === 'ShiftSale' && o.op === 'insert');
+            expect(inserts[0].payload.variance_flagged).toBe(true);
+            expect(inserts[0].payload.drawer_variance).toBe(-2);
+            expect(inserts[1].payload.cash_sales).toBe(40);
+            expect(inserts[1].payload.drawer_variance).toBeNull();
+            expect(inserts[1].payload.variance_flagged).toBe(false);
+            expect(notifyCalls[0].clerks[0].warning).toMatch(/over by \$2\.00/);
         });
     });
 });

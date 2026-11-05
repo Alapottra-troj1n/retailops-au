@@ -5,6 +5,7 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getBusinessTimezone } from '@/lib/auth';
 import { getDateInTimezone } from '@/lib/timezone-utils';
 import { shiftDateKey } from '@/lib/calendar-period';
+import { approvedSalesQuery } from '@/lib/sales-approval';
 
 /**
  * GET /api/analytics/sales-report
@@ -56,7 +57,7 @@ export async function GET(request: NextRequest) {
                 .gte('sales_date', periodStartStr)
                 .lte('sales_date', periodEndStr),
             // 2. Fetch ShiftSale (docket breakdown: cash, card, GST, transaction count)
-            supabase
+            approvedSalesQuery(() => supabase
                 .from('ShiftSale')
                 .select(`
                     trading_date,
@@ -68,7 +69,7 @@ export async function GET(request: NextRequest) {
                 `)
                 .eq('business_id', authUser.business_id)
                 .gte('trading_date', periodStartStr)
-                .lte('trading_date', periodEndStr)
+                .lte('trading_date', periodEndStr)),
         ]);
 
         if (salesDataResult.error) return errorResponse(salesDataResult.error.message);

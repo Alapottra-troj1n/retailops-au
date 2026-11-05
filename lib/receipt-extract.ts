@@ -35,8 +35,8 @@ export const MAX_DOCKET_PHOTOS = 4;
 /** The instruction that goes with the photos, worded for one photo or several. */
 function photoInstruction(count: number, timezone: string): string {
     const what = count > 1
-        ? `These ${count} photos are of ONE shift: the end-of-shift report (possibly over several photos) and the safe-drop slip. Combine them into one record; never add the same figure twice.`
-        : 'Transcribe this end-of-shift docket, and the safe-drop slip if one is in the photo.';
+        ? `These ${count} photos are of ONE shift: the end-of-shift report(s) (possibly over several photos) and the safe-drop slip(s). There may be one docket per clerk. Record each clerk's docket once in clerks; never add the same docket twice.`
+        : 'Transcribe this photo. It may hold more than one end-of-shift docket (one per clerk, e.g. Clerk 1 and Clerk 2 side by side) and safe-drop slips. Record EVERY docket in clerks.';
     return `${what} The store trades in ${timezone}; report trading_date as the local calendar date printed on the docket.`;
 }
 
@@ -69,7 +69,25 @@ export interface DocketExtraction {
     suspectFields: string[];
     warnings: string[];
     usage: { input_tokens: number; output_tokens: number } | null;
+    /**
+     * One entry per clerk docket found across the photos, in reading order.
+     * The top-level fields describe the first docket only.
+     */
+    clerks: ExtractedClerk[];
 }
+
+/** One clerk's docket, as read. */
+export interface ExtractedClerk {
+    operator_label: DocketField;
+    cash_sales: DocketField;
+    eftpos_sales: DocketField;
+    nett_sales: DocketField;
+    safe_drop_total: DocketField;
+    safe_drop_slip_total: DocketField;
+}
+
+const CLERK_STRING_FIELDS = ['operator_label'] as const;
+const CLERK_NUMBER_FIELDS = ['cash_sales', 'eftpos_sales', 'nett_sales', 'safe_drop_total', 'safe_drop_slip_total'] as const;
 
 export interface ExtractInput {
     image: Buffer;
@@ -151,8 +169,25 @@ const EXTRACTION_TOOL = {
     input_schema: {
         type: 'object' as const,
         additionalProperties: false,
-        required: [...IDENTITY_FIELDS, ...FIGURE_FIELDS, ...SLIP_FIELDS],
+        required: [...IDENTITY_FIELDS, ...FIGURE_FIELDS, ...SLIP_FIELDS, 'clerks'],
         properties: {
+            clerks: {
+                type: 'array',
+                description: 'EVERY end-of-shift docket in the photos, one entry per clerk, left to right / top to bottom. A photo with Clerk 1 and Clerk 2 dockets gives two entries.',
+                items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: [...CLERK_STRING_FIELDS, ...CLERK_NUMBER_FIELDS],
+                    properties: {
+                        operator_label: stringField('Operator/clerk on THIS docket, verbatim, e.g. "Clerk 2".'),
+                        cash_sales: numberField('THIS docket: NETT SALES RECONCILIATION CASH Sales amount.'),
+                        eftpos_sales: numberField('THIS docket: EFTPOS Sales amount.'),
+                        nett_sales: numberField('THIS docket: Nett Sales as printed.'),
+                        safe_drop_total: numberField('THIS docket: CASH RECONCILIATION "Less SAFE DROP" total, as a POSITIVE number.'),
+                        safe_drop_slip_total: numberField('The separate SAFE DROP slip belonging to THIS clerk ("Value"), if photographed. Null when none.'),
+                    },
+                },
+            },
             trading_date: stringField('Trading date as YYYY-MM-DD. The docket prints DD/MM/YYYY.'),
             register_number: stringField('Register or lane, verbatim, e.g. "Lane #02".'),
             shift_number: numberField('Shift number, e.g. 1871.'),
@@ -220,7 +255,14 @@ Rules that matter:
   "Value" goes in safe_drop_slip_total; never copy the docket's SAFE DROP line
   into it. If there is no slip in the photo, return null.
 - Set confidence honestly per field: low where the thermal print is faint,
-  smudged, cut off, or ambiguous between digits (8/3, 5/6, 0/8).`;
+  smudged, cut off, or ambiguous between digits (8/3, 5/6, 0/8).
+- A photo often holds SEVERAL dockets, one per clerk (e.g. "Clerk 1" and
+  "Clerk 2" side by side). Put EVERY docket in clerks, each with its own
+  operator, CASH Sales, EFTPOS Sales, Nett Sales and Less SAFE DROP. Never
+  merge two clerks into one entry and never skip one. The top-level fields
+  describe the first docket only.
+- A safe-drop slip goes with the clerk it names; if it names none, with the
+  docket whose SAFE DROP line it matches.`;
 
 /** Digits only, so "$1,234.50" and "1234.50" both parse. */
 function toNumber(raw: unknown): number | null {
@@ -285,11 +327,18 @@ export function normaliseExtraction(
         };
     }
 
-    const moneyRead = MONEY_FIELDS.filter((f) => fields[f]?.value !== null).length;
+    const clerks = normaliseClerks(raw?.clerks, fields);
+
+    // A clerk docket with enough money read counts too: the top level may be
+    // thin when the photo holds several dockets.
+    const moneyRead = Math.max(
+        MONEY_FIELDS.filter((f) => fields[f]?.value !== null).length,
+        ...clerks.map((c) => CLERK_NUMBER_FIELDS.filter((n) => c[n].value !== null).length),
+    );
     if (moneyRead < MIN_MONEY_FIELDS) {
         warnings.push('Too few figures were legible for this to be a shift docket.');
         return {
-            status: 'unreadable', provider, model, fields, suspectFields: [], warnings, usage,
+            status: 'unreadable', provider, model, fields, suspectFields: [], warnings, usage, clerks: [],
         };
     }
 
@@ -305,7 +354,7 @@ export function normaliseExtraction(
     if (overall < UNREADABLE_CONFIDENCE) {
         warnings.push('The photograph was too unclear to read reliably.');
         return {
-            status: 'unreadable', provider, model, fields: trusted, suspectFields, warnings, usage,
+            status: 'unreadable', provider, model, fields: trusted, suspectFields, warnings, usage, clerks,
         };
     }
 
@@ -321,7 +370,39 @@ export function normaliseExtraction(
         suspectFields,
         warnings,
         usage,
+        clerks,
     };
+}
+
+/**
+ * The clerk dockets the model listed. A docket with no money read is dropped.
+ * When the model listed none (an older reply shape), the top-level docket
+ * stands in as the only clerk, so one-docket photos still fill the form.
+ */
+function normaliseClerks(rawClerks: unknown, top: Record<string, DocketField>): ExtractedClerk[] {
+    const list = Array.isArray(rawClerks) ? rawClerks : [];
+    const clerks: ExtractedClerk[] = [];
+    for (const entry of list) {
+        if (typeof entry !== 'object' || entry === null) continue;
+        const e = entry as Record<string, { value?: unknown; confidence?: unknown } | undefined>;
+        const clerk = {} as Record<string, DocketField>;
+        for (const name of CLERK_STRING_FIELDS) {
+            const v = e[name]?.value;
+            clerk[name] = { value: v === null || v === undefined || v === '' ? null : String(v), confidence: clampConfidence(e[name]?.confidence) };
+        }
+        for (const name of CLERK_NUMBER_FIELDS) {
+            clerk[name] = { value: toNumber(e[name]?.value), confidence: clampConfidence(e[name]?.confidence) };
+        }
+        const hasMoney = CLERK_NUMBER_FIELDS.some((n) => clerk[n].value !== null);
+        if (hasMoney) clerks.push(clerk as unknown as ExtractedClerk);
+    }
+    if (clerks.length > 0) return clerks;
+
+    const fromTop = {} as Record<string, DocketField>;
+    for (const name of [...CLERK_STRING_FIELDS, ...CLERK_NUMBER_FIELDS]) {
+        fromTop[name] = top[name] ?? { value: null, confidence: 0 };
+    }
+    return CLERK_NUMBER_FIELDS.some((n) => fromTop[n].value !== null) ? [fromTop as unknown as ExtractedClerk] : [];
 }
 
 /** Every field null — what an unreadable image yields. */
@@ -342,6 +423,7 @@ export function unreadable(provider: string, model: string | null, warning: stri
         suspectFields: [],
         warnings: [warning],
         usage: null,
+        clerks: [],
     };
 }
 

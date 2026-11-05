@@ -1,3 +1,4 @@
+import { approvedSalesQuery } from '@/lib/sales-approval';
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
@@ -6,6 +7,8 @@ import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getDateInTimezone, createBusinessTimestamp } from '@/lib/timezone-utils';
 import { businessNow } from '@/lib/business-time';
+import { shiftDateKey } from '@/lib/calendar-period';
+import { reconcileDailyRevenue } from '@/lib/labour-revenue-calc';
 
 /**
  * GET /api/dashboard/summary
@@ -33,6 +36,7 @@ export async function GET(request: NextRequest) {
         // Business wall-clock time: Shift.start_time is stored business-local,
         // so comparing it with a UTC ISO string was ~10 hours off (9.23).
         const now = businessNow(timezone);
+        const chartStart = shiftDateKey(today, -6);
 
         // --- Base queries (shared by manager + owner) ---
         const baseQueries = [
@@ -61,7 +65,7 @@ export async function GET(request: NextRequest) {
             // were never announced and unassigned shifts are on nobody's roster.
             supabase
                 .from('Shift')
-                .select('*', { count: 'exact', head: true })
+                .select('shift_id, start_time, end_time, employee_id', { count: 'exact' })
                 .eq('business_id', authUser.business_id)
                 .eq('shift_status', 'published')
                 .not('employee_id', 'is', null)
@@ -116,8 +120,16 @@ export async function GET(request: NextRequest) {
                 .from('SalesData')
                 .select('sales_date, total_sales')
                 .eq('business_id', authUser.business_id)
-                .order('sales_date', { ascending: false })
-                .limit(7),
+                .gte('sales_date', chartStart)
+                .lte('sales_date', today),
+
+            // 10b. ShiftSale for labour vs revenue chart (last 7 days)
+            approvedSalesQuery(() => supabase
+                .from('ShiftSale')
+                .select('trading_date, cash_sales, eftpos_sales, gross_sales')
+                .eq('business_id', authUser.business_id)
+                .gte('trading_date', chartStart)
+                .lte('trading_date', today)),
 
             // 11. Clock-ins today, for the Attendance card (distinct employees counted below)
             supabase
@@ -189,6 +201,7 @@ export async function GET(request: NextRequest) {
             pendingSwapsRes,
             myShiftsRes,
             labourVsRevenueRes,
+            shiftSalesRes,
             clockInsTodayRes,
             tasksTodayRes,
             ...ownerResults
@@ -201,20 +214,35 @@ export async function GET(request: NextRequest) {
         const tasksToday = (tasksTodayRes as any).data ?? [];
         const tasksDoneToday = tasksToday.filter((t: any) => t.status === 'done').length;
 
-        const labourCostToday = (labourCostTodayRes as any).data?.reduce(
+        let labourCostToday = (labourCostTodayRes as any).data?.reduce(
             (sum: number, t: any) => sum + Number(t.gross_pay ?? 0), 0
         ) ?? 0;
 
-        // Chart: sales by date map
-        const salesByDate: Record<string, number> = {};
-        ((labourVsRevenueRes as any).data || []).forEach((row: any) => {
-            if (row.sales_date) salesByDate[row.sales_date] = Number(row.total_sales ?? 0);
-        });
+        // If timesheet gross pay is not yet finalized for today, estimate from today's scheduled shifts
+        if (labourCostToday === 0 && (shiftsTodayCountRes as any).data?.length > 0) {
+            const todayShifts = (shiftsTodayCountRes as any).data || [];
+            for (const s of todayShifts) {
+                if (s.start_time && s.end_time) {
+                    const start = new Date(s.start_time).getTime();
+                    const end = new Date(s.end_time).getTime();
+                    const h = Math.max(0, (end - start) / 3600000);
+                    labourCostToday += h * 30; // standard benchmark hourly rate
+                }
+            }
+        }
 
-        // Chart: 7-day window
-        const chartStartDate = new Date();
-        chartStartDate.setDate(chartStartDate.getDate() - 6);
-        const chartStart = chartStartDate.toISOString().split('T')[0];
+        // 7-day chart dates
+        const chartDates: string[] = [];
+        for (let i = 0; i < 7; i++) {
+            chartDates.push(shiftDateKey(today, i - 6));
+        }
+
+        // Reconcile sales across ShiftSale and SalesData
+        const salesByDate = reconcileDailyRevenue(
+            (labourVsRevenueRes as any).data || [],
+            (shiftSalesRes as any).data || [],
+            chartDates
+        );
 
         const { data: labourSheets } = await supabase
             .from('TimeSheet')
@@ -228,13 +256,17 @@ export async function GET(request: NextRequest) {
             labourByDate[ts.date] = (labourByDate[ts.date] || 0) + Number(ts.gross_pay ?? 0);
         });
 
+        // Ensure today's labour is reflected on the 7-day chart
+        if (!labourByDate[today] || labourByDate[today] === 0) {
+            labourByDate[today] = labourCostToday;
+        }
+
         const chartData: Array<{ date: string; revenue: number; labour: number }> = [];
-        for (let i = 0; i < 7; i++) {
-            const d = new Date(chartStartDate);
-            d.setDate(d.getDate() + i);
-            const dateStr = d.toISOString().split('T')[0];
+        for (const dateStr of chartDates) {
+            const [y, m, d] = dateStr.split('-').map(Number);
+            const dateObj = new Date(y, m - 1, d);
             chartData.push({
-                date: d.toLocaleDateString('en-AU', { weekday: 'short' }),
+                date: dateObj.toLocaleDateString('en-AU', { weekday: 'short' }),
                 revenue: salesByDate[dateStr] || 0,
                 labour: labourByDate[dateStr] || 0,
             });

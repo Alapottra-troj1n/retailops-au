@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Save, Plus, X, Undo2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RequiredMark } from "@/components/ui/required-mark";
 import { DialogBody, DialogFooter } from "@/components/ui/dialog";
-import { apiPost, apiPut } from "@/lib/api-client";
+import { apiGet, apiPost, apiPut } from "@/lib/api-client";
+import { clerkRowsFromReading } from "@/lib/sales-entry";
 import { readFigures, roundMoney } from "@/lib/sales-engine";
 import { formatCurrency, cn } from "@/lib/utils";
 import {
@@ -47,22 +48,26 @@ import { DocketUpload, type DocketDraft } from "./docket-upload";
  * row is a POST. They run in sequence, never in parallel: every write rebuilds
  * the day's rollup from all of that day's shifts, and two at once would race.
  *
- * PHOTO ENTRY IS OFF BY DEFAULT — see DOCKET_PHOTO_ENABLED below.
+ * PHOTO ENTRY appears when a real AI reader is configured (useDocketReading).
  */
 
 /**
- * Docket photography is hidden until a real vision provider is configured.
- *
- * Without `ANTHROPIC_API_KEY` the extractor falls back to a stub that returns a
- * fixed sample docket whatever image it is given — useful for developing the
- * review flow, actively misleading in front of a user, who would watch it fill
- * in plausible figures that have nothing to do with their photograph.
- *
- * Gated on an env flag rather than commented out so the code stays compiled and
- * tested. To turn it on: set ANTHROPIC_API_KEY, then
- * NEXT_PUBLIC_DOCKET_PHOTO_ENABLED=true, and restart.
+ * Docket photography shows only when the server has a real AI reader
+ * (OpenRouter or Anthropic key). Without one the extractor falls back to a
+ * stub that returns a fixed sample docket whatever the photo shows, which in
+ * front of an owner would fill in plausible figures that are not theirs.
+ * NEXT_PUBLIC_DOCKET_PHOTO_ENABLED=true still forces it on (development).
  */
-const DOCKET_PHOTO_ENABLED = process.env.NEXT_PUBLIC_DOCKET_PHOTO_ENABLED === "true";
+function useDocketReading(): boolean {
+    const forced = process.env.NEXT_PUBLIC_DOCKET_PHOTO_ENABLED === "true";
+    const { data } = useQuery({
+        queryKey: ["docket-reading-configured"],
+        queryFn: () => apiGet<{ configured: boolean }>("/sales/dockets/extract"),
+        staleTime: 10 * 60_000,
+        enabled: !forced,
+    });
+    return forced || !!data?.configured;
+}
 
 /** A saved shift, as the list hands it back for editing. */
 export interface ShiftRecord {
@@ -248,6 +253,7 @@ export function ShiftFormPanel({
     onCancel,
 }: ShiftFormPanelProps) {
     const queryClient = useQueryClient();
+    const docketReading = useDocketReading();
     const [date, setDate] = React.useState(tradingDate);
 
     // Clerks already recorded on the chosen day that are NOT in this form —
@@ -419,8 +425,14 @@ export function ShiftFormPanel({
     };
 
     /**
-     * Pre-fills the form from an extracted docket. One docket is one clerk's
-     * shift, so this fills the FIRST new row and leaves any others alone.
+     * Pre-fills the form from a docket photo, read as soon as it is chosen.
+     *
+     * One photo can hold several clerk dockets; each becomes a row. Cash sales
+     * is the clerk's SAFE DROP — the cash actually picked up — and the note
+     * says how it compares with the POS cash ("Safe drop was short by $1.00 …").
+     * The rows fill the blank new rows first, then are added after them; saved
+     * clerks are never touched. The drawer and GST detail is filled only when
+     * the photo held one clerk, since it describes a single drawer.
      */
     const applyDraft = (draft: DocketDraft) => {
         setDocket(draft);
@@ -430,38 +442,45 @@ export function ShiftFormPanel({
             return;
         }
 
-        const next = emptyShiftValues();
-        const trust: FieldConfidence = {};
-        for (const [name, field] of Object.entries(draft.fields)) {
-            if (name in next && field.value !== null) {
-                next[name] = String(field.value);
-                trust[name] = field.confidence;
-            }
+        const read = clerkRowsFromReading(draft.clerks, draft.fields);
+        if (read.length === 0) {
+            toast.warning("No clerk figures were found on that photo — enter them by hand.");
+            return;
         }
-        setValues(next);
-        setConfidence(trust);
 
-        setRows((prev) => {
-            const index = prev.findIndex((r) => !r.shift_sale_id);
-            if (index < 0) return prev;
-            const first = prev[index];
-            const filled: ClerkRow = {
-                ...first,
-                operator_label: draft.fields.operator_label?.value
-                    ? String(draft.fields.operator_label.value)
-                    : first.operator_label,
-                cash_sales: next.cash_sales || first.cash_sales,
-                eftpos_sales: next.eftpos_sales || first.eftpos_sales,
-            };
-            return prev.map((r, i) => (i === index ? filled : r));
-        });
+        if (read.length === 1) {
+            const next = emptyShiftValues();
+            const trust: FieldConfidence = {};
+            for (const [name, field] of Object.entries(draft.fields)) {
+                if (name in next && field.value !== null) {
+                    next[name] = String(field.value);
+                    trust[name] = field.confidence;
+                }
+            }
+            setValues(next);
+            setConfidence(trust);
+        }
+
+        // Keys minted here in the handler, never inside an updater (see addRow).
+        const blanks = rows.filter((r) => !r.shift_sale_id && !r.removed && isBlankRow(r));
+        const kept = rows.filter((r) => !blanks.includes(r));
+        const filled = read.map((c, i): ClerkRow => ({
+            ...(blanks[i] ?? makeRow(kept.length + i + alreadyOnDay.length)),
+            operator_label: c.operator_label,
+            cash_sales: c.cash_sales,
+            eftpos_sales: c.eftpos_sales,
+            notes: c.notes,
+        }));
+        setRows([...kept, ...filled]);
 
         if (draft.fields.trading_date?.value) setDate(String(draft.fields.trading_date.value));
 
         toast.success(
-            draft.status === "needs_review"
-                ? "Docket read — some figures need checking"
-                : "Docket read — check the figures before saving",
+            read.length > 1
+                ? `${read.length} clerks read — check the figures before saving`
+                : draft.status === "needs_review"
+                    ? "Docket read — some figures need checking"
+                    : "Docket read — check the figures before saving",
         );
     };
 
@@ -667,11 +686,11 @@ export function ShiftFormPanel({
             }}
         >
         <DialogBody className="space-y-6 py-5">
-            {DOCKET_PHOTO_ENABLED && detailApplies && !singleSaved && (
+            {docketReading && records.length === 0 && (
                 <section className="space-y-3">
                     <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">Start from a photo</h3>
                     <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                        Photograph the docket and the figures below fill in for you. Nothing is saved until you have checked them.
+                        Photograph the dockets (several clerks in one photo is fine). Each clerk fills a row, with the safe drop as cash sales. Nothing is saved until you have checked it.
                     </p>
                     <DocketUpload onExtracted={applyDraft} disabled={saving} />
                     {docket && (

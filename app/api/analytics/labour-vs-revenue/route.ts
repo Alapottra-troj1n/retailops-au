@@ -1,19 +1,38 @@
+import { approvedSalesQuery } from '@/lib/sales-approval';
 import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getBusinessTimezone } from '@/lib/auth';
-import { getDateInTimezone } from '@/lib/timezone-utils';
+import { getDateInTimezone, createBusinessTimestamp } from '@/lib/timezone-utils';
 import { shiftDateKey } from '@/lib/calendar-period';
+import { RateRow } from '@/lib/rate-history';
+import {
+    reconcileDailyRevenue,
+    calculateAttendanceHoursByDate,
+    calculateShiftHoursByDate,
+    calculateDailyLabour,
+    calculateLabourPercentage,
+    calcPeriodMetrics,
+    RawSalesDataRow,
+    RawShiftSaleRow,
+    RawTimeSheetRow,
+    RawShiftRow,
+    RawAttendanceLogRow
+} from '@/lib/labour-revenue-calc';
 
 /**
  * GET /api/analytics/labour-vs-revenue
  * 
- * Calculate labour cost % against total sales with weekly, fortnightly, and monthly filtering.
+ * Reconciles revenue (ShiftSale dockets + SalesData rollup) and labour costs
+ * (finalized TimeSheet gross pay + live AttendanceLog & Shift estimation for current/ungenerated dates)
+ * against total revenue with daily, weekly, fortnightly, and monthly filtering.
+ * 
  * Access: Owner, Manager
  * 
  * Query params:
- *   - period: 'weekly' | 'fortnightly' | 'monthly' (default: 'weekly')
+ *   - period: 'daily' | 'weekly' | 'fortnightly' | 'monthly' (default: 'weekly')
  *   - from, to: optional custom date range (YYYY-MM-DD)
  */
 export async function GET(request: NextRequest) {
@@ -27,7 +46,8 @@ export async function GET(request: NextRequest) {
         const customTo = searchParams.get('to');
 
         const timezone = await getBusinessTimezone(authUser.business_id);
-        const nowInBusiness = getDateInTimezone(new Date().toISOString(), timezone);
+        const nowIso = new Date().toISOString();
+        const nowInBusiness = getDateInTimezone(nowIso, timezone);
 
         // Standardise period key
         const periodKey = (periodParam === 'monthly' || periodParam === 'month')
@@ -44,65 +64,136 @@ export async function GET(request: NextRequest) {
         const queryStart = customFrom || shiftDateKey(nowInBusiness, -29);
         const queryEnd = customTo || nowInBusiness;
 
-        const supabase = await createClient();
+        const db = createAdminClient();
+
+        // Attendance timestamp window expanded by ±1 day to capture cross-midnight sessions
+        const expandedStart = shiftDateKey(queryStart, -1);
+        const expandedEnd = shiftDateKey(queryEnd, 1);
+        const logStartTimestamp = createBusinessTimestamp(expandedStart, '00:00', timezone);
+        const logEndTimestamp = createBusinessTimestamp(expandedEnd, '23:59', timezone);
 
         // Run queries in parallel
         const [
             businessResult,
             salesResult,
-            timesheetsResult
+            shiftSalesResult,
+            timesheetsResult,
+            shiftsResult,
+            attendanceResult,
+            employeesResult
         ] = await Promise.all([
-            // 1. Fetch Business thresholds
-            supabase
+            // 1. Business thresholds
+            db
                 .from('Business')
                 .select('labour_threshold_min, labour_theshold_max')
                 .eq('business_id', authUser.business_id)
                 .single(),
-            // 2. Fetch daily sales for the window
-            supabase
+            // 2. SalesData (daily summary totals)
+            db
                 .from('SalesData')
-                .select('sales_date, total_sales')
+                .select('sales_date, total_sales, cogs')
                 .eq('business_id', authUser.business_id)
                 .gte('sales_date', queryStart)
                 .lte('sales_date', queryEnd),
-            // 3. Fetch timesheets for the window
-            supabase
+            // 3. ShiftSale (cash + card / gross sales from shift dockets)
+            approvedSalesQuery(() => db
+                .from('ShiftSale')
+                .select('trading_date, cash_sales, eftpos_sales, gross_sales, nett_sales')
+                .eq('business_id', authUser.business_id)
+                .gte('trading_date', queryStart)
+                .lte('trading_date', queryEnd)),
+            // 4. TimeSheet records
+            db
                 .from('TimeSheet')
-                .select('date, gross_pay, actual_hours, rostered_hours')
+                .select('timesheet_id, employee_id, date, gross_pay, actual_hours, rostered_hours, status')
                 .eq('business_id', authUser.business_id)
                 .gte('date', queryStart)
-                .lte('date', queryEnd)
+                .lte('date', queryEnd),
+            // 5. Published Shifts for scheduled hours
+            db
+                .from('Shift')
+                .select('shift_id, employee_id, shift_date, start_time, end_time, shift_status')
+                .eq('business_id', authUser.business_id)
+                .eq('shift_status', 'published')
+                .not('employee_id', 'is', null)
+                .gte('shift_date', queryStart)
+                .lte('shift_date', queryEnd),
+            // 6. Attendance logs for worked session calculation
+            db
+                .from('AttendanceLog')
+                .select('log_id, employee_id, event_type, timestamp')
+                .eq('business_id', authUser.business_id)
+                .gte('timestamp', logStartTimestamp)
+                .lte('timestamp', logEndTimestamp)
+                .order('timestamp', { ascending: true }),
+            // 7. Active employees and their pay rates
+            db
+                .from('Employee')
+                .select(`
+                    employee_id,
+                    EmployeeRateHistory (
+                        weekday_rate,
+                        saturday_multiplier,
+                        sunday_multiplier,
+                        public_holiday_multiplier,
+                        evening_rate,
+                        evening_start_time,
+                        evening_end_time,
+                        effective_from,
+                        effective_to
+                    )
+                `)
+                .eq('business_id', authUser.business_id)
         ]);
-
-        const business = businessResult.data;
-        const sales = salesResult.data || [];
-        const timesheets = timesheetsResult.data || [];
 
         if (salesResult.error) return errorResponse(salesResult.error.message);
         if (timesheetsResult.error) return errorResponse(timesheetsResult.error.message);
 
-        // Group sales by date
-        const salesByDate: Record<string, number> = {};
-        for (const s of sales) {
-            if (s.sales_date) {
-                salesByDate[s.sales_date] = (salesByDate[s.sales_date] || 0) + Number(s.total_sales || 0);
+        const business = businessResult.data;
+        const salesRows = (salesResult.data || []) as RawSalesDataRow[];
+        const shiftSaleRows = (shiftSalesResult.data || []) as RawShiftSaleRow[];
+        const timesheets = (timesheetsResult.data || []) as RawTimeSheetRow[];
+        const shifts = (shiftsResult.data || []) as RawShiftRow[];
+        const attendanceLogs = (attendanceResult.data || []) as RawAttendanceLogRow[];
+        const employees = (employeesResult.data || []) as Array<{
+            employee_id: string;
+            EmployeeRateHistory?: RateRow[];
+        }>;
+
+        // Build list of dates across 30 days to compute multi-period stats simultaneously
+        const allDatesInWindow: string[] = [];
+        for (let i = 0; i < 30; i++) {
+            const daysOffset = i - 29;
+            allDatesInWindow.push(shiftDateKey(nowInBusiness, daysOffset));
+        }
+
+        // 1. Reconcile revenue (ShiftSale dockets + SalesData)
+        const revenueByDate = reconcileDailyRevenue(salesRows, shiftSaleRows, allDatesInWindow);
+
+        // 2. Map employee rates
+        const employeeRateMap: Record<string, RateRow[]> = {};
+        for (const emp of employees) {
+            if (emp.employee_id) {
+                employeeRateMap[emp.employee_id] = (emp.EmployeeRateHistory || []) as RateRow[];
             }
         }
 
-        // Group labour cost and hours by date
-        const labourByDate: Record<string, number> = {};
-        const hoursByDate: Record<string, number> = {};
-        for (const ts of timesheets) {
-            if (ts.date) {
-                labourByDate[ts.date] = (labourByDate[ts.date] || 0) + Number(ts.gross_pay || 0);
-                const actualH = Number(ts.actual_hours ?? 0);
-                const rosteredH = Number(ts.rostered_hours ?? 0);
-                const h = actualH > 0 ? actualH : (rosteredH > 0 ? rosteredH : 0);
-                hoursByDate[ts.date] = (hoursByDate[ts.date] || 0) + h;
-            }
-        }
+        // 3. Compute attendance hours and scheduled shift hours
+        const attendanceHoursByEmp = calculateAttendanceHoursByDate(attendanceLogs, timezone, nowIso);
+        const shiftHoursByEmp = calculateShiftHoursByDate(shifts, timezone);
 
-        // Build chart breakdown for the requested period
+        // 4. Calculate accurate daily labour cost and hours (blending TimeSheet + Attendance + Shift estimation)
+        const { labourByDate, hoursByDate } = calculateDailyLabour({
+            dates: allDatesInWindow,
+            timesheets,
+            attendanceHoursByEmp,
+            shiftHoursByEmp,
+            employeeRateMap,
+            nowInBusiness,
+            defaultHourlyRate: 30
+        });
+
+        // 5. Build chart breakdown for the requested period
         const chartData: Array<{
             date: string;
             fullDate: string;
@@ -110,15 +201,17 @@ export async function GET(request: NextRequest) {
             revenue: number;
             labour: number;
             labour_percentage: number;
+            hours: number;
         }> = [];
 
         for (let i = 0; i < daysForPeriod; i++) {
             const daysOffset = i - (daysForPeriod - 1);
             const dateStr = shiftDateKey(nowInBusiness, daysOffset);
 
-            const rev = salesByDate[dateStr] || 0;
+            const rev = revenueByDate[dateStr] || 0;
             const lab = labourByDate[dateStr] || 0;
-            const pct = rev > 0 ? Number(((lab / rev) * 100).toFixed(1)) : 0;
+            const hrs = hoursByDate[dateStr] || 0;
+            const pct = calculateLabourPercentage(lab, rev);
 
             const [y, m, d] = dateStr.split('-').map(Number);
             const dateObj = new Date(y, m - 1, d);
@@ -138,7 +231,8 @@ export async function GET(request: NextRequest) {
                 dayOfWeek,
                 revenue: Number(rev.toFixed(2)),
                 labour: Number(lab.toFixed(2)),
-                labour_percentage: pct
+                labour_percentage: pct,
+                hours: Number(hrs.toFixed(1))
             });
         }
 
@@ -152,37 +246,10 @@ export async function GET(request: NextRequest) {
 
         totalRevenue = Number(totalRevenue.toFixed(2));
         totalLabourCost = Number(totalLabourCost.toFixed(2));
+        const labourPercentage = calculateLabourPercentage(totalLabourCost, totalRevenue);
 
-        const labourPercentage = totalRevenue > 0
-            ? Number(((totalLabourCost / totalRevenue) * 100).toFixed(1))
-            : 0;
-
-        // Helper to sum metrics for standard periods (today, 7 days, 14 days, 30 days)
-        const calcPeriodMetrics = (daysCount: number) => {
-            let cost = 0;
-            let rev = 0;
-            let hours = 0;
-
-            for (let i = 0; i < daysCount; i++) {
-                const daysOffset = i - (daysCount - 1);
-                const k = shiftDateKey(nowInBusiness, daysOffset);
-                cost += labourByDate[k] || 0;
-                rev += salesByDate[k] || 0;
-                hours += hoursByDate[k] || 0;
-            }
-
-            cost = Number(cost.toFixed(2));
-            rev = Number(rev.toFixed(2));
-
-            return {
-                cost,
-                revenue: rev,
-                hours: Number(hours.toFixed(1)),
-                labour_percentage: rev > 0 ? Number(((cost / rev) * 100).toFixed(1)) : 0
-            };
-        };
-
-        const todayMetrics = calcPeriodMetrics(1);
+        // Multi-period rollups
+        const todayMetrics = calcPeriodMetrics(1, labourByDate, revenueByDate, hoursByDate, nowInBusiness);
 
         const thresholdMin = business?.labour_threshold_min ?? 25;
         const thresholdMax = business?.labour_theshold_max ?? 35;
@@ -203,9 +270,9 @@ export async function GET(request: NextRequest) {
             labour_by_period: {
                 today: todayMetrics,
                 daily: todayMetrics,
-                weekly: calcPeriodMetrics(7),
-                fortnightly: calcPeriodMetrics(14),
-                monthly: calcPeriodMetrics(30)
+                weekly: calcPeriodMetrics(7, labourByDate, revenueByDate, hoursByDate, nowInBusiness),
+                fortnightly: calcPeriodMetrics(14, labourByDate, revenueByDate, hoursByDate, nowInBusiness),
+                monthly: calcPeriodMetrics(30, labourByDate, revenueByDate, hoursByDate, nowInBusiness)
             }
         });
 

@@ -95,6 +95,129 @@ export function computeSalesVariance(
     return { drawer_variance, slip_difference, flagged: reasons.length > 0, reasons };
 }
 
+/* ── Per clerk: POS cash vs the SAFE DROP actually picked up ─────────────── */
+
+/**
+ * One clerk's docket. The "Less SAFE DROP" is the cash really picked up from
+ * that clerk, so it is what counts as their cash sales; the POS CASH Sales
+ * figure is kept only to check it against.
+ */
+export interface ClerkSafeDropInput {
+    operator_label: string;
+    /** POS CASH Sales as printed, or null when not entered. */
+    pos_cash_sales: number | null;
+    /** Less SAFE DROP (cash picked up), or null when not entered. */
+    safe_drop_total: number | null;
+}
+
+export interface ClerkSafeDropCheck {
+    operator_label: string;
+    /** The cash that counts toward sales: the safe drop, else the POS cash. */
+    counted_cash: number;
+    /** pos_cash_sales - safe_drop_total. Positive: the drop was short. Null when either is missing. */
+    difference: number | null;
+    flagged: boolean;
+}
+
+export function checkClerkSafeDrop(
+    input: ClerkSafeDropInput,
+    threshold: number = SALES_VARIANCE_DEFAULT_THRESHOLD,
+): ClerkSafeDropCheck {
+    const pos = input.pos_cash_sales;
+    const drop = input.safe_drop_total;
+    const difference = pos !== null && drop !== null ? roundMoney(pos - drop) : null;
+    return {
+        operator_label: input.operator_label,
+        counted_cash: roundMoney(drop ?? pos ?? 0),
+        difference,
+        flagged: difference !== null && atLeast(difference, normaliseThreshold(threshold)),
+    };
+}
+
+/**
+ * A stored ShiftSale row back into POS cash and safe drop.
+ *
+ * Rows saved since the per-clerk rule hold cash_sales = safe drop and
+ * drawer_variance = POS cash - safe drop. Older rows held cash_sales = POS
+ * cash beside safe_drop_total; they are told apart by cash_sales equalling
+ * the safe drop.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function clerkFiguresFromRow(row: Record<string, any>): { pos_cash_sales: number | null; safe_drop_total: number | null } {
+    const num = (v: unknown) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+    const cash = num(row.cash_sales);
+    const drop = num(row.safe_drop_total);
+    const dv = num(row.drawer_variance);
+    if (dv === null) {
+        // Typed by hand (cash sales = safe drop, nothing read to check it against).
+        if (cash !== null && drop !== null && drop !== 0 && Math.abs(cash - drop) < 0.005) {
+            return { pos_cash_sales: null, safe_drop_total: drop };
+        }
+        return { pos_cash_sales: cash, safe_drop_total: null };
+    }
+    if (cash !== null && drop !== null && Math.abs(cash - drop) < 0.005) {
+        return { pos_cash_sales: roundMoney(cash + dv), safe_drop_total: drop };
+    }
+    return { pos_cash_sales: cash, safe_drop_total: drop };
+}
+
+/**
+ * The note written for the clerk automatically. The person may change it;
+ * the dialog stops rewriting it once they do.
+ */
+export function autoSafeDropNote(pos: number | null, drop: number | null): string {
+    if (pos === null || drop === null) return '';
+    const difference = roundMoney(pos - drop);
+    const figures = `(POS cash $${pos.toFixed(2)}, safe drop $${drop.toFixed(2)})`;
+    if (difference === 0) return `Safe drop matches cash sales ${figures}.`;
+    return difference > 0
+        ? `Safe drop was short by ${money(difference)} ${figures}.`
+        : `Safe drop was over by ${money(difference)} ${figures}.`;
+}
+
+/* ── AI reading → form rows (employee Sales Entry and owner Add daily sales) ── */
+
+type ReadField = { value: string | number | null } | undefined;
+
+/** One clerk row as both sales forms hold it: Clerk, Cash sales, Card sales, Notes. */
+export interface ReadClerkRow {
+    operator_label: string;
+    /** What counts as cash sales: the SAFE DROP picked up (else the slip, else POS cash). */
+    cash_sales: string;
+    eftpos_sales: string;
+    notes: string;
+    /** POS CASH Sales as printed, kept out of sight to check the safe drop against. "" when not read. */
+    pos_cash_sales: string;
+}
+
+function readText(field: ReadField): string {
+    return field?.value === null || field?.value === undefined ? '' : String(field.value);
+}
+
+/**
+ * Turns the AI's clerk dockets into form rows. The cash a clerk handed over
+ * (the safe drop) is the cash sales figure; the POS cash only feeds the
+ * mismatch check and the note.
+ */
+export function clerkRowsFromReading(
+    clerks: Array<Record<string, ReadField>> | undefined,
+    fallback?: Record<string, ReadField>,
+): ReadClerkRow[] {
+    const list = clerks && clerks.length > 0 ? clerks : fallback ? [fallback] : [];
+    return list.map((c, i) => {
+        const pos = readText(c.cash_sales);
+        const drop = readText(c.safe_drop_total) || readText(c.safe_drop_slip_total);
+        const toNum = (s: string) => (s.trim() === '' || !Number.isFinite(Number(s)) ? null : Number(s));
+        return {
+            operator_label: readText(c.operator_label) || `Clerk ${i + 1}`,
+            cash_sales: drop || pos,
+            eftpos_sales: readText(c.eftpos_sales),
+            notes: drop ? autoSafeDropNote(toNum(pos), toNum(drop)) : '',
+            pos_cash_sales: drop ? pos : '',
+        };
+    });
+}
+
 /**
  * May the person on the shift still change their entry?
  * Until they clock out (locked_at), and only while the shift's task window is

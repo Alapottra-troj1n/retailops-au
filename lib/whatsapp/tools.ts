@@ -1,3 +1,4 @@
+import { approvedSalesQuery } from '@/lib/sales-approval';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/lib/auth';
 import { addDaysToDate, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
@@ -513,13 +514,13 @@ const TOOLS: ToolDef[] = [
                 ctx.today,
                 7
             );
-            const { data, error } = await ctx.admin
+            const { data, error } = await approvedSalesQuery(() => ctx.admin
                 .from('ShiftSale')
                 .select('trading_date, nett_sales, cash_sales, eftpos_sales, variance_flagged')
                 .eq('business_id', ctx.actor.business_id)
                 .gte('trading_date', from)
                 .lte('trading_date', to)
-                .order('trading_date', { ascending: true });
+                .order('trading_date', { ascending: true }));
             if (error) fail('sales', error);
 
             const days = new Map<string, { shifts: number; nett: number; cash: number; eftpos: number; flagged: number }>();

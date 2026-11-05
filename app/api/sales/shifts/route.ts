@@ -4,7 +4,6 @@ import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
-import { fetchAllRows } from '@/lib/supabase-paginate';
 import { getDateInTimezone } from '@/lib/timezone-utils';
 import { syncDailySales } from '@/lib/sales-rollup';
 import { reconcileShift, readFigures } from '@/lib/sales-engine';
@@ -15,6 +14,7 @@ import {
     isOperatorLabel,
     validateShiftFigures,
 } from '@/lib/utils/docket';
+import { fetchApprovedRows } from '@/lib/sales-approval';
 
 /**
  * GET /api/sales/shifts
@@ -55,7 +55,8 @@ export async function GET(request: NextRequest) {
         // reshuffle the day in the edit dialog and the calendar cell.
         // shift_sale_id breaks the remaining tie, making the order total: two
         // rows written in the same millisecond cannot swap between requests.
-        const shifts = await fetchAllRows(() => {
+        // Approved only: entries waiting for the owner are in the Approvals list.
+        const shifts = await fetchApprovedRows(() => {
             let query = supabase
                 .from('ShiftSale')
                 .select('*')

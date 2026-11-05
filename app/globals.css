@@ -268,6 +268,42 @@ body {
   }
 }
 
+/*
+ * A receipt photo being read by the AI: one thin Roster Blue line sweeps down
+ * the tile, the way a scanner reads a page. Sales Entry dialog only.
+ * Reduced motion: no sweep; the "Reading" label and spinner carry the state.
+ */
+@keyframes receipt-scan {
+  0% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+
+  12% {
+    opacity: 1;
+  }
+
+  88% {
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateY(var(--scan-distance, 6rem));
+    opacity: 0;
+  }
+}
+
+.animate-receipt-scan {
+  animation: receipt-scan 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-receipt-scan {
+    animation: none;
+    opacity: 0;
+  }
+}
+
 /* Skeleton loading shimmer */
 .skeleton {
   background: linear-gradient(90deg, hsl(var(--muted)) 25%, hsl(var(--muted) / 0.5) 50%, hsl(var(--muted)) 75%);

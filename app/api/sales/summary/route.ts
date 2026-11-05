@@ -3,7 +3,6 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
-import { fetchAllRows } from '@/lib/supabase-paginate';
 import {
     rollUpDaily,
     rollUpPeriod,
@@ -12,6 +11,7 @@ import {
     type ShiftSaleRow,
 } from '@/lib/sales-engine';
 import { isDateKey } from '@/lib/utils/docket';
+import { fetchApprovedRows } from '@/lib/sales-approval';
 
 const PERIODS: SalesPeriod[] = ['week', 'fortnight', 'month'];
 
@@ -64,7 +64,7 @@ export async function GET(request: NextRequest) {
 
         const supabase = await createClient();
 
-        const shifts = await fetchAllRows(() =>
+        const shifts = await fetchApprovedRows(() =>
             supabase
                 .from('ShiftSale')
                 .select(`
