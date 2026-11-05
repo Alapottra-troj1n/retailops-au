@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { afterResponse } from '@/lib/after-response';
 import { createClient } from '@/lib/supabase/server';
 import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
@@ -178,8 +179,7 @@ export async function POST(request: NextRequest) {
                 const salesGate = await validateClockOutSales(shift.shift_id, createAdminClient());
                 if (salesGate.blocked) {
                     if (authUser.user_id) {
-                        notifySalesEntryRequired({ userId: authUser.user_id, businessId: authUser.business_id, shiftId: shift.shift_id })
-                            .catch(err => console.error('Failed to send sales entry required notification:', err));
+                        await afterResponse('sales entry required notification', () => notifySalesEntryRequired({ userId: authUser.user_id, businessId: authUser.business_id, shiftId: shift.shift_id }));
                     }
                     return errorResponse(SALES_REQUIRED_MESSAGE, 422, {
                         blocked: true,
@@ -194,14 +194,14 @@ export async function POST(request: NextRequest) {
                 if (blocked) {
                     // Send blocked notification
                     if (authUser.user_id) {
-                        notifyChecklistStatus(
+                        await afterResponse('checklist blocked notification', () => notifyChecklistStatus(
                             authUser.user_id,
                             authUser.business_id,
                             'CLOCK_OUT_BLOCKED',
                             shift.shift_type,
                             pendingCount,
                             shift.shift_id
-                        ).catch(err => console.error('Failed to send checklist blocked notification:', err));
+                        ));
                     }
 
                     return errorResponse(
@@ -227,12 +227,12 @@ export async function POST(request: NextRequest) {
                     }
 
                     if (authUser.user_id) {
-                         notifyOrderStatus(
+                         await afterResponse('order clock out notification', () => notifyOrderStatus(
                             authUser.user_id,
                             authUser.business_id,
                             'clock_out',
                             { pendingCount: orderPendingCount, categories: pendingCategories, shiftId: shift.shift_id }
-                        ).catch(err => console.error('Failed to send order clock out notification:', err));
+                        ));
                     }
 
                     return errorResponse(
@@ -267,13 +267,15 @@ export async function POST(request: NextRequest) {
         }
 
         // Notify managers/owners of the clock event
-        await notifyAttendanceEvent(
-            authUser.employee_id,
+        // After the response: the app answers at once, and the push still goes out.
+        const clockedEmployeeId = authUser.employee_id;
+        if (clockedEmployeeId) await afterResponse('attendance notification', () => notifyAttendanceEvent(
+            clockedEmployeeId,
             nextEventType,
             now,
             authUser.business_id,
             'Employee App'
-        ).catch(err => console.error('Failed to send attendance notification:', err));
+        ));
 
         // --- CLOCK_IN: Checklist Reminder Notification ---
         // If the employee just clocked in and has a rostered shift with tasks, notify them.

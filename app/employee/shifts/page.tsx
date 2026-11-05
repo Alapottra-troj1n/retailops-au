@@ -26,6 +26,7 @@ import { TaskCompletedBy } from "@/components/shifts/task-completed-by";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { calculateShiftDuration, formatDurationHours, formatShiftDate, shiftClock, shiftProgressPercent, shiftTimeStatus } from "@/lib/shift-utils";
 import { useMyShifts, useShiftDeepLink } from "@/components/shifts/use-my-shifts";
+import { useTaskStatusMutation } from "@/components/shifts/use-task-status-mutation";
 import { hasShiftStarted } from "@/lib/business-time";
 
 import { ShiftSwapDialog } from "@/components/shifts/swap-dialog";
@@ -272,18 +273,8 @@ export default function EmployeeShiftsPage() {
         enabled: !!shiftDateCleanForDailyOrders && !!selectedShiftDetails?.shift_id,
     });
 
-    const toggleTaskMutation = useMutation({
-        mutationFn: ({ shiftId, id, status, reason, proof_image_url }: { shiftId: string, id: string, status: string, reason?: string | null, proof_image_url?: string | null }) =>
-            apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason, proof_image_url }),
-        onSuccess: (data: any, variables: any) => {
-            queryClient.invalidateQueries({ queryKey: ["shift-checklist", variables.shiftId] });
-            queryClient.invalidateQueries({ queryKey: ["my-shifts"] });
-            if (variables.proof_image_url === undefined) {
-                toast.success("Task updated");
-            }
-        },
-        onError: (err: any) => toast.error(err.message),
-    });
+    // Instant: the button changes on tap, the server catches up (components/shifts/use-task-status-mutation.ts).
+    const toggleTaskMutation = useTaskStatusMutation();
 
     const handleUploadProof = async (itemId: string, file: File) => {
         if (!itemId || !selectedShiftDetails?.shift_id) return;
