@@ -75,6 +75,12 @@ export async function PATCH(request: NextRequest) {
 
         if (error) {
             console.error('Update preference error:', error);
+            // Before migration 056 the preference had to belong to a "User"
+            // row, which plain employees do not have. Say so plainly instead of
+            // showing a database constraint name.
+            if (/user_id_fkey|foreign key/i.test(error.message || '')) {
+                return errorResponse('Notification settings cannot be saved for staff accounts yet. Ask the owner to apply the latest database update (migration 056).', 409);
+            }
             return errorResponse(error.message, 400);
         }
 

@@ -104,11 +104,24 @@ export async function decideSalesEntry(args: {
         reason: decision === 'approve' ? 'Sales entry approved' : `Sales entry rejected: ${reason}`,
     });
 
-    if (sale.entered_by && sale.entered_by !== authUser.user_id) {
+    // Who to tell. entered_by is a "User" row, which plain employees do not
+    // have (it is left null for them); their login is on the Employee row.
+    let enteredByUserId: string | null = sale.entered_by ?? null;
+    if (!enteredByUserId && sale.entered_by_employee_id) {
+        const { data: emp } = await admin
+            .from('Employee')
+            .select('user_id')
+            .eq('employee_id', sale.entered_by_employee_id)
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+        enteredByUserId = emp?.user_id ?? null;
+    }
+
+    if (enteredByUserId && enteredByUserId !== authUser.user_id) {
         try {
             await createNotification({
                 business_id: authUser.business_id,
-                user_ids: [sale.entered_by],
+                user_ids: [enteredByUserId],
                 actor_id: authUser.user_id,
                 type: decision === 'approve' ? 'SALES_APPROVED' : 'SALES_REJECTED',
                 title: decision === 'approve' ? '✅ Sales approved' : '❌ Sales rejected — please fix',

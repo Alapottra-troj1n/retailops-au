@@ -490,7 +490,7 @@ describe('PATCH /api/notifications/preferences', () => {
     });
 
     it('returns 400 when the DB upsert fails', async () => {
-        tableErrors['UserNotificationPreference'] = { message: 'violates foreign key constraint' };
+        tableErrors['UserNotificationPreference'] = { message: 'connection reset by peer' };
 
         const { status } = await callPatch(patchPreferences, {
             type: 'ATTENDANCE_CLOCK_EVENT',
@@ -498,6 +498,18 @@ describe('PATCH /api/notifications/preferences', () => {
         });
 
         expect(status).toBe(400);
+    });
+
+    it('explains the staff-account case (no "User" row) instead of a constraint name, before migration 056', async () => {
+        tableErrors['UserNotificationPreference'] = { message: 'insert or update on table "UserNotificationPreference" violates foreign key constraint "UserNotificationPreference_user_id_fkey"' };
+
+        const { status, body } = await callPatch(patchPreferences, {
+            type: 'ATTENDANCE_CLOCK_EVENT',
+            is_enabled: false,
+        });
+
+        expect(status).toBe(409);
+        expect(JSON.stringify(body)).toContain('migration 056');
     });
 
     it('returns 401 for unauthenticated callers', async () => {

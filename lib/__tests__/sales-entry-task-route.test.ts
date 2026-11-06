@@ -6,7 +6,7 @@ type Op = { table: string; op: string; payload?: any; filters: Array<[string, un
 
 let ops: Op[] = [];
 let tables: Record<string, Result> = {};
-let tablesByOp: Record<string, Partial<Record<string, Result>>> = {};
+let tablesByOp: Record<string, Partial<Record<string, Result | (() => Result)>>> = {};
 
 const { auditEntries } = vi.hoisted(() => ({ auditEntries: [] as any[] }));
 const { syncCalls } = vi.hoisted(() => ({ syncCalls: [] as string[] }));
@@ -17,7 +17,10 @@ function makeQuery(table: string, result: Result) {
     let op = 'select';
     let payload: any;
     const record = () => { ops.push({ table, op, payload, filters }); };
-    const resultFor = () => tablesByOp[table]?.[op] ?? result;
+    const resultFor = () => {
+        const r = tablesByOp[table]?.[op] as Result | (() => Result) | undefined;
+        return typeof r === 'function' ? r() : r ?? result;
+    };
 
     const q: Record<string, unknown> = {
         select: () => q,
@@ -326,6 +329,38 @@ describe('Shift Sales Entry Task API (/api/shift/[id]/checklist/[itemId]/sales)'
             expect(inserts[1].payload.drawer_variance).toBeNull();
             expect(inserts[1].payload.variance_flagged).toBe(false);
             expect(notifyCalls[0].clerks[0].warning).toMatch(/over by \$2\.00/);
+        });
+    });
+
+    describe('PUT: a plain employee (no "User" row)', () => {
+        it('saves the real person, and before migration 056 retries without them (ShiftSale_reviewed_by_fkey)', async () => {
+            let attempts = 0;
+            tablesByOp.ShiftSale = {
+                insert: () => (++attempts === 1
+                    ? { data: null, error: { message: 'insert or update on table "ShiftSale" violates foreign key constraint "ShiftSale_reviewed_by_fkey"', code: '23503' } }
+                    : { data: { shift_sale_id: 'sale-1' }, error: null }),
+            };
+            tablesByOp.ShiftChecklistItem = { update: { data: {}, error: null } };
+
+            const res = await PUT(
+                req({ clerks: [{ operator_label: 'Clerk 2', safe_drop_total: '70.45', pos_cash_sales: '70.60', eftpos_sales: '430.30' }] }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+            expect(res.status).toBe(201);
+            const inserts = ops.filter((o) => o.table === 'ShiftSale' && o.op === 'insert');
+            expect(inserts[0].payload.reviewed_by).toBe('user-emp-1');   // tried with the person first
+            expect(inserts[1].payload.reviewed_by).toBeNull();           // then without, and saved
+            expect(inserts[1].payload.entered_by).toBeNull();
+            expect(inserts[1].payload.entered_by_employee_id).toBe('emp-1');
+        });
+
+        it('keeps the person when the database accepts them (after 056, or a manager)', async () => {
+            tablesByOp.ShiftSale = { insert: { data: { shift_sale_id: 'sale-1' }, error: null } };
+            tablesByOp.ShiftChecklistItem = { update: { data: {}, error: null } };
+            await PUT(req({ clerks: [{ operator_label: 'Clerk 1', safe_drop_total: '10', pos_cash_sales: '10', eftpos_sales: '' }] }), { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) });
+            const inserts = ops.filter((o) => o.table === 'ShiftSale' && o.op === 'insert');
+            expect(inserts).toHaveLength(1);
+            expect(inserts[0].payload.entered_by).toBe('user-emp-1');
         });
     });
 });

@@ -1,6 +1,7 @@
-import { approvedSalesQuery } from '@/lib/sales-approval';
+import { fetchApprovedRows } from '@/lib/sales-approval';
+import { fetchAllRows } from '@/lib/supabase-paginate';
+import { buildDailyMetrics } from '@/lib/dashboard-report';
 import { NextRequest } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
@@ -9,10 +10,8 @@ import { getDateInTimezone, createBusinessTimestamp } from '@/lib/timezone-utils
 import { shiftDateKey } from '@/lib/calendar-period';
 import { RateRow } from '@/lib/rate-history';
 import {
-    reconcileDailyRevenue,
     calculateAttendanceHoursByDate,
     calculateShiftHoursByDate,
-    calculateDailyLabour,
     calculateLabourPercentage,
     calcPeriodMetrics,
     RawSalesDataRow,
@@ -95,20 +94,22 @@ export async function GET(request: NextRequest) {
                 .eq('business_id', authUser.business_id)
                 .gte('sales_date', queryStart)
                 .lte('sales_date', queryEnd),
-            // 3. ShiftSale (cash + card / gross sales from shift dockets)
-            approvedSalesQuery(() => db
+            // 3. ShiftSale (approved only; cash + card / gross sales from shift dockets)
+            fetchApprovedRows<RawShiftSaleRow>(() => db
                 .from('ShiftSale')
                 .select('trading_date, cash_sales, eftpos_sales, gross_sales, nett_sales')
                 .eq('business_id', authUser.business_id)
                 .gte('trading_date', queryStart)
-                .lte('trading_date', queryEnd)),
-            // 4. TimeSheet records
-            db
+                .lte('trading_date', queryEnd)
+                .order('trading_date'), 'shift sales'),
+            // 4. TimeSheet records (paged: PostgREST stops at 1000 rows)
+            fetchAllRows<RawTimeSheetRow>(() => db
                 .from('TimeSheet')
                 .select('timesheet_id, employee_id, date, gross_pay, actual_hours, rostered_hours, status')
                 .eq('business_id', authUser.business_id)
                 .gte('date', queryStart)
-                .lte('date', queryEnd),
+                .lte('date', queryEnd)
+                .order('timesheet_id'), 'timesheets'),
             // 5. Published Shifts for scheduled hours
             db
                 .from('Shift')
@@ -118,14 +119,14 @@ export async function GET(request: NextRequest) {
                 .not('employee_id', 'is', null)
                 .gte('shift_date', queryStart)
                 .lte('shift_date', queryEnd),
-            // 6. Attendance logs for worked session calculation
-            db
+            // 6. Attendance logs for worked session calculation (paged)
+            fetchAllRows<RawAttendanceLogRow>(() => db
                 .from('AttendanceLog')
                 .select('log_id, employee_id, event_type, timestamp')
                 .eq('business_id', authUser.business_id)
                 .gte('timestamp', logStartTimestamp)
                 .lte('timestamp', logEndTimestamp)
-                .order('timestamp', { ascending: true }),
+                .order('log_id'), 'attendance'),
             // 7. Active employees and their pay rates
             db
                 .from('Employee')
@@ -147,14 +148,13 @@ export async function GET(request: NextRequest) {
         ]);
 
         if (salesResult.error) return errorResponse(salesResult.error.message);
-        if (timesheetsResult.error) return errorResponse(timesheetsResult.error.message);
 
         const business = businessResult.data;
         const salesRows = (salesResult.data || []) as RawSalesDataRow[];
-        const shiftSaleRows = (shiftSalesResult.data || []) as RawShiftSaleRow[];
-        const timesheets = (timesheetsResult.data || []) as RawTimeSheetRow[];
+        const shiftSaleRows = shiftSalesResult;
+        const timesheets = timesheetsResult;
         const shifts = (shiftsResult.data || []) as RawShiftRow[];
-        const attendanceLogs = (attendanceResult.data || []) as RawAttendanceLogRow[];
+        const attendanceLogs = attendanceResult;
         const employees = (employeesResult.data || []) as Array<{
             employee_id: string;
             EmployeeRateHistory?: RateRow[];
@@ -167,9 +167,6 @@ export async function GET(request: NextRequest) {
             allDatesInWindow.push(shiftDateKey(nowInBusiness, daysOffset));
         }
 
-        // 1. Reconcile revenue (ShiftSale dockets + SalesData)
-        const revenueByDate = reconcileDailyRevenue(salesRows, shiftSaleRows, allDatesInWindow);
-
         // 2. Map employee rates
         const employeeRateMap: Record<string, RateRow[]> = {};
         for (const emp of employees) {
@@ -178,20 +175,33 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        // 3. Compute attendance hours and scheduled shift hours
-        const attendanceHoursByEmp = calculateAttendanceHoursByDate(attendanceLogs, timezone, nowIso);
-        const shiftHoursByEmp = calculateShiftHoursByDate(shifts, timezone);
-
-        // 4. Calculate accurate daily labour cost and hours (blending TimeSheet + Attendance + Shift estimation)
-        const { labourByDate, hoursByDate } = calculateDailyLabour({
+        // Same engine as the owner dashboard (lib/dashboard-report.ts), so the two
+        // can never disagree. It replaced reconcileDailyRevenue + calculateDailyLabour
+        // here on 2026-11-06 after a live comparison found this route:
+        //  - charging TODAY at max(clocked, rostered): shift time not yet worked;
+        //  - (the dashboard, briefly) taking "No Pay Rate Set" $0 timesheets at $0.
+        // Revenue already matched the raw data to the cent and still does.
+        const daily = buildDailyMetrics({
             dates: allDatesInWindow,
+            today: nowInBusiness,
+            salesData: salesRows,
+            shiftSales: shiftSaleRows,
             timesheets,
-            attendanceHoursByEmp,
-            shiftHoursByEmp,
-            employeeRateMap,
-            nowInBusiness,
-            defaultHourlyRate: 30
+            rosteredByEmp: calculateShiftHoursByDate(shifts, timezone),
+            clockedByEmp: calculateAttendanceHoursByDate(attendanceLogs, timezone, nowIso),
+            attendanceFrom: allDatesInWindow[0],
+            rateMap: employeeRateMap,
+            checklist: [],
         });
+        const revenueByDate: Record<string, number> = {};
+        const labourByDate: Record<string, number> = {};
+        const hoursByDate: Record<string, number> = {};
+        for (const [d, m] of Object.entries(daily)) {
+            revenueByDate[d] = m.sales;
+            labourByDate[d] = Number((m.timesheet_cost + m.estimated_cost).toFixed(2));
+            // Hours worked: timesheet hours where generated, else clocked hours.
+            hoursByDate[d] = m.timesheet_hours > 0 ? m.timesheet_hours : m.clocked_hours;
+        }
 
         // 5. Build chart breakdown for the requested period
         const chartData: Array<{
@@ -276,7 +286,7 @@ export async function GET(request: NextRequest) {
             }
         });
 
-    } catch (err: any) {
-        return errorResponse(err.message, 500);
+    } catch (err) {
+        return errorResponse(err instanceof Error ? err.message : 'Internal server error', 500);
     }
 }
