@@ -285,7 +285,7 @@ describe('9.2c — the list is paginated', () => {
         const res = await list();
 
         expect(res.status).toBe(400);
-        expect(res.body.error).toMatch(/connection reset/i);
+        expect(res.body.error).toMatch(/server is busy/i);
     });
 });
 
