@@ -69,6 +69,13 @@
   /* Radius */
   --radius: 0.75rem;
 
+  /* Chart series (categorical, fixed order: never cycle, never reuse status hues).
+     Validated with the dataviz palette checker, light and dark, 2026-11-06.
+     Slot 3 is under 3:1 on white, so every chart using it ships a table view. */
+  --chart-1: 213 68% 50%;
+  --chart-2: 17 82% 56%;
+  --chart-3: 159 73% 40%;
+
   /* Transitions */
   --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
   --transition-base: 200ms cubic-bezier(0.4, 0, 0.2, 1);
@@ -77,6 +84,9 @@
 
 /* Dark mode */
 .dark {
+  --chart-1: 213 77% 56%;
+  --chart-2: 17 70% 50%;
+  --chart-3: 159 73% 36%;
   --background: 222 47% 6%;
   --foreground: 210 40% 98%;
   --card: 222 47% 9%;

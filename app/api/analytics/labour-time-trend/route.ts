@@ -4,13 +4,16 @@ import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { getBusinessTimezone } from '@/lib/auth';
 import { getDateInTimezone } from '@/lib/timezone-utils';
-import { shiftDateKey } from '@/lib/calendar-period';
+import { datesBetween, shiftDateKey } from '@/lib/calendar-period';
+import { normaliseCustomRange } from '@/lib/dashboard-period';
+import { fetchAllRows } from '@/lib/supabase-paginate';
 
 /**
  * GET /api/analytics/labour-time-trend
  * 
  * Generates trend report data for average labour time (hours).
- * Supports filtering by period ('weekly' | 'fortnightly' | 'monthly')
+ * Supports filtering by period ('weekly' | 'fortnightly' | 'monthly'), or an
+ * explicit from/to (YYYY-MM-DD) range, which wins when both are valid,
  * and optional filtering by employee ('all' or specific employee_id).
  * 
  * Access: Owner, Manager
@@ -36,9 +39,14 @@ export async function GET(request: NextRequest) {
                     ? 'daily'
                     : 'weekly';
 
-        const daysForPeriod = periodKey === 'monthly' ? 30 : periodKey === 'fortnightly' ? 14 : periodKey === 'daily' ? 1 : 7;
-        const periodStartStr = shiftDateKey(nowInBusiness, -(daysForPeriod - 1));
-        const periodEndStr = nowInBusiness;
+        // An explicit from/to (the owner dashboard's shared filter) wins over the
+        // rolling period. normaliseCustomRange swaps an inverted pair and caps it at a year.
+        const custom = normaliseCustomRange(searchParams.get('from') ?? '', searchParams.get('to') ?? '');
+        const rollingDays = periodKey === 'monthly' ? 30 : periodKey === 'fortnightly' ? 14 : periodKey === 'daily' ? 1 : 7;
+        const periodStartStr = custom?.from ?? shiftDateKey(nowInBusiness, -(rollingDays - 1));
+        const periodEndStr = custom?.to ?? nowInBusiness;
+        const rangeDates = datesBetween(periodStartStr, periodEndStr);
+        const daysForPeriod = rangeDates.length;
 
         const supabase = await createClient();
 
@@ -57,55 +65,29 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        // Build timesheet query
-        let timesheetQuery = supabase
-            .from('TimeSheet')
-            .select(`
-                timesheet_id,
-                date,
-                actual_hours,
-                rostered_hours,
-                employee_id,
-                status
-            `)
-            .eq('business_id', authUser.business_id)
-            .gte('date', periodStartStr)
-            .lte('date', periodEndStr);
+        // Paged reads: PostgREST stops at 1000 rows, which a yearly range passes.
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any PostgREST builder
+        const byEmployee = (q: any) => (isEmployeeFiltered && employeeIdParam ? q.eq('employee_id', employeeIdParam) : q);
 
-        if (isEmployeeFiltered && employeeIdParam) {
-            timesheetQuery = timesheetQuery.eq('employee_id', employeeIdParam);
-        }
-
-        // Build shifts query as fallback for ungenerated dates (e.g. today)
-        let shiftsQuery = supabase
-            .from('Shift')
-            .select(`
-                shift_id,
-                shift_date,
-                start_time,
-                end_time,
-                employee_id,
-                shift_status
-            `)
-            .eq('business_id', authUser.business_id)
-            .eq('shift_status', 'published')
-            .not('employee_id', 'is', null)
-            .gte('shift_date', periodStartStr)
-            .lte('shift_date', periodEndStr);
-
-        if (isEmployeeFiltered && employeeIdParam) {
-            shiftsQuery = shiftsQuery.eq('employee_id', employeeIdParam);
-        }
-
-        const [tsResult, shiftsResult] = await Promise.all([
-            timesheetQuery,
-            shiftsQuery
+        const [records, shifts] = await Promise.all([
+            fetchAllRows<{ timesheet_id: string; date: string; actual_hours: number | null; rostered_hours: number | null; employee_id: string | null; status: string | null }>(() => byEmployee(supabase
+                .from('TimeSheet')
+                .select('timesheet_id, date, actual_hours, rostered_hours, employee_id, status')
+                .eq('business_id', authUser.business_id)
+                .gte('date', periodStartStr)
+                .lte('date', periodEndStr)
+                .order('timesheet_id')), 'timesheets'),
+            // Shifts are the fallback for dates with no timesheets yet (e.g. today)
+            fetchAllRows<{ shift_id: string; shift_date: string; start_time: string | null; end_time: string | null; employee_id: string | null; shift_status: string | null }>(() => byEmployee(supabase
+                .from('Shift')
+                .select('shift_id, shift_date, start_time, end_time, employee_id, shift_status')
+                .eq('business_id', authUser.business_id)
+                .eq('shift_status', 'published')
+                .not('employee_id', 'is', null)
+                .gte('shift_date', periodStartStr)
+                .lte('shift_date', periodEndStr)
+                .order('shift_id')), 'roster shifts'),
         ]);
-
-        if (tsResult.error) return errorResponse(tsResult.error.message, 500);
-
-        const records = tsResult.data || [];
-        const shifts = shiftsResult.data || [];
 
         // Group records by date
         const recordsByDate: Record<string, typeof records> = {};
@@ -141,8 +123,7 @@ export async function GET(request: NextRequest) {
         }> = [];
 
         for (let i = 0; i < daysForPeriod; i++) {
-            const daysOffset = i - (daysForPeriod - 1);
-            const dateStr = shiftDateKey(nowInBusiness, daysOffset);
+            const dateStr = rangeDates[i];
             const dayRecords = recordsByDate[dateStr] || [];
 
             let dayHours = 0;
@@ -198,7 +179,7 @@ export async function GET(request: NextRequest) {
             const monthStr = dateObj.toLocaleDateString('en-AU', { month: 'short' });
 
             const label = daysForPeriod === 1
-                ? `Today (${dayOfWeek})`
+                ? (dateStr === nowInBusiness ? `Today (${dayOfWeek})` : `${dayOfWeek} ${dayNum}`)
                 : daysForPeriod <= 7
                     ? `${dayOfWeek} ${dayNum}`
                     : `${dayNum} ${monthStr}`;
@@ -231,7 +212,7 @@ export async function GET(request: NextRequest) {
             chart_data: chartData
         });
 
-    } catch (err: any) {
-        return errorResponse(err.message, 500);
+    } catch (err) {
+        return errorResponse(err instanceof Error ? err.message : 'Internal server error', 500);
     }
 }

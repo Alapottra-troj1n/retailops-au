@@ -49,6 +49,11 @@ const PENDING_APPROVAL = {
 /** Drops the columns an older database does not have (052 image_paths, 054 approval). */
 function withoutMissingColumns(row: Record<string, unknown>, message: string | undefined): Record<string, unknown> {
     const out = { ...row };
+    // Before migration 056: an employee's login is not a "User" row.
+    if (/(reviewed_by|entered_by)_fkey/.test(message || '')) {
+        out.reviewed_by = null;
+        out.entered_by = null;
+    }
     if (/image_paths/.test(message || '')) delete out.image_paths;
     if (/approval_|rejection_reason/.test(message || '')) {
         for (const k of Object.keys(PENDING_APPROVAL)) delete out[k];
@@ -58,13 +63,14 @@ function withoutMissingColumns(row: Record<string, unknown>, message: string | u
 
 /**
  * Writes a ShiftSale row; on a database missing 052 or 054 columns, drops
- * them and tries again (at most once per missing set).
+ * them and tries again, and before 056 clears an employee's login out of the
+ * "User"-only columns (at most once per problem).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function writeAdapting(write: (row: Record<string, unknown>) => PromiseLike<{ data: any; error: { message: string } | null }>, row: Record<string, unknown>) {
     let current = row;
     let result = await write(current);
-    for (let i = 0; i < 2 && result.error && /image_paths|approval_|rejection_reason/.test(result.error.message || ''); i++) {
+    for (let i = 0; i < 3 && result.error && /image_paths|approval_|rejection_reason|(reviewed_by|entered_by)_fkey/.test(result.error.message || ''); i++) {
         current = withoutMissingColumns(current, result.error.message);
         result = await write(current);
     }
@@ -391,6 +397,13 @@ export async function PUT(
 
         const tradingDate = ctx.shift.shift_date || (isDateKey(body.trading_date) ? body.trading_date : new Date().toISOString().slice(0, 10));
         const employeeName = [authUser.first_name, authUser.last_name].filter(Boolean).join(' ') || 'Staff';
+
+        // Who entered it. reviewed_by / entered_by pointed at "User" rows, which
+        // plain employees do not have, and every staff submit failed with
+        // ShiftSale_reviewed_by_fkey. Migration 056 points them at auth.users;
+        // until it is run, writeAdapting retries with both null and the person
+        // is named by entered_by_employee_id (always set).
+        const userRef: string | null = authUser.user_id;
         const operatorLabel = (firstClerk.operator_label || '').trim() || 'Clerk 1';
 
         const now = new Date().toISOString();
@@ -411,11 +424,11 @@ export async function PUT(
             extraction_payload: hasPhotos ? (body.extraction_payload ?? null) : null,
             extraction_confidence: hasPhotos ? (body.extraction_confidence ?? null) : null,
             notes: typeof firstClerk.notes === 'string' && firstClerk.notes.trim() ? firstClerk.notes.trim().slice(0, 1000) : null,
-            reviewed_by: authUser.user_id,
+            reviewed_by: userRef,
             reviewed_at: now,
             shift_id: ctx.shift.shift_id,
             checklist_item_id: itemId,
-            entered_by: authUser.user_id,
+            entered_by: userRef,
             entered_by_employee_id: ctx.shift.employee_id,
             safe_drop_slip_total: null,
             ...perClerk[0].safeDrop,
@@ -468,11 +481,11 @@ export async function PUT(
                 image_path: imagePath,
                 image_paths: hasPhotos ? imagePaths : [],
                 notes: typeof extra.notes === 'string' && extra.notes.trim() ? extra.notes.trim().slice(0, 1000) : null,
-                reviewed_by: authUser.user_id,
+                reviewed_by: userRef,
                 reviewed_at: now,
                 shift_id: ctx.shift.shift_id,
                 checklist_item_id: null,
-                entered_by: authUser.user_id,
+                entered_by: userRef,
                 entered_by_employee_id: ctx.shift.employee_id,
             };
 

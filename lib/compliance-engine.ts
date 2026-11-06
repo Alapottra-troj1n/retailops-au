@@ -656,7 +656,7 @@ export async function submitComplianceLog(
         .maybeSingle();
 
     // 4. Save Submission
-    const { data: submission, error: subError } = await supabase
+    const insertSubmission = (enteredBy: string | null | undefined) => supabase
         .from('ComplianceSubmission')
         .insert({
             template_id,
@@ -673,13 +673,20 @@ export async function submitComplianceLog(
             ...(manual ? {
                 submitted_at: manual.recorded_at,
                 is_manual: true,
-                entered_by: manual.entered_by,
+                entered_by: enteredBy ?? null,
                 entered_at: new Date().toISOString(),
                 manual_reason: manual.reason,
             } : {})
         })
         .select()
         .single();
+
+    let { data: submission, error: subError } = await insertSubmission(manual?.entered_by);
+    // Before migration 056, entered_by must be a "User" row, and a plain
+    // employee has none: keep the log, without the name, rather than lose it.
+    if (subError && manual?.entered_by && /entered_by_fkey/.test(subError.message || '')) {
+        ({ data: submission, error: subError } = await insertSubmission(null));
+    }
 
     if (subError || !submission) {
         throw subError || new Error('Failed to save compliance log submission header.');

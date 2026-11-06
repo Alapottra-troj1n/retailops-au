@@ -241,3 +241,22 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
 - Cron: `sweepForgottenClockOuts` runs **last** in `/api/cron/shift-reminders` (every 5 min).
 - New notification types `SHIFT_STILL_CLOCKED_IN` and `FORGOT_CLOCK_OUT` (routes; a "Forgot to Clock Out" toggle in notification settings).
 - Tests: `lib/__tests__/forgotten-clock-out.test.ts` (12). 89 files, 1770 tests pass. **Not tested live.**
+
+### Round 11 — 2026-11-06: staff submit failed with `ShiftSale_reviewed_by_fkey`
+- **Cause:** `ShiftSale.reviewed_by` and `ShiftSale.entered_by` reference `"User"(user_id)`, but **plain employees have no `User` row**: they live in `Employee` only (see `lib/auth.ts`). Live data: 13 of the 23 staff with an app login have no `User` row. The submit route wrote their login id into both columns, so every staff submit was refused. Owners and managers have `User` rows, so owner tests never showed it.
+- **Fix:** the submit route looks up the `User` row and writes `reviewed_by` / `entered_by` only when it exists (`userRef`). Otherwise both are null, and the person is identified by `entered_by_employee_id` (always set). The approve/reject alert falls back from `entered_by` to `Employee.user_id`. The uploader check already skipped a null `entered_by`.
+- Every live `User` FK (from the API schema): Approval.manager_id, AttendanceEditRequest.reviewed_by, ComplianceSubmission.entered_by, ShiftSale.entered_by, ShiftSale.reviewed_by, ShiftSwapRequest.manager_id, UserCustomRole.user_id, **UserNotificationPreference.user_id** (staff saving notification settings will hit the same error, not fixed yet), VisitorLog.voided_by. AuditLog and notifications have none.
+- Tests: 2 new route tests (no User row → both null; owner → both set). 91 files, 1816 tests pass.
+
+### Round 12 — 2026-11-06: every staff "User" foreign key, fixed for good
+- **`migrations/056_staff_user_references.sql` (NOT RUN YET)** re-points four columns from `"User"(user_id)` to `auth.users(id)`, where every signed-in person, staff included, has a row:
+  - `ShiftSale.entered_by` and `ShiftSale.reviewed_by` (staff Sales Entry);
+  - `UserNotificationPreference.user_id` (staff notification settings);
+  - `ComplianceSubmission.entered_by` (manual compliance logs).
+  Existing values stay valid, because `"User".user_id` is the auth id. The new constraints are `…_auth_fkey`, added NOT VALID and then validated.
+- **Code works before and after 056:**
+  - Sales submit writes the real login id. On `(reviewed_by|entered_by)_fkey` it retries with both null (`writeAdapting`), and the person stays named by `entered_by_employee_id`.
+  - Manual compliance log: on `entered_by_fkey` it retries with `entered_by` null (`lib/compliance-engine.ts`).
+  - Notification preferences: a foreign-key error now returns 409 with "Notification settings cannot be saved for staff accounts yet… migration 056", instead of the constraint name. **Staff preferences only start working once 056 is run.**
+- Checked and left alone (written only by owners, managers, supervisors and custom roles, who all have `User` rows): Approval.manager_id, AttendanceEditRequest.reviewed_by, ShiftSwapRequest.manager_id, UserCustomRole.user_id, VisitorLog.voided_by.
+- Tests: the route test retries after a foreign-key error; the preferences test covers the 409 case. 91 files, 1817 tests pass. The migration SQL has not been run anywhere yet.
