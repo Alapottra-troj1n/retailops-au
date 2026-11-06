@@ -318,7 +318,9 @@ describe('copying the products', () => {
         const res = await duplicate({});
 
         expect(res.status).toBe(400);
-        expect(res.body.error).toContain('unit violates not-null');
+        // The database text stays in the server log; the person sees plain words.
+        expect(res.body.error).not.toContain('violates');
+        expect(res.body.error).toMatch(/required information is missing/i);
 
         const deletes = all('OrderCategory', 'delete');
         expect(deletes).toHaveLength(1);

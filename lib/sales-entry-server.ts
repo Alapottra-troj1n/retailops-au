@@ -63,6 +63,30 @@ export interface SalesTaskContext {
     readOnlyReason: string | null;
 }
 
+export const NOT_CLOCKED_IN_MESSAGE = 'Clock in to this shift first — sales can only be entered while you are clocked in.';
+
+/**
+ * Is this person clocked in now (on shift or on a break) for a shift starting
+ * at `shiftStartLocal`? Reads attendance from four hours before the start —
+ * the same window tasks open in — and goes by the latest event, so clocking
+ * out and back in again counts.
+ */
+export async function isClockedInForShift(db: Db, employeeId: string, shiftStartLocal: string, tz: string): Promise<boolean> {
+    const startLocal = normalizeLocalTimestamp(shiftStartLocal);
+    const startMs = Date.parse(createBusinessTimestamp(startLocal.slice(0, 10), startLocal.slice(11, 16), tz));
+    if (!Number.isFinite(startMs)) return false;
+    const { data: logs, error } = await db
+        .from('AttendanceLog')
+        .select('event_type, timestamp')
+        .eq('employee_id', employeeId)
+        .gte('timestamp', new Date(startMs - 4 * 60 * 60_000).toISOString())
+        .order('timestamp', { ascending: false })
+        .limit(1);
+    if (error) return false;
+    const latest = (logs ?? [])[0] as { event_type?: string } | undefined;
+    return !!latest && ['CLOCK_IN', 'BREAK_START', 'BREAK_END'].includes(String(latest.event_type));
+}
+
 /**
  * Loads a sales task and decides access. Null when the caller may not even
  * know it exists — a colleague's shift reads as not found, as the task route does.
@@ -123,6 +147,12 @@ export async function loadSalesTaskContext(
     else if (approval === 'approved' && sale?.approval_decided_at) readOnlyReason = 'Approved by the owner — it can no longer be changed.';
     else if (!reopened && sale?.locked_at) readOnlyReason = 'Locked — you have clocked out of this shift.';
     else if (!reopened && !windowOpen) readOnlyReason = 'This shift has finished — its sales can no longer be changed here.';
+    // Sales are entered while on the shift, like every other task (9.6). The
+    // My Shifts notice said so, but nothing stopped the submit. A rejected
+    // entry stays open to fix after clock-out (054), so it is not checked.
+    else if (!reopened && shift.employee_id && !(await isClockedInForShift(admin, shift.employee_id, shift.start_time, tz))) {
+        readOnlyReason = NOT_CLOCKED_IN_MESSAGE;
+    }
 
     const canWrite = readOnlyReason === null && (reopened || isSalesEntryEditable(sale, windowOpen));
 

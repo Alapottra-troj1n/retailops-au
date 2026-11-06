@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { SALES_ENTRY_ROW_CLASS, SalesEntryChip, SalesMismatchBadge } from "./sales-entry-badges";
 import { SalesEntryDialog } from "./sales-entry-dialog";
-import { formatWhen, useSalesTask } from "./sales-entry-summary";
+import { formatWhen, salesTaskQueryKey, useSalesTask } from "./sales-entry-summary";
 import { SalesApprovalBadge } from "./sales-approval-actions";
 
 /* ============================================
@@ -75,7 +75,13 @@ export function SalesEntryTaskRow({
             <Button
                 size="sm"
                 variant={done && !rejected ? "outline" : "default"}
-                onClick={() => setOpen(true)}
+                onClick={() => {
+                    // Clock-in decides whether this can be edited, and it may have
+                    // changed since the row loaded (clocked in a moment ago, or at
+                    // the kiosk), so ask the server again rather than trust the cache.
+                    queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(shiftId, task.checklist_item_id) });
+                    setOpen(true);
+                }}
                 className="h-10 shrink-0 self-end sm:h-8 sm:self-center"
             >
                 {rejected ? "Fix sales" : done ? (canEdit ? "View or edit" : "View") : "Enter sales"}

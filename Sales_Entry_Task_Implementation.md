@@ -260,3 +260,11 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
   - Notification preferences: a foreign-key error now returns 409 with "Notification settings cannot be saved for staff accounts yet… migration 056", instead of the constraint name. **Staff preferences only start working once 056 is run.**
 - Checked and left alone (written only by owners, managers, supervisors and custom roles, who all have `User` rows): Approval.manager_id, AttendanceEditRequest.reviewed_by, ShiftSwapRequest.manager_id, UserCustomRole.user_id, VisitorLog.voided_by.
 - Tests: the route test retries after a foreign-key error; the preferences test covers the 409 case. 91 files, 1817 tests pass. The migration SQL has not been run anywhere yet.
+
+## 2026-11-06 — Must be clocked in to enter sales
+- **Bug:** someone who wasn't clocked in could submit a Sales Entry. My Shifts showed "clock in" in the shift details dialog, but `SalesEntryTaskRow` doesn't use the page's `canTickTasks`, and the server only checked the shift's time window.
+- **Fix (server):** `loadSalesTaskContext` (lib/sales-entry-server.ts) sets `readOnlyReason = NOT_CLOCKED_IN_MESSAGE` when the assignee isn't clocked in. `isClockedInForShift` treats the person as clocked in when their latest `AttendanceLog` event since 4h before the shift start is CLOCK_IN, BREAK_START or BREAK_END. Going by the latest event means clocking out and back in still counts. This covers GET (`can_edit: false` plus the reason in the dialog), POST …/sales/extract (photo read) and PUT …/sales (submit), all returning 403 with the message.
+- **Exception:** an owner-rejected entry (`reopened`) can still be fixed after clock-out, as 054 intends.
+- **Client:** `SalesEntryTaskRow` invalidates the sales-task query when the dialog opens, so a clock-in that just happened is picked up despite the 30s staleTime.
+- **Tests:** lib/__tests__/sales-entry-clock-in.test.ts, 8 tests. Full suite 1848/1848.
+- **Not changed:** the ordinary task PATCH route still only checks the time window on the server; clock-in is enforced only in the client there.
