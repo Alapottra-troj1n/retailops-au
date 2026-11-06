@@ -268,3 +268,17 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
 - **Client:** `SalesEntryTaskRow` invalidates the sales-task query when the dialog opens, so a clock-in that just happened is picked up despite the 30s staleTime.
 - **Tests:** lib/__tests__/sales-entry-clock-in.test.ts, 8 tests. Full suite 1848/1848.
 - **Not changed:** the ordinary task PATCH route still only checks the time window on the server; clock-in is enforced only in the client there.
+
+## 2026-11-06 — Owner review: empty dialog, hidden list on laptops, menu badge
+- **Empty review dialog from the notification.** Shift `79b741b7…` had two ShiftSale rows: an older *rejected* one whose ShiftChecklistItem (`850c41a1…`) no longer exists, and the new *pending* one. `GET /api/sales/approvals?shift_id=` sorted oldest first, so the link opened the orphan. Its details returned 404, and `SalesEntrySummary` rendered `null`.
+  - The API now drops entries whose checklist item is gone, in every mode. For `shift_id=` it sorts pending first, then newest.
+  - `SalesApprovals`: when a link finds nothing, it shows a toast ("no longer available") and clears `?review=`. It also switches to the tab of the opened entry.
+  - `SalesEntrySummary` has a new `showLoadError` prop. It shows an error with "Try again", but only in the owner's review dialog. Roster and attendance screens still show nothing for people without access.
+  - The orphan row is still in the database (rejected, so it isn't in the totals). It wasn't deleted.
+- **Approvals list missing on a laptop.** `<main>` in dashboard-layout is a full-height flex column. An `overflow-hidden` child has a min-height of 0, so it got squeezed when the page was taller than the window. Fixed with `shrink-0` on the SalesApprovals section and the SalesCalendar root. The grid scrolls inside its own box by design and was left alone.
+- **Menu badge.** `components/sales/use-pending-sales-approvals.ts` calls `GET /api/sales/approvals?count=1` (owner only, every 60s and on window focus). It uses the key `["sales-approvals","count"]`, so approving or rejecting refreshes it straight away.
+  - Sidebar: a count pill on Sales, and on its group while the group is closed. On the collapsed rail it's a dot on the icon.
+  - Mobile: a dot on the Sales tab, or on More if Sales isn't in the bar, and a count in the drawer.
+  - The Waiting tab on the Sales page also shows the count.
+- **Tests:** lib/__tests__/sales-approvals-route.test.ts, 4 tests. Full suite 1852/1852. eslint is clean apart from an error that was already at sidebar.tsx:602.
+- **Not checked in the browser.**

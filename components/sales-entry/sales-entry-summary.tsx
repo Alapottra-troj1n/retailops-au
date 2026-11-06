@@ -97,7 +97,11 @@ export function SalesEntrySummary({
     className,
     hideActions = false,
     onDecided,
+    showLoadError = false,
 }: {
+    /** Say so when it can't load (the owner's review dialog). Elsewhere a
+     *  person without Sales access gets nothing, as before. */
+    showLoadError?: boolean;
     shiftId: string;
     itemId: string;
     /** Leave out Approve / Reject (the caller shows its own). */
@@ -118,7 +122,17 @@ export function SalesEntrySummary({
             </div>
         );
     }
-    if (isError || !data) return null;
+    if (isError || !data) {
+        if (!showLoadError) return null;
+        return (
+            <div className={cn("flex flex-wrap items-center gap-2 rounded-lg bg-[hsl(var(--danger-light))] px-3 py-2.5 text-xs text-[hsl(var(--danger-fg))]", className)} role="alert">
+                <span>This sales entry couldn&apos;t be loaded. It may have been removed from the shift.</span>
+                <button type="button" onClick={() => refetch()} className="font-semibold underline underline-offset-2">
+                    Try again
+                </button>
+            </div>
+        );
+    }
 
     const sale = data.sale;
     if (!sale) {
