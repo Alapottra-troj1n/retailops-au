@@ -1040,6 +1040,9 @@ export function writeNavChildOrder(state: Record<string, string[]>): void {
  * default, as does a custom role, whose matrix decides what exists at all.
  */
 export const MOBILE_BAR_KEYS: Partial<Record<NavRole, ModuleKey[]>> = {
+    // Sales on the owner's bar: staff sales entries wait there for approval,
+    // and its badge needs to be one tap away. Task Management moves to More.
+    owner: ['dashboard', 'roster', 'attendance', 'sales'],
     manager: ['dashboard', 'employees', 'roster', 'shifts'],
     // The four an employee opens on shift: today, my shifts, clock in, leave.
     // Availability, timesheets, visitor log, compliance and orders sit under More.

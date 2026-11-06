@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
@@ -34,7 +34,6 @@ const PRIMARY_TAB_LIMIT = 4;
 
 export function MobileNav({ role }: MobileNavProps) {
     const pathname = usePathname();
-    const router = useRouter();
     const queryClient = useQueryClient();
     const { user } = useAuth();
     const { exitImpersonation, isExiting } = useExitImpersonation();
@@ -100,10 +99,14 @@ export function MobileNav({ role }: MobileNavProps) {
             await releasePushSubscription();
             await fetch("/api/auth/logout", { method: "POST" });
             queryClient.clear();
-            router.push("/login");
+            // A full load, not router.push: the router remembers signed-in
+            // redirects (e.g. "/" → dashboard) that would replay after logout.
+            window.location.assign("/login");
         } catch {
             queryClient.clear();
-            router.push("/login");
+            // A full load, not router.push: the router remembers signed-in
+            // redirects (e.g. "/" → dashboard) that would replay after logout.
+            window.location.assign("/login");
         }
     };
 

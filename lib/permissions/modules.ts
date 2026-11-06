@@ -424,7 +424,7 @@ export function primaryPathFor(mod: ModuleKey): string {
  * make a custom role's URLs indistinguishable from an owner's.
  */
 export const RESERVED_SLUGS = new Set([
-    'api', 'employee', 'forgot-password', 'kiosk', 'login', 'manager',
+    'api', 'app', 'employee', 'forgot-password', 'kiosk', 'login', 'manager',
     'onboarding', 'owner', 'pricing', 'profile', 'register', 'reset-password',
     'supervisor', 'admin', 'auth', 'settings', 'static', 'public', 'assets',
     '_next', 'favicon.ico', 'sw.js', 'manifest.json', 'icons',
