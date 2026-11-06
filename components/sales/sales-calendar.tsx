@@ -188,7 +188,8 @@ export function SalesCalendar({
 
     return (
         <>
-            <div className="overflow-hidden rounded-lg border border-border">
+            {/* shrink-0: see SalesApprovals — the page body is a flex column. */}
+            <div className="shrink-0 overflow-hidden rounded-lg border border-border">
                 {/* Scrolls inside itself so a six-week month cannot push its last
                     row past the bottom of the screen. The headings are pinned:
                     scrolling to the end of a month must not leave you reading

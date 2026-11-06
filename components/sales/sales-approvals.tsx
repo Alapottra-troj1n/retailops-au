@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
+import { toast } from "sonner";
 import { AlertTriangle, ChevronRight, ClipboardCheck, ImageIcon } from "lucide-react";
 import {
     Dialog,
@@ -85,15 +86,25 @@ export function SalesApprovals() {
     });
 
     // From a notification: open that shift's entry, whatever its status.
-    const { data: linked } = useQuery({
+    // The API puts the entry still waiting first, so an older entry for the
+    // same shift (sent back, then its task rebuilt) is never the one opened.
+    const { data: linked, isError: linkedFailed } = useQuery({
         queryKey: ["sales-approvals", "shift", reviewShift],
         queryFn: () => apiGet<ApprovalsResponse>(`/sales/approvals?shift_id=${encodeURIComponent(reviewShift ?? "")}`),
         enabled: !!reviewShift,
     });
     React.useEffect(() => {
+        if (!reviewShift) return;
         const entry = linked?.entries?.[0];
-        if (entry) setOpen({ shiftId: entry.shift_id, itemId: entry.checklist_item_id });
-    }, [linked]);
+        if (entry) {
+            setTab(entry.approval_status);
+            setOpen({ shiftId: entry.shift_id, itemId: entry.checklist_item_id });
+        } else if (linkedFailed || (linked && !linked.setup_required)) {
+            // Nothing to open: say so rather than leave the owner wondering.
+            toast.error("That sales entry is no longer available. It may have been removed from the shift.");
+            router.replace("/owner/sales", { scroll: false });
+        }
+    }, [linked, linkedFailed, reviewShift, router]);
 
     const close = () => {
         setOpen(null);
@@ -102,7 +113,7 @@ export function SalesApprovals() {
 
     if (data?.setup_required) {
         return (
-            <p className="mb-6 rounded-lg bg-[hsl(var(--warning-light))] px-4 py-3 text-sm text-[hsl(var(--warning-fg))]">
+            <p className="mb-6 shrink-0 rounded-lg bg-[hsl(var(--warning-light))] px-4 py-3 text-sm text-[hsl(var(--warning-fg))]">
                 Sales approval is not switched on yet: run migration 054. Until then, staff sales entries count straight away.
             </p>
         );
@@ -111,8 +122,12 @@ export function SalesApprovals() {
     const entries = data?.entries ?? [];
     const waiting = pending?.entries?.length ?? 0;
 
+    // shrink-0: the page body is a full-height flex column, and an
+    // overflow-hidden child of one may be squeezed to nothing when the page is
+    // taller than the window — which is why this list vanished on a laptop
+    // and only showed on a big screen.
     return (
-        <section className="mb-6 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]" aria-labelledby="sales-approvals-title">
+        <section className="mb-6 shrink-0 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]" aria-labelledby="sales-approvals-title">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-3">
                 <div className="flex items-center gap-2">
                     <ClipboardCheck size={18} className="text-[hsl(var(--brand))]" aria-hidden="true" />
@@ -138,6 +153,11 @@ export function SalesApprovals() {
                             )}
                         >
                             {t.label}
+                            {t.status === "pending" && waiting > 0 && (
+                                <span className="ml-1.5 inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1 text-[10px] font-bold tabular-nums leading-[1.125rem] text-white">
+                                    {waiting > 9 ? "9+" : waiting}
+                                </span>
+                            )}
                         </button>
                     ))}
                 </div>
@@ -211,6 +231,7 @@ export function SalesApprovals() {
                             <SalesEntrySummary
                                 shiftId={open.shiftId}
                                 itemId={open.itemId}
+                                showLoadError
                                 onDecided={() => close()}
                             />
                         )}

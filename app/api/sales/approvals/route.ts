@@ -7,7 +7,10 @@ import { isMissingApprovalColumn, type SalesApprovalStatus } from '@/lib/sales-a
 /**
  * GET /api/sales/approvals?status=pending|rejected|approved  (default pending)
  * GET /api/sales/approvals?shift_id=…   that shift's entry, whatever its status
- *                                       (a notification link opens it)
+ *                                       (a notification link opens it); a
+ *                                       pending one first, then the newest
+ * GET /api/sales/approvals?count=1      just { count } of entries waiting, for
+ *                                       the Sales badge in the menu
  *
  * Sales Entries submitted by staff, for the owner to approve or reject
  * (migration 054). One entry per Sales Entry task, with every clerk on it
@@ -22,6 +25,7 @@ export async function GET(request: NextRequest) {
         const raw = request.nextUrl.searchParams.get('status');
         const status: SalesApprovalStatus = raw === 'rejected' || raw === 'approved' ? raw : 'pending';
         const shiftFilter = request.nextUrl.searchParams.get('shift_id');
+        const countOnly = request.nextUrl.searchParams.get('count') === '1' && !shiftFilter;
         const admin = createAdminClient();
 
         const COLUMNS = 'shift_sale_id, shift_id, checklist_item_id, trading_date, operator_label, cash_sales, eftpos_sales, variance_flagged, entered_by, entered_by_employee_id, submitted_at, updated_at, edit_count, locked_at, image_path, approval_status, approval_decided_at, rejection_reason';
@@ -32,8 +36,9 @@ export async function GET(request: NextRequest) {
                 .select(columns)
                 .eq('business_id', authUser.business_id)
                 .not('checklist_item_id', 'is', null);
-            return (shiftFilter ? q.eq('shift_id', shiftFilter) : q.eq('approval_status', status))
-                .order('submitted_at', { ascending: status === 'pending' })
+            return (shiftFilter ? q.eq('shift_id', shiftFilter) : q.eq('approval_status', countOnly ? 'pending' : status))
+                // A shift lookup wants the latest entry; the waiting list, oldest first.
+                .order('submitted_at', { ascending: !shiftFilter && status === 'pending' })
                 .limit(200);
         };
         // image_paths needs 052; without it, one photo per entry.
@@ -41,12 +46,30 @@ export async function GET(request: NextRequest) {
         if (error && /image_paths/.test(error.message || '')) ({ data: entries, error } = await read(COLUMNS));
         if (error) {
             if (isMissingApprovalColumn(error)) {
-                return successResponse({ entries: [], setup_required: true }, 'Run migration 054 to turn on sales approval.');
+                return successResponse({ entries: [], count: 0, setup_required: true }, 'Run migration 054 to turn on sales approval.');
             }
             return errorResponse(error.message, 400);
         }
 
-        const list = entries ?? [];
+        // An entry whose task was later removed from the shift (task list
+        // rebuilt, shift reassigned) cannot be opened: its details read
+        // "Task not found", and the review dialog came up empty. Leave it out.
+        const itemIds = Array.from(new Set((entries ?? []).map((e) => e.checklist_item_id).filter(Boolean)));
+        const { data: liveItems } = itemIds.length
+            ? await admin
+                .from('ShiftChecklistItem')
+                .select('checklist_item_id')
+                .eq('business_id', authUser.business_id)
+                .in('checklist_item_id', itemIds)
+            : { data: [] };
+        const live = new Set((liveItems ?? []).map((i: { checklist_item_id: string }) => i.checklist_item_id));
+        const rank = (e: { approval_status?: string }) => (e.approval_status === 'pending' ? 0 : 1);
+        const list = (entries ?? [])
+            .filter((e) => live.has(e.checklist_item_id))
+            // From a notification: the one waiting for a decision comes first.
+            .sort((a, b) => (shiftFilter ? rank(a) - rank(b) : 0));
+
+        if (countOnly) return successResponse({ count: list.length, setup_required: false });
         const shiftIds = Array.from(new Set(list.map((e) => e.shift_id).filter(Boolean)));
 
         // Extra clerk rows on the same shifts.

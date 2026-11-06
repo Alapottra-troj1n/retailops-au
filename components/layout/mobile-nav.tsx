@@ -23,6 +23,7 @@ import {
     visibleChildren,
 } from "@/lib/nav/groups";
 import { releasePushSubscription } from "@/components/push-notification-manager";
+import { badgeLabel, usePendingSalesApprovals } from "@/components/sales/use-pending-sales-approvals";
 
 interface MobileNavProps {
     role: "owner" | "manager" | "supervisor" | "employee" | "custom";
@@ -48,6 +49,10 @@ export function MobileNav({ role }: MobileNavProps) {
     const entries = useNavEntries(role);
     const navRole = useNavRole(role);
 
+    // Sales entries waiting for the owner: a dot on the tab, a count in the drawer.
+    const pendingSales = usePendingSalesApprovals(role);
+    const badgeFor = (key: string) => (key === "sales" ? pendingSales : 0);
+
     /**
      * The bottom bar takes individual MODULES, not groups.
      *
@@ -65,6 +70,9 @@ export function MobileNav({ role }: MobileNavProps) {
         () => mobileBarItems(entries, navRole, PRIMARY_TAB_LIMIT),
         [entries, navRole]
     );
+
+    // Something waiting that the bar itself does not show: mark More.
+    const moreHasBadge = pendingSales > 0 && !primary.some((item) => item.key === "sales");
 
     /** The drawer is the full map, grouped — not the leftovers from the bar. */
     const more = entries;
@@ -142,11 +150,12 @@ export function MobileNav({ role }: MobileNavProps) {
                             >
                                 <span
                                     className={cn(
-                                        "transition-transform duration-200",
+                                        "relative transition-transform duration-200",
                                         isActive && "scale-110 text-[hsl(var(--brand))]"
                                     )}
                                 >
                                     {moduleIcon(item.icon)}
+                                    {badgeFor(item.key) > 0 && <NavDot count={badgeFor(item.key)} />}
                                 </span>
                                 <span className={cn(
                                     "w-full truncate px-0.5 text-center text-[10px] leading-none",
@@ -168,8 +177,9 @@ export function MobileNav({ role }: MobileNavProps) {
                                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
                         )}
                     >
-                        <span className={cn("transition-transform duration-200", (moreOpen || isMoreActive) && "scale-110 text-[hsl(var(--brand))]")}>
+                        <span className={cn("relative transition-transform duration-200", (moreOpen || isMoreActive) && "scale-110 text-[hsl(var(--brand))]")}>
                             <Menu size={20} />
+                            {moreHasBadge && <NavDot count={pendingSales} />}
                         </span>
                         <span className={cn(
                             "text-[10px] leading-none",
@@ -292,13 +302,14 @@ export function MobileNav({ role }: MobileNavProps) {
                                                                     href={child.href}
                                                                     onClick={closeDrawer}
                                                                     className={cn(
-                                                                        "block py-3 pl-14 pr-4 text-sm transition-colors",
+                                                                        "flex items-center gap-2 py-3 pl-14 pr-4 text-sm transition-colors",
                                                                         childActive
                                                                             ? "font-bold text-[hsl(var(--brand))]"
                                                                             : "font-normal text-[hsl(var(--foreground))] hover:text-[hsl(var(--brand))]"
                                                                     )}
                                                                 >
-                                                                    {child.label}
+                                                                    <span className="flex-1">{child.label}</span>
+                                                                    <NavCount count={badgeFor(child.key)} />
                                                                 </Link>
                                                             );
                                                         })}
@@ -326,7 +337,8 @@ export function MobileNav({ role }: MobileNavProps) {
                                                     )}>
                                                         {moduleIcon(navEntry.icon)}
                                                     </span>
-                                                    {navEntry.label}
+                                                    <span className="flex-1">{navEntry.label}</span>
+                                                    <NavCount count={navEntry.members.reduce((n, m) => n + badgeFor(m.key), 0)} />
                                                 </Link>
                                             );
                                         })
@@ -368,5 +380,28 @@ export function MobileNav({ role }: MobileNavProps) {
                 )}
             </AnimatePresence>
         </>
+    );
+}
+
+/** A count pill beside a drawer row. */
+function NavCount({ count }: { count: number }) {
+    if (count <= 0) return null;
+    return (
+        <span
+            className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand))] px-1.5 text-[11px] font-bold tabular-nums leading-none text-white"
+            aria-label={`${count} waiting for approval`}
+        >
+            {badgeLabel(count)}
+        </span>
+    );
+}
+
+/** A dot on a bottom-bar icon. */
+function NavDot({ count }: { count: number }) {
+    return (
+        <span
+            className="absolute -right-1.5 -top-1 h-2.5 w-2.5 rounded-full bg-[hsl(var(--brand))] ring-2 ring-[hsl(var(--card))]"
+            aria-label={`${count} waiting for approval`}
+        />
     );
 }

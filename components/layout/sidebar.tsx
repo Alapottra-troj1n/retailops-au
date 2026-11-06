@@ -34,6 +34,7 @@ import {
     type SearchItem,
 } from "@/lib/nav/groups";
 import { hasAnyGrant, isAddOnBaseRole } from "@/lib/permissions/modules";
+import { badgeLabel, usePendingSalesApprovals } from "@/components/sales/use-pending-sales-approvals";
 
 /**
  * The remembered nav arrangement, cached at module scope.
@@ -117,6 +118,53 @@ export function useNavRole(role: string): string {
  * Its own component for the same reason NavRow is: useDragControls has to be
  * called per item, so a handle can only address the row it belongs to.
  */
+/**
+ * Things waiting on the person, by module key — today, staff sales entries for
+ * the owner to approve. A group adds up its children, so a closed group (or
+ * the collapsed rail) still shows that something inside it needs attention.
+ */
+const NavBadgesContext = React.createContext<Partial<Record<string, number>>>({});
+
+function useMemberBadge(member: NavMember): number {
+    return React.useContext(NavBadgesContext)[member.key] ?? 0;
+}
+
+function useEntryBadge(navEntry: NavEntry): number {
+    const badges = React.useContext(NavBadgesContext);
+    return navEntry.members.reduce((sum, m) => sum + (m.hidden ? 0 : badges[m.key] ?? 0), 0);
+}
+
+/** A count pill beside a label. */
+function CountBadge({ count, active = false }: { count: number; active?: boolean }) {
+    if (count <= 0) return null;
+    return (
+        <span
+            className={cn(
+                "inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums leading-none",
+                active ? "bg-white text-[hsl(var(--sidebar-accent))]" : "bg-[hsl(var(--brand))] text-white"
+            )}
+            aria-label={`${count} waiting for approval`}
+        >
+            {badgeLabel(count)}
+        </span>
+    );
+}
+
+/** A dot on an icon, where there is no room for a number (the 72px rail). */
+function IconWithDot({ icon, count }: { icon: React.ReactNode; count: number }) {
+    return (
+        <span className="relative inline-flex shrink-0">
+            {icon}
+            {count > 0 && (
+                <span
+                    className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-[hsl(var(--brand))] ring-2 ring-[hsl(var(--sidebar))]"
+                    aria-label={`${count} waiting for approval`}
+                />
+            )}
+        </span>
+    );
+}
+
 function NavChildRow({
     child,
     isActive,
@@ -125,6 +173,7 @@ function NavChildRow({
     isActive: boolean;
 }) {
     const dragControls = useDragControls();
+    const badge = useMemberBadge(child);
 
     return (
         <Reorder.Item
@@ -143,13 +192,14 @@ function NavChildRow({
                     href={child.href}
                     title={child.label}
                     className={cn(
-                        "block flex-1 truncate rounded-lg px-3 py-2 text-[13px] text-[hsl(var(--sidebar-foreground))] transition-colors min-w-0",
+                        "flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-[hsl(var(--sidebar-foreground))] transition-colors min-w-0",
                         isActive
                             ? "bg-[hsl(var(--sidebar-muted))] font-bold"
                             : "font-normal hover:bg-[hsl(var(--sidebar-muted))]/60"
                     )}
                 >
-                    {child.label}
+                    <span className="min-w-0 flex-1 truncate">{child.label}</span>
+                    <CountBadge count={badge} />
                 </Link>
 
                 {/*
@@ -217,6 +267,8 @@ function NavRow({
     const childKeys = useMemo(() => children.map((child) => memberId(child)), [children]);
     const expandable = isGroup(navEntry) && !isCollapsed;
     const isActive = isEntryActive(navEntry, pathname);
+    const badge = useEntryBadge(navEntry);
+    const badges = React.useContext(NavBadgesContext);
 
     /**
      * Collapsed, a group has nowhere to expand into — so at 72px its children
@@ -339,6 +391,8 @@ function NavRow({
                     >
                         <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
                         <span className="flex-1 truncate text-left">{navEntry.label}</span>
+                        {/* Open, the child row carries the number; closed, the group does. */}
+                        {!isOpen && <CountBadge count={badge} active={isActive} />}
                         <ChevronDown
                             size={16}
                             className={cn(
@@ -358,12 +412,15 @@ function NavRow({
                         title={navEntry.label}
                         className={rowClass}
                     >
-                        <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
+                        <IconWithDot icon={moduleIcon(navEntry.icon)} count={stackOpen ? 0 : badge} />
                     </button>
                 ) : (
                     <Link href={navEntry.href} className={rowClass} title={navEntry.label}>
-                        <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>
+                        {isCollapsed
+                            ? <IconWithDot icon={moduleIcon(navEntry.icon)} count={badge} />
+                            : <span className="shrink-0">{moduleIcon(navEntry.icon)}</span>}
                         {!isCollapsed && <span className="flex-1 truncate">{navEntry.label}</span>}
+                        {!isCollapsed && <CountBadge count={badge} active={isActive} />}
                     </Link>
                 )}
 
@@ -491,7 +548,7 @@ function NavRow({
                                                     : "text-[hsl(var(--sidebar-foreground))] hover:bg-[hsl(var(--sidebar-muted))]"
                                             )}
                                         >
-                                            {moduleIcon(memberIcon(child))}
+                                            <IconWithDot icon={moduleIcon(memberIcon(child))} count={badges[child.key] ?? 0} />
                                         </Link>
                                     </motion.div>
                                 );
@@ -510,6 +567,8 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
 
     const entries = useNavEntries(role);
     const navRole = useNavRole(role);
+    const pendingSales = usePendingSalesApprovals(role);
+    const navBadges = useMemo(() => ({ sales: pendingSales }), [pendingSales]);
 
     const [query, setQuery] = useState("");
     const [highlighted, setHighlighted] = useState(0);
@@ -778,6 +837,7 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
                         onReorder={handleReorder}
                         className="space-y-1"
                     >
+                        <NavBadgesContext.Provider value={navBadges}>
                         {orderedEntries.map((navEntry) => (
                             <NavRow
                                 key={navEntry.id}
@@ -790,6 +850,7 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
                                 onReorderChildren={(keys) => handleReorderChildren(navEntry.id, keys)}
                             />
                         ))}
+                        </NavBadgesContext.Provider>
                     </Reorder.Group>
                 )}
             </nav>
