@@ -311,6 +311,12 @@ export async function updateSession(request: NextRequest) {
     }
     // ── End Impersonation write guard ────────────────────────────────────────
 
+    // The installed app's start page (manifest start_url). The app never shows
+    // the marketing landing page: straight to the dashboard, or to sign in.
+    if (pathname === '/app') {
+        return redirectWithCookies(user ? dashboardFor(resolvedRole, resolvedPermissions) : '/login');
+    }
+
     // Intercept logged in users visiting the root/landing page
     if (isRootRoute) {
         if (user) {

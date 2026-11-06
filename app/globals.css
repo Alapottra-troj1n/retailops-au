@@ -410,3 +410,22 @@ body {
 .overflow-y-auto {
   -webkit-overflow-scrolling: touch;
 }
+/*
+ * Landing page: the phone rises over the paper roster on load. Translate only,
+ * never a fade from nothing, so the screen is visible from the first frame
+ * (and in any capture or slow device). Reduced motion: no movement.
+ */
+@keyframes landing-rise {
+  from { transform: translateY(var(--rise, 56px)); }
+  to { transform: translateY(0); }
+}
+
+.animate-landing-rise {
+  animation: landing-rise 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-landing-rise {
+    animation: none;
+  }
+}

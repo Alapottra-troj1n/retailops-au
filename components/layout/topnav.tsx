@@ -155,7 +155,9 @@ export function TopNav() {
             console.error("Logout failed:", err);
         } finally {
             queryClient.clear();
-            router.push("/login");
+            // A full load, not router.push: the router remembers signed-in
+            // redirects (e.g. "/" → dashboard) that would replay after logout.
+            window.location.assign("/login");
         }
     };
 

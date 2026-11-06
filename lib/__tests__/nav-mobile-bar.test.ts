@@ -14,9 +14,15 @@ describe('mobileBarItems', () => {
         expect(keys).not.toContain('checklists');
     });
 
-    it('keeps the default first-four for a role with no pick list', () => {
+    it('gives the owner Sales in the bar, where approvals wait', () => {
         const entries = navEntriesFor('owner');
-        expect(mobileBarItems(entries, 'owner', 4).map((i) => i.key)).toEqual(['dashboard', 'roster', 'attendance', 'checklists']);
+        expect(mobileBarItems(entries, 'owner', 4).map((i) => i.key)).toEqual(['dashboard', 'roster', 'attendance', 'sales']);
+    });
+
+    it('keeps the default first-four for a role with no pick list', () => {
+        const keys = mobileBarItems(navEntriesFor('supervisor'), 'supervisor', 4).map((i) => i.key);
+        expect(keys).toHaveLength(4);
+        expect(keys[0]).toBe('dashboard');
     });
 
     it('skips a picked module the role cannot reach and fills from the flat list', () => {

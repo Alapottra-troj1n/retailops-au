@@ -55,11 +55,21 @@ axiosInstance.interceptors.request.use((config) => {
  */
 let redirectingToLogin = false;
 
+/**
+ * Pages a signed-out visitor is meant to see. A 401 there is expected — the
+ * root layout's push manager asks /api/auth/me on every page — and must not
+ * bounce anyone. Before 2026-11-06 the landing page was missing from this
+ * list, so after logging out "/" always ended up on /login.
+ */
+export function isPublicPage(pathname: string): boolean {
+    return pathname === "/" || /^\/(login|register|forgot-password|reset-password|pricing)(\/|$)/.test(pathname);
+}
+
 async function redirectIfSignedOut(): Promise<void> {
     if (typeof window === "undefined" || redirectingToLogin) return;
 
-    // Already on an auth screen — nothing to bounce to.
-    if (/^\/(login|register|forgot-password|reset-password)/.test(window.location.pathname)) return;
+    // Public page or auth screen — nothing to bounce to.
+    if (isPublicPage(window.location.pathname)) return;
 
     try {
         const { data } = await createClient().auth.getSession();
