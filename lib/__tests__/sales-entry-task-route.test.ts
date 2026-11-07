@@ -11,6 +11,8 @@ let tablesByOp: Record<string, Partial<Record<string, Result | (() => Result)>>>
 const { auditEntries } = vi.hoisted(() => ({ auditEntries: [] as any[] }));
 const { syncCalls } = vi.hoisted(() => ({ syncCalls: [] as string[] }));
 const { notifyCalls } = vi.hoisted(() => ({ notifyCalls: [] as any[] }));
+// Per-test changes to the task context (rows on the shift, after clock-out, …).
+const { ctxOverride } = vi.hoisted(() => ({ ctxOverride: {} as Record<string, unknown> }));
 
 function makeQuery(table: string, result: Result) {
     const filters: Array<[string, unknown]> = [];
@@ -29,6 +31,7 @@ function makeQuery(table: string, result: Result) {
         delete: () => { op = 'delete'; return q; },
         eq: (c: string, v: unknown) => { filters.push([c, v]); return q; },
         is: (c: string, v: unknown) => { filters.push([`is:${c}`, v]); return q; },
+        neq: (c: string, v: unknown) => { filters.push([`neq:${c}`, v]); return q; },
         in: (c: string, v: unknown[]) => { filters.push([`in:${c}`, v]); return q; },
         order: () => q,
         single: () => { record(); return Promise.resolve(resultFor()); },
@@ -62,10 +65,15 @@ vi.mock('@/lib/sales-entry-server', () => ({
         item: { checklist_item_id: itemId, item_type: 'sales_entry', status: 'pending' },
         shift: { shift_id: shiftId, shift_date: '2026-11-03', employee_id: 'emp-1' },
         sale: null,
+        // Every clerk row on the shift (none yet) and the per-clerk state (2026-11-07).
+        rows: [],
+        approval: null,
+        onlyRejected: false,
         isAssignee: true,
         canWrite: true,
         canSeeFigures: true,
         readOnlyReason: null,
+        ...ctxOverride,
     }),
     getSalesVarianceThreshold: async () => 2.0,
     isOwnerUser: (u: any) => u?.role === 'owner',
@@ -92,6 +100,7 @@ describe('Shift Sales Entry Task API (/api/shift/[id]/checklist/[itemId]/sales)'
         ops = [];
         tables = {};
         tablesByOp = {};
+        for (const k of Object.keys(ctxOverride)) delete ctxOverride[k];
         auditEntries.length = 0;
         syncCalls.length = 0;
         notifyCalls.length = 0;
@@ -363,4 +372,134 @@ describe('Shift Sales Entry Task API (/api/shift/[id]/checklist/[itemId]/sales)'
             expect(inserts[0].payload.entered_by).toBe('user-emp-1');
         });
     });
+
+    describe('PUT: each clerk on its own (2026-11-07)', () => {
+        const approvedClerk1 = {
+            shift_sale_id: 'c1', checklist_item_id: 'item-1', shift_id: 'shift-1', operator_label: 'Clerk 1',
+            cash_sales: 100, eftpos_sales: 200, approval_status: 'approved', approval_decided_at: '2026-11-03T05:00:00Z',
+            image_paths: ['biz-1/sales-task/docket-1.jpg'], trading_date: '2026-11-03',
+        };
+
+        it('submits a second clerk after the first was approved, leaving the unchanged approved clerk as it is', async () => {
+            Object.assign(ctxOverride, { sale: approvedClerk1, rows: [approvedClerk1], approval: 'approved' });
+            tablesByOp.ShiftSale = { insert: { data: { shift_sale_id: 'c2', operator_label: 'Clerk 2' }, error: null } };
+
+            const res = await PUT(
+                req({
+                    clerks: [
+                        // Sent back by the form exactly as approved: left alone, still approved.
+                        { shift_sale_id: 'c1', operator_label: 'Clerk 1', pos_cash_sales: '100', eftpos_sales: '200' },
+                        { operator_label: 'Clerk 2', safe_drop_total: '50', eftpos_sales: '70' },
+                    ],
+                    image_paths: ['biz-1/sales-task/docket-1.jpg', 'biz-1/sales-task/docket-2.jpg'],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+
+            expect(res.status).toBe(201);
+            const saleOps = ops.filter((o) => o.table === 'ShiftSale');
+            // Nothing written to the approved clerk.
+            expect(saleOps.some((o) => o.op === 'update' && o.filters.some(([, v]) => v === 'c1'))).toBe(false);
+            const insert = saleOps.find((o) => o.op === 'insert')!;
+            expect(insert.payload.operator_label).toBe('Clerk 2');
+            expect(insert.payload.checklist_item_id).toBeNull();
+            expect(insert.payload.approval_status).toBe('pending');
+            // Only the new photo goes with the new clerk; the approved clerk keeps its own.
+            expect(insert.payload.image_paths).toEqual(['biz-1/sales-task/docket-2.jpg']);
+            // The owner hears about Clerk 2 only.
+            expect(notifyCalls.at(-1).clerks.map((c: any) => c.operator_label)).toEqual(['Clerk 2']);
+        });
+
+        it('an approved clerk stays editable until clock-out; a change sends it back to the owner', async () => {
+            Object.assign(ctxOverride, { sale: approvedClerk1, rows: [approvedClerk1], approval: 'approved' });
+            tablesByOp.ShiftSale = { update: { data: { shift_sale_id: 'c1', operator_label: 'Clerk 1' }, error: null } };
+            const res = await PUT(
+                req({
+                    clerks: [{ shift_sale_id: 'c1', operator_label: 'Clerk 1', pos_cash_sales: '110', eftpos_sales: '200' }],
+                    image_paths: ['biz-1/sales-task/docket-1.jpg'],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+            expect(res.status).toBe(200);
+            const update = ops.find((o) => o.table === 'ShiftSale' && o.op === 'update')!;
+            expect(update.filters).toContainEqual(['shift_sale_id', 'c1']);
+            expect(update.payload.cash_sales).toBe(110);
+            expect(update.payload.approval_status).toBe('pending');
+        });
+
+        it('refuses a submit when nothing has changed', async () => {
+            Object.assign(ctxOverride, { sale: approvedClerk1, rows: [approvedClerk1], approval: 'approved' });
+            const res = await PUT(
+                req({
+                    clerks: [{ shift_sale_id: 'c1', operator_label: 'Clerk 1', pos_cash_sales: '100', eftpos_sales: '200' }],
+                    image_paths: ['biz-1/sales-task/docket-1.jpg'],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+            expect(res.status).toBe(400);
+            expect(ops.some((o) => o.table === 'ShiftSale' && (o.op === 'update' || o.op === 'insert'))).toBe(false);
+        });
+
+        it('after clock-out, lets only the sent-back clerk change, and adds no new one', async () => {
+            const rejected2 = { shift_sale_id: 'c2', checklist_item_id: null, shift_id: 'shift-1', operator_label: 'Clerk 2', cash_sales: 50, eftpos_sales: 70, approval_status: 'rejected', trading_date: '2026-11-03' };
+            Object.assign(ctxOverride, { sale: approvedClerk1, rows: [approvedClerk1, rejected2], approval: 'rejected', onlyRejected: true });
+
+            const added = await PUT(
+                req({ clerks: [{ operator_label: 'Clerk 3', safe_drop_total: '10', eftpos_sales: '0' }] }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+            expect(added.status).toBe(403);
+
+            ops = [];
+            tablesByOp.ShiftSale = { update: { data: { shift_sale_id: 'c2', operator_label: 'Clerk 2' }, error: null } };
+            const fixed = await PUT(
+                req({ clerks: [{ shift_sale_id: 'c2', operator_label: 'Clerk 2', safe_drop_total: '55', eftpos_sales: '70' }] }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+            expect(fixed.status).toBe(200);
+            const update = ops.find((o) => o.table === 'ShiftSale' && o.op === 'update')!;
+            expect(update.filters).toContainEqual(['shift_sale_id', 'c2']);
+            expect(update.payload.approval_status).toBe('pending');
+        });
+
+        it('removing a waiting clerk deletes only that row, never clerk 1', async () => {
+            const pending2 = { shift_sale_id: 'c2', checklist_item_id: null, shift_id: 'shift-1', operator_label: 'Clerk 2', approval_status: 'pending', trading_date: '2026-11-03' };
+            const pending3 = { shift_sale_id: 'c3', checklist_item_id: null, shift_id: 'shift-1', operator_label: 'Clerk 3', approval_status: 'pending', trading_date: '2026-11-03' };
+            Object.assign(ctxOverride, { sale: approvedClerk1, rows: [approvedClerk1, pending2, pending3], approval: 'pending' });
+            tablesByOp.ShiftSale = { update: { data: { shift_sale_id: 'c2', operator_label: 'Clerk 2' }, error: null } };
+
+            const res = await PUT(
+                req({
+                    clerks: [
+                        { shift_sale_id: 'c1', operator_label: 'Clerk 1', pos_cash_sales: '100', eftpos_sales: '200' },
+                        { shift_sale_id: 'c2', operator_label: 'Clerk 2', safe_drop_total: '50', eftpos_sales: '70' },
+                    ],
+                    image_paths: ['biz-1/sales-task/docket-1.jpg'],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+            expect(res.status).toBe(200);
+            const del = ops.find((o) => o.table === 'ShiftSale' && o.op === 'delete')!;
+            expect(del.filters).toContainEqual(['in:shift_sale_id', ['c3']]);
+            expect(del.filters).toContainEqual(['is:checklist_item_id', null]);
+        });
+
+        it('before clock-out an approved extra clerk can be removed too', async () => {
+            const approved2 = { shift_sale_id: 'c2', checklist_item_id: null, shift_id: 'shift-1', operator_label: 'Clerk 2', cash_sales: 50, eftpos_sales: 70, approval_status: 'approved', trading_date: '2026-11-03' };
+            Object.assign(ctxOverride, { sale: approvedClerk1, rows: [approvedClerk1, approved2], approval: 'approved' });
+            const res = await PUT(
+                req({
+                    clerks: [{ shift_sale_id: 'c1', operator_label: 'Clerk 1', pos_cash_sales: '100', eftpos_sales: '200' }],
+                    image_paths: ['biz-1/sales-task/docket-1.jpg'],
+                }),
+                { params: Promise.resolve({ id: 'shift-1', itemId: 'item-1' }) },
+            );
+            expect(res.status).toBe(200);
+            const del = ops.find((o) => o.table === 'ShiftSale' && o.op === 'delete')!;
+            expect(del.filters).toContainEqual(['in:shift_sale_id', ['c2']]);
+            // Clerk 1 was resent unchanged: not written.
+            expect(ops.some((o) => o.table === 'ShiftSale' && o.op === 'update')).toBe(false);
+        });
+    });
 });
+

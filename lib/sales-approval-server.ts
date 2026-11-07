@@ -3,7 +3,10 @@
 
    The owner approves or rejects a submitted Sales Entry. One entry is the
    task's own ShiftSale row (checklist_item_id) plus the extra clerk rows on
-   the same shift (checklist_item_id null); they are decided together.
+   the same shift (checklist_item_id null). Each clerk is decided on its own:
+   a decision covers the clerks WAITING now, never one already decided, so a
+   second register's clerk submitted after the first was approved waits for
+   its own approval (2026-11-07).
 
      approve → every row counts in the sales totals; the entry is final.
      reject  → the rows stay out of the totals, the task goes back to
@@ -53,9 +56,19 @@ export async function decideSalesEntry(args: {
     if (!('approval_status' in sale)) {
         return { ok: false, status: 409, error: 'Sales approval is not set up yet: run migration 054 first.' };
     }
+    // Every clerk on the shift; the decision covers the ones waiting.
+    const { data: siblings } = await admin
+        .from('ShiftSale')
+        .select('shift_sale_id, approval_status, trading_date')
+        .eq('business_id', authUser.business_id)
+        .eq('shift_id', item.shift_id)
+        .is('checklist_item_id', null);
+    const all = [sale, ...(siblings ?? [])] as Array<{ shift_sale_id: string; approval_status?: string | null }>;
+    const waitingIds = all.filter((r) => approvalStatusOf(r) === 'pending').map((r) => r.shift_sale_id);
     const current = approvalStatusOf(sale);
-    if (current !== 'pending') {
-        return { ok: false, status: 409, error: current === 'approved' ? 'This sales entry is already approved.' : 'This sales entry was rejected and is waiting for the employee to fix it.' };
+    if (waitingIds.length === 0) {
+        const anyRejected = all.some((r) => approvalStatusOf(r) === 'rejected');
+        return { ok: false, status: 409, error: anyRejected ? 'This sales entry was sent back and is waiting for the employee to fix it.' : 'Every clerk on this sales entry is already approved.' };
     }
 
     const now = new Date().toISOString();
@@ -67,14 +80,14 @@ export async function decideSalesEntry(args: {
         rejection_reason: decision === 'reject' ? reason : null,
     };
 
-    // The task's own row, and the extra clerk rows on the same shift.
+    // The clerks waiting now; approved and sent-back clerks keep their decision.
     const { data: rows, error } = await admin
         .from('ShiftSale')
         .update(update)
         .eq('business_id', authUser.business_id)
-        // Ids from the database rows, never the raw URL, inside the filter string.
-        .or(`shift_sale_id.eq.${sale.shift_sale_id},and(shift_id.eq.${item.shift_id},checklist_item_id.is.null)`)
-        .select('shift_sale_id, trading_date');
+        .in('shift_sale_id', waitingIds)
+        .eq('approval_status', 'pending')
+        .select('shift_sale_id, trading_date, operator_label');
     if (error) {
         if (isMissingApprovalColumn(error)) return { ok: false, status: 409, error: 'Sales approval is not set up yet: run migration 054 first.' };
         return { ok: false, status: 400, error: error.message };
@@ -125,9 +138,13 @@ export async function decideSalesEntry(args: {
                 actor_id: authUser.user_id,
                 type: decision === 'approve' ? 'SALES_APPROVED' : 'SALES_REJECTED',
                 title: decision === 'approve' ? '✅ Sales approved' : '❌ Sales rejected — please fix',
-                message: decision === 'approve'
-                    ? `Your sales for ${sale.trading_date} were approved.`
-                    : `Your sales for ${sale.trading_date} were rejected: ${reason}. Open the sales entry, fix it and resubmit.`,
+                message: (() => {
+                    const who = (rows ?? []).map((r: { operator_label?: string | null }) => r.operator_label).filter(Boolean).join(', ');
+                    const clerks = who ? ` (${who})` : '';
+                    return decision === 'approve'
+                        ? `Your sales for ${sale.trading_date}${clerks} were approved.`
+                        : `Your sales for ${sale.trading_date}${clerks} were sent back: ${reason}. Open the sales entry, fix it and resubmit.`;
+                })(),
                 entity_id: shiftId,
                 entity_type: 'shift',
                 link_url: `/employee/shifts?shiftId=${shiftId}`,

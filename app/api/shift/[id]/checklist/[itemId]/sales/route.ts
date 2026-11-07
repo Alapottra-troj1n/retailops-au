@@ -8,8 +8,8 @@ import { syncDailySalesForDates } from '@/lib/sales-rollup';
 import { readFigures, reconcileShift } from '@/lib/sales-engine';
 import { isDateKey } from '@/lib/utils/docket';
 import { MAX_DOCKET_PHOTOS } from '@/lib/receipt-extract';
-import { checkClerkSafeDrop, clerkFiguresFromRow, type ClerkSafeDropCheck, type SalesVariance } from '@/lib/sales-entry';
-import { approvalStatusOf } from '@/lib/sales-approval';
+import { checkClerkSafeDrop, clerkFiguresFromRow, normaliseDefaultClerks, type ClerkSafeDropCheck, type SalesVariance } from '@/lib/sales-entry';
+import { approvalStatusOf, entryApprovalStatus } from '@/lib/sales-approval';
 import {
     isOwnerUser,
     getSalesVarianceThreshold,
@@ -178,27 +178,36 @@ export async function GET(
             }
         }
 
+        // Every clerk on the shift, clerk 1 first; each approved on its own.
+        const allSales = ctx.rows;
+        const sentBack = allSales.find((r) => approvalStatusOf(r) === 'rejected') ?? null;
+        // The decision the person most needs to see: a send-back, else the latest.
+        const decisive = sentBack ?? [...allSales]
+            .filter((r) => r.approval_decided_at)
+            .sort((a, b) => String(b.approval_decided_at).localeCompare(String(a.approval_decided_at)))[0] ?? ctx.sale;
+
         let decidedByName: string | null = null;
-        if (ctx.sale?.approval_decided_by) {
+        if (decisive?.approval_decided_by) {
             const { data: decider } = await admin
                 .from('User')
                 .select('first_name, last_name')
-                .eq('user_id', ctx.sale.approval_decided_by)
+                .eq('user_id', decisive.approval_decided_by)
                 .maybeSingle();
             decidedByName = decider ? [decider.first_name, decider.last_name].filter(Boolean).join(' ') || null : null;
         }
 
-        const { data: siblingSales } = await admin
-            .from('ShiftSale')
-            .select('*')
-            .eq('shift_id', id)
-            .is('checklist_item_id', null)
-            .order('created_at', { ascending: true });
+        // How many clerk rows the form opens with (migration 057; 2 before it).
+        const { data: biz } = await admin
+            .from('Business')
+            .select('sales_entry_default_clerks')
+            .eq('business_id', authUser.business_id)
+            .maybeSingle();
+        const defaultClerks = normaliseDefaultClerks((biz as { sales_entry_default_clerks?: number } | null)?.sales_entry_default_clerks);
 
-        const allSales = [
-            ...(ctx.sale ? [ctx.sale] : []),
-            ...(siblingSales ?? []),
-        ];
+        // A clerk the person may still change: any, until clock-out (an approved
+        // one goes back to the owner if changed); after it, only one sent back.
+        const clerkOpen = (r: Record<string, unknown>) =>
+            ctx.canWrite && (ctx.onlyRejected ? approvalStatusOf(r) === 'rejected' : true);
 
         const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
         const checks: ClerkCheck[] = allSales.map((s) => {
@@ -223,15 +232,24 @@ export async function GET(
             notes: s.notes || '',
             entered_by_name: enteredByName,
             entered_at: s.submitted_at || s.created_at,
+            approval_status: approvalStatusOf(s),
+            approval_decided_at: s.approval_decided_at ?? null,
+            rejection_reason: s.rejection_reason ?? null,
+            can_edit: clerkOpen(s),
         }));
 
         // 30-minute links: a drawer stays open while the owner reads. Purged by the
         // 30-day cleanup, or never uploaded: that photo is skipped
         // and the figures stand on their own.
+        // Every photo on the entry, once. A photo that belongs only to clerks
+        // already approved is locked: it is their evidence and stays.
+        const openPhotoPaths = new Set(allSales.filter(clerkOpen).flatMap((r) => photoPaths(r)));
+        const everyPath = Array.from(new Set(allSales.flatMap((r) => photoPaths(r))));
         const photos = ctx.canSeeFigures
-            ? await Promise.all(photoPaths(ctx.sale).map(async (path) => ({
+            ? await Promise.all(everyPath.map(async (path) => ({
                 path,
                 url: await createSignedUrl('sales-dockets', path, 30 * 60).catch(() => null),
+                locked: !openPhotoPaths.has(path),
             })))
             : [];
         const imageUrls = photos.map((p) => p.url).filter((u): u is string => !!u);
@@ -255,15 +273,21 @@ export async function GET(
             },
             approval: ctx.sale
                 ? {
-                    status: approvalStatusOf(ctx.sale),
-                    decided_at: ctx.sale.approval_decided_at ?? null,
+                    status: entryApprovalStatus(allSales) ?? 'pending',
+                    decided_at: decisive?.approval_decided_at ?? null,
                     decided_by_name: decidedByName,
-                    rejection_reason: ctx.sale.rejection_reason ?? null,
+                    rejection_reason: sentBack?.rejection_reason ?? null,
+                    waiting: allSales.filter((r) => approvalStatusOf(r) === 'pending').length,
+                    approved: allSales.filter((r) => approvalStatusOf(r) === 'approved').length,
+                    rejected: allSales.filter((r) => approvalStatusOf(r) === 'rejected').length,
                 }
                 : null,
-            // Only the owner approves or rejects, and only an entry still waiting.
-            can_decide: isOwnerUser(authUser) && !!ctx.sale && approvalStatusOf(ctx.sale) === 'pending',
+            // Only the owner decides, and only clerks still waiting.
+            can_decide: isOwnerUser(authUser) && allSales.some((r) => approvalStatusOf(r) === 'pending'),
             can_edit: ctx.canWrite,
+            // After clock-out only the clerks sent back can change; none can be added.
+            only_rejected: ctx.onlyRejected,
+            default_clerks: defaultClerks,
             can_see_figures: ctx.canSeeFigures,
             read_only_reason: ctx.readOnlyReason,
             threshold,
@@ -297,7 +321,6 @@ export async function PUT(
 
         const body = await request.json();
         const admin = createAdminClient();
-        const previous = ctx.sale;
 
         // Photos are OPTIONAL. If provided, validate them:
         const sentPaths: unknown[] = Array.isArray(body.image_paths) && body.image_paths.length > 0
@@ -310,8 +333,6 @@ export async function PUT(
         if (imagePaths.some((p) => !p.startsWith(`${authUser.business_id}/`) || p.includes('..'))) {
             return errorResponse('That photo does not belong to this business.', 400);
         }
-        const hasPhotos = imagePaths.length > 0;
-        const imagePath = hasPhotos ? imagePaths[0] : null;
 
         // Parse clerks: support body.clerks (array) or top-level single clerk fields
         interface RawClerk {
@@ -392,132 +413,205 @@ export async function PUT(
             };
         });
 
-        const firstClerk = clerks[0];
-        const figures = perClerk[0].figures;
-
         const tradingDate = ctx.shift.shift_date || (isDateKey(body.trading_date) ? body.trading_date : new Date().toISOString().slice(0, 10));
         const employeeName = [authUser.first_name, authUser.last_name].filter(Boolean).join(' ') || 'Staff';
 
-        // Who entered it. reviewed_by / entered_by pointed at "User" rows, which
-        // plain employees do not have, and every staff submit failed with
-        // ShiftSale_reviewed_by_fkey. Migration 056 points them at auth.users;
-        // until it is run, writeAdapting retries with both null and the person
-        // is named by entered_by_employee_id (always set).
+        // Who entered it. Migration 056 points entered_by / reviewed_by at
+        // auth.users; before it, writeAdapting retries with both null and the
+        // person is named by entered_by_employee_id (always set).
         const userRef: string | null = authUser.user_id;
-        const operatorLabel = (firstClerk.operator_label || '').trim() || 'Clerk 1';
-
         const now = new Date().toISOString();
-        const primaryPayload = {
-            business_id: authUser.business_id,
-            trading_date: tradingDate,
-            register_number: null,
-            shift_number: null,
-            shift_identifier: null,
-            receipt_number: null,
-            operator_label: operatorLabel,
-            ...figures,
-            source: hasPhotos ? ('image' as const) : ('manual' as const),
-            image_bucket: hasPhotos ? 'sales-dockets' : null,
-            image_path: imagePath,
-            image_paths: hasPhotos ? imagePaths : [],
-            extraction_model: hasPhotos && typeof body.extraction_model === 'string' ? body.extraction_model.slice(0, 120) : null,
-            extraction_payload: hasPhotos ? (body.extraction_payload ?? null) : null,
-            extraction_confidence: hasPhotos ? (body.extraction_confidence ?? null) : null,
-            notes: typeof firstClerk.notes === 'string' && firstClerk.notes.trim() ? firstClerk.notes.trim().slice(0, 1000) : null,
-            reviewed_by: userRef,
-            reviewed_at: now,
-            shift_id: ctx.shift.shift_id,
-            checklist_item_id: itemId,
-            entered_by: userRef,
-            entered_by_employee_id: ctx.shift.employee_id,
-            safe_drop_slip_total: null,
-            ...perClerk[0].safeDrop,
-            ...PENDING_APPROVAL,
+
+        /*
+         * Each clerk is its own row and is approved on its own (2026-11-07), so
+         * rows are matched by id, never by position:
+         *   - until clock-out every clerk can be changed or removed, approved
+         *     ones included (no lock): an approved clerk sent back unchanged
+         *     stays approved; a changed one goes back to the owner (pending),
+         *     so the owner never approved figures other than those counted;
+         *   - a clerk without an id is new (the next register, closed later);
+         *   - a clerk that is no longer sent was removed;
+         *   - after clock-out, only the clerks the owner sent back may change.
+         * The task's own row (checklist_item_id) is always clerk 1 of the entry
+         * and is never deleted while the task points at it.
+         */
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        type Row = Record<string, any>;
+        const existing: Row[] = ctx.rows;
+        const byId = new Map(existing.map((r) => [r.shift_sale_id as string, r]));
+        const primary: Row | null = existing.find((r) => r.checklist_item_id === itemId) ?? null;
+        const isOpen = (r: Row) => (ctx.onlyRejected ? approvalStatusOf(r) === 'rejected' : true);
+
+        // Is what was sent for an approved clerk exactly what the owner approved?
+        const same = (a: unknown, b: unknown) => {
+            const n = (v: unknown) => (v === null || v === undefined || v === '' ? null : Math.round(Number(v) * 100) / 100);
+            return n(a) === n(b);
+        };
+        const unchanged = (row: Row, index: number) => {
+            const c = clerks[index];
+            const f = perClerk[index].figures as unknown as Record<string, unknown>;
+            const label = (c.operator_label || '').trim() || `Clerk ${index + 1}`;
+            const notes = typeof c.notes === 'string' && c.notes.trim() ? c.notes.trim().slice(0, 1000) : null;
+            return label === (row.operator_label ?? '')
+                && same(f.cash_sales, row.cash_sales)
+                && same(f.eftpos_sales, row.eftpos_sales)
+                // No safe drop is saved as 0: blank and 0 are the same here.
+                && same(f.safe_drop_total ?? 0, row.safe_drop_total ?? 0)
+                && same(perClerk[index].safeDrop.drawer_variance, row.drawer_variance)
+                && (notes ?? null) === (row.notes ?? null)
+                && photoPaths(row).every((p) => imagePaths.includes(p));
         };
 
-        const writeSale = (row: Record<string, unknown>) => previous
-            ? admin
-                .from('ShiftSale')
-                .update({ ...row, updated_at: now, edit_count: (previous.edit_count ?? 0) + 1 })
-                .eq('shift_sale_id', previous.shift_sale_id)
-                .select()
-                .single()
-            : admin
-                .from('ShiftSale')
-                .insert({ ...row, submitted_at: now })
-                .select()
-                .single();
-
-        const { data: sale, error } = await writeAdapting(writeSale, primaryPayload);
-        if (error) {
-            return errorResponse(error.message, 400);
+        const plans: Array<{ index: number; target: Row | null }> = [];
+        const sentIds = new Set<string>();
+        // Approved clerks sent back unchanged: left as they are (their photos too).
+        const keptApproved: Row[] = [];
+        for (const [index, c] of clerks.entries()) {
+            const row = c.shift_sale_id ? byId.get(c.shift_sale_id) : undefined;
+            if (row && !isOpen(row)) { sentIds.add(row.shift_sale_id); continue; }
+            if (row && approvalStatusOf(row) === 'approved' && unchanged(row, index)) {
+                sentIds.add(row.shift_sale_id);
+                keptApproved.push(row);
+                continue;
+            }
+            if (row) { sentIds.add(row.shift_sale_id); plans.push({ index, target: row }); continue; }
+            if (ctx.onlyRejected) {
+                return errorResponse('After clock-out you can only fix the clerks the owner sent back.', 403);
+            }
+            plans.push({ index, target: null });
+        }
+        // Removed: open rows the person no longer sends.
+        let removed = existing.filter((r) => isOpen(r) && !sentIds.has(r.shift_sale_id));
+        if (plans.length === 0 && !removed.some((r) => r.checklist_item_id === null)) {
+            return errorResponse(
+                removed.length > 0
+                    ? 'The first clerk entered cannot be removed on its own. Change its figures instead.'
+                    : 'Nothing has changed. Edit a clerk or add the next one, then submit.',
+                400,
+            );
+        }
+        // Clerk 1's row stays (the task points at it): reuse it for a new clerk,
+        // or, failing that, for the next open clerk, whose own row then goes.
+        if (primary && removed.some((r) => r.shift_sale_id === primary.shift_sale_id)) {
+            const reuse = plans.find((p) => p.target === null)
+                ?? plans.find((p) => p.target && p.target.shift_sale_id !== primary.shift_sale_id);
+            if (reuse) {
+                if (reuse.target) removed.push(reuse.target);
+                reuse.target = primary;
+                removed = removed.filter((r) => r.shift_sale_id !== primary.shift_sale_id);
+            }
         }
 
-        // Secondary clerks (if more than 1 clerk)
-        const { data: existingSiblings } = await admin
-            .from('ShiftSale')
-            .select('shift_sale_id')
-            .eq('shift_id', ctx.shift.shift_id)
-            .is('checklist_item_id', null);
+        // Photos: those on approved (closed) clerks stay theirs; every other
+        // photo kept on screen belongs to the clerks written now.
+        const closedRows = [...existing.filter((r) => !isOpen(r)), ...keptApproved];
+        const closedPaths = new Set(closedRows.flatMap((r) => photoPaths(r)));
+        const openPaths = imagePaths.filter((p) => !closedPaths.has(p));
+        const rowHasPhotos = openPaths.length > 0;
 
-        const siblingIds = (existingSiblings ?? []).map((s) => s.shift_sale_id);
-        const keptSiblingIds: string[] = [];
-
-        for (const [idx, extra] of clerks.slice(1).entries()) {
-            const extraFigures = perClerk[idx + 1].figures;
-            const extraPayload = {
+        const rowPayload = (planIndex: number, isPrimaryRow: boolean) => {
+            const { index } = plans[planIndex];
+            const c = clerks[index];
+            return {
                 business_id: authUser.business_id,
                 trading_date: tradingDate,
                 register_number: null,
                 shift_number: null,
                 shift_identifier: null,
                 receipt_number: null,
-                operator_label: (extra.operator_label || '').trim() || `Clerk ${idx + 2}`,
-                ...extraFigures,
-                ...perClerk[idx + 1].safeDrop,
+                operator_label: (c.operator_label || '').trim() || `Clerk ${index + 1}`,
+                ...perClerk[index].figures,
+                ...perClerk[index].safeDrop,
                 ...PENDING_APPROVAL,
-                source: hasPhotos ? ('image' as const) : ('manual' as const),
-                image_bucket: hasPhotos ? 'sales-dockets' : null,
-                image_path: imagePath,
-                image_paths: hasPhotos ? imagePaths : [],
-                notes: typeof extra.notes === 'string' && extra.notes.trim() ? extra.notes.trim().slice(0, 1000) : null,
+                source: rowHasPhotos ? ('image' as const) : ('manual' as const),
+                image_bucket: rowHasPhotos ? 'sales-dockets' : null,
+                image_path: openPaths[0] ?? null,
+                image_paths: openPaths,
+                // The reading is kept once, on the first clerk written.
+                extraction_model: planIndex === 0 && rowHasPhotos && typeof body.extraction_model === 'string' ? body.extraction_model.slice(0, 120) : null,
+                extraction_payload: planIndex === 0 && rowHasPhotos ? (body.extraction_payload ?? null) : null,
+                extraction_confidence: planIndex === 0 && rowHasPhotos ? (body.extraction_confidence ?? null) : null,
+                notes: typeof c.notes === 'string' && c.notes.trim() ? c.notes.trim().slice(0, 1000) : null,
                 reviewed_by: userRef,
                 reviewed_at: now,
                 shift_id: ctx.shift.shift_id,
-                checklist_item_id: null,
+                checklist_item_id: isPrimaryRow ? itemId : null,
                 entered_by: userRef,
                 entered_by_employee_id: ctx.shift.employee_id,
+                ...(isPrimaryRow ? { safe_drop_slip_total: null } : {}),
             };
+        };
 
-            const existingId = extra.shift_sale_id && siblingIds.includes(extra.shift_sale_id)
-                ? extra.shift_sale_id
-                : (idx < siblingIds.length ? siblingIds[idx] : null);
+        // Only removals (an extra clerk taken off): delete, update the totals, done.
+        if (plans.length === 0) {
+            const gone = removed.filter((r) => r.checklist_item_id === null);
+            await admin
+                .from('ShiftSale')
+                .delete()
+                .in('shift_sale_id', gone.map((r) => r.shift_sale_id))
+                .is('checklist_item_id', null);
+            await syncDailySalesForDates(admin, authUser.business_id, [tradingDate, ...gone.map((r) => r.trading_date)]);
+            await logAudit({
+                businessId: authUser.business_id,
+                tableName: 'ShiftSale',
+                recordId: gone[0].shift_sale_id,
+                action: 'DELETE',
+                changedBy: authUser.user_id,
+                beforeValue: { clerks: gone.map((r) => publicSale(r, true)) },
+                reason: 'Sales Entry clerk removed before clock-out',
+            });
+            return successResponse({ removed: gone.length }, `Removed ${gone.map((r) => r.operator_label || 'a clerk').join(', ')}.`);
+        }
 
-            const writeSibling = (row: Record<string, unknown>) => existingId
+        // With no clerk 1 row yet, the first new clerk becomes it.
+        if (!primary) {
+            const first = plans.find((p) => p.target === null);
+            if (first) (first as { primaryInsert?: boolean }).primaryInsert = true;
+        }
+
+        const written: Row[] = [];
+        for (const [planIndex, plan] of plans.entries()) {
+            const isPrimaryRow = plan.target
+                ? plan.target.shift_sale_id === primary?.shift_sale_id
+                : !!(plan as { primaryInsert?: boolean }).primaryInsert;
+            const payload = rowPayload(planIndex, isPrimaryRow);
+            const target = plan.target;
+            const write = (row: Record<string, unknown>) => target
                 ? admin
                     .from('ShiftSale')
-                    .update({ ...row, updated_at: now })
-                    .eq('shift_sale_id', existingId)
-                    .select('shift_sale_id')
+                    .update({ ...row, updated_at: now, edit_count: (target.edit_count ?? 0) + 1 })
+                    .eq('shift_sale_id', target.shift_sale_id)
+                    .select()
                     .single()
                 : admin
                     .from('ShiftSale')
                     .insert({ ...row, submitted_at: now })
-                    .select('shift_sale_id')
+                    .select()
                     .single();
-            const { data: written, error: siblingError } = await writeAdapting(writeSibling, extraPayload);
-            if (siblingError) console.error('[sales-entry] Clerk row not saved:', siblingError.message);
-            const savedId = existingId ?? written?.shift_sale_id;
-            if (savedId) keptSiblingIds.push(savedId);
+            const { data: savedRow, error } = await writeAdapting(write, payload);
+            if (error) {
+                // Clerk 1 is the entry: without it nothing was submitted.
+                if (isPrimaryRow || written.length === 0) return errorResponse(error.message, 400);
+                console.error('[sales-entry] Clerk row not saved:', error.message);
+                continue;
+            }
+            written.push({ ...savedRow, _index: plan.index, _primary: isPrimaryRow });
         }
 
-        const toDelete = siblingIds.filter((sid) => !keptSiblingIds.includes(sid));
-        if (toDelete.length > 0) {
+        if (removed.length > 0) {
             await admin
                 .from('ShiftSale')
                 .delete()
-                .in('shift_sale_id', toDelete);
+                .in('shift_sale_id', removed.map((r) => r.shift_sale_id))
+                .is('checklist_item_id', null);
         }
+
+        const sale: Row = written.find((r) => r._primary) ?? primary ?? written[0];
+        const writtenClerks = written.map((r) => perClerk[r._index as number]);
+        const figures = writtenClerks[0].figures;
+        const operatorLabel = (clerks[written[0]._index as number].operator_label || '').trim() || 'Clerk 1';
+        const previous = primary;
+
 
         // Complete the task — only ever here, never by a tick. Tried twice: a
         // failure here once left the person told "you can clock out" while the
@@ -541,11 +635,13 @@ export async function PUT(
         if (itemError) console.error('[sales-entry] Task completion failed twice:', itemError.message);
 
         // A replaced photo is not evidence of anything any more.
-        const replaced = photoPaths(previous).filter((p) => !imagePaths.includes(p));
+        const keptPaths = new Set([...imagePaths, ...closedPaths]);
+        const replaced = Array.from(new Set([...plans.flatMap((p) => photoPaths(p.target)), ...removed.flatMap((r) => photoPaths(r))]))
+            .filter((p) => !keptPaths.has(p));
         await Promise.all(replaced.map((p) => deleteFile('sales-dockets', p).catch((e) =>
             console.warn('[sales-entry] Old docket photo not removed:', e?.message))));
 
-        await syncDailySalesForDates(admin, authUser.business_id, [tradingDate, previous?.trading_date]);
+        await syncDailySalesForDates(admin, authUser.business_id, [tradingDate, ...plans.map((p) => p.target?.trading_date), ...removed.map((r) => r.trading_date)]);
 
         await logAudit({
             businessId: authUser.business_id,
@@ -558,7 +654,7 @@ export async function PUT(
             reason: previous ? 'Sales Entry task resubmitted' : 'Sales Entry task submitted',
         });
 
-        const checks = perClerk.map((c) => c.check);
+        const checks = writtenClerks.map((c) => c.check);
         const variance = overallVariance(checks);
         const reconciliation = reconcileShift(figures);
 
@@ -576,25 +672,27 @@ export async function PUT(
                 cashSales: figures.cash_sales,
                 eftposSales: figures.eftpos_sales,
                 variance,
-                clerks: perClerk.map((c) => ({
+                // Only the clerks submitted now: approved ones were already heard about.
+                clerks: writtenClerks.map((c) => ({
                     operator_label: c.check.operator_label,
                     cash_sales: c.figures.cash_sales,
                     eftpos_sales: c.figures.eftpos_sales,
                     flagged: c.check.flagged,
                     warning: c.check.flagged ? mismatchSentence(c.check) : null,
                 })),
-                resubmitted: !!previous,
+                resubmitted: plans.some((p) => p.target !== null),
             });
         } catch (e) {
             console.error('[sales-entry] Owner notification failed:', e);
         }
 
+        const names = writtenClerks.map((c) => c.check.operator_label).join(', ');
         return successResponse(
-            { sale: publicSale(sale, true), variance, reconciliation },
+            { sale: publicSale(sale, true), variance, reconciliation, submitted_clerks: writtenClerks.length },
             variance.flagged
-                ? `Sales submitted. ${variance.reasons.join(' ')} The owner has been told.`
-                : previous ? 'Sales updated.' : 'Sales submitted.',
-            previous ? 200 : 201,
+                ? `Sales submitted for ${names}. ${variance.reasons.join(' ')} The owner has been told.`
+                : `Sales submitted for ${names}.`,
+            plans.some((p) => p.target === null) ? 201 : 200,
         );
     } catch (err) {
         console.error('Submit sales task error:', err);

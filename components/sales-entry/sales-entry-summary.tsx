@@ -39,12 +39,18 @@ export interface SalesTaskResponse {
         notes?: string;
         entered_by_name?: string | null;
         entered_at?: string | null;
+        /** This clerk's own decision: each clerk is approved on its own. */
+        approval_status?: "pending" | "approved" | "rejected";
+        approval_decided_at?: string | null;
+        rejection_reason?: string | null;
+        /** The person may still change this clerk. */
+        can_edit?: boolean;
     }>;
     image_url: string | null;
     /** Every receipt photo (migration 052), signed for 5 minutes. */
     image_urls?: string[];
     /** Each saved photo's storage path and signed link (null when it has been purged). */
-    image_photos?: Array<{ path: string; url: string | null }>;
+    image_photos?: Array<{ path: string; url: string | null; locked?: boolean }>;
     entered_by_name: string | null;
     /** Employee ID of the person who entered it (or who is on the shift). */
     entered_by_employee_id?: string | null;
@@ -55,10 +61,18 @@ export interface SalesTaskResponse {
         decided_at: string | null;
         decided_by_name: string | null;
         rejection_reason: string | null;
+        /** Clerks waiting, approved, and sent back. */
+        waiting?: number;
+        approved?: number;
+        rejected?: number;
     } | null;
     /** The caller is the owner and the entry is waiting for a decision. */
     can_decide?: boolean;
     can_edit: boolean;
+    /** After clock-out only the clerks sent back may change; none can be added. */
+    only_rejected?: boolean;
+    /** How many clerk rows the form opens with (owner setting, migration 057). */
+    default_clerks?: number;
     can_see_figures: boolean;
     read_only_reason: string | null;
     threshold: number;
@@ -191,7 +205,15 @@ export function SalesEntrySummary({
                         <div key={clerk.shift_sale_id ?? i} className={cn("px-3 py-3", i > 0 && "border-t border-[hsl(var(--border))]")}>
                             {/* The same fields as the sales forms; the POS check only when a docket was read. */}
                             <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 @sm:grid-cols-4">
-                                <Figure label="Clerk" value={clerk.operator_label || "—"} />
+                                <Figure
+                                    label="Clerk"
+                                    value={
+                                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                                            {clerk.operator_label || "—"}
+                                            {clerk.approval_status && <SalesApprovalBadge status={clerk.approval_status} />}
+                                        </span>
+                                    }
+                                />
                                 <Figure label="Cash sales" value={money(clerk.cash_sales)} />
                                 <Figure label="Card sales" value={money(clerk.eftpos_sales)} />
                                 {clerk.difference !== null && clerk.difference !== undefined ? (
@@ -265,14 +287,19 @@ export function SalesEntrySummary({
 
             {data.can_decide && !hideActions && (
                 <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
-                    <SalesApprovalActions shiftId={shiftId} itemId={itemId} onDone={onDecided} />
+                    {(data.approval?.waiting ?? 0) > 0 && (data.approval?.approved ?? 0) + (data.approval?.rejected ?? 0) > 0 && (
+                        <p className="mb-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+                            Your decision covers the {data.approval?.waiting === 1 ? "clerk" : `${data.approval?.waiting} clerks`} waiting; clerks already decided keep their decision.
+                        </p>
+                    )}
+                    <SalesApprovalActions shiftId={shiftId} itemId={itemId} onDone={onDecided} waiting={data.approval?.waiting ?? 1} />
                 </div>
             )}
         </section>
     );
 }
 
-function Figure({ label, value, tone }: { label: string; value: string; tone?: "ok" | "bad" }) {
+function Figure({ label, value, tone }: { label: string; value: React.ReactNode; tone?: "ok" | "bad" }) {
     return (
         <div className="min-w-0">
             <dt className="text-[11px] text-[hsl(var(--muted-foreground))]">{label}</dt>

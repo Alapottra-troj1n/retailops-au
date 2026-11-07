@@ -16,20 +16,20 @@ function query(table: string) {
     const q: any = {
         select: () => q,
         eq: (c: string, v: unknown) => { filters.push([c, v]); return q; },
-        not: () => q,
+        not: (c: string, op: string, v: unknown) => { if (op === 'is' && v === null) filters.push([`notnull:${c}`, true]); return q; },
         is: (c: string, v: unknown) => { filters.push([`is:${c}`, v]); return q; },
         in: (c: string, v: unknown[]) => { filters.push([`in:${c}`, v]); return q; },
         order: () => q,
         limit: () => q,
         then: (res: any, rej: any) => {
-            if (table === 'ShiftSale' && !filters.some(([c]) => c === 'is:checklist_item_id')) saleFilters = filters;
+            if (table === 'ShiftSale' && filters.some(([c]) => c === 'notnull:shift_id')) saleFilters = filters;
             let rows = tables[table] ?? [];
             for (const [c, v] of filters) {
                 if (c.startsWith('in:')) rows = rows.filter((r) => (v as unknown[]).includes(r[c.slice(3)]));
-                else if (c.startsWith('is:')) rows = rows.filter((r) => r[c.slice(3)] === v);
+                else if (c.startsWith('is:')) rows = rows.filter((r) => (r[c.slice(3)] ?? null) === v);
+                else if (c.startsWith('notnull:')) rows = rows.filter((r) => r[c.slice(8)] !== null && r[c.slice(8)] !== undefined);
                 else if (c !== 'business_id') rows = rows.filter((r) => r[c] === v);
             }
-            if (table === 'ShiftSale' && !filters.some(([c]) => c === 'is:checklist_item_id')) rows = rows.filter((r) => r.checklist_item_id);
             return Promise.resolve({ data: rows, error: null }).then(res, rej);
         },
     };
@@ -60,37 +60,62 @@ beforeEach(() => {
             sale({ shift_sale_id: 'new', checklist_item_id: 'item-live', approval_status: 'pending', submitted_at: '2026-11-06T11:38:00Z' }),
             sale({ shift_sale_id: 'old', checklist_item_id: 'item-gone', approval_status: 'rejected', submitted_at: '2026-11-06T11:14:00Z' }),
         ],
-        ShiftChecklistItem: [{ checklist_item_id: 'item-live' }],
+        ShiftChecklistItem: [{ checklist_item_id: 'item-live', shift_id: 'shift-1' }],
         Shift: [{ shift_id: 'shift-1', employee_id: 'FRE0002' }],
         Employee: [{ employee_id: 'FRE0002', first_name: 'Fred', last_name: 'Smith' }],
     };
 });
 
 describe('GET /api/sales/approvals', () => {
-    it('from a notification, opens the entry waiting, not an older one whose task was removed', async () => {
+    it('from a notification, opens the live entry, leaving out an older clerk row whose task was removed', async () => {
         const { body } = await call('shift_id=shift-1');
-        expect(body.data.entries.map((e: any) => e.checklist_item_id)).toEqual(['item-live']);
-        expect(body.data.entries[0].approval_status).toBe('pending');
+        expect(body.data.entries).toHaveLength(1);
+        const entry = body.data.entries[0];
+        expect(entry.checklist_item_id).toBe('item-live');
+        expect(entry.clerks.map((c: any) => c.shift_sale_id)).toEqual(['new']);
+        expect(entry.approval_status).toBe('pending');
     });
 
-    it('puts a pending entry before a newer decided one for the same shift', async () => {
-        tables.ShiftChecklistItem = [{ checklist_item_id: 'item-live' }, { checklist_item_id: 'item-gone' }];
-        tables.ShiftSale = [
-            sale({ shift_sale_id: 'b', checklist_item_id: 'item-gone', approval_status: 'rejected', submitted_at: '2026-11-06T12:00:00Z' }),
-            sale({ shift_sale_id: 'a', checklist_item_id: 'item-live', approval_status: 'pending', submitted_at: '2026-11-06T11:00:00Z' }),
-        ];
-        const { body } = await call('shift_id=shift-1');
-        expect(body.data.entries[0].checklist_item_id).toBe('item-live');
-    });
-
-    it('leaves entries whose task is gone out of the lists too', async () => {
+    it('leaves a clerk row whose task is gone out of the lists too', async () => {
         const { body } = await call('status=rejected');
         expect(body.data.entries).toEqual([]);
     });
 
-    it('count=1 returns only how many are waiting, for the menu badge', async () => {
+    it('count=1 returns only how many entries have a clerk waiting, for the menu badge', async () => {
         const { body } = await call('count=1');
         expect(body.data).toEqual({ count: 1, setup_required: false });
         expect(saleFilters).toContainEqual(['approval_status', 'pending']);
+    });
+
+    describe('each clerk is approved on its own (two registers)', () => {
+        beforeEach(() => {
+            tables.ShiftSale = [
+                // Clerk 1, submitted and approved at 3pm.
+                sale({ shift_sale_id: 'c1', checklist_item_id: 'item-live', operator_label: 'Clerk 1', cash_sales: 100, eftpos_sales: 200, approval_status: 'approved', submitted_at: '2026-11-06T15:00:00Z', created_at: '2026-11-06T15:00:00Z' }),
+                // Clerk 2, the second register, submitted at 6pm and waiting.
+                sale({ shift_sale_id: 'c2', checklist_item_id: null, operator_label: 'Clerk 2', cash_sales: 50, eftpos_sales: 70, approval_status: 'pending', submitted_at: '2026-11-06T18:00:00Z', created_at: '2026-11-06T18:00:00Z' }),
+            ];
+        });
+
+        it('lists the shift under Waiting with only the clerk waiting, and its own total', async () => {
+            const { body } = await call('status=pending');
+            expect(body.data.entries).toHaveLength(1);
+            const e = body.data.entries[0];
+            expect(e.checklist_item_id).toBe('item-live');
+            expect(e.clerks.map((c: any) => c.operator_label)).toEqual(['Clerk 2']);
+            expect(e.total).toBe(120);
+        });
+
+        it('keeps the approved clerk under Approved', async () => {
+            const { body } = await call('status=approved');
+            expect(body.data.entries[0].clerks.map((c: any) => c.operator_label)).toEqual(['Clerk 1']);
+        });
+
+        it('a shift lookup shows both clerks, clerk 1 first, with their own decisions', async () => {
+            const { body } = await call('shift_id=shift-1');
+            const e = body.data.entries[0];
+            expect(e.clerks.map((c: any) => [c.operator_label, c.approval_status])).toEqual([['Clerk 1', 'approved'], ['Clerk 2', 'pending']]);
+            expect(e.approval_status).toBe('pending');
+        });
     });
 });

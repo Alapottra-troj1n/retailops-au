@@ -14,6 +14,7 @@ function query(table: string) {
         select: () => q,
         eq: (c: string, v: unknown) => { if (table === 'AttendanceLog') attendanceFilters.push([c, v]); return q; },
         gte: (c: string, v: unknown) => { if (table === 'AttendanceLog') attendanceFilters.push([`gte:${c}`, v]); return q; },
+        is: () => q,
         order: () => q,
         limit: () => q,
         maybeSingle: () => Promise.resolve(tables[table] ?? { data: null, error: null }),

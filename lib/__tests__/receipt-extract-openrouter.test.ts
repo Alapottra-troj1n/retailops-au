@@ -120,6 +120,27 @@ describe('OpenRouter receipt extractor', () => {
         expect(result.warnings[0]).toMatch(/No shift figures/);
     });
 
+    describe('no dearer retry that cannot help (2026-11-07)', () => {
+        it('a busy service (429) is not retried on the backup model', async () => {
+            fetchMock.mockImplementation(async () => new Response('{}', { status: 429 }));
+            await getReceiptExtractor().extract(INPUT);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('a network failure or timeout is not retried on the backup model', async () => {
+            fetchMock.mockRejectedValue(new Error('The operation was aborted due to timeout'));
+            await getReceiptExtractor().extract(INPUT);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('a reply with no reading still goes to the backup model once', async () => {
+            fetchMock.mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'hi' } }] }), { status: 200 }));
+            await getReceiptExtractor().extract(INPUT);
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(JSON.parse(fetchMock.mock.calls[1][1].body).model).toBe(OPENROUTER_FALLBACK_MODEL);
+        });
+    });
+
     describe('Opus backup when Sonnet does not work', () => {
         const ok = (model: string) => new Response(JSON.stringify({
             model,

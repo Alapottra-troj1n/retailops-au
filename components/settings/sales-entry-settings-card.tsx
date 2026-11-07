@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { NativeSelect } from "@/components/ui/native-select";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
-import { BellRing, ChevronDown, ChevronUp, Receipt } from "lucide-react";
+import { BellRing, ChevronDown, ChevronUp, Minus, Plus, Receipt, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NewFeatureBadge } from "@/components/sales-entry/sales-entry-badges";
 import {
@@ -18,6 +18,9 @@ import {
     SALES_VARIANCE_MAX_THRESHOLD,
     SALES_VARIANCE_MIN_THRESHOLD,
     SALES_VARIANCE_PRESETS,
+    SALES_DEFAULT_CLERKS,
+    SALES_MAX_CLERKS,
+    SALES_MIN_CLERKS,
     SALES_REMINDER_DEFAULTS,
     SALES_REMINDER_LEAD_OPTIONS,
     describeLead,
@@ -41,6 +44,8 @@ const QUERY_KEY = ["sales-entry-settings"];
 
 interface SalesEntrySettings extends SalesReminderSettings {
     sales_variance_threshold: number;
+    /** Clerk rows the staff form opens with (migration 057). */
+    sales_entry_default_clerks: number;
 }
 
 export function SalesEntrySettingsCard() {
@@ -55,6 +60,7 @@ export function SalesEntrySettingsCard() {
     const threshold = Number(data?.sales_variance_threshold ?? SALES_VARIANCE_DEFAULT_THRESHOLD);
     const reminder = data ? normaliseSalesReminderSettings(data) : SALES_REMINDER_DEFAULTS;
     const lead = reminder.sales_reminder_lead_minutes;
+    const clerks = Number(data?.sales_entry_default_clerks ?? SALES_DEFAULT_CLERKS);
     const leadOptions = (SALES_REMINDER_LEAD_OPTIONS as readonly number[]).includes(lead)
         ? SALES_REMINDER_LEAD_OPTIONS
         : [...SALES_REMINDER_LEAD_OPTIONS, lead].sort((a, b) => a - b);
@@ -97,7 +103,7 @@ export function SalesEntrySettingsCard() {
                         <Receipt size={20} /> Sales Entry <NewFeatureBadge />
                     </CardTitle>
                     <CardDescription>
-                        Mismatch alert at ${threshold.toFixed(2)}.{" "}
+                        {clerks} clerk{clerks === 1 ? "" : "s"} per entry. Mismatch alert at ${threshold.toFixed(2)}.{" "}
                         {reminder.sales_reminder_enabled
                             ? `Staff are reminded ${describeLead(lead)} before their shift ends.`
                             : "The before-clock-out reminder is off."}
@@ -114,6 +120,42 @@ export function SalesEntrySettingsCard() {
                         <div className="h-24 w-full animate-pulse bg-[hsl(var(--muted))] rounded-lg" />
                     ) : (
                         <div className="space-y-4">
+                            {/* How many clerk rows the staff form opens with */}
+                            <div className="flex flex-col gap-3 border-b border-[hsl(var(--border))] pb-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                                <div className="space-y-0.5">
+                                    <Label id="sales_default_clerks_label" className="flex items-center gap-1.5 text-sm font-semibold">
+                                        <Users size={15} className="text-[hsl(var(--muted-foreground))]" /> Clerks per sales entry
+                                    </Label>
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                                        How many clerk rows the staff form starts with — one per register. Staff can submit
+                                        each clerk on its own until they clock out, and add more if needed. Default: {SALES_DEFAULT_CLERKS}.
+                                    </p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2" role="group" aria-labelledby="sales_default_clerks_label">
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="icon"
+                                        aria-label="One fewer clerk"
+                                        disabled={save.isPending || clerks <= SALES_MIN_CLERKS}
+                                        onClick={() => save.mutate({ sales_entry_default_clerks: clerks - 1 })}
+                                    >
+                                        <Minus size={16} />
+                                    </Button>
+                                    <span className="w-10 text-center text-lg font-bold tabular-nums" aria-live="polite">{clerks}</span>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="icon"
+                                        aria-label="One more clerk"
+                                        disabled={save.isPending || clerks >= SALES_MAX_CLERKS}
+                                        onClick={() => save.mutate({ sales_entry_default_clerks: clerks + 1 })}
+                                    >
+                                        <Plus size={16} />
+                                    </Button>
+                                </div>
+                            </div>
+
                             <div className="space-y-0.5">
                                 <Label className="text-sm font-semibold">Mismatch limit</Label>
                                 <p className="text-xs text-[hsl(var(--muted-foreground))]">

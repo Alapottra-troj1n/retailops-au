@@ -282,3 +282,97 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
   - The Waiting tab on the Sales page also shows the count.
 - **Tests:** lib/__tests__/sales-approvals-route.test.ts, 4 tests. Full suite 1852/1852. eslint is clean apart from an error that was already at sidebar.tsx:602.
 - **Not checked in the browser.**
+
+## 2026-11-07: One clerk at a time, default clerks, read only new photos
+
+### Each clerk is submitted and approved on its own
+- **Problem:** the owner approved the whole entry at once, and an approved entry was locked. In a supermarket with two registers, clerk 2 (closing later) could not be added once clerk 1 had been approved.
+- **Model:** each clerk is still its own `ShiftSale` row. Clerk 1 has `checklist_item_id`; the others have it null. Each row now carries its own `approval_status`.
+  - `entryApprovalStatus(rows)` (lib/sales-approval.ts) rolls them up: rejected if any clerk is sent back, else pending if any is waiting, else approved.
+- **Context** (`loadSalesTaskContext`, lib/sales-entry-server.ts):
+  - It loads every clerk row and adds `rows`, `approval` and `onlyRejected`.
+  - "Approved, can no longer be changed" no longer locks the entry. The entry stays open until clock-out, the shift window closing, or not being clocked in.
+  - A sent-back clerk can still be fixed after clock-out (`onlyRejected`). In that mode no clerk can be added.
+- **PUT …/sales** matches rows by `shift_sale_id`:
+  - An approved clerk is ignored, even if it is sent.
+  - A clerk without an id is inserted.
+  - An open clerk that is no longer sent is deleted. The delete is guarded with `checklist_item_id IS NULL` and `approval_status <> 'approved'`.
+  - Clerk 1's row is never deleted; it is reused for a new clerk instead.
+  - Photos on approved clerks stay theirs. The other photos on screen go to the clerks written now.
+  - The owner is notified only about the clerks written now. If every clerk is approved and nothing new is sent, the submit is refused with a 400.
+- **Owner decision** (`decideSalesEntry`) covers the clerks waiting (`IN waitingIds AND approval_status = 'pending'`). It never touches a decided clerk. Its 409 messages say what is going on.
+- **Clock-out gate and forgotten clock-out:** a sent-back clerk can be any row on the shift, not only clerk 1's.
+- **GET …/sales** now returns:
+  - per clerk: `approval_status`, `rejection_reason` and `can_edit`;
+  - for the entry: `approval.{waiting, approved, rejected}` counts, `only_rejected` and `default_clerks`;
+  - `image_photos[].locked`.
+- **GET /api/sales/approvals** groups by shift.
+  - Each tab lists the shifts with a clerk in that state, showing only those clerks. A second register's clerk shows under Waiting on its own.
+  - `shift_id=` returns the whole entry, clerk 1 first.
+  - `count=1` counts shifts with a clerk waiting.
+- **Dialog:**
+  - Each clerk shows a chip: Approved (locked, counted in totals), Waiting for owner, or Sent back with the reason.
+  - Locked clerks and their photos can't be edited or removed.
+  - "Add another clerk" is hidden in `only_rejected` mode.
+  - The submit button names what is being sent: "Submit Clerk 2", "Submit 2 clerks" or "Resubmit sales".
+- **Owner review:** the buttons read "Approve 2 clerks" or "Send back 2 clerks", with a note that decided clerks keep their decision. The summary shows each clerk's own badge.
+
+### Default clerks per entry (migration 057, NOT run yet)
+- `Business.sales_entry_default_clerks` int, default 2, CHECK 1–10.
+- Settings → Sales Entry has a −/+ stepper.
+- `/api/business/sales-entry-settings` GET/PATCH. Before 057 it reads 2 and the other settings still save.
+- The form opens with that many rows, padded after the saved clerks. Blank rows are never submitted.
+
+### AI reading: only new photos, cheaper retries, real progress
+- `…/sales/extract` reads only the new `file`s. `keep_paths` are checked for ownership and returned in order, never downloaded or sent again. It returns `read_count`.
+- The client merges the reading with `mergeReadClerks` (lib/sales-entry.ts):
+  - a clerk with the same name has its empty fields filled (for example, a slip photographed after the docket);
+  - otherwise the next blank open row is filled, else a row is added;
+  - locked rows and notes the person typed are never touched.
+- lib/receipt-extract.ts: a 429 (busy) or a network failure/timeout is no longer retried on Opus. Only a reply with no reading still falls back once. Before, a timeout could cost up to two minutes of waiting and an Opus call.
+- **Loading UI:** a three-step panel (Preparing → Uploading n% → Reading).
+  - Upload progress is real, using XHR `upload.onprogress`.
+  - An elapsed-seconds counter appears while reading. After 20s it says the read is taking longer and that the figures can be typed in.
+  - The panel says photos already read are not read again.
+
+### Tests
+- New: sales-per-clerk (10), sales-extract-new-only (4), per-clerk PUT cases in sales-entry-task-route (4), and the retry rules in receipt-extract-openrouter (3).
+- sales-approvals-route was rewritten for grouping, including the two-register case.
+- Mocks gained `.is` and `.neq`.
+- Full suite: 1890/1890. tsc is clean. The lint problems in these folders were all there before; none are on changed lines.
+
+### Not done
+- Browser and device check of the dialog and the owner review.
+- Migration 057 on the database.
+
+### 2026-11-07 (later): No lock after approval until clock-out (user's request)
+- **Before clock-out every clerk can be edited or removed, approved ones included.**
+  - An approved clerk sent back unchanged (name, cash, card, safe drop, variance, notes, photos) is left alone and stays approved.
+  - A changed one is saved and goes back to pending, so the owner approves the figures that count.
+- The form only reports what really changed:
+  - "Changed — goes back to the owner" chip on an edited approved clerk;
+  - "Nothing has changed" blocks an empty submit;
+  - the button reads "Submit Clerk 2" or "Save changes".
+  The change check compares against a snapshot taken when the form opened.
+- **Removing only an extra clerk** deletes it and updates the totals (removal-only submit). Clerk 1 alone can't be removed: "Change its figures instead".
+- **After clock-out:** as before, only sent-back clerks can be fixed, and nothing can be added or removed.
+- **Tests:**
+  - An unchanged approved clerk is not written.
+  - A changed one goes back to pending.
+  - Nothing changed returns 400.
+  - An approved extra clerk can be removed before clock-out.
+  - Full suite: see below.
+
+
+### 2026-11-07: Compact sales entry in shift task lists, full entry in a dialog
+- The full `SalesEntrySummary` was squeezed into narrow task rows: the roster's Edit Shift → Checklist, and the attendance shift view.
+- New `components/sales-entry/sales-entry-compact.tsx` (`SalesEntryCompact`) shows one small card:
+  - who entered it;
+  - an approval badge and a mismatch badge;
+  - the total and the number of clerks (only for people allowed to see figures), with "n waiting" when some clerks are still waiting;
+  - when it was submitted and how many times it was edited;
+  - **View details**, which opens a sheet dialog with the full `SalesEntrySummary`: per-clerk figures and statuses, the POS check, notes, receipts, and the owner's Approve / Send back.
+- Clicks don't reach the task row underneath; React bubbles through portals, so they are stopped.
+- An approve or send-back closes the dialog. A receipt opens the page's own image viewer, where there is one.
+- Used in app/owner/roster, app/manager/roster, app/owner/attendance and app/manager/attendance in place of the inline summary.
+- tsc and eslint are clean. The detector reports only advisory 13px sizes, which are on DESIGN.md's Small step. 1892 tests pass. Not checked in the browser.

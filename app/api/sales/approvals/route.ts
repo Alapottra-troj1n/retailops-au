@@ -2,21 +2,32 @@ import { NextRequest } from 'next/server';
 import { requireRole } from '@/lib/auth';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { isMissingApprovalColumn, type SalesApprovalStatus } from '@/lib/sales-approval';
+import { approvalStatusOf, entryApprovalStatus, isMissingApprovalColumn, type SalesApprovalStatus } from '@/lib/sales-approval';
 
 /**
  * GET /api/sales/approvals?status=pending|rejected|approved  (default pending)
- * GET /api/sales/approvals?shift_id=…   that shift's entry, whatever its status
- *                                       (a notification link opens it); a
- *                                       pending one first, then the newest
- * GET /api/sales/approvals?count=1      just { count } of entries waiting, for
- *                                       the Sales badge in the menu
+ * GET /api/sales/approvals?shift_id=…   that shift's entry with every clerk,
+ *                                       whatever their status (a notification
+ *                                       link opens it)
+ * GET /api/sales/approvals?count=1      just { count } of entries with a clerk
+ *                                       waiting, for the Sales badge in the menu
  *
  * Sales Entries submitted by staff, for the owner to approve or reject
- * (migration 054). One entry per Sales Entry task, with every clerk on it
- * summed, and who entered it: name, employee ID, submitted and edited times.
- * Owner only.
+ * (migration 054). One entry per shift. Each clerk is approved on its own
+ * (2026-11-07), so a tab lists the shifts with a clerk in that state and
+ * shows those clerks: a second register's clerk submitted after the first
+ * was approved appears under Waiting by itself. Owner only.
  */
+const COLUMNS = 'shift_sale_id, shift_id, checklist_item_id, trading_date, operator_label, cash_sales, eftpos_sales, variance_flagged, entered_by, entered_by_employee_id, submitted_at, updated_at, edit_count, locked_at, image_path, approval_status, approval_decided_at, rejection_reason, created_at';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Row = Record<string, any>;
+
+function photoPathsOf(r: Row): string[] {
+    if (Array.isArray(r.image_paths) && r.image_paths.length > 0) return r.image_paths.filter(Boolean);
+    return r.image_path ? [r.image_path] : [];
+}
+
 export async function GET(request: NextRequest) {
     try {
         const authUser = await requireRole('owner');
@@ -26,72 +37,80 @@ export async function GET(request: NextRequest) {
         const status: SalesApprovalStatus = raw === 'rejected' || raw === 'approved' ? raw : 'pending';
         const shiftFilter = request.nextUrl.searchParams.get('shift_id');
         const countOnly = request.nextUrl.searchParams.get('count') === '1' && !shiftFilter;
+        const wanted: SalesApprovalStatus = countOnly ? 'pending' : status;
         const admin = createAdminClient();
 
-        const COLUMNS = 'shift_sale_id, shift_id, checklist_item_id, trading_date, operator_label, cash_sales, eftpos_sales, variance_flagged, entered_by, entered_by_employee_id, submitted_at, updated_at, edit_count, locked_at, image_path, approval_status, approval_decided_at, rejection_reason';
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const read = (columns: string): PromiseLike<{ data: any[] | null; error: { message: string } | null }> => {
+        // Every clerk row from a staff Sales Entry (rows on a shift), in this state
+        // or on this shift. The owner's own entries carry no shift and are not here.
+        const read = (columns: string): PromiseLike<{ data: Row[] | null; error: { message: string } | null }> => {
             const q = admin
                 .from('ShiftSale')
                 .select(columns)
                 .eq('business_id', authUser.business_id)
-                .not('checklist_item_id', 'is', null);
-            return (shiftFilter ? q.eq('shift_id', shiftFilter) : q.eq('approval_status', countOnly ? 'pending' : status))
-                // A shift lookup wants the latest entry; the waiting list, oldest first.
-                .order('submitted_at', { ascending: !shiftFilter && status === 'pending' })
-                .limit(200);
+                .not('shift_id', 'is', null);
+            return (shiftFilter ? q.eq('shift_id', shiftFilter) : q.eq('approval_status', wanted))
+                .order('submitted_at', { ascending: !shiftFilter && wanted === 'pending' })
+                .limit(500);
         };
-        // image_paths needs 052; without it, one photo per entry.
-        let { data: entries, error } = await read(`${COLUMNS}, image_paths`);
-        if (error && /image_paths/.test(error.message || '')) ({ data: entries, error } = await read(COLUMNS));
+        // image_paths needs 052; without it, one photo per row.
+        let { data: rows, error } = await read(`${COLUMNS}, image_paths`);
+        if (error && /image_paths/.test(error.message || '')) ({ data: rows, error } = await read(COLUMNS));
         if (error) {
             if (isMissingApprovalColumn(error)) {
                 return successResponse({ entries: [], count: 0, setup_required: true }, 'Run migration 054 to turn on sales approval.');
             }
             return errorResponse(error.message, 400);
         }
+        const list = rows ?? [];
+        const shiftIds = Array.from(new Set(list.map((r) => r.shift_id).filter(Boolean)));
 
-        // An entry whose task was later removed from the shift (task list
-        // rebuilt, shift reassigned) cannot be opened: its details read
-        // "Task not found", and the review dialog came up empty. Leave it out.
-        const itemIds = Array.from(new Set((entries ?? []).map((e) => e.checklist_item_id).filter(Boolean)));
+        // Each shift's Sales Entry task: its clerk 1 row carries the task id.
+        // A row whose task was later removed from the shift (task list rebuilt,
+        // shift reassigned) cannot be opened, so it is left out.
+        const { data: primaries } = shiftIds.length
+            ? await admin
+                .from('ShiftSale')
+                .select('shift_id, checklist_item_id')
+                .eq('business_id', authUser.business_id)
+                .in('shift_id', shiftIds)
+                .not('checklist_item_id', 'is', null)
+            : { data: [] };
+        const itemIds = Array.from(new Set((primaries ?? []).map((p: Row) => p.checklist_item_id)));
         const { data: liveItems } = itemIds.length
             ? await admin
                 .from('ShiftChecklistItem')
-                .select('checklist_item_id')
+                .select('checklist_item_id, shift_id')
                 .eq('business_id', authUser.business_id)
                 .in('checklist_item_id', itemIds)
             : { data: [] };
-        const live = new Set((liveItems ?? []).map((i: { checklist_item_id: string }) => i.checklist_item_id));
-        const rank = (e: { approval_status?: string }) => (e.approval_status === 'pending' ? 0 : 1);
-        const list = (entries ?? [])
-            .filter((e) => live.has(e.checklist_item_id))
-            // From a notification: the one waiting for a decision comes first.
-            .sort((a, b) => (shiftFilter ? rank(a) - rank(b) : 0));
+        const live = new Set((liveItems ?? []).map((i: Row) => i.checklist_item_id as string));
+        const itemByShift = new Map<string, string>();
+        for (const i of (liveItems ?? []) as Row[]) itemByShift.set(i.shift_id, i.checklist_item_id);
 
-        if (countOnly) return successResponse({ count: list.length, setup_required: false });
-        const shiftIds = Array.from(new Set(list.map((e) => e.shift_id).filter(Boolean)));
+        // Group by shift: the clerks of a live entry (an orphaned clerk-1 row is dropped).
+        const groups = new Map<string, Row[]>();
+        for (const r of list) {
+            if (!itemByShift.has(r.shift_id)) continue;
+            if (r.checklist_item_id && !live.has(r.checklist_item_id)) continue;
+            const g = groups.get(r.shift_id) ?? [];
+            g.push(r);
+            groups.set(r.shift_id, g);
+        }
 
-        // Extra clerk rows on the same shifts.
-        const { data: siblings } = shiftIds.length
-            ? await admin
-                .from('ShiftSale')
-                .select('shift_id, operator_label, cash_sales, eftpos_sales, variance_flagged')
-                .eq('business_id', authUser.business_id)
-                .in('shift_id', shiftIds)
-                .is('checklist_item_id', null)
-            : { data: [] };
+        if (countOnly) return successResponse({ count: groups.size, setup_required: false });
 
-        const { data: shifts } = shiftIds.length
+        const groupIds = Array.from(groups.keys());
+        const { data: shifts } = groupIds.length
             ? await admin
                 .from('Shift')
                 .select('shift_id, shift_date, start_time, end_time, employee_id')
-                .in('shift_id', shiftIds)
+                .in('shift_id', groupIds)
             : { data: [] };
+        const shiftById = new Map((shifts ?? []).map((s: Row) => [s.shift_id, s]));
 
         const employeeIds = Array.from(new Set([
             ...list.map((e) => e.entered_by_employee_id),
-            ...(shifts ?? []).map((s) => s.employee_id),
+            ...(shifts ?? []).map((s: Row) => s.employee_id),
         ].filter(Boolean)));
         const { data: employees } = employeeIds.length
             ? await admin
@@ -100,46 +119,52 @@ export async function GET(request: NextRequest) {
                 .eq('business_id', authUser.business_id)
                 .in('employee_id', employeeIds)
             : { data: [] };
-        const empById = new Map((employees ?? []).map((e) => [e.employee_id, e]));
-        const shiftById = new Map((shifts ?? []).map((s) => [s.shift_id, s]));
+        const empById = new Map((employees ?? []).map((e: Row) => [e.employee_id, e]));
 
-        const result = list.map((e) => {
-            const shift = shiftById.get(e.shift_id);
-            const employeeId = e.entered_by_employee_id ?? shift?.employee_id ?? null;
+        const result = groupIds.map((shiftId) => {
+            // Clerk 1 first, then the others in the order they were entered.
+            const g = (groups.get(shiftId) ?? []).sort((a, b) =>
+                (a.checklist_item_id ? 0 : 1) - (b.checklist_item_id ? 0 : 1)
+                || String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')));
+            const shift = shiftById.get(shiftId);
+            const first = g[0];
+            const employeeId = first.entered_by_employee_id ?? shift?.employee_id ?? null;
             const emp = employeeId ? empById.get(employeeId) : null;
-            const clerks = [
-                { operator_label: e.operator_label, cash_sales: Number(e.cash_sales) || 0, eftpos_sales: Number(e.eftpos_sales) || 0, mismatch: !!e.variance_flagged },
-                ...(siblings ?? [])
-                    .filter((s) => s.shift_id === e.shift_id)
-                    .map((s) => ({ operator_label: s.operator_label, cash_sales: Number(s.cash_sales) || 0, eftpos_sales: Number(s.eftpos_sales) || 0, mismatch: !!s.variance_flagged })),
-            ];
+            const clerks = g.map((r) => ({
+                shift_sale_id: r.shift_sale_id,
+                operator_label: r.operator_label,
+                cash_sales: Number(r.cash_sales) || 0,
+                eftpos_sales: Number(r.eftpos_sales) || 0,
+                mismatch: !!r.variance_flagged,
+                approval_status: approvalStatusOf(r),
+            }));
             const cash = clerks.reduce((sum, c) => sum + c.cash_sales, 0);
             const card = clerks.reduce((sum, c) => sum + c.eftpos_sales, 0);
-            const photos = Array.isArray((e as { image_paths?: string[] }).image_paths) && (e as { image_paths?: string[] }).image_paths!.length
-                ? (e as { image_paths?: string[] }).image_paths!.length
-                : e.image_path ? 1 : 0;
+            const latest = [...g].sort((a, b) => String(b.submitted_at ?? '').localeCompare(String(a.submitted_at ?? '')))[0];
+            const sentBack = g.find((r) => approvalStatusOf(r) === 'rejected');
             return {
-                shift_id: e.shift_id,
-                checklist_item_id: e.checklist_item_id,
-                shift_sale_id: e.shift_sale_id,
-                trading_date: e.trading_date,
+                shift_id: shiftId,
+                checklist_item_id: itemByShift.get(shiftId)!,
+                shift_sale_id: first.shift_sale_id,
+                trading_date: first.trading_date,
                 shift_start: shift?.start_time ?? null,
                 shift_end: shift?.end_time ?? null,
                 entered_by_name: emp ? [emp.first_name, emp.last_name].filter(Boolean).join(' ') : null,
                 entered_by_employee_id: employeeId,
-                submitted_at: e.submitted_at,
-                updated_at: e.updated_at,
-                edit_count: e.edit_count ?? 0,
-                clocked_out: !!e.locked_at,
+                submitted_at: latest?.submitted_at ?? null,
+                updated_at: latest?.updated_at ?? null,
+                edit_count: Math.max(...g.map((r) => r.edit_count ?? 0)),
+                clocked_out: g.some((r) => !!r.locked_at),
                 clerks,
                 cash_total: Math.round(cash * 100) / 100,
                 card_total: Math.round(card * 100) / 100,
                 total: Math.round((cash + card) * 100) / 100,
                 mismatch: clerks.some((c) => c.mismatch),
-                photo_count: photos,
-                approval_status: e.approval_status,
-                approval_decided_at: e.approval_decided_at,
-                rejection_reason: e.rejection_reason,
+                photo_count: new Set(g.flatMap(photoPathsOf)).size,
+                // A tab's entries are in that tab's state; a shift lookup reads the whole entry.
+                approval_status: shiftFilter ? (entryApprovalStatus(g) ?? 'pending') : wanted,
+                approval_decided_at: latest?.approval_decided_at ?? null,
+                rejection_reason: sentBack?.rejection_reason ?? null,
             };
         });
 

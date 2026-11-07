@@ -101,9 +101,16 @@ async function unsubmittedSalesTasks(db: Db, shiftId: string): Promise<Row[]> {
         .select('*')
         .in('checklist_item_id', open.map((t) => t.checklist_item_id));
     const byItem = new Map(((sales ?? []) as Row[]).map((s) => [s.checklist_item_id, s]));
+    // A clerk sent back may be any of the shift's rows, not only clerk 1's.
+    const { data: otherClerks } = await db
+        .from('ShiftSale')
+        .select('*')
+        .eq('shift_id', shiftId)
+        .is('checklist_item_id', null);
+    const anySentBack = ((otherClerks ?? []) as Row[]).some((r) => approvalStatusOf(r) === 'rejected');
     return open.filter((t) => {
         const sale = byItem.get(t.checklist_item_id);
-        return !sale || approvalStatusOf(sale) === 'rejected';
+        return !sale || approvalStatusOf(sale) === 'rejected' || anySentBack;
     });
 }
 

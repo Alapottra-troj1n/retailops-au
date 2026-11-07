@@ -3,7 +3,7 @@ import { getBusinessTimezone } from '@/lib/auth';
 import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { enforceRateLimitAsync, DOCKET_EXTRACT_RULE } from '@/lib/rate-limit';
-import { downloadPrivateFile, uploadPrivateBuffer } from '@/lib/storage';
+import { uploadPrivateBuffer } from '@/lib/storage';
 import {
     getReceiptExtractor,
     ACCEPTED_MEDIA_TYPES,
@@ -23,7 +23,10 @@ import { loadSalesTaskContext } from '@/lib/sales-entry-server';
  *
  * Body: multipart/form-data — new photos as `file` fields (JPEG, PNG or WebP,
  * max 5MB each) and already-stored photos to keep as `keep_paths`; 1–4 in all.
- * Every photo is read together; image_paths comes back kept-first.
+ * Only the NEW photos are read: a photo already read is never sent to the AI
+ * again (it was paid for once; the form merges the new reading into the rows
+ * already on screen, lib/sales-entry.ts mergeReadClerks). image_paths comes
+ * back kept-first.
  *
  * Writes nothing to ShiftSale — the person checks the figures and submits via
  * PUT …/sales. The photo is stored first so a docket the AI cannot read is
@@ -48,15 +51,15 @@ export async function POST(
 
         const formData = await request.formData();
         const files = formData.getAll('file').filter((f): f is File => typeof f !== 'string');
-        // Photos already stored for this entry that the person kept. They are read
-        // again with the new ones, so one reading always covers every photo.
+        // Photos already stored for this entry that the person kept. Not read
+        // again: only checked to belong here, and returned so the order holds.
         const keepPaths = formData.getAll('keep_paths')
             .map((p) => (typeof p === 'string' ? p.trim() : ''))
             .filter(Boolean);
         if (keepPaths.some((p) => !p.startsWith(`${authUser.business_id}/sales-task/`) || p.includes('..'))) {
             return errorResponse('One of the kept photos does not belong to this business.', 400);
         }
-        if (files.length + keepPaths.length === 0) return errorResponse('No image was uploaded.', 400);
+        if (files.length === 0) return errorResponse('No new photo was uploaded.', 400);
         if (files.length + keepPaths.length > MAX_DOCKET_PHOTOS) {
             return errorResponse(`Up to ${MAX_DOCKET_PHOTOS} photos can be read at once.`, 400);
         }
@@ -83,17 +86,6 @@ export async function POST(
             if (file.size === 0) return errorResponse(`${which} is empty.`, 400);
         }
 
-        let kept: Array<{ image: Buffer; mediaType: DocketMediaType }>;
-        try {
-            kept = await Promise.all(keepPaths.map(async (path) => {
-                const { buffer, contentType } = await downloadPrivateFile('sales-dockets', path);
-                return { image: buffer, mediaType: contentType as DocketMediaType };
-            }));
-        } catch (e) {
-            console.warn('[sales-entry] Kept photo could not be read:', e instanceof Error ? e.message : e);
-            return errorResponse('A saved photo is no longer available (photos are removed after 30 days). Remove it and add a new one.', 400);
-        }
-
         const added = await Promise.all(files.map(async (file) => ({
             image: Buffer.from(await file.arrayBuffer()),
             mediaType: file.type as DocketMediaType,
@@ -102,11 +94,10 @@ export async function POST(
             uploadPrivateBuffer('sales-dockets', p.image, p.mediaType, `${authUser.business_id}/sales-task`),
         ));
         // Kept photos first, then the new ones, in the order they were added.
-        const photos = [...kept, ...added];
         const paths = [...keepPaths, ...stored.map((f) => f.path)];
 
         const timezone = await getBusinessTimezone(authUser.business_id);
-        const [first, ...rest] = photos;
+        const [first, ...rest] = added;
         const extraction = await getReceiptExtractor().extract({
             image: first.image,
             mediaType: first.mediaType,
@@ -125,6 +116,8 @@ export async function POST(
                 image_bucket: 'sales-dockets',
                 image_path: paths[0],
                 image_paths: paths,
+                // How many photos this reading covers: the new ones only.
+                read_count: added.length,
             },
             extraction.status === 'unreadable'
                 ? 'The docket could not be read — type the figures in.'

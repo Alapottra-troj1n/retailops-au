@@ -22,13 +22,14 @@ function fakeDb(tables: Record<string, Row[]>) {
         let update: Row | null = null;
         let single = false;
         const rows = () => (tables[table] ?? []).filter((r) => filters.every(([op, col, v]) =>
-            op === 'eq' ? r[col] === v : op === 'neq' ? r[col] !== v : op === 'in' ? (v as unknown[]).includes(r[col]) : true));
+            op === 'eq' ? r[col] === v : op === 'neq' ? r[col] !== v : op === 'in' ? (v as unknown[]).includes(r[col]) : op === 'is' ? (r[col] ?? null) === v : true));
         const q: Row = {
             select: () => q,
             update: (r: Row) => { update = r; return q; },
             eq: (c: string, v: unknown) => { filters.push(['eq', c, v]); return q; },
             neq: (c: string, v: unknown) => { filters.push(['neq', c, v]); return q; },
             in: (c: string, v: unknown) => { filters.push(['in', c, v]); return q; },
+            is: (c: string, v: unknown) => { filters.push(['is', c, v]); return q; },
             gte: () => q, lte: () => q, gt: () => q, order: () => q, limit: () => q,
             maybeSingle: () => { single = true; return q; },
             then: (res: (v: unknown) => unknown) => {

@@ -57,9 +57,12 @@ export function SalesApprovalActions({
     itemId,
     onDone,
     className,
+    waiting = 1,
 }: {
     shiftId: string;
     itemId: string;
+    /** Clerks waiting: the decision covers these, never a clerk already decided. */
+    waiting?: number;
     onDone?: (status: "approved" | "rejected") => void;
     className?: string;
 }) {
@@ -110,7 +113,7 @@ export function SalesApprovalActions({
                         disabled={!reason.trim()}
                         onClick={() => decide.mutate({ decision: "reject", reason: reason.trim() })}
                     >
-                        Reject sales
+                        {waiting > 1 ? `Send back ${waiting} clerks` : "Send back"}
                     </Button>
                 </div>
             </div>
@@ -123,7 +126,7 @@ export function SalesApprovalActions({
                 <X size={14} aria-hidden="true" /> Reject
             </Button>
             <Button size="sm" className="h-11 sm:h-9" loading={decide.isPending} onClick={() => decide.mutate({ decision: "approve" })}>
-                <Check size={14} aria-hidden="true" /> Approve
+                <Check size={14} aria-hidden="true" /> {waiting > 1 ? `Approve ${waiting} clerks` : "Approve"}
             </Button>
         </div>
     );

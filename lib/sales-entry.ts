@@ -320,3 +320,88 @@ export function isOrderCategoryItem(instructions: unknown): boolean {
  */
 export const ORDER_TEMPLATE_TASK_MESSAGE =
     'Order templates only hold order categories — tasks added here never reach a shift. Add this task (including Sales Entry) to a general template instead.';
+
+/* ── How many clerk rows the form starts with (migration 057) ──────────────
+ * A supermarket usually runs two registers, so two clerk rows by default; the
+ * owner sets their own number in Settings. Blank rows are never submitted,
+ * so an unused row costs nothing.
+ */
+export const SALES_DEFAULT_CLERKS = 2;
+export const SALES_MIN_CLERKS = 1;
+export const SALES_MAX_CLERKS = 10;
+
+export function normaliseDefaultClerks(raw: unknown): number {
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= SALES_MIN_CLERKS && n <= SALES_MAX_CLERKS ? n : SALES_DEFAULT_CLERKS;
+}
+
+export function validateDefaultClerks(raw: unknown): { value: number } | { error: string } {
+    const n = typeof raw === 'string' ? Number(raw.trim()) : Number(raw);
+    if (!Number.isInteger(n) || n < SALES_MIN_CLERKS || n > SALES_MAX_CLERKS) {
+        return { error: `Choose between ${SALES_MIN_CLERKS} and ${SALES_MAX_CLERKS} clerks.` };
+    }
+    return { value: n };
+}
+
+/* ── Folding a new photo's reading into the rows already on screen ─────────
+ * Only NEW photos are sent to the AI (a photo already read is never paid for
+ * twice). Its reading is merged into the form:
+ *   - a clerk with the same name as an open row fills that row's empty
+ *     fields (a safe-drop slip photographed after the docket completes it);
+ *   - otherwise it takes the first blank open row, else a new row.
+ * Rows that are locked (approved by the owner, or closed for editing) are
+ * never touched, and nothing the person typed is overwritten.
+ */
+export interface MergeableClerkRow {
+    operator_label: string;
+    cash_sales: string;
+    eftpos_sales: string;
+    notes: string;
+    pos_cash: string;
+    noteAuto: boolean;
+    /** Approved or otherwise closed: the reading must not change it. */
+    locked?: boolean;
+}
+
+function isBlankMergeRow(r: MergeableClerkRow): boolean {
+    return r.cash_sales.trim() === '' && r.eftpos_sales.trim() === '' && (r.noteAuto || r.notes.trim() === '');
+}
+
+const sameClerk = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase() && a.trim() !== '';
+
+export function mergeReadClerks<T extends MergeableClerkRow>(
+    rows: T[],
+    read: ReadClerkRow[],
+    makeRow: (index: number) => T,
+): T[] {
+    const out = rows.map((r) => ({ ...r }));
+    const fill = (r: T, c: ReadClerkRow): T => {
+        const cash = r.cash_sales.trim() === '' ? c.cash_sales : r.cash_sales;
+        const pos = r.pos_cash.trim() === '' ? c.pos_cash_sales : r.pos_cash;
+        const keepNote = !r.noteAuto && r.notes.trim() !== '';
+        const toNum = (s: string) => (s.trim() === '' || !Number.isFinite(Number(s)) ? null : Number(s));
+        return {
+            ...r,
+            operator_label: r.operator_label.trim() === '' || /^Clerk \d+$/.test(r.operator_label.trim()) ? c.operator_label : r.operator_label,
+            cash_sales: cash,
+            eftpos_sales: r.eftpos_sales.trim() === '' ? c.eftpos_sales : r.eftpos_sales,
+            pos_cash: pos,
+            notes: keepNote ? r.notes : (pos && cash ? autoSafeDropNote(toNum(pos), toNum(cash)) : c.notes),
+            noteAuto: !keepNote,
+        };
+    };
+    for (const c of read) {
+        const named = out.findIndex((r) => !r.locked && sameClerk(r.operator_label, c.operator_label));
+        if (named >= 0) {
+            out[named] = fill(out[named], c);
+            continue;
+        }
+        const blank = out.findIndex((r) => !r.locked && isBlankMergeRow(r));
+        if (blank >= 0) {
+            out[blank] = fill(out[blank], c);
+            continue;
+        }
+        out.push(fill(makeRow(out.length), c));
+    }
+    return out;
+}

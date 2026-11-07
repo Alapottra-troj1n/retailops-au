@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Loader2, Lock, Plus, Receipt, RotateCw, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, Loader2, Lock, Plus, Receipt, RotateCw, Sparkles, UploadCloud, X } from "lucide-react";
 import {
     Dialog,
     DialogBody,
@@ -21,7 +21,7 @@ import { PhotoCapture } from "@/components/ui/photo-capture";
 import { downscale } from "@/components/sales/docket-upload";
 import { apiPut } from "@/lib/api-client";
 import { cn, formatCurrency } from "@/lib/utils";
-import { autoSafeDropNote, checkClerkSafeDrop, clerkRowsFromReading } from "@/lib/sales-entry";
+import { SALES_DEFAULT_CLERKS, autoSafeDropNote, checkClerkSafeDrop, clerkRowsFromReading, mergeReadClerks } from "@/lib/sales-entry";
 import { formatWhen, salesTaskQueryKey, useSalesTask } from "./sales-entry-summary";
 
 /* ============================================
@@ -49,7 +49,7 @@ const MAX_PHOTOS = 4;
 const TILE = "h-24 w-[4.5rem] rounded-xl sm:h-28 sm:w-[5.25rem]";
 
 type Photo =
-    | { key: string; kind: "saved"; path: string; url: string | null }
+    | { key: string; kind: "saved"; path: string; url: string | null; locked?: boolean }
     | { key: string; kind: "new"; blob: Blob; url: string };
 
 interface ClerkRow {
@@ -64,6 +64,11 @@ interface ClerkRow {
     pos_cash: string;
     /** The note is still the written-for-you one; stops updating once they type in it. */
     noteAuto: boolean;
+    /** Approved by the owner (or closed after clock-out): shown, never changed or resubmitted. */
+    locked: boolean;
+    /** This clerk's own decision, once submitted. */
+    approval?: "pending" | "approved" | "rejected";
+    rejection_reason?: string | null;
 }
 
 function moneyOrNull(value: string): number | null {
@@ -73,6 +78,11 @@ function moneyOrNull(value: string): number | null {
 
 function rowSum(row: ClerkRow): number {
     return Math.round(((moneyOrNull(row.cash_sales) ?? 0) + (moneyOrNull(row.eftpos_sales) ?? 0) + Number.EPSILON) * 100) / 100;
+}
+
+/** What a saved clerk looked like when the form opened, to tell a change from a resend. */
+function fingerprint(r: ClerkRow): string {
+    return JSON.stringify([r.operator_label.trim(), r.cash_sales.trim(), r.eftpos_sales.trim(), r.notes.trim(), r.pos_cash.trim()]);
 }
 
 function isBlankRow(row: ClerkRow): boolean {
@@ -86,7 +96,7 @@ function withAutoNote(row: ClerkRow): ClerkRow {
 }
 
 function emptyRow(index: number, key = `clerk-${index}`): ClerkRow {
-    return { key, operator_label: `Clerk ${index + 1}`, cash_sales: "", eftpos_sales: "", notes: "", pos_cash: "", noteAuto: true };
+    return { key, operator_label: `Clerk ${index + 1}`, cash_sales: "", eftpos_sales: "", notes: "", pos_cash: "", noteAuto: true, locked: false };
 }
 
 type ExtractField = { value: string | number | null; confidence: number };
@@ -97,7 +107,55 @@ interface ExtractResult {
     warnings: string[];
     fields: Record<string, ExtractField>;
     clerks?: Array<Record<string, ExtractField>>;
+    /** Photos this reading covered: only the new ones. */
+    read_count?: number;
 }
+
+/** What the photo panel shows while new photos go up and are read. */
+type ReadStage = { stage: "uploading"; pct: number } | { stage: "reading" } | null;
+
+/**
+ * POST the new photos with real upload progress (fetch has none), so the
+ * panel can say "Uploading 40%" and then "Reading" once the server has them.
+ */
+function postWithProgress(url: string, body: FormData, onUploaded: (pct: number) => void): Promise<{ status: number; json: unknown }> {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", url);
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) onUploaded(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+        };
+        xhr.upload.onload = () => onUploaded(100);
+        xhr.onload = () => {
+            let json: unknown = null;
+            try { json = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+            resolve({ status: xhr.status, json });
+        };
+        xhr.onerror = () => reject(new Error("The photo could not be sent. Check your connection and try again."));
+        xhr.ontimeout = () => reject(new Error("Reading took too long. Try again, or type the figures in."));
+        xhr.timeout = 90_000;
+        xhr.send(body);
+    });
+}
+
+/** Seconds since `from`, ticking once a second while `on`. */
+function useElapsed(on: boolean): number {
+    const [seconds, setSeconds] = React.useState(0);
+    React.useEffect(() => {
+        if (!on) { setSeconds(0); return; }
+        const started = Date.now();
+        const t = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+        return () => clearInterval(t);
+    }, [on]);
+    return seconds;
+}
+
+const APPROVAL_CHIP: Record<"pending" | "approved" | "rejected", { label: string; className: string; Icon: typeof Clock }> = {
+    approved: { label: "Approved", className: "bg-[hsl(var(--success-light))] text-[hsl(var(--success-fg))]", Icon: CheckCircle2 },
+    pending: { label: "Waiting for owner", className: "bg-[hsl(var(--warning-light))] text-[hsl(var(--warning-fg))]", Icon: Clock },
+    rejected: { label: "Sent back", className: "bg-[hsl(var(--danger-light))] text-[hsl(var(--danger-fg))]", Icon: AlertTriangle },
+};
 
 // The owner form's ledger cell: $ pinned left, the figure right-aligned in tabular numerals.
 const moneyInput =
@@ -160,6 +218,10 @@ export function SalesEntryDialog({
     const [warnings, setWarnings] = React.useState<string[]>([]);
     const [preparing, setPreparing] = React.useState(false);
     const [reading, setReading] = React.useState(false);
+    const [readStage, setReadStage] = React.useState<ReadStage>(null);
+    // Saved clerks and photos as they were when the form opened.
+    const [initial, setInitial] = React.useState<{ rows: Record<string, string>; photos: string[] }>({ rows: {}, photos: [] });
+    const elapsed = useElapsed(reading);
     const [readFailed, setReadFailed] = React.useState(false);
     const addInputRef = React.useRef<HTMLInputElement>(null);
 
@@ -167,8 +229,17 @@ export function SalesEntryDialog({
     React.useEffect(() => {
         if (!open || !data) return;
 
+        // The owner's number of clerk rows (Settings → Sales Entry); blank ones are never submitted.
+        const want = data.can_edit && !data.only_rejected ? (data.default_clerks ?? SALES_DEFAULT_CLERKS) : 0;
+        const pad = (list: ClerkRow[]) => {
+            const out = [...list];
+            while (out.length < want) out.push(emptyRow(out.length, `clerk-new-${out.length}`));
+            return out.length > 0 ? out : [emptyRow(0)];
+        };
+
+        let seeded: ClerkRow[];
         if (data.clerks && data.clerks.length > 0) {
-            setRows(data.clerks.map((c, i) => {
+            seeded = pad(data.clerks.map((c, i) => {
                 // Read from a docket (a POS-vs-drop difference was stored): cash sales
                 // is the drop and the POS cash stays hidden for the check. Typed by
                 // hand, or older rows: cash sales as saved, nothing to check against.
@@ -186,11 +257,16 @@ export function SalesEntryDialog({
                     notes,
                     pos_cash: pos,
                     noteAuto: notes === "" || (pos !== "" && notes === autoSafeDropNote(moneyOrNull(pos), moneyOrNull(cash))),
+                    // Each clerk is decided on its own: an approved one is final.
+                    locked: !(c.can_edit ?? data.can_edit),
+                    approval: c.approval_status,
+                    rejection_reason: c.rejection_reason ?? null,
                 };
             }));
         } else {
-            setRows([emptyRow(0)]);
+            seeded = pad([]);
         }
+        setRows(seeded);
 
         const fromServer = data.image_photos?.length
             ? data.image_photos
@@ -199,19 +275,34 @@ export function SalesEntryDialog({
                 : data.sale?.image_path ? [data.sale.image_path] : []
             ).map((path: string, i: number) => ({ path, url: data.image_urls?.[i] ?? null }));
 
-        setPhotos(fromServer.map((p: { path: string; url: string | null }) => ({ key: p.path, kind: "saved" as const, path: p.path, url: p.url })));
+        setPhotos(fromServer.map((p: { path: string; url: string | null; locked?: boolean }) => ({ key: p.path, kind: "saved" as const, path: p.path, url: p.url, locked: !!p.locked })));
+        // What was saved when the form opened: a change is measured against this.
+        setInitial({
+            rows: Object.fromEntries(seeded.filter((r) => r.shift_sale_id).map((r) => [r.shift_sale_id as string, fingerprint(r)])),
+            photos: fromServer.map((p: { path: string }) => p.path),
+        });
         setWarnings([]);
         setReadFailed(false);
     }, [open, data]);
+
 
     const canEdit = !!data?.can_edit;
     const threshold = data?.threshold ?? 2;
     const newCount = photos.filter((p) => p.kind === "new").length;
     const room = MAX_PHOTOS - photos.length;
 
+    const canAdd = canEdit && !data?.only_rejected;
     const rowsInPlay = rows.filter((r) => !isBlankRow(r));
-    const activeRows = rowsInPlay.length > 0 ? rowsInPlay : rows;
-    const total = activeRows.reduce((sum, r) => sum + rowSum(r), 0);
+    // What a submit sends: the clerks still open. Approved clerks are shown, never resent.
+    const activeRows = rowsInPlay.filter((r) => !r.locked);
+    const total = rowsInPlay.reduce((sum, r) => sum + rowSum(r), 0);
+    const approvedCount = rows.filter((r) => r.approval === "approved").length;
+    const isChanged = (r: ClerkRow) => !r.shift_sale_id || initial.rows[r.shift_sale_id] !== fingerprint(r);
+    // What this submit actually sends to the owner: new or changed clerks, and any sent back.
+    const toSubmit = activeRows.filter((r) => isChanged(r) || r.approval === "rejected");
+    const savedPaths = photos.flatMap((p) => (p.kind === "saved" ? [p.path] : []));
+    const removedSaved = Object.keys(initial.rows).filter((id) => !rows.some((r) => r.shift_sale_id === id));
+    const photosChanged = savedPaths.length !== initial.photos.length || savedPaths.some((p) => !initial.photos.includes(p));
 
     const clerkOk = activeRows.every((r) => r.operator_label.trim() !== "");
     const tenderOk = activeRows.every((r) => r.cash_sales.trim() !== "" || r.eftpos_sales.trim() !== "");
@@ -225,6 +316,8 @@ export function SalesEntryDialog({
 
     const blocker = (() => {
         if (reading) return "Reading your receipts…";
+        if (activeRows.length === 0) return "Enter a clerk's sales to submit.";
+        if (toSubmit.length === 0 && removedSaved.length === 0 && !photosChanged) return "Nothing has changed. Edit a clerk or add the next one.";
         if (newCount > 0) return `${newCount === 1 ? "A photo was" : "Some photos were"} not read. Tap Try again, or remove ${newCount === 1 ? "it" : "them"}.`;
         for (const r of activeRows) {
             if (!r.operator_label.trim()) return "Every clerk needs a name.";
@@ -238,7 +331,10 @@ export function SalesEntryDialog({
     };
 
     const removeRow = (key: string) => {
-        setRows((prev) => (prev.length <= 1 ? [emptyRow(0)] : prev.filter((r) => r.key !== key)));
+        setRows((prev) => {
+            if (prev.find((r) => r.key === key)?.locked) return prev;
+            return prev.length <= 1 ? [emptyRow(0)] : prev.filter((r) => r.key !== key);
+        });
     };
 
     const updateRow = (key: string, field: "operator_label" | "cash_sales" | "eftpos_sales", value: string) => {
@@ -254,45 +350,44 @@ export function SalesEntryDialog({
     };
 
     /**
-     * Read every photo with AI (OpenRouter Claude Sonnet, Opus backup). Runs by
-     * itself straight after photos are added. Every clerk docket found becomes a row.
+     * Read the NEW photos with AI (OpenRouter Claude Sonnet, Opus backup). Runs
+     * by itself straight after photos are added. Photos already read are never
+     * sent again (they were paid for once); the new reading is merged into the
+     * rows on screen: a clerk with the same name is completed, otherwise the
+     * next blank row is filled, else a row is added. Approved rows are untouched.
      */
     const readPhotos = async (list: Photo[]) => {
         if (!list.some((p) => p.kind === "new")) return;
         setReading(true);
         setReadFailed(false);
+        setReadStage({ stage: "uploading", pct: 0 });
         try {
             const body = new FormData();
             const kept = list.filter((p): p is Extract<Photo, { kind: "saved" }> => p.kind === "saved");
             const added = list.filter((p): p is Extract<Photo, { kind: "new" }> => p.kind === "new");
             kept.forEach((p) => body.append("keep_paths", p.path));
             added.forEach((p, i) => body.append("file", p.blob, `receipt-${i + 1}.jpg`));
-            const res = await fetch(`/api/shift/${shiftId}/checklist/${itemId}/sales/extract`, { method: "POST", body, credentials: "include" });
-            const payload = await res.json();
-            if (!res.ok || !payload.success) throw new Error(payload.error || "The receipts could not be read.");
+            const res = await postWithProgress(`/api/shift/${shiftId}/checklist/${itemId}/sales/extract`, body, (pct) => {
+                setReadStage(pct >= 100 ? { stage: "reading" } : { stage: "uploading", pct });
+            });
+            const payload = res.json as { success?: boolean; error?: string; data?: ExtractResult } | null;
+            if (res.status >= 400 || !payload?.success || !payload.data) throw new Error(payload?.error || "The receipts could not be read.");
 
-            const result = payload.data as ExtractResult;
+            const result = payload.data;
             const paths = result.image_paths?.length ? result.image_paths : [result.image_path];
             const ordered = [...kept, ...added];
-            setPhotos(ordered.map((p, i) => ({ key: paths[i] ?? p.key, kind: "saved" as const, path: paths[i], url: p.url })));
+            setPhotos(ordered.map((p, i) => ({
+                key: paths[i] ?? p.key,
+                kind: "saved" as const,
+                path: paths[i],
+                url: p.url,
+                locked: p.kind === "saved" ? p.locked : false,
+            })));
             setWarnings(result.warnings ?? []);
 
             const read = result.status === "unreadable" ? [] : clerkRowsFromReading(result.clerks, result.fields);
             if (read.length > 0) {
-                setRows((prev) => read.map((c, i) => {
-                    const before = prev[i];
-                    const ownNote = before && !before.noteAuto && before.notes.trim() !== "";
-                    return {
-                        key: before?.key ?? `clerk-ai-${i}-${Date.now()}`,
-                        shift_sale_id: before?.shift_sale_id,
-                        operator_label: c.operator_label,
-                        cash_sales: c.cash_sales,
-                        eftpos_sales: c.eftpos_sales,
-                        notes: ownNote ? before.notes : c.notes,
-                        pos_cash: c.pos_cash_sales,
-                        noteAuto: !ownNote,
-                    };
-                }));
+                setRows((prev) => mergeReadClerks(prev, read, (i) => emptyRow(i, `clerk-ai-${i}-${Date.now()}`)));
                 toast.success(read.length > 1 ? `${read.length} clerks read. Check the figures, then submit.` : "Receipt read. Check the figures, then submit.");
             } else {
                 toast.warning("The receipts could not be read. Type the figures in below.");
@@ -302,6 +397,7 @@ export function SalesEntryDialog({
             toast.error(err instanceof Error ? err.message : "The receipts could not be read.");
         } finally {
             setReading(false);
+            setReadStage(null);
         }
     };
 
@@ -332,6 +428,7 @@ export function SalesEntryDialog({
     const removePhoto = (key: string) => {
         setPhotos((current) => {
             const gone = current.find((p) => p.key === key);
+            if (gone?.kind === "saved" && gone.locked) return current;
             if (gone?.kind === "new") URL.revokeObjectURL(gone.url);
             const rest = current.filter((p) => p.key !== key);
             if (!rest.some((p) => p.kind === "new")) setReadFailed(false);
@@ -361,7 +458,10 @@ export function SalesEntryDialog({
             });
         },
         onSuccess: () => {
-            toast.success("Sales submitted for the owner's approval. You can clock out once your other tasks are done.");
+            const names = toSubmit.map((r) => r.operator_label.trim()).filter(Boolean).join(", ");
+            toast.success(names
+                ? `${names} sent for the owner's approval. You can add or change clerks until you clock out.`
+                : "Changes saved.");
             queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(shiftId, itemId) });
             queryClient.invalidateQueries({ queryKey: ["sales-shifts"] });
             queryClient.invalidateQueries({ queryKey: ["sales-summary"] });
@@ -404,14 +504,20 @@ export function SalesEntryDialog({
                         <>
                             {approval === "rejected" && (
                                 <div role="alert" className="rounded-lg bg-[hsl(var(--danger-light))] px-3.5 py-3 text-sm text-[hsl(var(--danger-fg))]">
-                                    <p className="font-semibold">The owner sent this back{data.approval?.decided_by_name ? ` (${data.approval.decided_by_name})` : ""}.</p>
+                                    <p className="font-semibold">The owner sent {(data.approval?.rejected ?? 1) > 1 ? "some clerks" : "a clerk"} back{data.approval?.decided_by_name ? ` (${data.approval.decided_by_name})` : ""}.</p>
                                     {data.approval?.rejection_reason && <p className="mt-0.5">“{data.approval.rejection_reason}”</p>}
-                                    {canEdit && <p className="mt-1 text-xs">Fix it and resubmit. It goes back to the owner for approval.</p>}
+                                    {canEdit && <p className="mt-1 text-xs">Fix the clerk marked “Sent back” and resubmit. It goes back to the owner.</p>}
                                 </div>
                             )}
                             {approval === "pending" && data.sale && (
                                 <p className="rounded-lg bg-[hsl(var(--warning-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--warning-fg))]">
-                                    Waiting for the owner to approve.{canEdit ? " You can still correct it until you clock out." : ""}
+                                    {(data.approval?.waiting ?? 1) > 1 ? `${data.approval?.waiting} clerks are` : "A clerk is"} waiting for the owner to approve.{canEdit ? " You can still correct them until you clock out." : ""}
+                                </p>
+                            )}
+                            {approvedCount > 0 && canAdd && (
+                                <p className="flex items-start gap-2 rounded-lg bg-[hsl(var(--success-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--success-fg))]">
+                                    <CheckCircle2 size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                    <span>{approvedCount === 1 ? "One clerk is" : `${approvedCount} clerks are`} approved. Until you clock out you can still add the next clerk or change one — a changed clerk goes back to the owner.</span>
                                 </p>
                             )}
                             {!canEdit && data.read_only_reason && (
@@ -490,7 +596,12 @@ export function SalesEntryDialog({
                                                         )}
                                                     </div>
 
-                                                    {canEdit && (
+                                                    {p.kind === "saved" && p.locked && (
+                                                        <span className="pointer-events-none absolute left-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--foreground))]/70 text-white" title="Belongs to an approved clerk">
+                                                            <Lock size={12} aria-label="Approved — kept" />
+                                                        </span>
+                                                    )}
+                                                    {canEdit && !(p.kind === "saved" && p.locked) && (
                                                         <button
                                                             type="button"
                                                             onClick={() => removePhoto(p.key)}
@@ -550,7 +661,7 @@ export function SalesEntryDialog({
 
                                 {/* Under the strip, full width: what is happening to the photos. */}
                                 {photos.length > 0 && (preparing || reading || (readFailed && newCount > 0)) && (
-                                    <div role="status" aria-live="polite" className="flex min-h-11 items-center justify-between gap-3 rounded-lg bg-[hsl(var(--muted))] px-3 py-2 text-[13px]">
+                                    <div role="status" aria-live="polite" className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-[hsl(var(--brand))]/20 bg-[hsl(var(--brand-light))]/50 px-3 py-2.5 text-[13px]">
                                         {readFailed && newCount > 0 && !reading && !preparing ? (
                                             <>
                                                 <span className="text-[hsl(var(--warning-fg))]">
@@ -561,12 +672,7 @@ export function SalesEntryDialog({
                                                 </Button>
                                             </>
                                         ) : (
-                                            <span className="flex items-center gap-2 text-[hsl(var(--foreground))]">
-                                                <Loader2 size={14} className="shrink-0 animate-spin text-[hsl(var(--brand))]" aria-hidden="true" />
-                                                {preparing
-                                                    ? "Preparing photo…"
-                                                    : `Reading ${photos.length === 1 ? "your receipt" : `${photos.length} photos`}. The figures fill in below.`}
-                                            </span>
+                                            <ReadingProgress preparing={preparing} stage={readStage} elapsed={elapsed} newCount={newCount} />
                                         )}
                                     </div>
                                 )}
@@ -610,7 +716,7 @@ export function SalesEntryDialog({
                                                 className="h-11 w-11 shrink-0 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--danger-light))] hover:text-[hsl(var(--danger-fg))] sm:h-10 sm:w-10"
                                                 aria-label={`Remove ${row.operator_label || "clerk"}`}
                                                 onClick={() => removeRow(row.key)}
-                                                disabled={!canEdit || (rows.length === 1 && blank)}
+                                                disabled={!canEdit || row.locked || (rows.length === 1 && blank)}
                                             >
                                                 <X size={16} aria-hidden="true" />
                                             </Button>
@@ -621,7 +727,8 @@ export function SalesEntryDialog({
                                                 key={row.key}
                                                 className={cn(
                                                     "rounded-xl border p-3.5 sm:rounded-none sm:border-0 sm:p-0",
-                                                    check.flagged ? "border-[hsl(var(--danger))]/40" : "border-[hsl(var(--border))]",
+                                                    check.flagged && !row.locked ? "border-[hsl(var(--danger))]/40" : "border-[hsl(var(--border))]",
+                                                    row.locked && "bg-[hsl(var(--muted))]/40 sm:-mx-2 sm:rounded-lg sm:px-2 sm:py-2",
                                                 )}
                                             >
                                                 <div className={cn("grid grid-cols-2 items-start gap-x-3 gap-y-3", gridCols)}>
@@ -637,7 +744,7 @@ export function SalesEntryDialog({
                                                                 placeholder="Clerk name"
                                                                 value={row.operator_label}
                                                                 onChange={(e) => updateRow(row.key, "operator_label", e.target.value)}
-                                                                disabled={!canEdit}
+                                                                disabled={!canEdit || row.locked}
                                                             />
                                                         </div>
                                                         <div className="sm:hidden">{removeButton}</div>
@@ -648,7 +755,7 @@ export function SalesEntryDialog({
                                                             Cash sales <RequiredMark filled={rowTenderOk} />
                                                         </Label>
                                                         <div className="mt-1.5 sm:mt-0">
-                                                            <MoneyField id={`${row.key}-cash`} value={row.cash_sales} onChange={(v) => updateRow(row.key, "cash_sales", v)} disabled={!canEdit} invalid={check.flagged} />
+                                                            <MoneyField id={`${row.key}-cash`} value={row.cash_sales} onChange={(v) => updateRow(row.key, "cash_sales", v)} disabled={!canEdit || row.locked} invalid={check.flagged} />
                                                         </div>
                                                     </div>
 
@@ -657,7 +764,7 @@ export function SalesEntryDialog({
                                                             Card sales <RequiredMark filled={rowTenderOk} />
                                                         </Label>
                                                         <div className="mt-1.5 sm:mt-0">
-                                                            <MoneyField id={`${row.key}-card`} value={row.eftpos_sales} onChange={(v) => updateRow(row.key, "eftpos_sales", v)} disabled={!canEdit} />
+                                                            <MoneyField id={`${row.key}-card`} value={row.eftpos_sales} onChange={(v) => updateRow(row.key, "eftpos_sales", v)} disabled={!canEdit || row.locked} />
                                                         </div>
                                                     </div>
 
@@ -672,7 +779,7 @@ export function SalesEntryDialog({
                                                             title={row.notes || undefined}
                                                             value={row.notes}
                                                             onChange={(e) => updateNote(row.key, e.target.value)}
-                                                            disabled={!canEdit}
+                                                            disabled={!canEdit || row.locked}
                                                             maxLength={1000}
                                                         />
                                                     </div>
@@ -687,7 +794,26 @@ export function SalesEntryDialog({
                                                     <div className="hidden sm:flex sm:justify-end">{removeButton}</div>
                                                 </div>
 
-                                                {check.flagged && (
+                                                {row.approval && (() => {
+                                                    const changedApproved = row.approval === "approved" && !row.locked && isChanged(row);
+                                                    const chip = changedApproved
+                                                        ? { label: "Changed — goes back to the owner", className: APPROVAL_CHIP.pending.className, Icon: Clock }
+                                                        : APPROVAL_CHIP[row.approval];
+                                                    return (
+                                                        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                            <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium", chip.className)}>
+                                                                <chip.Icon size={12} aria-hidden="true" /> {chip.label}
+                                                            </span>
+                                                            {row.locked && row.approval === "approved" && (
+                                                                <span className="text-xs text-[hsl(var(--muted-foreground))]">Locked — counted in the totals.</span>
+                                                            )}
+                                                            {row.approval === "rejected" && row.rejection_reason && (
+                                                                <span className="text-xs text-[hsl(var(--danger-fg))]">“{row.rejection_reason}”</span>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })()}
+                                                {check.flagged && !row.locked && (
                                                     <p role="alert" className="mt-2.5 flex items-start gap-1.5 text-xs font-medium text-[hsl(var(--danger-fg))]">
                                                         <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
                                                         Mismatch warning for {row.operator_label.trim() || "this clerk"}: the safe drop is {(check.difference ?? 0) > 0 ? "short" : "over"} by {formatCurrency(Math.abs(check.difference ?? 0))} against POS cash. The owner will be told.
@@ -698,7 +824,7 @@ export function SalesEntryDialog({
                                     })}
                                 </ul>
 
-                                <Button type="button" variant="outline" className="h-11 w-full sm:h-9 sm:w-auto" onClick={addRow} disabled={!canEdit}>
+                                <Button type="button" variant="outline" className="h-11 w-full sm:h-9 sm:w-auto" onClick={addRow} disabled={!canAdd}>
                                     <Plus size={16} aria-hidden="true" /> Add another clerk
                                 </Button>
                             </section>
@@ -718,7 +844,7 @@ export function SalesEntryDialog({
                                 </span>
                             ) : (
                                 <span className="text-[hsl(var(--muted-foreground))]">
-                                    Total{activeRows.length > 1 ? ` · ${activeRows.length} clerks` : ""}
+                                    Total{rowsInPlay.length > 1 ? ` · ${rowsInPlay.length} clerks` : ""}{toSubmit.length > 0 && toSubmit.length < rowsInPlay.length ? ` · sending ${toSubmit.length} to the owner` : ""}
                                 </span>
                             )}
                         </div>
@@ -733,12 +859,64 @@ export function SalesEntryDialog({
                         </Button>
                         {canEdit && (
                             <Button onClick={() => submit.mutate()} loading={submit.isPending} disabled={!!blocker || busy} className="h-11 w-full sm:h-10 sm:w-auto">
-                                {approval === "rejected" ? "Resubmit for approval" : data?.sale ? "Resubmit sales" : "Submit sales"}
+                                {toSubmit.length === 1 && !toSubmit[0].shift_sale_id
+                                    ? `Submit ${toSubmit[0].operator_label.trim() || "clerk"}`
+                                    : toSubmit.length > 1 && toSubmit.every((r) => !r.shift_sale_id)
+                                        ? `Submit ${toSubmit.length} clerks`
+                                        : approval === "rejected" ? "Resubmit for approval" : data?.sale ? "Save changes" : "Submit sales"}
                             </Button>
                         )}
                     </div>
                 </DialogFooter>
             </DialogContent>
         </Dialog>
+    );
+}
+
+/**
+ * The reading panel: three honest steps, each shown as it happens.
+ *   Preparing (the photo is shrunk on the phone) → Uploading n% (real
+ *   progress) → Reading with AI (the server has it; seconds tick so a slow
+ *   read never looks frozen, and after 20s it says so).
+ */
+function ReadingProgress({ preparing, stage, elapsed, newCount }: { preparing: boolean; stage: ReadStage; elapsed: number; newCount: number }) {
+    const step = preparing ? 0 : stage?.stage === "uploading" ? 1 : 2;
+    const steps = [
+        { label: "Preparing", Icon: Receipt },
+        { label: stage?.stage === "uploading" ? `Uploading ${stage.pct}%` : "Uploading", Icon: UploadCloud },
+        { label: "Reading", Icon: Sparkles },
+    ];
+    const what = newCount === 1 ? "your new photo" : `${newCount} new photos`;
+    return (
+        <div className="w-full space-y-2">
+            <ol className="flex items-center gap-1.5" aria-label="Progress">
+                {steps.map((s, i) => (
+                    <li key={s.label} className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span className={cn(
+                            "flex h-6 w-6 shrink-0 items-center justify-center rounded-full",
+                            i < step ? "bg-[hsl(var(--brand))] text-white" : i === step ? "bg-[hsl(var(--brand))]/15 text-[hsl(var(--brand))]" : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+                        )}>
+                            {i < step ? <CheckCircle2 size={14} aria-hidden="true" /> : i === step ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <s.Icon size={13} aria-hidden="true" />}
+                        </span>
+                        <span className={cn("truncate text-xs", i === step ? "font-semibold text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]")}>{s.label}</span>
+                        {i < steps.length - 1 && <span className={cn("h-px flex-1", i < step ? "bg-[hsl(var(--brand))]/50" : "bg-[hsl(var(--border))]")} aria-hidden="true" />}
+                    </li>
+                ))}
+            </ol>
+            {stage?.stage === "uploading" && (
+                <div className="h-1 overflow-hidden rounded-full bg-[hsl(var(--muted))]" aria-hidden="true">
+                    <div className="h-full rounded-full bg-[hsl(var(--brand))] transition-[width] duration-200" style={{ width: `${stage.pct}%` }} />
+                </div>
+            )}
+            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                {preparing
+                    ? "Getting the photo ready…"
+                    : step === 1
+                        ? `Sending ${what}…`
+                        : elapsed < 20
+                            ? `Reading ${what}${elapsed > 2 ? ` · ${elapsed}s` : ""}. Photos already read are not read again. The figures fill in below.`
+                            : `Still reading · ${elapsed}s. A blurry or long docket takes longer — you can also type the figures in.`}
+            </p>
+        </div>
     );
 }
