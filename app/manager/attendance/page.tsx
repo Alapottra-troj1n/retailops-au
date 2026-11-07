@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
-import { SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
+import { SalesEntryCompact } from "@/components/sales-entry/sales-entry-compact";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
 import { DashboardLayout } from "@/components/layout";
@@ -1887,7 +1887,7 @@ function ManagerAttendanceContent() {
 
                                                                             {/* Sales Entry: full width under the task, not squeezed beside the status */}
                                                                             {item.item_type === 'sales_entry' && (
-                                                                                <SalesEntrySummary
+                                                                                <SalesEntryCompact
                                                                                     shiftId={item.shift_id}
                                                                                     itemId={item.checklist_item_id}
                                                                                     onOpenImage={setActiveImageUrl}

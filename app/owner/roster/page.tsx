@@ -3,7 +3,7 @@
 import React, { useState, useMemo, useCallback } from "react";
 import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
 import { SALES_ENTRY_DEFAULT_INSTRUCTIONS, SALES_ENTRY_DEFAULT_TEXT } from "@/lib/sales-entry";
-import { SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
+import { SalesEntryCompact } from "@/components/sales-entry/sales-entry-compact";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { Button } from "@/components/ui/button";
@@ -2332,7 +2332,7 @@ export default function OwnerRosterPage() {
                                                                                 {item.item_type === 'sales_entry' && (
                                                                                     <>
                                                                                         <SalesEntryChip className="mt-1" />
-                                                                                        <SalesEntrySummary shiftId={item.shift_id} itemId={item.checklist_item_id} />
+                                                                                        <SalesEntryCompact shiftId={item.shift_id} itemId={item.checklist_item_id} />
                                                                                     </>
                                                                                 )}
                                                                                 {item.item_type === 'compliance_log' && (

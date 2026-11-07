@@ -48,14 +48,19 @@ function client(tasks: Array<Record<string, unknown>>, sales: Array<Record<strin
     const updates: Array<{ table: string; row: Record<string, unknown> }> = [];
     const from = (table: string) => {
         let row: Record<string, unknown> | null = null;
+        // .is(column, null): the other clerks on the shift (no checklist_item_id).
+        const isFilters: Array<[string, unknown]> = [];
         const q: Record<string, unknown> = {
             select: () => q,
             update: (r: Record<string, unknown>) => { row = r; return q; },
             eq: () => q,
             in: () => q,
+            is: (c: string, v: unknown) => { isFilters.push([c, v]); return q; },
             then: (res: (v: unknown) => unknown) => {
                 if (row) { updates.push({ table, row }); return Promise.resolve({ error: null }).then(res); }
-                return Promise.resolve({ data: table === 'ShiftSale' ? sales : tasks, error: null }).then(res);
+                const base = table === 'ShiftSale' ? sales : tasks;
+                const data = base.filter((r) => isFilters.every(([c, v]) => (r[c] ?? null) === v));
+                return Promise.resolve({ data, error: null }).then(res);
             },
         };
         return q;

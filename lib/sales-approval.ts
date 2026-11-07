@@ -81,3 +81,19 @@ export async function fetchApprovedRows<T = any>(
         throw error;
     }
 }
+
+/* ── One entry, several clerks (2026-11-07) ────────────────────────────────
+ * Each clerk's ShiftSale row is approved on its own: the owner approves the
+ * clerks waiting, and a clerk added later (the second register, closed an
+ * hour after the first) waits on its own. The entry as a whole reads:
+ *   rejected — a clerk was sent back (the person has something to fix);
+ *   pending  — otherwise, a clerk is waiting for the owner;
+ *   approved — every clerk is approved.
+ */
+export function entryApprovalStatus(rows: Array<{ approval_status?: string | null }>): SalesApprovalStatus | null {
+    if (rows.length === 0) return null;
+    const statuses = rows.map(approvalStatusOf);
+    if (statuses.includes('rejected')) return 'rejected';
+    if (statuses.includes('pending')) return 'pending';
+    return 'approved';
+}

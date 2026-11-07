@@ -19,7 +19,7 @@ import {
     type SalesVariance,
 } from './sales-entry';
 import { getBusinessTimezone, type AuthUser } from './auth';
-import { approvalStatusOf } from './sales-approval';
+import { approvalStatusOf, entryApprovalStatus } from './sales-approval';
 import { FORGOT_CLOCK_OUT_NOTE, isStillClockedIn } from './forgotten-clock-out';
 import { hasApiAccess } from './permissions/modules';
 import { callerEmployeeId, canManageShiftTasks } from './roster-guards';
@@ -53,6 +53,15 @@ export interface SalesTaskContext {
     item: Row;
     shift: { shift_id: string; employee_id: string | null; shift_status: string; start_time: string; end_time: string; shift_date: string };
     sale: Row | null;
+    /** Every clerk row on the shift: the task's own (clerk 1) first, then the rest. */
+    rows: Row[];
+    /** The entry as a whole (lib/sales-approval.ts entryApprovalStatus); null before a submit. */
+    approval: 'pending' | 'approved' | 'rejected' | null;
+    /**
+     * Writes are open only because a clerk was sent back: after clock-out (or
+     * outside the shift), the person may fix the rejected clerks and nothing else.
+     */
+    onlyRejected: boolean;
     /** The caller is the person rostered on this shift. */
     isAssignee: boolean;
     /** May upload, edit and submit: the assignee, while the shift's task window is open and before clock-out. */
@@ -131,32 +140,45 @@ export async function loadSalesTaskContext(
         .select('*')
         .eq('checklist_item_id', itemId)
         .maybeSingle();
+    // The other clerks on the shift (checklist_item_id null), oldest first.
+    const { data: siblings } = await admin
+        .from('ShiftSale')
+        .select('*')
+        .eq('shift_id', shiftId)
+        .eq('business_id', authUser.business_id)
+        .is('checklist_item_id', null)
+        .order('created_at', { ascending: true });
+    const rows: Row[] = [...(sale ? [sale] : []), ...(Array.isArray(siblings) ? (siblings as Row[]) : [])];
 
     const tz = await getBusinessTimezone(authUser.business_id);
     const windowOpen = isTaskWindowOpen(shift, businessNow(tz));
 
-    // Owner approval (054): a rejected entry is reopened for the person to fix,
-    // even after clock-out; an approved one is final.
-    const approval = sale ? approvalStatusOf(sale) : null;
-    const reopened = approval === 'rejected';
+    // Owner approval, per clerk (054, 2026-11-07). An approved clerk is final,
+    // but the entry stays open: the next register's clerk can still be added
+    // until clock-out. A clerk sent back can be fixed even after clock-out.
+    const approval = entryApprovalStatus(rows);
+    const reopened = rows.some((r) => approvalStatusOf(r) === 'rejected');
+    const locked = rows.some((r) => !!r.locked_at);
+
+    // Why the shift itself is closed to new entries, if it is.
+    let closedReason: string | null = null;
+    if (locked) closedReason = 'Locked — you have clocked out of this shift.';
+    else if (!windowOpen) closedReason = 'This shift has finished — its sales can no longer be changed here.';
+    // Sales are entered while on the shift, like every other task (9.6).
+    else if (shift.employee_id && !(await isClockedInForShift(admin, shift.employee_id, shift.start_time, tz))) {
+        closedReason = NOT_CLOCKED_IN_MESSAGE;
+    }
 
     let readOnlyReason: string | null = null;
     if (!isAssignee) readOnlyReason = 'Only the person on this shift can enter its sales.';
     else if (shift.shift_status !== 'published') readOnlyReason = 'This shift is not published yet.';
     else if (sale?.entered_by && sale.entered_by !== authUser.user_id) readOnlyReason = 'Only the person who uploaded this entry can change it.';
-    else if (approval === 'approved' && sale?.approval_decided_at) readOnlyReason = 'Approved by the owner — it can no longer be changed.';
-    else if (!reopened && sale?.locked_at) readOnlyReason = 'Locked — you have clocked out of this shift.';
-    else if (!reopened && !windowOpen) readOnlyReason = 'This shift has finished — its sales can no longer be changed here.';
-    // Sales are entered while on the shift, like every other task (9.6). The
-    // My Shifts notice said so, but nothing stopped the submit. A rejected
-    // entry stays open to fix after clock-out (054), so it is not checked.
-    else if (!reopened && shift.employee_id && !(await isClockedInForShift(admin, shift.employee_id, shift.start_time, tz))) {
-        readOnlyReason = NOT_CLOCKED_IN_MESSAGE;
-    }
+    else if (closedReason && !reopened) readOnlyReason = closedReason;
 
-    const canWrite = readOnlyReason === null && (reopened || isSalesEntryEditable(sale, windowOpen));
+    const canWrite = readOnlyReason === null && (reopened || isSalesEntryEditable(locked ? { locked_at: 'locked' } : null, windowOpen));
+    const onlyRejected = canWrite && !!closedReason && reopened;
 
-    return { item, shift, sale: sale ?? null, isAssignee, canWrite, canSeeFigures, readOnlyReason };
+    return { item, shift, sale: sale ?? null, rows, approval, onlyRejected, isAssignee, canWrite, canSeeFigures, readOnlyReason };
 }
 
 /** The business's alert threshold, $2.00 on a database that has not run 051. */
@@ -204,15 +226,23 @@ export async function validateClockOutSales(
         .select('*')
         .in('checklist_item_id', open.map((t) => t.checklist_item_id));
     const saleByItem = new Map(((sales ?? []) as Row[]).map((s) => [s.checklist_item_id, s]));
+    // A clerk sent back may be any of the shift's rows, not only clerk 1's.
+    const { data: otherClerks } = await db
+        .from('ShiftSale')
+        .select('*')
+        .eq('shift_id', shiftId)
+        .is('checklist_item_id', null);
+    const sentBack = ((otherClerks ?? []) as Row[]).find((r) => approvalStatusOf(r) === 'rejected') ?? null;
 
     const stillOpen: typeof open = [];
     let rejectionReason: string | null = null;
     let rejected = false;
     for (const task of open) {
         const sale = saleByItem.get(task.checklist_item_id);
-        if (sale && approvalStatusOf(sale) === 'rejected') {
+        const rejectedRow = sale && approvalStatusOf(sale) === 'rejected' ? sale : sale ? sentBack : null;
+        if (rejectedRow) {
             rejected = true;
-            rejectionReason = rejectionReason ?? (sale.rejection_reason || null);
+            rejectionReason = rejectionReason ?? (rejectedRow.rejection_reason || null);
             stillOpen.push(task);
         } else if (sale) {
             // Submitted: repair the task so every other screen agrees.

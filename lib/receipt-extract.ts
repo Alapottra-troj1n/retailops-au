@@ -674,13 +674,16 @@ class OpenRouterReceiptExtractor implements ReceiptExtractor {
             });
         } catch (error) {
             // Network failure or timeout. Never a 500: the figures can still be
-            // typed in by hand.
+            // typed in by hand. Not retried on the backup model: a different
+            // model cannot fix the network, and a second 60-second wait on the
+            // dearer model left staff staring at "Reading" for two minutes.
             console.error('[receipt-extract] OpenRouter request failed:', error);
-            return done(unreadable('openrouter', model, 'The reading service could not be reached. Try again, or enter the figures by hand.'));
+            return done(unreadable('openrouter', model, 'The reading service could not be reached. Try again, or enter the figures by hand.'), false);
         }
 
         if (response.status === 429) {
-            return done(unreadable('openrouter', model, 'The reading service is busy. Try again shortly, or enter the figures by hand.'));
+            // Busy is busy for every model; retrying on Opus only costs more.
+            return done(unreadable('openrouter', model, 'The reading service is busy. Try again shortly, or enter the figures by hand.'), false);
         }
         if (response.status === 401 || response.status === 403) {
             console.error('[receipt-extract] OPENROUTER_API_KEY is missing or invalid');
