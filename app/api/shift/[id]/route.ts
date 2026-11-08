@@ -361,6 +361,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                         console.error(`[Notify] new shift assigned email failed for ${id}:`, err)
                     );
                 }
+            } else if (body.notify === false) {
+                // Plain "Update" on a published shift: save quietly. The roster
+                // dialog sends notify:true for "Publish Update" when staff
+                // should be told; callers that send no notify flag at all
+                // (drag-to-move) keep notifying as before.
             } else if (oldEmpId && (timesChanged || dateChanged || updateData.shift_type !== undefined && updateData.shift_type !== existing.shift_type)) {
                 // Same employee, something they care about changed
                 const { data: currentEmp } = await supabase.from('Employee').select('user_id, business_id').eq('employee_id', oldEmpId).single();
