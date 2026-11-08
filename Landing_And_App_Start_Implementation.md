@@ -43,3 +43,5 @@ _2026-11-06_
 - **Design checks:** the detector found only advisory off-ramp font sizes (11, 13 and 15px, mostly inside the phone mocks). `overused-font=Inter` is ignored in .impeccable/config.json, because Inter is the product's committed typeface.
 - **Captures:** .impeccable/review/desktop.png (1440) and mobile.png (true 390 via DevTools emulation; headless Chrome's minimum window is 500px).
 - **Not done:** no check on a real device; the installed-app redirect on iOS/Android hasn't been tried on a phone.
+
+2026-11-08: owner phone bar = Dashboard, Roster, Attendance, Tasks (Task Management), Sales + More (owner limit 5).

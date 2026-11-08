@@ -66,7 +66,8 @@ export function MobileNav({ role }: MobileNavProps) {
     // the flat list filling in behind — a manager gets My Shifts here instead of
     // Task Management.
     const primary = useMemo(
-        () => mobileBarItems(entries, navRole, PRIMARY_TAB_LIMIT),
+        // The owner's bar holds five (Dashboard plus four); everyone else four.
+        () => mobileBarItems(entries, navRole, navRole === "owner" ? 5 : PRIMARY_TAB_LIMIT),
         [entries, navRole]
     );
 
@@ -164,7 +165,7 @@ export function MobileNav({ role }: MobileNavProps) {
                                     "w-full truncate px-0.5 text-center text-[10px] leading-none",
                                     isActive ? "font-bold text-[hsl(var(--brand))]" : "font-medium"
                                 )}>
-                                    {item.label}
+                                    {MOBILE_SHORT_LABELS[item.key] ?? item.label}
                                 </span>
                             </Link>
                         );
@@ -408,3 +409,9 @@ function NavDot({ count }: { count: number }) {
         />
     );
 }
+
+/** Shorter names for the bottom bar only, where a tab is a fifth of a phone wide. */
+const MOBILE_SHORT_LABELS: Partial<Record<string, string>> = {
+    checklists: "Tasks",
+};
+

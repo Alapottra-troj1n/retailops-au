@@ -14,12 +14,13 @@ import {
     SALES_ENTRY_ITEM_TYPE,
     describeLead,
     isSalesEntryEditable,
+    normaliseDefaultClerks,
     normaliseSalesReminderSettings,
     normaliseThreshold,
     type SalesVariance,
 } from './sales-entry';
 import { getBusinessTimezone, type AuthUser } from './auth';
-import { approvalStatusOf, entryApprovalStatus } from './sales-approval';
+import { approvalStatusOf, entryApprovalStatus, salesTaskProgress, type SalesTaskProgress } from './sales-approval';
 import { FORGOT_CLOCK_OUT_NOTE, isStillClockedIn } from './forgotten-clock-out';
 import { hasApiAccess } from './permissions/modules';
 import { callerEmployeeId, canManageShiftTasks } from './roster-guards';
@@ -192,6 +193,53 @@ export async function getSalesVarianceThreshold(client: Client, businessId: stri
     return normaliseThreshold(data?.sales_variance_threshold);
 }
 
+/** How many clerks a shift has: the owner's setting (migration 057), 2 before it. */
+export async function getDefaultClerks(client: Client, businessId: string): Promise<number> {
+    const { data, error } = await (client as Db)
+        .from('Business')
+        .select('sales_entry_default_clerks')
+        .eq('business_id', businessId)
+        .maybeSingle();
+    return normaliseDefaultClerks(error ? null : data?.sales_entry_default_clerks);
+}
+
+/** Every clerk row on a shift: the task's own first, then the others. */
+async function shiftClerkRows(db: Db, shiftId: string, itemId: string): Promise<Row[]> {
+    const { data: own } = await db.from('ShiftSale').select('*').eq('checklist_item_id', itemId);
+    const { data: others } = await db.from('ShiftSale').select('*').eq('shift_id', shiftId).is('checklist_item_id', null);
+    return [...(Array.isArray(own) ? own : []), ...(Array.isArray(others) ? others : [])] as Row[];
+}
+
+/**
+ * Sets the Sales Entry task's status from its clerks (2026-11-08): 'done'
+ * only when every clerk the shift needs is entered and approved, otherwise
+ * 'pending'. Called after a submit, an owner decision, or a clerk removed.
+ */
+export async function syncSalesTaskStatus(args: {
+    client: Client;
+    businessId: string;
+    shiftId: string;
+    itemId: string;
+    actorUserId?: string | null;
+}): Promise<SalesTaskProgress> {
+    const db = args.client as Db;
+    const rows = await shiftClerkRows(db, args.shiftId, args.itemId);
+    const progress = salesTaskProgress(rows, await getDefaultClerks(db, args.businessId));
+    const own = rows.find((r) => r.checklist_item_id === args.itemId);
+    const now = new Date().toISOString();
+    const update = progress.done
+        ? { status: 'done', reason: null, completed_at: now, completed_by: args.actorUserId ?? null, shift_sale_id: own?.shift_sale_id ?? null, updated_at: now }
+        : { status: 'pending', completed_at: null, completed_by: null, shift_sale_id: own?.shift_sale_id ?? null, updated_at: now };
+    const { error } = await db.from('ShiftChecklistItem').update(update).eq('checklist_item_id', args.itemId).eq('shift_id', args.shiftId);
+    if (error) console.error('[sales-entry] Task status not updated:', error.message);
+    return progress;
+}
+
+/** "Clerk 2" / "2 more clerks". */
+function missingClerksText(p: SalesTaskProgress): string {
+    return p.missing === 1 ? '1 more clerk' : `${p.missing} more clerks`;
+}
+
 /**
  * Is a Sales Entry task on this shift still not submitted?
  *
@@ -207,53 +255,35 @@ export async function validateClockOutSales(
     const db = client as Db;
     const { data, error } = await db
         .from('ShiftChecklistItem')
-        .select('checklist_item_id, task_text, status, reason')
+        .select('checklist_item_id, task_text, status, reason, business_id')
         .eq('shift_id', shiftId)
         .eq('item_type', SALES_ENTRY_ITEM_TYPE);
     if (error) throw error;
-    const tasks = (data ?? []) as Array<{ checklist_item_id: string; task_text: string; status: string; reason?: string | null }>;
+    const tasks = (data ?? []) as Array<{ checklist_item_id: string; task_text: string; status: string; reason?: string | null; business_id?: string }>;
     // Already recorded as not submitted because the clock-out was forgotten
     // (lib/forgotten-clock-out.ts): the owner has been told; it no longer blocks.
+    // 'done' means every clerk entered and approved: nothing left to do.
     const open = tasks.filter((t) => t.status !== 'done' && t.reason !== FORGOT_CLOCK_OUT_NOTE);
     if (open.length === 0) return { blocked: false, pendingTasks: [], rejected: false, rejectionReason: null, message: '' };
 
-    // The saved sale is the record, not only the task's status. A submission
-    // whose "mark done" step failed used to block the clock-out the person had
-    // just been told was allowed. Read with every column so a database before
-    // 054 (no approval_status) still works.
-    const { data: sales } = await db
-        .from('ShiftSale')
-        .select('*')
-        .in('checklist_item_id', open.map((t) => t.checklist_item_id));
-    const saleByItem = new Map(((sales ?? []) as Row[]).map((s) => [s.checklist_item_id, s]));
-    // A clerk sent back may be any of the shift's rows, not only clerk 1's.
-    const { data: otherClerks } = await db
-        .from('ShiftSale')
-        .select('*')
-        .eq('shift_id', shiftId)
-        .is('checklist_item_id', null);
-    const sentBack = ((otherClerks ?? []) as Row[]).find((r) => approvalStatusOf(r) === 'rejected') ?? null;
-
+    // The clerks are the record (2026-11-08): every clerk the shift needs must
+    // be entered and none sent back. Waiting for the owner does not block.
     const stillOpen: typeof open = [];
     let rejectionReason: string | null = null;
     let rejected = false;
+    let missingText: string | null = null;
     for (const task of open) {
-        const sale = saleByItem.get(task.checklist_item_id);
-        const rejectedRow = sale && approvalStatusOf(sale) === 'rejected' ? sale : sale ? sentBack : null;
-        if (rejectedRow) {
+        const rows = await shiftClerkRows(db, shiftId, task.checklist_item_id);
+        const needed = task.business_id ? await getDefaultClerks(db, task.business_id) : 1;
+        const progress = salesTaskProgress(rows, needed);
+        if (progress.canClockOut) continue;
+        if (progress.rejected > 0) {
             rejected = true;
-            rejectionReason = rejectionReason ?? (rejectedRow.rejection_reason || null);
-            stillOpen.push(task);
-        } else if (sale) {
-            // Submitted: repair the task so every other screen agrees.
-            const { error: healError } = await db
-                .from('ShiftChecklistItem')
-                .update({ status: 'done', shift_sale_id: sale.shift_sale_id, completed_at: sale.submitted_at ?? new Date().toISOString() })
-                .eq('checklist_item_id', task.checklist_item_id);
-            if (healError) console.warn('[sales-entry] Task status not repaired at clock-out:', healError.message);
-        } else {
-            stillOpen.push(task);
+            rejectionReason = rejectionReason ?? (rows.find((r) => approvalStatusOf(r) === 'rejected')?.rejection_reason || null);
+        } else if (progress.entered > 0) {
+            missingText = missingText ?? missingClerksText(progress);
         }
+        stillOpen.push(task);
     }
 
     if (stillOpen.length === 0) return { blocked: false, pendingTasks: [], rejected: false, rejectionReason: null, message: '' };
@@ -264,7 +294,9 @@ export async function validateClockOutSales(
         rejectionReason,
         message: rejected
             ? `${SALES_REJECTED_PREFIX}${rejectionReason ? ` "${rejectionReason}"` : ''} Fix it in My Shifts and resubmit, then clock out.`
-            : SALES_REQUIRED_MESSAGE,
+            : missingText
+                ? `Sales Entry Required: enter ${missingText} in My Shifts (one per register) before clocking out.`
+                : SALES_REQUIRED_MESSAGE,
     };
 }
 
@@ -486,6 +518,15 @@ export async function sendSalesEntryReminders(
                 .maybeSingle();
             // 9 minutes, not 10: the cron ticks every 5, so "10 minutes later" can land a little early.
             if (last && nowMs - Date.parse(last.created_at) < SALES_REMINDER_REPEAT_MS - 60_000) continue;
+
+            // Every clerk entered (waiting for the owner is fine): nothing to remind about.
+            {
+                const { data: own } = await db.from('ShiftChecklistItem').select('checklist_item_id').eq('shift_id', shift.shift_id).eq('item_type', SALES_ENTRY_ITEM_TYPE).limit(1).maybeSingle();
+                if (own?.checklist_item_id) {
+                    const progress = salesTaskProgress(await shiftClerkRows(db, shift.shift_id, own.checklist_item_id), await getDefaultClerks(db, business.business_id));
+                    if (progress.canClockOut) continue;
+                }
+            }
 
             // Someone who never clocked in, or already clocked out, is not nagged.
             const startLocal = normalizeLocalTimestamp(shift.start_time);

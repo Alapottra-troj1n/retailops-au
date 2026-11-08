@@ -450,17 +450,18 @@ export function SalesEntryDialog({
                 eftpos_sales: r.eftpos_sales,
                 notes: r.notes.trim() || null,
             }));
-            return apiPut(`/shift/${shiftId}/checklist/${itemId}/sales`, {
+            return apiPut<{ progress?: { missing: number; done: boolean } }>(`/shift/${shiftId}/checklist/${itemId}/sales`, {
                 clerks,
                 ...clerks[0],
                 image_path: savedPaths[0] ?? null,
                 image_paths: savedPaths,
             });
         },
-        onSuccess: () => {
+        onSuccess: (result) => {
             const names = toSubmit.map((r) => r.operator_label.trim()).filter(Boolean).join(", ");
+            const missing = result?.progress?.missing ?? 0;
             toast.success(names
-                ? `${names} sent for the owner's approval. You can add or change clerks until you clock out.`
+                ? `${names} sent for the owner's approval.${missing > 0 ? ` Enter ${missing === 1 ? "1 more clerk" : `${missing} more clerks`} before you clock out.` : " You can clock out."}`
                 : "Changes saved.");
             queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(shiftId, itemId) });
             queryClient.invalidateQueries({ queryKey: ["sales-shifts"] });
@@ -512,6 +513,14 @@ export function SalesEntryDialog({
                             {approval === "pending" && data.sale && (
                                 <p className="rounded-lg bg-[hsl(var(--warning-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--warning-fg))]">
                                     {(data.approval?.waiting ?? 1) > 1 ? `${data.approval?.waiting} clerks are` : "A clerk is"} waiting for the owner to approve.{canEdit ? " You can still correct them until you clock out." : ""}
+                                </p>
+                            )}
+                            {(data.progress?.missing ?? 0) > 0 && data.sale && canAdd && (
+                                <p className="flex items-start gap-2 rounded-lg bg-[hsl(var(--warning-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--warning-fg))]">
+                                    <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                    <span>
+                                        This shift has {data.progress?.needed} clerks. Enter {data.progress?.missing === 1 ? "1 more clerk" : `${data.progress?.missing} more clerks`} below before you clock out.
+                                    </span>
                                 </p>
                             )}
                             {approvedCount > 0 && canAdd && (

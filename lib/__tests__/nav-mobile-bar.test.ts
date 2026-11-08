@@ -14,9 +14,9 @@ describe('mobileBarItems', () => {
         expect(keys).not.toContain('checklists');
     });
 
-    it('gives the owner Sales in the bar, where approvals wait', () => {
+    it('gives the owner Dashboard, then Roster, Attendance, Task Management and Sales', () => {
         const entries = navEntriesFor('owner');
-        expect(mobileBarItems(entries, 'owner', 4).map((i) => i.key)).toEqual(['dashboard', 'roster', 'attendance', 'sales']);
+        expect(mobileBarItems(entries, 'owner', 5).map((i) => i.key)).toEqual(['dashboard', 'roster', 'attendance', 'checklists', 'sales']);
     });
 
     it('keeps the default first-four for a role with no pick list', () => {

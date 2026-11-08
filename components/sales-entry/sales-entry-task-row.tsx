@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { SALES_ENTRY_ROW_CLASS, SalesEntryChip, SalesMismatchBadge } from "./sales-entry-badges";
 import { SalesEntryDialog } from "./sales-entry-dialog";
-import { formatWhen, salesTaskQueryKey, useSalesTask } from "./sales-entry-summary";
+import { salesTaskQueryKey, useSalesTask } from "./sales-entry-summary";
 import { SalesApprovalBadge } from "./sales-approval-actions";
 
 /* ============================================
@@ -32,10 +32,14 @@ export function SalesEntryTaskRow({
     const { data } = useSalesTask(shiftId, task.checklist_item_id);
 
     const sale = data?.sale;
-    const done = task.status === "done" && !!sale;
+    // Done only when every clerk the shift needs is entered AND approved (2026-11-08).
+    const progress = data?.progress;
+    const done = !!sale && (progress ? progress.done : task.status === "done");
     const canEdit = !!data?.can_edit;
     const approval = data?.approval?.status;
     const rejected = approval === "rejected";
+    const enteredNames = (data?.clerks ?? []).map((c) => c.operator_label).filter(Boolean).join(", ");
+    const missing = progress?.missing ?? 0;
 
     return (
         <div className={cn("flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between", !done && SALES_ENTRY_ROW_CLASS, className)}>
@@ -49,7 +53,7 @@ export function SalesEntryTaskRow({
                     <div className="flex flex-wrap items-center gap-1.5">
                         <p className={cn("text-xs font-bold", done ? "text-[hsl(var(--muted-foreground))]" : "text-[hsl(var(--foreground))]")}>{task.task_text}</p>
                         <SalesEntryChip />
-                        {!done && (
+                        {!done && (!sale || missing > 0 || rejected) && (
                             <span className="inline-flex items-center rounded-full bg-[hsl(var(--warning-light))] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[hsl(var(--warning-fg))]">
                                 Required
                             </span>
@@ -64,9 +68,13 @@ export function SalesEntryTaskRow({
                         </p>
                     ) : (
                         <p className={cn("text-[11px] font-medium", done ? "text-[hsl(var(--success-fg))]" : "text-[hsl(var(--foreground))]")}>
-                            {done
-                                ? <>Submitted {formatWhen(sale?.submitted_at)}{sale?.edit_count ? ` · edited ${sale.edit_count}×` : ""}{approval === "pending" ? " · waiting for the owner to approve" : approval === "approved" && data?.approval?.decided_at ? " · approved" : sale?.locked_at ? " · locked" : canEdit ? " · you can edit until you clock out" : ""}</>
-                                : "Not submitted — you can't clock out until you do."}
+                            {!sale
+                                ? `Not submitted — enter ${progress && progress.needed > 1 ? `all ${progress.needed} clerks` : "your sales"} before you clock out.`
+                                : missing > 0
+                                    ? `${enteredNames} entered · enter ${missing === 1 ? "1 more clerk" : `${missing} more clerks`} before you clock out.`
+                                    : done
+                                        ? `All ${progress?.entered ?? ""} clerk${progress?.entered === 1 ? "" : "s"} approved${canEdit ? " · you can still change them until you clock out" : ""}.`
+                                        : `${enteredNames} submitted · waiting for the owner to approve. You can clock out.`}
                         </p>
                     )}
                 </div>
@@ -74,7 +82,7 @@ export function SalesEntryTaskRow({
 
             <Button
                 size="sm"
-                variant={done && !rejected ? "outline" : "default"}
+                variant={sale && missing === 0 && !rejected ? "outline" : "default"}
                 onClick={() => {
                     // Clock-in decides whether this can be edited, and it may have
                     // changed since the row loaded (clocked in a moment ago, or at
@@ -84,7 +92,7 @@ export function SalesEntryTaskRow({
                 }}
                 className="h-10 shrink-0 self-end sm:h-8 sm:self-center"
             >
-                {rejected ? "Fix sales" : done ? (canEdit ? "View or edit" : "View") : "Enter sales"}
+                {rejected ? "Fix sales" : !sale ? "Enter sales" : missing > 0 && canEdit ? "Add next clerk" : canEdit ? "View or edit" : "View"}
             </Button>
 
             <SalesEntryDialog

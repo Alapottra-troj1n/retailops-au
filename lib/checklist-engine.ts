@@ -854,15 +854,18 @@ export async function getShiftChecklistProgress(shiftId: string, supabase: Supab
 export async function validateClockOutChecklist(shiftId: string, supabase: SupabaseClient) {
     const { data: items, error } = await supabase
         .from('ShiftChecklistItem')
-        .select('task_text, status, reason')
+        .select('task_text, status, reason, item_type')
         .eq('shift_id', shiftId)
         .eq('is_required', true);
 
     if (error) throw error;
 
     const incompleteRequiredTasks = items?.filter(item =>
+        // Sales Entry has its own gate (validateClockOutSales): it is 'pending'
+        // while the owner has still to approve, which must not keep anyone at the kiosk.
+        item.item_type !== 'sales_entry' && (
         item.status === 'pending' ||
-        (item.status === 'not_done' && (!item.reason || item.reason.trim() === ''))
+        (item.status === 'not_done' && (!item.reason || item.reason.trim() === '')))
     ) || [];
 
     const pendingCount = incompleteRequiredTasks.length;

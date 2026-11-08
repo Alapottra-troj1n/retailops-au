@@ -35,6 +35,10 @@ import {
 import { SalesGrid, downloadSummaryCsv } from "./sales-grid";
 import { SalesCalendar } from "./sales-calendar";
 import { SalesApprovals } from "./sales-approvals";
+import { SalesAgenda } from "./sales-agenda";
+import { useWaitingSales } from "./use-waiting-sales";
+import { useSalesLive } from "./use-sales-live";
+import { useAuth } from "@/hooks/use-auth";
 import { ShiftFormDialog } from "./shift-form-dialog";
 import { useSalesRecords, recordsTotal } from "./use-sales-records";
 import type { ShiftRecord } from "./shift-form-panel";
@@ -175,6 +179,18 @@ export function SalesPage({ role }: { role: "owner" }) {
     */
     const records = useSalesRecords(bounds.from, bounds.to);
 
+    // Staff entries not in the totals yet, shown on their own day with
+    // Approve / Send back (owner only).
+    const waitingAll = useWaitingSales(role === "owner");
+    // Live: a staff entry submitted, changed or decided shows without a reload.
+    const { user } = useAuth();
+    useSalesLive(user?.business_id, role === "owner");
+    const waitingByDate = React.useMemo(() => {
+        const map = new Map<string, NonNullable<ReturnType<typeof waitingAll.get>>>();
+        for (const [date, list] of waitingAll) if (date >= bounds.from && date <= bounds.to) map.set(date, list);
+        return map;
+    }, [waitingAll, bounds]);
+
     // Labelled from the period's real boundaries, not the anchor, so the header
     // reads "17 Aug – 23 Aug" however far into the week the anchor sits.
     const rangeLabel = React.useMemo(() => {
@@ -187,6 +203,8 @@ export function SalesPage({ role }: { role: "owner" }) {
     }, [anchor, period]);
 
     const hasShifts = !!summary && summary.shift_count > 0;
+    // Show the views when there is anything to act on, approved or waiting.
+    const hasAnything = hasShifts || waitingByDate.size > 0;
 
     const pendingTotal = records.pending ? recordsTotal(records.pending) : 0;
     const pendingDate = records.pending?.[0]?.trading_date;
@@ -233,7 +251,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                     {/* View toggle — same control, icons and placement as the
                         attendance page, so the two screens are switched the
                         same way. */}
-                    <div className="flex items-center rounded-lg bg-[hsl(var(--muted))] p-0.5">
+                    <div className="hidden items-center rounded-lg bg-[hsl(var(--muted))] p-0.5 md:flex">
                         <button
                             onClick={() => setViewMode("table")}
                             aria-pressed={viewMode === "table"}
@@ -346,7 +364,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                 <p className="py-12 text-center text-sm text-muted-foreground">Loading…</p>
             )}
 
-            {!isLoading && !hasShifts && (
+            {!isLoading && !hasAnything && (
                 <div className="rounded-lg border border-dashed border-border px-6 py-12 text-center">
                     <p className="font-medium">
                         No sales recorded this {PERIOD_NOUNS[period]}
@@ -370,24 +388,42 @@ export function SalesPage({ role }: { role: "owner" }) {
                 </div>
             )}
 
-            {!isLoading && summary && hasShifts && (
-                viewMode === "calendar" ? (
-                    <SalesCalendar
-                        summary={summary}
-                        recordsByDate={records.byDate}
-                        onAdd={canEditSales ? openAdd : undefined}
-                        onEdit={canEditSales ? openEdit : undefined}
-                        onDelete={canDeleteSales ? records.requestDelete : undefined}
-                    />
-                ) : (
-                    <SalesGrid
-                        summary={summary}
-                        recordsByDate={records.byDate}
-                        onAdd={canEditSales ? openAdd : undefined}
-                        onEditDay={canEditSales ? openEditDay : undefined}
-                        onDelete={canDeleteSales ? records.requestDelete : undefined}
-                    />
-                )
+            {!isLoading && summary && hasAnything && (
+                <>
+                    {/* Phone: one agenda of day cards for both views; no
+                        sideways-scrolling table, no thumb-sized calendar boxes. */}
+                    <div className="md:hidden">
+                        <SalesAgenda
+                            summary={summary}
+                            recordsByDate={records.byDate}
+                            waitingByDate={waitingByDate}
+                            onAdd={canEditSales ? openAdd : undefined}
+                            onEditDay={canEditSales ? openEditDay : undefined}
+                            onDelete={canDeleteSales ? records.requestDelete : undefined}
+                        />
+                    </div>
+                    <div className="hidden md:block">
+                        {viewMode === "calendar" ? (
+                            <SalesCalendar
+                                summary={summary}
+                                recordsByDate={records.byDate}
+                                waitingByDate={waitingByDate}
+                                onAdd={canEditSales ? openAdd : undefined}
+                                onEdit={canEditSales ? openEdit : undefined}
+                                onDelete={canDeleteSales ? records.requestDelete : undefined}
+                            />
+                        ) : (
+                            <SalesGrid
+                                summary={summary}
+                                recordsByDate={records.byDate}
+                                waitingByDate={waitingByDate}
+                                onAdd={canEditSales ? openAdd : undefined}
+                                onEditDay={canEditSales ? openEditDay : undefined}
+                                onDelete={canDeleteSales ? records.requestDelete : undefined}
+                            />
+                        )}
+                    </div>
+                </>
             )}
 
             {/* The dialog always gets the whole day. Add on a day that already

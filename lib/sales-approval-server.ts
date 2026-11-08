@@ -21,6 +21,7 @@ import { logAudit } from './audit';
 import { syncDailySalesForDates } from './sales-rollup';
 import { SALES_ENTRY_ITEM_TYPE } from './sales-entry';
 import { approvalStatusOf, isMissingApprovalColumn } from './sales-approval';
+import { syncSalesTaskStatus } from './sales-entry-server';
 import type { AuthUser } from './auth';
 
 export type SalesDecisionResult =
@@ -93,15 +94,10 @@ export async function decideSalesEntry(args: {
         return { ok: false, status: 400, error: error.message };
     }
 
-    if (decision === 'reject') {
-        // Back on the person's list until they fix it; also blocks a clock-out not yet made.
-        const { error: itemError } = await admin
-            .from('ShiftChecklistItem')
-            .update({ status: 'pending', completed_at: null, completed_by: null, updated_at: now })
-            .eq('checklist_item_id', itemId)
-            .eq('shift_id', shiftId);
-        if (itemError) console.error('[sales-approval] Task not reopened:', itemError.message);
-    }
+    // The task follows its clerks: 'done' once every clerk is entered and
+    // approved; a clerk sent back puts it back on the person's list (and
+    // blocks a clock-out not yet made).
+    await syncSalesTaskStatus({ client: admin, businessId: authUser.business_id, shiftId, itemId, actorUserId: authUser.user_id });
 
     const dates = (rows ?? []).map((r: { trading_date: string }) => r.trading_date);
     await syncDailySalesForDates(admin as unknown as SupabaseClient, authUser.business_id, [sale.trading_date, ...dates]);
