@@ -3757,9 +3757,9 @@ export default function OwnerRosterPage() {
                 </div>
             }
         >
-            <div className="flex flex-col sm:flex-row items-center justify-between mb-6 gap-4 min-h-11">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-center justify-between mb-6 gap-x-4 gap-y-3 min-h-11">
                 {/* 1. Search & Filters (Top on Mobile, Middle on Desktop) */}
-                <div className="hidden sm:flex flex-wrap lg:flex-nowrap items-center gap-3 flex-1 w-full lg:max-w-xl sm:mx-4 order-1 sm:order-2">
+                <div className="hidden sm:flex flex-wrap lg:flex-nowrap items-center gap-3 flex-1 min-w-0 w-full lg:max-w-xl order-1 sm:order-2">
                     {/* Desktop Search */}
                     <div className="relative group transition-all duration-300 flex-1 min-w-37.5">
                         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] group-focus-within:text-[hsl(var(--brand))] transition-colors z-10" />
@@ -3827,7 +3827,7 @@ export default function OwnerRosterPage() {
                 </div>
 
                 {/* 2. Date Navigation (Bottom on Mobile, Left on Desktop) */}
-                <div className="flex items-center justify-center w-full sm:w-auto gap-2 order-2 sm:order-1">
+                <div className="flex items-center justify-center w-full sm:w-auto gap-2 shrink-0 order-2 sm:order-1">
                     <Button variant="outline" size="icon" className="h-9 w-9 rounded-lg" onClick={() => setOffset(offset - 1)}>
                         <ChevronLeft size={18} />
                     </Button>
@@ -3836,7 +3836,7 @@ export default function OwnerRosterPage() {
                         <PopoverTrigger asChild>
                             <button
                                 className={cn(
-                                    "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all border",
+                                    "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap transition-all border",
                                     offset === 0
                                         ? "bg-[hsl(var(--brand))]/10 text-[hsl(var(--brand))] border-[hsl(var(--brand))]/20"
                                         : "bg-white text-[hsl(var(--foreground))] border-[hsl(var(--border))] hover:bg-[hsl(var(--brand))]/5"
@@ -3919,7 +3919,7 @@ export default function OwnerRosterPage() {
                 </div>
 
                 {/* 3. Status/Sync (Right on both) */}
-                <div className="flex items-center gap-3 order-3">
+                <div className="flex items-center gap-3 order-3 shrink-0 sm:ml-auto">
                     {isFetching || isFetchingRosters ? (
                         <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))] animate-pulse">
                             <RefreshCcw size={14} className="animate-spin text-[hsl(var(--brand))]" />
@@ -3940,12 +3940,12 @@ export default function OwnerRosterPage() {
                                             {statusSummary.allPublished ? (
                                                 <div className="flex items-center gap-1">
                                                     <CheckCircle2 size={12} />
-                                                    <span>Published</span>
+                                                    <span className="whitespace-nowrap">Published</span>
                                                 </div>
                                             ) : (
                                                 <div className="flex items-center gap-1">
                                                     <FileText size={12} />
-                                                    <span>Draft ({statusSummary.total - statusSummary.published} shifts)</span>
+                                                    <span className="whitespace-nowrap">{statusSummary.total - statusSummary.published} draft{statusSummary.total - statusSummary.published === 1 ? "" : "s"}</span>
                                                 </div>
                                             )}
                                         </Badge>
@@ -3983,7 +3983,7 @@ export default function OwnerRosterPage() {
                                         </div>
                                     </div>
                                     <span className="text-[10px] text-[hsl(var(--muted-foreground))] uppercase tracking-wider font-medium mt-1">
-                                        {statusSummary.published} published ({formatDurationHours(statusSummary.totalPublishedHours)}) • {statusSummary.drafts} drafts ({formatDurationHours(statusSummary.totalDraftHours)})
+                                        {statusSummary.published} published ({formatDurationHours(statusSummary.totalPublishedHours)}) • {statusSummary.drafts} draft{statusSummary.drafts === 1 ? "" : "s"} ({formatDurationHours(statusSummary.totalDraftHours)})
                                     </span>
                                 </div>
                             </div>
