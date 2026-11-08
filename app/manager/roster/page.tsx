@@ -1211,7 +1211,7 @@ export default function ManagerRosterPage() {
             if (refused.length > 0) {
                 toast.error(`Saved, but not published: ${refused[0].reason}`);
             } else {
-                toast.success("Shift updated", { description: describeTaskSync(data?.task_sync) ?? undefined });
+                toast.success(variables?.notify ? "Shift updated & employee notified" : "Shift updated", { description: describeTaskSync(data?.task_sync) ?? undefined });
             }
             queryClient.invalidateQueries({ queryKey: ["shift-checklist"] });
             setAddShiftOpen(false);
