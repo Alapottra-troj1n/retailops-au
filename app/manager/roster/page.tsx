@@ -2695,6 +2695,9 @@ export default function ManagerRosterPage() {
                                                                             </div>
 
                                                                             <div className="flex items-center gap-3 shrink-0">
+                                                                                {/* Sales Entry is always required (the task route refuses to make it
+                                                                                    optional), so it gets no Required switch. */}
+                                                                                {item.item_type !== 'sales_entry' && (
                                                                                 <div className="flex flex-col items-center">
                                                                                     <span className="text-[8px] font-black uppercase text-slate-400 mb-0.5 tracking-wider">Req</span>
                                                                                     <Switch
@@ -2706,6 +2709,7 @@ export default function ManagerRosterPage() {
                                                                                         disabled={isEditingShiftLocked}
                                                                                     />
                                                                                 </div>
+                                                                                )}
                                                                                 <Button
                                                                                     type="button"
                                                                                     variant="ghost"

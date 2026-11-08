@@ -73,6 +73,17 @@ export interface SalesTaskResponse {
     only_rejected?: boolean;
     /** How many clerk rows the form opens with (owner setting, migration 057). */
     default_clerks?: number;
+    /** Where the task stands (lib/sales-approval.ts salesTaskProgress). */
+    progress?: {
+        entered: number;
+        needed: number;
+        missing: number;
+        approved: number;
+        waiting: number;
+        rejected: number;
+        canClockOut: boolean;
+        done: boolean;
+    };
     can_see_figures: boolean;
     read_only_reason: string | null;
     threshold: number;

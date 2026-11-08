@@ -78,6 +78,7 @@ vi.mock('@/lib/sales-entry-server', () => ({
     getSalesVarianceThreshold: async () => 2.0,
     isOwnerUser: (u: any) => u?.role === 'owner',
     notifyOwnersOfSalesSubmission: async (args: any) => { notifyCalls.push(args); },
+    syncSalesTaskStatus: async () => ({ entered: 1, needed: 1, missing: 0, approved: 0, waiting: 1, rejected: 0, canClockOut: true, done: false }),
 }));
 
 vi.mock('@/lib/sales-rollup', () => ({
@@ -148,10 +149,9 @@ describe('Shift Sales Entry Task API (/api/shift/[id]/checklist/[itemId]/sales)'
             expect(insertOp?.payload.cash_sales).toBe(50);
             expect(insertOp?.payload.eftpos_sales).toBe(100);
 
-            // Verified checklist task is marked done
-            const taskUpdate = ops.find((o) => o.table === 'ShiftChecklistItem' && o.op === 'update');
-            expect(taskUpdate).toBeDefined();
-            expect(taskUpdate?.payload.status).toBe('done');
+            // Submitting no longer ticks the task: syncSalesTaskStatus sets it,
+            // and 'done' waits for every clerk to be approved (2026-11-08).
+            expect(ops.some((o) => o.table === 'ShiftChecklistItem' && o.op === 'update' && o.payload?.status === 'done')).toBe(false);
 
             // Verified daily sales rollup was called
             expect(syncCalls).toContain('2026-11-03');

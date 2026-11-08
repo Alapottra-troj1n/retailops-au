@@ -65,8 +65,11 @@ export function SalesEntryCompact({
 
     const clerks = data.clerks ?? [];
     const total = clerks.reduce((sum, c) => sum + money(c.cash_sales) + money(c.eftpos_sales), 0);
-    const waiting = data.approval?.waiting ?? 0;
     const name = data.entered_by_name || "Unknown";
+    // The clerks by name, never a bare count: "1 clerk" read as "Clerk 1"
+    // to owners, who then saw Clerk 2 in the details and thought it was wrong.
+    const clerkNames = clerks.map((c) => c.operator_label || "Clerk").join(", ");
+    const missing = data.progress?.missing ?? 0;
 
     // A click inside the row or the dialog must not reach the task row underneath
     // (React events bubble through portals to their React parent).
@@ -92,9 +95,16 @@ export function SalesEntryCompact({
                             <p className="text-base font-bold tabular-nums tracking-tight text-[hsl(var(--foreground))]">
                                 {formatCurrency(total)}
                                 <span className="ml-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))]">
-                                    {clerks.length} clerk{clerks.length === 1 ? "" : "s"}
-                                    {waiting > 0 && data.approval?.status !== "pending" ? ` · ${waiting} waiting` : ""}
+                                    from {clerkNames}
                                 </span>
+                            </p>
+                        )}
+                        {!data.can_see_figures && clerkNames && (
+                            <p className="text-xs font-medium text-[hsl(var(--foreground))]">Entered: {clerkNames}</p>
+                        )}
+                        {missing > 0 && (
+                            <p className="text-xs font-medium text-[hsl(var(--warning-fg))]">
+                                {missing === 1 ? "1 more clerk" : `${missing} more clerks`} still to enter
                             </p>
                         )}
                         <p className="text-xs text-[hsl(var(--muted-foreground))]">

@@ -28,8 +28,8 @@
 
 import { createBusinessTimestamp } from './timezone-utils';
 import { businessNow, normalizeLocalTimestamp } from './business-time';
-import { SALES_ENTRY_ITEM_TYPE } from './sales-entry';
-import { approvalStatusOf } from './sales-approval';
+import { SALES_ENTRY_ITEM_TYPE, normaliseDefaultClerks } from './sales-entry';
+import { salesTaskProgress } from './sales-approval';
 import type { createNotification } from './notifications';
 
 // Loose like lib/sales-entry-server.ts: the cron's admin client and test stubs.
@@ -86,32 +86,41 @@ async function sentCount(db: Db, type: string, shiftId: string, userId?: string)
     return { count: rows.length, last: rows[0] ? Date.parse(rows[0].created_at) : null };
 }
 
-/** Are this shift's sales still not submitted (no sale, or the owner sent it back)? */
+/**
+ * Are this shift's sales still not submitted? Not every clerk the shift
+ * needs is entered, or a clerk was sent back (2026-11-08). Waiting for the
+ * owner's approval counts as submitted.
+ */
 async function unsubmittedSalesTasks(db: Db, shiftId: string): Promise<Row[]> {
     const { data: tasks } = await db
         .from('ShiftChecklistItem')
-        .select('checklist_item_id, status, reason')
+        .select('checklist_item_id, status, reason, business_id')
         .eq('shift_id', shiftId)
         .eq('item_type', SALES_ENTRY_ITEM_TYPE)
         .neq('status', 'done');
     const open = (tasks ?? []) as Row[];
     if (open.length === 0) return [];
-    const { data: sales } = await db
+    const { data: own } = await db
         .from('ShiftSale')
         .select('*')
         .in('checklist_item_id', open.map((t) => t.checklist_item_id));
-    const byItem = new Map(((sales ?? []) as Row[]).map((s) => [s.checklist_item_id, s]));
-    // A clerk sent back may be any of the shift's rows, not only clerk 1's.
     const { data: otherClerks } = await db
         .from('ShiftSale')
         .select('*')
         .eq('shift_id', shiftId)
         .is('checklist_item_id', null);
-    const anySentBack = ((otherClerks ?? []) as Row[]).some((r) => approvalStatusOf(r) === 'rejected');
-    return open.filter((t) => {
-        const sale = byItem.get(t.checklist_item_id);
-        return !sale || approvalStatusOf(sale) === 'rejected' || anySentBack;
-    });
+    const others = (Array.isArray(otherClerks) ? otherClerks : []) as Row[];
+    const out: Row[] = [];
+    for (const t of open) {
+        const rows = [...((Array.isArray(own) ? own : []) as Row[]).filter((r) => r.checklist_item_id === t.checklist_item_id), ...others];
+        let needed = 1;
+        if (t.business_id) {
+            const { data: biz, error } = await db.from('Business').select('sales_entry_default_clerks').eq('business_id', t.business_id).maybeSingle();
+            needed = normaliseDefaultClerks(error ? null : (biz as Row | null)?.sales_entry_default_clerks);
+        }
+        if (!salesTaskProgress(rows, needed).canClockOut) out.push(t);
+    }
+    return out;
 }
 
 async function ownerIds(db: Db, businessId: string): Promise<string[]> {

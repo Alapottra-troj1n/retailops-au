@@ -97,3 +97,39 @@ export function entryApprovalStatus(rows: Array<{ approval_status?: string | nul
     if (statuses.includes('pending')) return 'pending';
     return 'approved';
 }
+
+/* ── Where a Sales Entry task stands (2026-11-08) ──────────────────────────
+ * The owner sets how many clerks a shift has (Business.sales_entry_default_clerks,
+ * default 2). The person on the shift enters every one of them.
+ *
+ *   canClockOut — every clerk entered and none sent back. Waiting for the
+ *                 owner is fine: nobody waits at the kiosk for an approval.
+ *   done        — every clerk entered AND approved. Only then does the task
+ *                 show as done (the tick, the progress count).
+ */
+export interface SalesTaskProgress {
+    entered: number;
+    needed: number;
+    /** Clerks still to enter (needed − entered, never below 0). */
+    missing: number;
+    approved: number;
+    waiting: number;
+    rejected: number;
+    canClockOut: boolean;
+    done: boolean;
+}
+
+export function salesTaskProgress(
+    rows: Array<{ approval_status?: string | null }>,
+    defaultClerks: number,
+): SalesTaskProgress {
+    const statuses = rows.map(approvalStatusOf);
+    const needed = Math.max(1, Math.trunc(defaultClerks) || 1);
+    const entered = rows.length;
+    const approved = statuses.filter((s) => s === 'approved').length;
+    const waiting = statuses.filter((s) => s === 'pending').length;
+    const rejected = statuses.filter((s) => s === 'rejected').length;
+    const missing = Math.max(0, needed - entered);
+    const canClockOut = missing === 0 && rejected === 0;
+    return { entered, needed, missing, approved, waiting, rejected, canClockOut, done: canClockOut && waiting === 0 };
+}

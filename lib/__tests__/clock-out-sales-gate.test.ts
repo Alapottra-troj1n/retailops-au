@@ -44,7 +44,7 @@ describe('resolveClockOutShift — two shifts in a day', () => {
 });
 
 /** A tiny client: ShiftChecklistItem / ShiftSale reads, updates recorded. */
-function client(tasks: Array<Record<string, unknown>>, sales: Array<Record<string, unknown>>) {
+function client(tasks: Array<Record<string, unknown>>, sales: Array<Record<string, unknown>>, defaultClerks?: number) {
     const updates: Array<{ table: string; row: Record<string, unknown> }> = [];
     const from = (table: string) => {
         let row: Record<string, unknown> | null = null;
@@ -56,6 +56,7 @@ function client(tasks: Array<Record<string, unknown>>, sales: Array<Record<strin
             eq: () => q,
             in: () => q,
             is: (c: string, v: unknown) => { isFilters.push([c, v]); return q; },
+            maybeSingle: () => Promise.resolve({ data: table === 'Business' ? { sales_entry_default_clerks: defaultClerks ?? 2 } : null, error: null }),
             then: (res: (v: unknown) => unknown) => {
                 if (row) { updates.push({ table, row }); return Promise.resolve({ error: null }).then(res); }
                 const base = table === 'ShiftSale' ? sales : tasks;
@@ -76,11 +77,36 @@ describe('validateClockOutSales', () => {
         expect((await validateClockOutSales('s1', db)).blocked).toBe(false);
     });
 
-    it('lets a submitted entry through even if the task still reads pending, and repairs it', async () => {
+    it('lets every clerk entered through while the owner has still to approve (the task stays pending)', async () => {
         const { db, updates } = client([task('pending')], [{ checklist_item_id: 'i1', shift_sale_id: 'sale-1', approval_status: 'pending', submitted_at: '2026-11-03T12:58:00Z' }]);
         const gate = await validateClockOutSales('s1', db);
         expect(gate.blocked).toBe(false);
-        expect(updates[0]).toMatchObject({ table: 'ShiftChecklistItem', row: { status: 'done', shift_sale_id: 'sale-1' } });
+        // 'done' means approved now: the clock-out does not tick it.
+        expect(updates).toEqual([]);
+    });
+
+    describe('every clerk the shift needs (2026-11-08)', () => {
+        const withBiz = { ...task('pending'), business_id: 'b1' };
+        const clerk1 = { checklist_item_id: 'i1', shift_sale_id: 'c1', approval_status: 'approved' };
+        const clerk2 = { checklist_item_id: null, shift_sale_id: 'c2', approval_status: 'pending' };
+
+        it('blocks with only Clerk 1 entered when the shift has two, and says how many are left', async () => {
+            const { db } = client([withBiz], [clerk1], 2);
+            const gate = await validateClockOutSales('s1', db);
+            expect(gate.blocked).toBe(true);
+            expect(gate.rejected).toBe(false);
+            expect(gate.message).toMatch(/^Sales Entry Required: enter 1 more clerk/);
+        });
+
+        it('lets both clerks through, one approved and one waiting', async () => {
+            const { db } = client([withBiz], [clerk1, clerk2], 2);
+            expect((await validateClockOutSales('s1', db)).blocked).toBe(false);
+        });
+
+        it('one clerk is enough when the owner set one', async () => {
+            const { db } = client([withBiz], [clerk1], 1);
+            expect((await validateClockOutSales('s1', db)).blocked).toBe(false);
+        });
     });
 
     it('blocks a rejected entry and says why', async () => {

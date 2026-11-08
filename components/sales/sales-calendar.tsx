@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Clock, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -18,6 +18,8 @@ import { toDateKey } from "@/lib/calendar-period";
 import type { PeriodSales, DailySales } from "@/lib/sales-engine";
 import { money, recordTotal } from "./use-sales-records";
 import type { ShiftRecord } from "./shift-form-panel";
+import type { ApprovalEntry } from "./sales-approvals";
+import { WaitingEntry } from "./waiting-entry";
 
 /**
  * Sales as a calendar — one cell per DAY, seven to a row, with a week total.
@@ -126,6 +128,8 @@ interface SalesCalendarProps {
     onEdit?: (shift: ShiftRecord) => void;
     /** Asks the page to confirm removing these records. Omitted without delete. */
     onDelete?: (records: ShiftRecord[]) => void;
+    /** Staff entries not in the totals yet, by date (owner only). */
+    waitingByDate?: Map<string, ApprovalEntry[]>;
 }
 
 export function SalesCalendar({
@@ -134,6 +138,7 @@ export function SalesCalendar({
     onAdd,
     onEdit,
     onDelete,
+    waitingByDate,
 }: SalesCalendarProps) {
     const todayStr = React.useMemo(() => toDateKey(new Date()), []);
 
@@ -141,6 +146,7 @@ export function SalesCalendar({
     const [openDate, setOpenDate] = React.useState<string | null>(null);
 
     const openRecords = openDate ? recordsByDate.get(openDate) ?? [] : [];
+    const openWaiting = openDate ? waitingByDate?.get(openDate) ?? [] : [];
     const openDay = openDate
         ? summary.days.find((d) => d.trading_date === openDate)
         : undefined;
@@ -149,7 +155,7 @@ export function SalesCalendar({
     // over the calendar. Closed during render rather than in an effect — React's
     // documented way to react to changed input, and one render cheaper. It
     // cannot loop: the next render has no openDate for the test to match.
-    if (openDate && openRecords.length === 0) setOpenDate(null);
+    if (openDate && openRecords.length === 0 && openWaiting.length === 0) setOpenDate(null);
 
     /**
      * The days laid out as calendar weeks.
@@ -228,6 +234,7 @@ export function SalesCalendar({
                                         peak={peak}
                                         isToday={day.trading_date === todayStr}
                                         clerkCount={recordsByDate.get(day.trading_date)?.length ?? 0}
+                                        waiting={waitingByDate?.get(day.trading_date) ?? []}
                                         onOpen={() => setOpenDate(day.trading_date)}
                                         onAdd={onAdd ? () => onAdd(day.trading_date) : undefined}
                                     />
@@ -282,7 +289,7 @@ export function SalesCalendar({
                     <DialogHeader className={sheetHeaderClass}>
                         <DialogTitle>{openDate ? humanDate(openDate) : ""}</DialogTitle>
                         <DialogDescription>
-                            {openRecords.length} {openRecords.length === 1 ? "clerk" : "clerks"} ·{" "}
+                            {openRecords.length === 0 ? "Nothing approved yet · " : <>{openRecords.length} {openRecords.length === 1 ? "clerk" : "clerks"} ·{" "}</>}
                             {formatCurrency(openDay?.total_sales ?? 0)} taken · cash{" "}
                             {formatCurrency(openDay?.cash_sales ?? 0)}, card{" "}
                             {formatCurrency(openDay?.card_sales ?? 0)}
@@ -290,6 +297,13 @@ export function SalesCalendar({
                     </DialogHeader>
 
                     <DialogBody className="py-2">
+                        {openWaiting.length > 0 && (
+                            <div className="space-y-2 pb-3">
+                                {openWaiting.map((entry) => (
+                                    <WaitingEntry key={`${entry.shift_id}-${entry.approval_status}`} entry={entry} />
+                                ))}
+                            </div>
+                        )}
                         <ul className="divide-y divide-border">
                             {openRecords.map((record) => (
                                 <li
@@ -392,6 +406,7 @@ function DayCell({
     peak,
     isToday,
     clerkCount,
+    waiting,
     onOpen,
     onAdd,
 }: {
@@ -399,6 +414,8 @@ function DayCell({
     peak: number;
     isToday: boolean;
     clerkCount: number;
+    /** Staff entries on this day not in the totals yet. */
+    waiting: ApprovalEntry[];
     onOpen: () => void;
     /** Absent when the viewer may not add records; the cell then only opens. */
     onAdd?: () => void;
@@ -417,7 +434,9 @@ function DayCell({
     // An empty cell is an invitation to add — but only for someone who may. A
     // read-only viewer gets a cell that opens the (empty) day instead of one
     // that announces "Add sales" and then does nothing.
-    const offersAdd = empty && !!onAdd;
+    const waitingCount = waiting.filter((e) => e.approval_status === "pending").length;
+    const sentBack = waiting.length - waitingCount;
+    const offersAdd = empty && waiting.length === 0 && !!onAdd;
 
     return (
         <button
@@ -425,7 +444,7 @@ function DayCell({
             aria-label={
                 offersAdd
                     ? `Add sales for ${humanDate(day.trading_date)}`
-                    : `${humanDate(day.trading_date)} — ${formatCurrency(day.total_sales)} across ${clerkCount} ${clerkCount === 1 ? "clerk" : "clerks"}`
+                    : `${humanDate(day.trading_date)} — ${formatCurrency(day.total_sales)} across ${clerkCount} ${clerkCount === 1 ? "clerk" : "clerks"}${waitingCount ? `, ${waitingCount} waiting for approval` : ""}`
             }
             title={
                 empty
@@ -454,7 +473,22 @@ function DayCell({
             </span>
 
             <span className="mt-auto">
-                {empty ? (
+                {waiting.length > 0 && (
+                    <span
+                        className={cn(
+                            "mb-1 flex items-center gap-1 truncate rounded px-1 py-0.5 text-[11px] font-semibold leading-none",
+                            waitingCount
+                                ? "bg-[hsl(var(--warning-light))] text-[hsl(var(--warning-fg))]"
+                                : "bg-[hsl(var(--danger-light))] text-[hsl(var(--danger-fg))]",
+                        )}
+                    >
+                        <Clock size={10} className="shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                            {waitingCount ? `${formatCurrency(waiting.filter((e) => e.approval_status === "pending").reduce((t, e) => t + e.total, 0))} waiting` : `${sentBack} sent back`}
+                        </span>
+                    </span>
+                )}
+                {empty && waiting.length > 0 ? null : empty ? (
                     <span className="flex items-center gap-1 text-xs text-muted-foreground/40 transition-colors group-hover/day:text-[hsl(var(--brand))]">
                         <Plus size={12} /> Add
                     </span>

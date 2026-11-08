@@ -376,3 +376,72 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
 - An approve or send-back closes the dialog. A receipt opens the page's own image viewer, where there is one.
 - Used in app/owner/roster, app/manager/roster, app/owner/attendance and app/manager/attendance in place of the inline summary.
 - tsc and eslint are clean. The detector reports only advisory 13px sizes, which are on DESIGN.md's Small step. 1892 tests pass. Not checked in the browser.
+
+### 2026-11-08: Clerk names, done only when every clerk is approved, no Required switch
+- **"1 clerk" confused owners:** they read it as "Clerk 1", then saw Clerk 2 in the details. `SalesEntryCompact` now names the clerks ("$404.95 from Clerk 2") and shows "1 more clerk still to enter" when one is missing.
+- **Task status follows the clerks** (`salesTaskProgress` in lib/sales-approval.ts, `syncSalesTaskStatus` in lib/sales-entry-server.ts):
+  - **done** (the tick, progress counts): every clerk the shift needs (`Business.sales_entry_default_clerks`, default 2) is entered and approved;
+  - **pending** otherwise;
+  - the status is set after a submit, an owner decision, or a clerk removed. Submit no longer marks the task done.
+- **Clock-out** (`validateClockOutSales`) needs every clerk entered and none sent back. Waiting for approval does NOT block.
+  - New message: "Sales Entry Required: enter 1 more clerk in My Shifts (one per register) before clocking out."
+  - The old "heal to done" step is gone.
+  - `validateClockOutChecklist` (the general required-task gate) now skips sales_entry items, so a task waiting for approval can't hold anyone at the kiosk.
+- **Reminders** ("Enter your sales") stop once every clerk is entered.
+- **Forgotten clock-out** treats "fewer clerks than needed" as not submitted.
+- **My Shifts row** reads one of:
+  - "Not submitted — enter all 2 clerks before you clock out"
+  - "Clerk 1 entered · enter 1 more clerk before you clock out" (button: "Add next clerk")
+  - "Clerk 1, Clerk 2 submitted · waiting for the owner to approve. You can clock out."
+  - "All 2 clerks approved"
+- **Dialog:** a banner "This shift has 2 clerks. Enter 1 more…", and the success toast says how many clerks are left.
+- **Roster Edit Shift → Checklist** (owner and manager): the Req switch is hidden for Sales Entry, which is always required. The task PATCH already refused to make it optional.
+- **Tests:** salesTaskProgress (3), checklist-gate-sales (2), clock-out gate per clerk (3). The obsolete "submit ticks done" and "clock-out heals to done" assertions were replaced. 1900 pass.
+- **IMPORTANT:**
+  - Until migration 057 runs, every business reads 2 clerks needed and the owner cannot change it. A one-register venue's staff would be blocked at clock-out until they enter a second clerk.
+  - Tasks already marked done for entries still waiting stay done until their next submit or decision.
+
+### 2026-11-08: Approve from the Sales table and calendar; phone agenda view
+- **Problem:** `/api/sales/shifts`, which feeds the table and the calendar, returns approved rows only. Staff entries waiting for approval never reached either view; the owner could only act on them from the queue at the top.
+- `components/sales/use-waiting-sales.ts`:
+  - groups waiting and sent-back entries (from /api/sales/approvals) by trading date, filtered to the period on screen;
+  - owner only;
+  - uses the same query keys as the SalesApprovals queue, so a decision anywhere refreshes everything.
+- `components/sales/waiting-entry.tsx` (`WaitingEntry`):
+  - an amber card when waiting, rose when sent back;
+  - shows the status chip, who entered it and when, one line per clerk (name, cash, card, mismatch), and "Not in totals yet" with the total;
+  - **View** opens the full entry in a dialog (SalesEntrySummary);
+  - **Approve / Send back** use SalesApprovalActions, which covers the clerks waiting; a sent-back entry shows the reason instead.
+- **Table** (sales-grid): waiting entries sit in a full-width row under their day. A day with only waiting entries says "Staff sales waiting for approval — below" instead of "Add sales". Totals stay approved-only.
+- **Calendar** (sales-calendar):
+  - the day cell shows an amber "$X waiting" marker (rose "n sent back");
+  - a day with only waiting entries opens the day instead of Add;
+  - the day dialog lists the waiting entries first, with Approve / Send back.
+- **Phone** (<768px):
+  - `components/sales/sales-agenda.tsx` replaces both views with one agenda: day cards, most recent first;
+  - each card shows the date (and today), the day total with cash and card, one row per clerk, waiting entries with inline approve, and full-width Edit and Delete (48px);
+  - future days are left out unless something is recorded; empty past days fold behind "Show n days with nothing entered";
+  - the period's cash / card / total sit at the bottom;
+  - the view switch is hidden on phones.
+- **Sales page:** the views also show when only waiting entries exist in the period (`hasAnything`).
+- **Checks:** tsc and eslint are clean. The detector reports only advisory 11 / 13px sizes. 1900 tests pass. **Not checked in the browser:** it needs an owner login.
+
+### 2026-11-08: Live staff entries, and the approvals panel reduced to a bar
+- **Live:** `components/sales/use-sales-live.ts` (owner, on the Sales page) subscribes through Supabase Realtime to:
+  - `ShiftSale` (filtered by business_id);
+  - `ShiftChecklistItem` (filtered to item_type=sales_entry; the task's status changes on every submit and decision).
+  A burst of changes is folded into one refresh of sales-approvals, sales-shifts, sales-summary and sales-task.
+  - `ShiftSale` only sends events after **migration 058** (adds it to the supabase_realtime publication). It is written, NOT run.
+  - Until 058 runs, the task-row events carry the update. The roster already relies on ShiftChecklistItem being in the publication.
+  - Last resort: the waiting lists poll every 60s and refetch on window focus.
+- **Approvals panel → attention bar** (`SalesApprovals`, rewritten):
+  - When something is waiting: an amber-edged bar, "N staff entries waiting for your approval · $X not in the totals yet (· n sent back)", with a **Review** button.
+  - When nothing is waiting: one quiet line, "No staff sales waiting", with **History**.
+  - **Review / History** opens a sheet with Waiting / Sent back / Approved tabs and counts, covering ALL dates.
+    - Waiting and Sent back show dated `WaitingEntry` cards with View / Approve / Send back.
+    - Approved shows dated rows that open the entry.
+  - The `?review=` notification link still opens the entry directly.
+  - Approving day by day happens on the table, calendar and phone agenda rows.
+- **Checks:** tsc and eslint are clean; 1900 tests pass. Not checked in the browser (needs an owner login).
+
+- 2026-11-08: migrations 057 and 058 applied via Supabase MCP (apply_migration) and verified: column default 2 with CHECK 1-10 on all 8 businesses; ShiftSale and ShiftChecklistItem both in supabase_realtime.

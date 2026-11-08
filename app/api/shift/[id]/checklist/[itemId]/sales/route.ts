@@ -9,12 +9,13 @@ import { readFigures, reconcileShift } from '@/lib/sales-engine';
 import { isDateKey } from '@/lib/utils/docket';
 import { MAX_DOCKET_PHOTOS } from '@/lib/receipt-extract';
 import { checkClerkSafeDrop, clerkFiguresFromRow, normaliseDefaultClerks, type ClerkSafeDropCheck, type SalesVariance } from '@/lib/sales-entry';
-import { approvalStatusOf, entryApprovalStatus } from '@/lib/sales-approval';
+import { approvalStatusOf, entryApprovalStatus, salesTaskProgress } from '@/lib/sales-approval';
 import {
     isOwnerUser,
     getSalesVarianceThreshold,
     loadSalesTaskContext,
     notifyOwnersOfSalesSubmission,
+    syncSalesTaskStatus,
 } from '@/lib/sales-entry-server';
 
 /*
@@ -288,6 +289,8 @@ export async function GET(
             // After clock-out only the clerks sent back can change; none can be added.
             only_rejected: ctx.onlyRejected,
             default_clerks: defaultClerks,
+            // Where the task stands: clerks still to enter, waiting, approved; done.
+            progress: salesTaskProgress(allSales, defaultClerks),
             can_see_figures: ctx.canSeeFigures,
             read_only_reason: ctx.readOnlyReason,
             threshold,
@@ -551,6 +554,7 @@ export async function PUT(
                 .in('shift_sale_id', gone.map((r) => r.shift_sale_id))
                 .is('checklist_item_id', null);
             await syncDailySalesForDates(admin, authUser.business_id, [tradingDate, ...gone.map((r) => r.trading_date)]);
+            await syncSalesTaskStatus({ client: admin, businessId: authUser.business_id, shiftId: id, itemId, actorUserId: authUser.user_id });
             await logAudit({
                 businessId: authUser.business_id,
                 tableName: 'ShiftSale',
@@ -613,26 +617,16 @@ export async function PUT(
         const previous = primary;
 
 
-        // Complete the task — only ever here, never by a tick. Tried twice: a
-        // failure here once left the person told "you can clock out" while the
-        // task still read pending. The clock-out gate also trusts the saved
-        // sale and repairs the status (validateClockOutSales), so a failure
-        // that survives both tries can no longer block a clock-out.
-        const completeTask = () => admin
-            .from('ShiftChecklistItem')
-            .update({
-                status: 'done',
-                reason: null,
-                completed_by: authUser.user_id,
-                completed_at: now,
-                shift_sale_id: sale.shift_sale_id,
-                updated_at: now,
-            })
-            .eq('checklist_item_id', itemId)
-            .eq('shift_id', id);
-        let { error: itemError } = await completeTask();
-        if (itemError) ({ error: itemError } = await completeTask());
-        if (itemError) console.error('[sales-entry] Task completion failed twice:', itemError.message);
+        // The task's status follows its clerks (2026-11-08): 'done' only once
+        // every clerk the shift needs is entered and approved by the owner.
+        // Clock-out needs every clerk entered, not approved (validateClockOutSales).
+        const progress = await syncSalesTaskStatus({
+            client: admin,
+            businessId: authUser.business_id,
+            shiftId: id,
+            itemId,
+            actorUserId: authUser.user_id,
+        });
 
         // A replaced photo is not evidence of anything any more.
         const keptPaths = new Set([...imagePaths, ...closedPaths]);
@@ -687,11 +681,14 @@ export async function PUT(
         }
 
         const names = writtenClerks.map((c) => c.check.operator_label).join(', ');
+        const still = progress.missing > 0
+            ? ` Enter ${progress.missing === 1 ? '1 more clerk' : `${progress.missing} more clerks`} before you clock out.`
+            : '';
         return successResponse(
-            { sale: publicSale(sale, true), variance, reconciliation, submitted_clerks: writtenClerks.length },
+            { sale: publicSale(sale, true), variance, reconciliation, submitted_clerks: writtenClerks.length, progress },
             variance.flagged
-                ? `Sales submitted for ${names}. ${variance.reasons.join(' ')} The owner has been told.`
-                : `Sales submitted for ${names}.`,
+                ? `Sales submitted for ${names}. ${variance.reasons.join(' ')} The owner has been told.${still}`
+                : `Sales submitted for ${names}.${still}`,
             plans.some((p) => p.target === null) ? 201 : 200,
         );
     } catch (err) {

@@ -1,12 +1,14 @@
 "use client";
 
 import React from "react";
-import { Pencil, Plus, Trash2, AlertTriangle } from "lucide-react";
+import { Pencil, Plus, Trash2, AlertTriangle, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, cn } from "@/lib/utils";
 import { formatTradingDate, weekdayShort, tradingDateSentence } from "@/lib/calendar-period";
 import type { PeriodSales } from "@/lib/sales-engine";
 import type { ShiftRecord } from "./shift-form-panel";
+import type { ApprovalEntry } from "./sales-approvals";
+import { WaitingEntry } from "./waiting-entry";
 
 /**
  * The sales grid, for a week, a fortnight or a month.
@@ -80,6 +82,11 @@ interface SalesGridProps {
     onEditDay?: (tradingDate: string) => void;
     /** Asks the page to confirm removing these records. Omitted without delete. */
     onDelete?: (records: ShiftRecord[]) => void;
+    /**
+     * Staff entries not in the totals yet (waiting, or sent back), by date.
+     * Each sits under its own day with Approve / Send back (owner only).
+     */
+    waitingByDate?: Map<string, ApprovalEntry[]>;
 }
 
 /**
@@ -88,7 +95,7 @@ interface SalesGridProps {
  */
 const STUCK = "bg-[hsl(var(--muted))]";
 
-export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete }: SalesGridProps) {
+export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete, waitingByDate }: SalesGridProps) {
     const columns = summary.clerk_columns;
     const hasVariance = Math.abs(summary.cash_variance) > 0.005;
 
@@ -163,14 +170,18 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete }
                     <tbody>
                         {summary.days.map((day) => {
                             const records = recordsByDate.get(day.trading_date) ?? [];
+                            const waiting = waitingByDate?.get(day.trading_date) ?? [];
                             const empty = day.shift_count === 0 || records.length === 0;
+                            // Only staff entries waiting: not an empty day to add to.
+                            const onlyWaiting = empty && waiting.length > 0;
+                            const addable = empty && !onlyWaiting && !!onAdd;
 
                             return (
                                 <React.Fragment key={day.trading_date}>
                                     <tr
                                         className={cn(
                                             "hover:bg-muted/50",
-                                            empty && "cursor-pointer text-muted-foreground",
+                                            addable && "cursor-pointer text-muted-foreground",
                                         )}
                                         // Only the empty row is click-to-add. A row
                                         // with figures on it has Edit and Delete of
@@ -180,16 +191,16 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete }
                                         // button at all: keeping the role and the
                                         // tab stop would announce an action to a
                                         // screen reader that does nothing.
-                                        onClick={empty && onAdd ? () => onAdd(day.trading_date) : undefined}
-                                        tabIndex={empty && onAdd ? 0 : undefined}
-                                        role={empty && onAdd ? "button" : undefined}
-                                        aria-label={empty && onAdd ? `Add sales for ${tradingDateSentence(day.trading_date)}` : undefined}
+                                        onClick={addable ? () => onAdd!(day.trading_date) : undefined}
+                                        tabIndex={addable ? 0 : undefined}
+                                        role={addable ? "button" : undefined}
+                                        aria-label={addable ? `Add sales for ${tradingDateSentence(day.trading_date)}` : undefined}
                                         onKeyDown={
-                                            empty && onAdd
+                                            addable
                                                 ? (e) => {
                                                       if (e.key === "Enter" || e.key === " ") {
                                                           e.preventDefault();
-                                                          onAdd(day.trading_date);
+                                                          onAdd!(day.trading_date);
                                                       }
                                                   }
                                                 : undefined
@@ -227,9 +238,17 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete }
                                                 colSpan={spanAcross - 1}
                                                 className="border-b border-border px-4 py-3 text-right"
                                             >
-                                                <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                                                    <Plus size={14} /> Add sales
-                                                </span>
+                                                {onlyWaiting ? (
+                                                    <span className="inline-flex items-center gap-1.5 text-sm text-[hsl(var(--warning-fg))]">
+                                                        <Clock size={14} aria-hidden="true" /> Staff sales waiting for approval — below
+                                                    </span>
+                                                ) : onAdd ? (
+                                                    <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                                                        <Plus size={14} /> Add sales
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-sm text-muted-foreground">—</span>
+                                                )}
                                             </td>
                                         ) : (
                                             <>
@@ -301,6 +320,17 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete }
                                             </>
                                         )}
                                     </tr>
+                                    {waiting.length > 0 && (
+                                        <tr>
+                                            <td colSpan={spanAcross} className="border-b border-border bg-[hsl(var(--warning-light))]/40 px-3 py-2.5">
+                                                <div className="space-y-2">
+                                                    {waiting.map((entry) => (
+                                                        <WaitingEntry key={`${entry.shift_id}-${entry.approval_status}`} entry={entry} />
+                                                    ))}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    )}
                                 </React.Fragment>
                             );
                         })}

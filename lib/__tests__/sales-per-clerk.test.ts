@@ -46,7 +46,7 @@ vi.mock('@/lib/audit', () => ({ logAudit: vi.fn(async () => undefined) }));
 vi.mock('@/lib/sales-rollup', () => ({ syncDailySalesForDates: vi.fn(async () => []) }));
 
 import { decideSalesEntry } from '../sales-approval-server';
-import { entryApprovalStatus } from '../sales-approval';
+import { entryApprovalStatus, salesTaskProgress } from '../sales-approval';
 import {
     SALES_DEFAULT_CLERKS,
     mergeReadClerks,
@@ -65,6 +65,26 @@ describe('entryApprovalStatus', () => {
         expect(entryApprovalStatus([{ approval_status: 'pending' }, { approval_status: 'rejected' }])).toBe('rejected');
         // No status (before 054, or the owner's own entry) counts as approved.
         expect(entryApprovalStatus([{ approval_status: null }])).toBe('approved');
+    });
+});
+
+describe('salesTaskProgress (2026-11-08)', () => {
+    const r = (approval_status: string) => ({ approval_status });
+
+    it('needs every clerk entered before clock-out, and every clerk approved before done', () => {
+        expect(salesTaskProgress([], 2)).toMatchObject({ missing: 2, canClockOut: false, done: false });
+        expect(salesTaskProgress([r('approved')], 2)).toMatchObject({ entered: 1, missing: 1, canClockOut: false, done: false });
+        expect(salesTaskProgress([r('approved'), r('pending')], 2)).toMatchObject({ missing: 0, waiting: 1, canClockOut: true, done: false });
+        expect(salesTaskProgress([r('approved'), r('approved')], 2)).toMatchObject({ canClockOut: true, done: true });
+    });
+
+    it('a clerk sent back blocks both', () => {
+        expect(salesTaskProgress([r('approved'), r('rejected')], 2)).toMatchObject({ rejected: 1, canClockOut: false, done: false });
+    });
+
+    it('follows the owner setting, and more clerks than the setting is fine', () => {
+        expect(salesTaskProgress([r('approved')], 1)).toMatchObject({ done: true });
+        expect(salesTaskProgress([r('approved'), r('approved'), r('approved')], 2)).toMatchObject({ missing: 0, done: true });
     });
 });
 
