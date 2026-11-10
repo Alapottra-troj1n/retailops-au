@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, MoreVertical, Pencil, Plus, Trash2 } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatTradingDate, toDateKey, tradingDateSentence, weekdayShort } from "@/lib/calendar-period";
@@ -10,6 +11,7 @@ import { money, recordTotal } from "./use-sales-records";
 import type { ShiftRecord } from "./shift-form-panel";
 import type { ApprovalEntry } from "./sales-approvals";
 import { WaitingEntry } from "./waiting-entry";
+import { SalesDaySheet } from "./sales-day-sheet";
 
 /* ============================================
    The Sales page on a phone: a day-by-day agenda, for the table and the
@@ -18,8 +20,9 @@ import { WaitingEntry } from "./waiting-entry";
    A clerk-per-column table needs sideways scrolling on a phone, and a
    seven-column calendar leaves each day a thumb-width box. Here each day is a
    card read top to bottom: the date and its total, one line per clerk (cash,
-   card, total), Edit and Delete as full-size targets, and any staff entry
-   waiting for approval with Approve / Send back right there.
+   card, total, on one line), Edit and Delete in a ⋮ menu, and any staff entry
+   waiting for approval with Approve / Send back right there. A day holding
+   only a staff entry shows that entry as the card, date and all.
 
    Most recent first: on a phone the owner checks today and yesterday. Days
    after today are left out unless something is recorded; empty past days
@@ -38,6 +41,8 @@ interface SalesAgendaProps {
 export function SalesAgenda({ summary, recordsByDate, waitingByDate, onAdd, onEditDay, onDelete }: SalesAgendaProps) {
     const today = React.useMemo(() => toDateKey(new Date()), []);
     const [showEmpty, setShowEmpty] = React.useState(false);
+    /** The day whose details sheet is open (tap a card). */
+    const [openDay, setOpenDay] = React.useState<string | null>(null);
 
     const days = React.useMemo(() => [...summary.days].reverse(), [summary.days]);
     const rows = days.filter((d) => {
@@ -70,6 +75,31 @@ export function SalesAgenda({ summary, recordsByDate, waitingByDate, onAdd, onEd
                     );
                 }
 
+                // Only staff entries on this day (sent back or waiting): the entry
+                // is the card, with the date in its own first line. No day
+                // wrapper around it just to carry a date.
+                if (records.length === 0) {
+                    return (
+                        <div key={day.trading_date} className="space-y-3">
+                            {waiting.map((entry) => (
+                                <WaitingEntry
+                                    key={`${entry.shift_id}-${entry.approval_status}`}
+                                    entry={entry}
+                                    layout="agenda"
+                                    dateLabel={`${weekdayShort(day.trading_date)} ${formatTradingDate(day.trading_date)}${isToday ? " · Today" : ""}`}
+                                />
+                            ))}
+                        </div>
+                    );
+                }
+
+                const many = records.length > 1;
+                // Figures take only the width they need, so the clerk's name keeps
+                // the rest even on a 360 px phone.
+                const cols = many
+                    ? "grid-cols-[minmax(3.5rem,1fr)_auto_auto_auto]"
+                    : "grid-cols-[minmax(3.5rem,1fr)_auto_auto]";
+
                 return (
                     <section
                         key={day.trading_date}
@@ -79,70 +109,87 @@ export function SalesAgenda({ summary, recordsByDate, waitingByDate, onAdd, onEd
                             isToday ? "border-[hsl(var(--brand))]/30" : "border-[hsl(var(--border))]",
                         )}
                     >
-                        <header className="flex items-start justify-between gap-3 px-4 pb-2 pt-3.5">
-                            <div>
-                                <p className="text-[11px] font-black uppercase tracking-[0.1em] text-[hsl(var(--muted-foreground))]">
-                                    {weekdayShort(day.trading_date)}{isToday ? " · Today" : ""}
-                                </p>
-                                <h3 className="text-base font-semibold tabular-nums">{formatTradingDate(day.trading_date)}</h3>
-                            </div>
-                            {records.length > 0 && (
-                                <div className="text-right">
-                                    <p className="text-lg font-bold tabular-nums tracking-tight">{formatCurrency(day.total_sales)}</p>
-                                    <p className="text-xs tabular-nums text-[hsl(var(--muted-foreground))]">
-                                        Cash {formatCurrency(day.cash_sales)} · Card {formatCurrency(day.card_sales)}
-                                    </p>
-                                </div>
-                            )}
+                        {/* Tapping the day (header or clerks) opens its details. The
+                            button is stretched over this area; the ⋮ menu sits above it. */}
+                        <div className="relative transition-colors active:bg-[hsl(var(--muted))]/60 [@media(hover:hover)]:hover:bg-[hsl(var(--muted))]/40">
+                        {/* One line: the day, its total, and its actions. */}
+                        <header className="flex items-center gap-2 py-2 pl-4 pr-1.5">
+                            <h3 className="min-w-0 flex-1 truncate text-[15px] font-semibold tabular-nums">
+                                <button
+                                    type="button"
+                                    onClick={() => setOpenDay(day.trading_date)}
+                                    aria-haspopup="dialog"
+                                    aria-label={`Details for ${tradingDateSentence(day.trading_date)}`}
+                                    className="text-left after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:rounded-t-xl focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-[hsl(var(--ring))]/40"
+                                >
+                                    {weekdayShort(day.trading_date)} {formatTradingDate(day.trading_date)}
+                                </button>
+                                {isToday && <span className="font-medium text-[hsl(var(--brand))]"> · Today</span>}
+                            </h3>
+                            <p className="shrink-0 text-lg font-bold tabular-nums tracking-tight">{formatCurrency(day.total_sales)}</p>
+                            {(onEditDay || onDelete) ? (
+                                <span className="relative z-10"><DayMenu
+                                    label={tradingDateSentence(day.trading_date)}
+                                    onEdit={onEditDay ? () => onEditDay(day.trading_date) : undefined}
+                                    onDelete={onDelete ? () => onDelete(records) : undefined}
+                                    clerks={records.length}
+                                /></span>
+                            ) : <span className="w-2.5" aria-hidden="true" />}
                         </header>
 
-                        {records.length > 0 && (
-                            <ul className="divide-y divide-[hsl(var(--border))] border-t border-[hsl(var(--border))]">
+                        {/* One line per clerk: name, cash, card (and total when the
+                            day has several clerks — with one, the header is it). */}
+                        <div className="border-t border-[hsl(var(--border))] px-4 pb-1 pt-2">
+                            <div className={cn("grid gap-x-3 pb-1 text-[11px] font-medium text-[hsl(var(--muted-foreground))]", cols)}>
+                                <span>Clerk</span>
+                                <span className="text-right">Cash</span>
+                                <span className="text-right">Card</span>
+                                {many && <span className="text-right">Total</span>}
+                            </div>
+                            <ul className="divide-y divide-[hsl(var(--border))]">
                                 {records.map((r) => (
-                                    <li key={r.shift_sale_id} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                                        <div className="min-w-0">
-                                            <p className="truncate text-sm font-medium">{r.operator_label}</p>
-                                            <p className="truncate text-xs tabular-nums text-[hsl(var(--muted-foreground))]">
-                                                Cash {formatCurrency(money(r.cash_sales))} · Card {formatCurrency(money(r.eftpos_sales))}
-                                                {r.entered_by_name ? ` · ${r.entered_by_name}` : ""}
-                                            </p>
-                                        </div>
-                                        <span className="shrink-0 text-sm font-semibold tabular-nums">{formatCurrency(recordTotal(r))}</span>
+                                    <li key={r.shift_sale_id} className={cn("grid items-baseline gap-x-3 py-2 text-sm tabular-nums", cols)}>
+                                        <span className="min-w-0">
+                                            <span className="block truncate font-medium">{r.operator_label}</span>
+                                            {r.entered_by_name && (
+                                                <span className="block truncate text-[11px] text-[hsl(var(--muted-foreground))]">{r.entered_by_name}</span>
+                                            )}
+                                        </span>
+                                        <span className="text-right">{formatCurrency(money(r.cash_sales))}</span>
+                                        <span className="text-right">{formatCurrency(money(r.eftpos_sales))}</span>
+                                        {many && <span className="text-right font-semibold">{formatCurrency(recordTotal(r))}</span>}
                                     </li>
                                 ))}
+                                {many && (
+                                    <li className={cn("grid items-baseline gap-x-3 py-2 text-sm font-semibold tabular-nums", cols)}>
+                                        <span className="text-[hsl(var(--muted-foreground))]">Day</span>
+                                        <span className="text-right">{formatCurrency(day.cash_sales)}</span>
+                                        <span className="text-right">{formatCurrency(day.card_sales)}</span>
+                                        <span className="text-right">{formatCurrency(day.total_sales)}</span>
+                                    </li>
+                                )}
                             </ul>
-                        )}
+                        </div>
+                        </div>
 
-                        {waiting.length > 0 && (
-                            <div className="space-y-2 border-t border-[hsl(var(--border))] bg-[hsl(var(--warning-light))]/40 p-3">
-                                {waiting.map((entry) => (
-                                    <WaitingEntry key={`${entry.shift_id}-${entry.approval_status}`} entry={entry} />
-                                ))}
-                            </div>
-                        )}
+                        <SalesDaySheet
+                            tradingDate={day.trading_date}
+                            records={records}
+                            open={openDay === day.trading_date}
+                            onOpenChange={(v) => setOpenDay(v ? day.trading_date : null)}
+                            onEdit={onEditDay ? () => onEditDay(day.trading_date) : undefined}
+                            onDelete={onDelete ? () => onDelete(records) : undefined}
+                        />
 
-                        {records.length > 0 && (onEditDay || onDelete) && (
-                            <div className="flex border-t border-[hsl(var(--border))]">
-                                {onEditDay && (
-                                    <button
-                                        type="button"
-                                        onClick={() => onEditDay(day.trading_date)}
-                                        className="flex h-12 flex-1 items-center justify-center gap-2 text-sm font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))] focus-visible:bg-[hsl(var(--muted))] focus-visible:outline-none"
-                                    >
-                                        <Pencil size={16} aria-hidden="true" /> Edit
-                                    </button>
-                                )}
-                                {onDelete && (
-                                    <button
-                                        type="button"
-                                        onClick={() => onDelete(records)}
-                                        className="flex h-12 flex-1 items-center justify-center gap-2 border-l border-[hsl(var(--border))] text-sm font-medium text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--danger-light))] hover:text-[hsl(var(--danger-fg))] focus-visible:outline-none focus-visible:text-[hsl(var(--danger-fg))]"
-                                    >
-                                        <Trash2 size={16} aria-hidden="true" /> Delete
-                                    </button>
-                                )}
-                            </div>
-                        )}
+                        {/* Staff entries on a day that also has approved sales: a flat,
+                            tinted section of the same card — never a card in a card. */}
+                        {waiting.map((entry) => (
+                            <WaitingEntry
+                                key={`${entry.shift_id}-${entry.approval_status}`}
+                                entry={entry}
+                                layout="agenda-inline"
+                            />
+                        ))}
                     </section>
                 );
             })}
@@ -154,21 +201,38 @@ export function SalesAgenda({ summary, recordsByDate, waitingByDate, onAdd, onEd
                 </Button>
             )}
 
-            {/* The period's bottom line, as the table's footer has it. */}
-            <dl className="grid grid-cols-3 gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-center">
-                <div>
-                    <dt className="text-xs text-[hsl(var(--muted-foreground))]">Cash</dt>
-                    <dd className="text-sm font-semibold tabular-nums">{formatCurrency(summary.cash_sales)}</dd>
-                </div>
-                <div>
-                    <dt className="text-xs text-[hsl(var(--muted-foreground))]">Card</dt>
-                    <dd className="text-sm font-semibold tabular-nums">{formatCurrency(summary.card_sales)}</dd>
-                </div>
-                <div>
-                    <dt className="text-xs text-[hsl(var(--muted-foreground))]">Total</dt>
-                    <dd className="text-sm font-bold tabular-nums">{formatCurrency(summary.total_sales)}</dd>
-                </div>
-            </dl>
         </div>
+    );
+}
+
+/** ⋮ on a day card: Edit and Delete for the whole day, out of the way until needed. */
+function DayMenu({ label, onEdit, onDelete, clerks }: { label: string; onEdit?: () => void; onDelete?: () => void; clerks: number }) {
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+                <button
+                    type="button"
+                    aria-label={`Actions for ${label}`}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]/30 data-[state=open]:bg-[hsl(var(--muted))] data-[state=open]:text-[hsl(var(--foreground))]"
+                >
+                    <MoreVertical size={18} aria-hidden="true" />
+                </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-48">
+                {onEdit && (
+                    <DropdownMenuItem onSelect={onEdit} className="min-h-11">
+                        <Pencil size={15} aria-hidden="true" /> Edit day
+                    </DropdownMenuItem>
+                )}
+                {onDelete && (
+                    <DropdownMenuItem
+                        onSelect={onDelete}
+                        className="min-h-11 text-[hsl(var(--danger-fg))] focus:bg-[hsl(var(--danger-light))] focus:text-[hsl(var(--danger-fg))]"
+                    >
+                        <Trash2 size={15} aria-hidden="true" /> {clerks > 1 ? `Delete day (${clerks} clerks)` : "Delete day"}
+                    </DropdownMenuItem>
+                )}
+            </DropdownMenuContent>
+        </DropdownMenu>
     );
 }

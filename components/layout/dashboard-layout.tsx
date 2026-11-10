@@ -47,6 +47,12 @@ interface DashboardLayoutProps {
     pageDescription?: string;
     businessName?: string;
     actions?: React.ReactNode;
+    /**
+     * Phones only: leave the page-actions row out. For a page that draws its
+     * own compact actions in its toolbar (the Sales page's icon buttons), so
+     * the phone does not spend a row on the same buttons.
+     */
+    hideActionsOnMobile?: boolean;
     defaultCollapsed?: boolean;
 }
 
@@ -57,6 +63,7 @@ export function DashboardLayout({
     pageDescription,
     businessName,
     actions,
+    hideActionsOnMobile = false,
     defaultCollapsed = true,
 }: DashboardLayoutProps) {
     const { user } = useAuth();
@@ -126,7 +133,11 @@ export function DashboardLayout({
                     {(pageTitle || actions) && (
                         <div className={cn(
                             "justify-between mb-4 lg:mb-8 gap-3 sm:gap-4",
-                            actions ? "flex flex-col sm:flex-row sm:items-center" : "hidden lg:flex lg:flex-row lg:items-center"
+                            actions && !hideActionsOnMobile
+                                ? "flex flex-col sm:flex-row sm:items-center"
+                                : actions
+                                    ? "hidden md:flex md:flex-row md:items-center"
+                                    : "hidden lg:flex lg:flex-row lg:items-center"
                         )}>
                             <div className="hidden lg:block">
                                 <h1 className="text-2xl font-bold tracking-tight text-[hsl(var(--foreground))]">{pageTitle}</h1>

@@ -7,15 +7,11 @@ import {
     ChevronRight,
     Download,
     Plus,
-    Receipt,
-    Banknote,
-    CreditCard,
     CalendarDays,
     List,
 } from "lucide-react";
 import { DashboardLayout } from "@/components/layout";
 import { Button } from "@/components/ui/button";
-import { MetricCard } from "@/components/ui/card";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { apiGet } from "@/lib/api-client";
 import { useModulePermissions } from "@/hooks/use-permissions";
@@ -36,6 +32,7 @@ import { SalesGrid, downloadSummaryCsv } from "./sales-grid";
 import { SalesCalendar } from "./sales-calendar";
 import { SalesApprovals } from "./sales-approvals";
 import { SalesAgenda } from "./sales-agenda";
+import { SalesPinnedHeader } from "./sales-pinned-header";
 import { useWaitingSales } from "./use-waiting-sales";
 import { useSalesLive } from "./use-sales-live";
 import { useAuth } from "@/hooks/use-auth";
@@ -93,6 +90,7 @@ export function SalesPage({ role }: { role: "owner" }) {
     const [period, setPeriod] = React.useState<SalesPeriod>("week");
     const [anchor, setAnchor] = React.useState(todayKey);
     const [viewMode, setViewMode] = React.useState<ViewMode>("table");
+
 
     // Non-null while the form dialog is open.
     const [formDate, setFormDate] = React.useState<string | null>(null);
@@ -214,6 +212,8 @@ export function SalesPage({ role }: { role: "owner" }) {
             role={role}
             pageTitle="Sales"
             pageDescription="Takings by day and clerk"
+            // Phones get the same two actions as icons in the toolbar below.
+            hideActionsOnMobile
             actions={
                 <div className="flex items-center gap-2">
                     {/* Disabled rather than hidden when there is nothing to
@@ -246,8 +246,16 @@ export function SalesPage({ role }: { role: "owner" }) {
                     <SalesApprovals />
                 </React.Suspense>
             )}
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3">
+            {/* Toolbar pinned on a phone, with the period's summary under it
+                (components/sales/sales-pinned-header.tsx). */}
+            <SalesPinnedHeader
+                cash={summary?.cash_sales}
+                card={summary?.card_sales}
+                total={summary?.total_sales}
+                salesCount={summary?.shift_count}
+            >
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+                <div className="flex w-full flex-wrap items-center gap-3 md:w-auto">
                     {/* View toggle — same control, icons and placement as the
                         attendance page, so the two screens are switched the
                         same way. */}
@@ -298,7 +306,9 @@ export function SalesPage({ role }: { role: "owner" }) {
                                     aria-selected={active}
                                     onClick={() => setPeriod(option)}
                                     className={cn(
-                                        "rounded-md px-4 py-1.5 text-sm font-medium transition-colors",
+                                        // Tighter on a phone, so the tabs and the two icon
+                                        // buttons share one row down to 360 px.
+                                        "rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors sm:px-4",
                                         // This project has no --primary token; brand is
                                         // the accent everything else uses.
                                         active
@@ -311,9 +321,35 @@ export function SalesPage({ role }: { role: "owner" }) {
                             );
                         })}
                     </div>
+
+                    {/* Phone: Export and Add as icons beside the period, so the
+                        page does not spend a whole row on two labelled buttons.
+                        44 px targets, named for screen readers. */}
+                    <div className="ml-auto flex items-center gap-2 md:hidden">
+                        <Button
+                            variant="outline"
+                            size="icon"
+                            className="h-11 w-11"
+                            disabled={!hasShifts}
+                            aria-label={hasShifts ? "Export this period as CSV" : "Nothing to export for this period"}
+                            onClick={() => summary && hasShifts && downloadSummaryCsv(summary)}
+                        >
+                            <Download size={18} aria-hidden="true" />
+                        </Button>
+                        {canEditSales && (
+                            <Button
+                                size="icon"
+                                className="h-11 w-11"
+                                aria-label="Add daily sales"
+                                onClick={() => openAdd(todayKey(), { pickDate: true })}
+                            >
+                                <Plus size={20} aria-hidden="true" />
+                            </Button>
+                        )}
+                    </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex w-full items-center gap-2 md:w-auto">
                     <Button
                         variant="outline"
                         size="icon"
@@ -322,7 +358,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                     >
                         <ChevronLeft size={16} />
                     </Button>
-                    <span className="min-w-56 text-center text-sm font-medium">{rangeLabel}</span>
+                    <span className="min-w-0 flex-1 truncate text-center text-sm font-medium md:min-w-56 md:flex-none">{rangeLabel}</span>
                     <Button
                         variant="outline"
                         size="icon"
@@ -337,28 +373,7 @@ export function SalesPage({ role }: { role: "owner" }) {
                 </div>
             </div>
 
-            <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <MetricCard
-                    title="Cash sales"
-                    value={formatCurrency(summary?.cash_sales ?? null)}
-                    icon={<Banknote size={24} />}
-                />
-                <MetricCard
-                    title="Card sales"
-                    value={formatCurrency(summary?.card_sales ?? null)}
-                    icon={<CreditCard size={24} />}
-                />
-                <MetricCard
-                    title="Total sales"
-                    value={formatCurrency(summary?.total_sales ?? null)}
-                    description={
-                        summary
-                            ? `${summary.shift_count} ${summary.shift_count === 1 ? "sale" : "sales"}`
-                            : ""
-                    }
-                    icon={<Receipt size={24} />}
-                />
-            </div>
+            </SalesPinnedHeader>
 
             {isLoading && (
                 <p className="py-12 text-center text-sm text-muted-foreground">Loading…</p>
