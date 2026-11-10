@@ -465,3 +465,32 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
 - Tests: `lib/__tests__/my-shifts-tabs.test.ts` (5) replay the exact case. tsc clean; 100 files and 1905 tests pass. **Not checked on a device; uncommitted; needs a Vercel deploy.**
 
 **Data left for the owner (not changed by code):** 10 Nov: Zarif is still clocked in and sales are not entered. Until the deploy, a full app reload shows today's shift in History, and its sales can be entered until 12:30 on 11 Nov; then clock out and correct the hours. 9 Nov: sales are recorded as not submitted, so enter them on the Sales page and fix the hours in Attendance.
+
+### Round 13 — 2026-11-10: phone Sales page tidy-up (impeccable, owner's brief)
+- **Header (phone, < 768 px):** Export and Add daily sales are 44 px icon buttons with aria-labels, on the same row as the Week / Fortnight / Month tabs (tabs `px-2.5` on phones so it all fits at 360 px). New `DashboardLayout` prop `hideActionsOnMobile` drops the separate actions row on phones; labelled buttons stay from 768 px.
+- **Day card (`sales-agenda.tsx`):** a one-line header ("Mon 9 Nov 26 · Today", total, **⋮ menu** with Edit day / Delete day). The bottom Edit/Delete bar is gone, and so is the weekday eyebrow above the date. Clerk rows sit on **one line** in an aligned grid (Clerk | Cash | Card | Total), with column labels once per card. A "Day" row is added for several clerks; a single clerk shows Cash and Card only (the header carries the total).
+- **Staff entries (`waiting-entry.tsx`, new `layout` prop):**
+  - `agenda`: a day holding only a sent-back or waiting entry no longer gets an empty day card around a nested card. The entry is the card, with chip, date and total on one line, then who/when, one line per clerk, the reason, and View entry (plus Approve / Send back when waiting).
+  - `agenda-inline`: on a day that also has approved sales, a flat tinted section of the day card.
+  - `default` (laptop table and calendar) is unchanged; the dialog was extracted into `EntryDialog`.
+- Verified by rendering a temporary preview (since deleted) at 390 and 360 px. Fixed from that look: the toolbar wrapping at 360 px and clerk names truncated by fixed-width columns. **Not checked on a real phone.**
+
+### Round 14 — 2026-11-10: one summary card replaces the three metric cards
+- `components/sales/sales-summary-strip.tsx` (new), used at the top of the Sales page instead of three `MetricCard`s (Cash, Card, Total). It shows the total (large) with the sale count; **Cash and Card side by side on one line** with their share in %; and a thin split bar (cash in Roster Blue, card the same blue at 30%; a grey track when empty). On a laptop: total left, cash and card right, bar full width. On a phone, about 175 px where the three stacked cards took about 300.
+- The duplicate Cash / Card / Total box at the bottom of the phone agenda was removed.
+- Verified by rendering a temporary preview (since deleted) at 390, 360 and 1000 px with typical, large and empty figures. Not checked on a real phone.
+
+### Round 15 — 2026-11-10: pinned header on the phone Sales page
+- New `components/sales/sales-pinned-header.tsx` wraps the toolbar (children) and the summary card. **Phone (< 768 px):** the toolbar (period tabs, Export/Add icons, date row) is `sticky` inside the layout's `<main>` scroller. It is pinned at `-top-3` with `-mt-3`/`pt-4` (`sm:` 4/5), so the main's top padding no longer lets the list show above it. Background is paper at 95% with a blur.
+- Once the full summary card has scrolled up under the toolbar (checked on scroll, rAF-throttled, phone media query only), a **compact one-line summary** (`SalesSummaryStrip variant="compact"`: total · Cash · Card, split bar as the card's bottom edge) fades in pinned under the toolbar. It is **absolutely positioned over the list, not in the flow**: swapping heights in place would make the list jump and, on short lists, flip back and forth. From 768 px nothing is pinned.
+- **Fixed on the way:** on a 390 px phone the date row overflowed and "Today" was cut off (the label had `min-w-56`). The label now takes the remaining width on phones (`min-w-0 flex-1 truncate`, `md:min-w-56`).
+- Verified with a CDP-driven headless Chrome (real scroll of `<main>`, 390×844 at 2×) at rest, mid-scroll and deep scroll; the gap above the pinned bar was found and fixed that way. The temporary preview is deleted. Not checked on a real phone.
+
+### Round 16 — 2026-11-10: day details sheet; roster "Invalid Date"
+- **Bug: "Invalid Date" in the roster's Sales Entry details** (`components/sales-entry/sales-entry-compact.tsx`). The dialog built ``new Date(`${shift_date}T00:00:00`)``, but `shift_date` is stored as a timestamp (`2026-11-08T00:00:00`), giving `…T00:00:00T00:00:00`. It now uses the date part, `tradingDateSentence(shift_date.slice(0, 10))` → "Sun 8 Nov 26". Searched the codebase: no other place builds dates this way.
+- **New `components/sales/sales-day-sheet.tsx`:** tapping a day card on the phone agenda (the header and clerk rows are one stretched button; the ⋮ menu sits above it with `z-10`) opens a bottom sheet with:
+  - the day's Cash · Card · Total on one line;
+  - per clerk: figures, how it was entered (staff sales entry / docket photo / typed in) and by whom and when (one sentence);
+  - the safe-drop check from `drawer_variance` (green match, rose when flagged), the note, and the docket photo via `/api/sales/shifts/[id]/image` (shown once per shared photo; tap for full size; a failed load becomes "Photo unavailable"; purged photos say so);
+  - Edit day / Delete day in the footer.
+- Verified with CDP-driven headless Chrome (390×844 at 2×, tapping the card). The temporary preview is deleted. 100 test files pass. Not checked on a real phone.

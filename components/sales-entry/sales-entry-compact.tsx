@@ -11,6 +11,7 @@ import {
     DialogTitle,
 } from "@/components/ui/dialog";
 import { cn, formatCurrency } from "@/lib/utils";
+import { tradingDateSentence } from "@/lib/calendar-period";
 import { SalesMismatchBadge } from "./sales-entry-badges";
 import { SalesApprovalBadge } from "./sales-approval-actions";
 import { SalesEntrySummary, formatWhen, useSalesTask } from "./sales-entry-summary";
@@ -131,7 +132,11 @@ export function SalesEntryCompact({
                         <DialogDescription>
                             {name}
                             {data.entered_by_employee_id ? ` · Employee ID ${data.entered_by_employee_id}` : ""}
-                            {data.shift?.shift_date ? ` · ${new Date(`${data.shift.shift_date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}` : ""}
+                            {/* shift_date is stored as a timestamp ("2026-11-08T00:00:00"):
+                                appending another "T00:00:00" made "Invalid Date". Date part only. */}
+                            {data.shift?.shift_date && /^\d{4}-\d{2}-\d{2}/.test(data.shift.shift_date)
+                                ? ` · ${tradingDateSentence(data.shift.shift_date.slice(0, 10))}`
+                                : ""}
                         </DialogDescription>
                     </DialogHeader>
                     <DialogBody className="pb-5">
