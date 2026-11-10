@@ -1,23 +1,29 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
-import { MessageCircle, CheckCircle, Copy } from "lucide-react";
+import { MessageCircle, CheckCircle, Copy, ChevronRight, Loader2 } from "lucide-react";
 
 /* ============================================
-   WhatsAppConnectCard — link your own WhatsApp number to the assistant
+   WhatsApp connection — the owner links their own number to the assistant
 
-   The person gets a one-time code here and SENDS it to the bot from the
-   WhatsApp number they want linked (see lib/whatsapp/linking.ts for why it
-   goes that way round). The card polls while a code is showing, so it flips
-   to "Connected" by itself once the bot has the message.
+   WhatsAppConnectPanel lives INSIDE Settings → WhatsApp Assistant (one home
+   for turning it on, connecting, and choosing what it can do). Profile keeps
+   only WhatsAppProfileLink, a row that points there.
+
+   The owner gets a one-time code and SENDS it to the bot from the WhatsApp
+   number they want linked (see lib/whatsapp/linking.ts for why it goes that
+   way round). The panel polls while a code is showing, so it flips to
+   "Connected" by itself once the bot has the message.
    ============================================ */
 
-const QUERY_KEY = ["whatsapp-link"];
+export const WHATSAPP_LINK_QUERY_KEY = ["whatsapp-link"];
+export const WHATSAPP_SETTINGS_ANCHOR = "whatsapp-assistant";
 
 interface LinkStatus {
     configured: boolean;
@@ -42,23 +48,35 @@ function formatBotNumber(digits: string | null | undefined): string | null {
     return digits ? `+${digits}` : null;
 }
 
-export function WhatsAppConnectCard() {
-    const queryClient = useQueryClient();
-    const [pending, setPending] = React.useState<LinkCode | null>(null);
-
-    const { data: status, isLoading } = useQuery({
-        queryKey: QUERY_KEY,
+/** Shared by the panel and the Profile row, so both read one cache entry. */
+function useLinkStatus(polling: boolean) {
+    return useQuery({
+        queryKey: WHATSAPP_LINK_QUERY_KEY,
         queryFn: () => apiGet<LinkStatus>("/whatsapp/link"),
         // While a code is out, watch for the bot to receive it.
-        refetchInterval: pending ? 4000 : false,
+        refetchInterval: polling ? 4000 : false,
     });
+}
+
+interface PanelProps {
+    /** The owner's main switch. Connecting needs the assistant on. */
+    enabled: boolean;
+    /** Called after connect/disconnect so the parent card can refresh its summary. */
+    onChange?: () => void;
+}
+
+export function WhatsAppConnectPanel({ enabled, onChange }: PanelProps) {
+    const queryClient = useQueryClient();
+    const [pending, setPending] = React.useState<LinkCode | null>(null);
+    const { data: status, isLoading } = useLinkStatus(!!pending);
 
     React.useEffect(() => {
         if (pending && status?.linked) {
             setPending(null);
             toast.success("WhatsApp connected");
+            onChange?.();
         }
-    }, [pending, status?.linked]);
+    }, [pending, status?.linked, onChange]);
 
     React.useEffect(() => {
         if (!pending) return;
@@ -76,8 +94,9 @@ export function WhatsAppConnectCard() {
     const disconnect = useMutation({
         mutationFn: () => apiDelete("/whatsapp/link"),
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+            queryClient.invalidateQueries({ queryKey: WHATSAPP_LINK_QUERY_KEY });
             toast.success("WhatsApp disconnected");
+            onChange?.();
         },
         onError: (err: Error) => toast.error(err.message || "Could not disconnect"),
     });
@@ -91,85 +110,125 @@ export function WhatsAppConnectCard() {
         }
     };
 
-    let body: React.ReactNode;
     if (isLoading) {
-        body = <div className="h-12 w-full animate-pulse bg-[hsl(var(--muted))] rounded-lg" />;
-    } else if (!status?.migrated || !status?.configured) {
-        body = (
+        return <div className="h-12 w-full animate-pulse rounded-lg bg-[hsl(var(--muted))]" />;
+    }
+
+    if (!status?.migrated || !status?.configured) {
+        return (
             <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                The WhatsApp assistant isn&apos;t available yet.
+                The app&apos;s WhatsApp number isn&apos;t set up yet, so there&apos;s nothing to connect to.
             </p>
         );
-    } else if (status.linked) {
-        body = (
-            <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <CheckCircle size={20} className="text-[hsl(var(--success))] shrink-0" />
-                    <div>
-                        <p className="font-medium text-sm">Connected {status.phone}</p>
+    }
+
+    if (status.linked) {
+        return (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                    <CheckCircle size={20} className="mt-0.5 shrink-0 text-[hsl(var(--success))]" aria-hidden="true" />
+                    <div className="min-w-0">
+                        <p className="text-sm font-semibold">
+                            Connected <span className="tabular-nums">{status.phone}</span>
+                        </p>
                         <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                            Message {formatBotNumber(status.bot_number) ?? "the assistant"} on WhatsApp to ask about your shifts, leave and tasks.
+                            {enabled
+                                ? <>Message {formatBotNumber(status.bot_number) ?? "the assistant"} on WhatsApp. Send HELP to see what it can do.</>
+                                : <>The assistant is off, so it won&apos;t answer until you turn it back on.</>}
                         </p>
                     </div>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => disconnect.mutate()} loading={disconnect.isPending}>
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-11 sm:h-8"
+                    onClick={() => disconnect.mutate()}
+                    loading={disconnect.isPending}
+                >
                     Disconnect
                 </Button>
             </div>
         );
-    } else if (!status.allowed) {
-        body = <p className="text-sm text-[hsl(var(--muted-foreground))]">{status.reason}</p>;
-    } else if (pending) {
-        body = (
+    }
+
+    if (!enabled) {
+        return (
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                Turn the assistant on to connect your WhatsApp number.
+            </p>
+        );
+    }
+
+    if (pending) {
+        return (
             <div className="space-y-4">
                 <p className="text-sm">
-                    From the WhatsApp number you want to connect, send this message to{" "}
-                    <span className="font-semibold">{formatBotNumber(pending.bot_number) ?? "the assistant"}</span>:
+                    From your phone, send this message to{" "}
+                    <span className="font-semibold tabular-nums">{formatBotNumber(pending.bot_number) ?? "the assistant"}</span> on WhatsApp:
                 </p>
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-4 py-3">
-                    <span className="font-mono text-lg font-semibold tracking-widest">{pending.message}</span>
+                    <span className="font-mono text-lg font-semibold tracking-widest tabular-nums">{pending.message}</span>
                     <Button variant="ghost" size="icon" aria-label="Copy message" onClick={() => copy(pending.message)}>
                         <Copy size={16} />
                     </Button>
                 </div>
                 <div className="flex flex-col gap-2 sm:flex-row">
                     {pending.wa_link && (
-                        <Button asChild className="flex-1">
+                        <Button asChild className="h-11 flex-1 sm:h-10">
                             <a href={pending.wa_link} target="_blank" rel="noopener noreferrer">
                                 <MessageCircle size={16} /> Open WhatsApp
                             </a>
                         </Button>
                     )}
-                    <Button variant="outline" className="flex-1" onClick={() => setPending(null)}>
+                    <Button variant="outline" className="h-11 flex-1 sm:h-10" onClick={() => setPending(null)}>
                         Cancel
                     </Button>
                 </div>
-                <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                    The code works once and expires in 10 minutes. This page updates when it&apos;s connected.
+                <p className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]" aria-live="polite">
+                    <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    Waiting for your message. The code works once and expires in 10 minutes.
                 </p>
-            </div>
-        );
-    } else {
-        body = (
-            <div className="flex items-center justify-between gap-4">
-                <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                    Ask about your shifts, who you&apos;re working with, your leave and your tasks from WhatsApp.
-                </p>
-                <Button size="sm" onClick={() => createCode.mutate()} loading={createCode.isPending}>
-                    Connect
-                </Button>
             </div>
         );
     }
 
     return (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                Link the WhatsApp number you&apos;ll message the assistant from. Only your number can use it.
+            </p>
+            <Button className="h-11 shrink-0 sm:h-10" onClick={() => createCode.mutate()} loading={createCode.isPending}>
+                <MessageCircle size={16} /> Connect WhatsApp
+            </Button>
+        </div>
+    );
+}
+
+/**
+ * Profile → Security, owners only: one row pointing at the Settings card,
+ * so the number is managed in a single place.
+ */
+export function WhatsAppProfileLink() {
+    const { data: status } = useLinkStatus(false);
+    const state = !status ? "" : status.linked ? `Connected ${status.phone}` : "Not connected";
+
+    return (
         <Card>
-            <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                    <MessageCircle size={18} /> WhatsApp assistant
-                </CardTitle>
-            </CardHeader>
-            <CardContent>{body}</CardContent>
+            <CardContent className="p-0">
+                <Link
+                    href={`/owner/settings#${WHATSAPP_SETTINGS_ANCHOR}`}
+                    className="flex min-h-14 items-center gap-3 rounded-xl px-6 py-4 transition-colors hover:bg-[hsl(var(--muted))]/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+                >
+                    <MessageCircle size={18} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                    <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold">WhatsApp assistant</span>
+                        <span className="block text-xs text-[hsl(var(--muted-foreground))]">
+                            {state ? `${state} · ` : ""}Manage in Settings
+                        </span>
+                    </span>
+                    <ChevronRight size={18} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                </Link>
+            </CardContent>
         </Card>
     );
 }

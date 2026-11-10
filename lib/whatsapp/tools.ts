@@ -3,13 +3,16 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/lib/auth';
 import { addDaysToDate, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
 import { createBusinessTimestamp, getTimeInTimezone } from '@/lib/timezone-utils';
-import { canReadArea, type AssistantArea } from './access';
+import { canUseArea, normaliseAssistantModules, type AssistantArea, type AssistantModules } from './access';
+import { ACTIONS, findAction } from './actions';
+import { createPending } from './pending';
 
 /**
  * The assistant's tools: READ-ONLY lookups, each scoped to the asking person.
  *
  * HOW SCOPE IS ENFORCED
- *   1. A tool is offered to the model only when canReadArea() allows its area,
+ *   1. A tool is offered to the model only when canUseArea() allows its area
+ *      (the person's access AND the owner's module switch),
  *      so a staff member's model never even sees get_roster.
  *   2. run() checks the area again before touching the database — the model
  *      could name a tool it was not offered.
@@ -18,7 +21,10 @@ import { canReadArea, type AssistantArea } from './access';
  *      are the isolation; never take a business or employee id from the model.
  *
  * WHAT THE TOOLS RETURN
- *   Names, dates, times, statuses and counts. Never pay rates, contact details,
+ *   Names, dates, times, statuses and counts — plus the record ids the
+ *   change actions (./actions.ts) take, so the model can name exactly the
+ *   request or shift the owner means. Ids are re-checked against the
+ *   business before anything is proposed. Never pay rates, contact details,
  *   TFN, bank details, leave reasons or supplier credentials.
  */
 
@@ -28,6 +34,15 @@ export interface ToolContext {
     timezone: string;
     /** Business-local today, YYYY-MM-DD. */
     today: string;
+    /** The owner's level per module (migrations 059, 060). */
+    modules: AssistantModules;
+    /** The sender's number — where a proposed change waits for YES. */
+    phone?: string;
+    /**
+     * What this conversation turn did. A change proposed here is reported back
+     * to handle-message, which replies with the exact confirmation text.
+     */
+    turn?: { proposal?: { action_id: string; summary: string } };
 }
 
 interface ToolDef {
@@ -175,7 +190,7 @@ const TOOLS: ToolDef[] = [
             const { from, to } = argRange(args, ctx.today, 7);
             const { data, error } = await ctx.admin
                 .from('Shift')
-                .select('employee_id, shift_date, start_time, end_time, shift_type, shift_status')
+                .select('shift_id, employee_id, shift_date, start_time, end_time, shift_type, shift_status')
                 .eq('business_id', ctx.actor.business_id)
                 .gte('shift_date', from)
                 .lte('shift_date', to)
@@ -186,6 +201,7 @@ const TOOLS: ToolDef[] = [
             const filter = typeof args.employee_name === 'string' ? args.employee_name.trim().toLowerCase() : '';
             const shifts = (data ?? [])
                 .map((s: any) => ({
+                    shift_id: s.shift_id,
                     date: localDateOf(s.shift_date),
                     name: s.employee_id ? names.get(s.employee_id) ?? 'Unknown' : 'Unassigned',
                     start: hhmm(s.start_time),
@@ -198,6 +214,32 @@ const TOOLS: ToolDef[] = [
         },
     },
     {
+        name: 'find_staff',
+        area: 'team_roster',
+        description: 'Active staff, optionally filtered by part of a name: their employee id, name and job title. For finding the right person before a roster change.',
+        parameters: {
+            type: 'object',
+            properties: { name: { type: 'string', description: 'Part of a first or last name.' } },
+        },
+        async run(ctx, args) {
+            const { data, error } = await ctx.admin
+                .from('Employee')
+                .select('employee_id, first_name, last_name, role_title')
+                .eq('business_id', ctx.actor.business_id)
+                .eq('status', 'active')
+                .order('first_name', { ascending: true })
+                .limit(200);
+            if (error) fail('staff', error);
+            const filter = typeof args.name === 'string' ? args.name.trim().toLowerCase() : '';
+            // Name and title only: no contact, pay or tax details ever leave here.
+            return {
+                staff: (data ?? [])
+                    .map((e: any) => ({ employee_id: e.employee_id, name: fullName(e), title: e.role_title ?? null }))
+                    .filter((e) => !filter || e.name.toLowerCase().includes(filter)),
+            };
+        },
+    },
+    {
         name: 'get_attendance',
         area: 'team_attendance',
         description: 'Who is rostered on a day and whether they have clocked in or out. Default: today.',
@@ -207,7 +249,7 @@ const TOOLS: ToolDef[] = [
             const shifts = (await publishedShiftsOn(ctx, date)).filter((s: any) => s.employee_id);
             const { data: logs, error } = await ctx.admin
                 .from('AttendanceLog')
-                .select('employee_id, event_type, timestamp')
+                .select('log_id, employee_id, event_type, timestamp')
                 .eq('business_id', ctx.actor.business_id)
                 .in('event_type', ['CLOCK_IN', 'CLOCK_OUT'])
                 .gte('timestamp', createBusinessTimestamp(date, '00:00', ctx.timezone))
@@ -215,11 +257,11 @@ const TOOLS: ToolDef[] = [
                 .order('timestamp', { ascending: true });
             if (error) fail('attendance', error);
 
-            const byEmployee = new Map<string, { in?: string; out?: string }>();
+            const byEmployee = new Map<string, { in?: string; out?: string; inId?: string; outId?: string }>();
             for (const l of logs ?? []) {
                 const row = byEmployee.get(l.employee_id) ?? {};
-                if (l.event_type === 'CLOCK_IN' && !row.in) row.in = l.timestamp;
-                if (l.event_type === 'CLOCK_OUT') row.out = l.timestamp;
+                if (l.event_type === 'CLOCK_IN' && !row.in) { row.in = l.timestamp; row.inId = l.log_id; }
+                if (l.event_type === 'CLOCK_OUT') { row.out = l.timestamp; row.outId = l.log_id; }
                 byEmployee.set(l.employee_id, row);
             }
             const ids = [...shifts.map((s: any) => s.employee_id), ...byEmployee.keys()];
@@ -232,13 +274,20 @@ const TOOLS: ToolDef[] = [
                     name: names.get(s.employee_id) ?? 'Unknown',
                     rostered: `${hhmm(s.start_time)}–${hhmm(s.end_time)}`,
                     clocked_in: a.in ? getTimeInTimezone(a.in, ctx.timezone) : null,
+                    clock_in_log_id: a.inId ?? null,
                     clocked_out: a.out ? getTimeInTimezone(a.out, ctx.timezone) : null,
+                    clock_out_log_id: a.outId ?? null,
                     status: !a.in ? 'not clocked in' : a.out && a.out > a.in ? 'finished' : 'on shift',
                 };
             });
             const unrostered = [...byEmployee.keys()]
                 .filter((id) => !rostered.has(id))
-                .map((id) => ({ name: names.get(id) ?? 'Unknown', note: 'clocked in without a rostered shift' }));
+                .map((id) => ({
+                    name: names.get(id) ?? 'Unknown',
+                    note: 'clocked in without a rostered shift',
+                    clock_in_log_id: byEmployee.get(id)?.inId ?? null,
+                    clock_out_log_id: byEmployee.get(id)?.outId ?? null,
+                }));
             return { date, people, unrostered };
         },
     },
@@ -285,6 +334,21 @@ const TOOLS: ToolDef[] = [
         },
     },
     {
+        name: 'get_leave_types',
+        area: 'team_leave',
+        description: 'The leave types this business uses (annual, personal, ...), with their ids and whether a supporting document is required.',
+        parameters: { type: 'object', properties: {} },
+        async run(ctx) {
+            const { data, error } = await ctx.admin
+                .from('LeaveType')
+                .select('leave_type_id, name, is_paid, requires_doc')
+                .eq('business_id', ctx.actor.business_id)
+                .order('name', { ascending: true });
+            if (error) fail('leave types', error);
+            return { leave_types: data ?? [] };
+        },
+    },
+    {
         name: 'get_team_leave',
         area: 'team_leave',
         description: 'Leave requests across the team that overlap a date range, optionally by status. Default: the next 30 days, any status.',
@@ -300,7 +364,7 @@ const TOOLS: ToolDef[] = [
             const { from, to } = argRange(args, ctx.today, 30);
             let q = ctx.admin
                 .from('LeaveRequest')
-                .select('employee_id, start_date, end_date, total_hours, status, LeaveType(name)')
+                .select('request_id, employee_id, start_date, end_date, total_hours, status, LeaveType(name)')
                 .eq('business_id', ctx.actor.business_id)
                 .lte('start_date', to)
                 .gte('end_date', from)
@@ -316,6 +380,7 @@ const TOOLS: ToolDef[] = [
                 from,
                 to,
                 requests: (data ?? []).map((r: any) => ({
+                    request_id: r.request_id,
                     name: names.get(r.employee_id) ?? 'Unknown',
                     type: r.LeaveType?.name ?? 'Leave',
                     from: r.start_date,
@@ -336,20 +401,20 @@ const TOOLS: ToolDef[] = [
             const [leaveRes, swapRes, editRes] = await Promise.all([
                 ctx.admin
                     .from('LeaveRequest')
-                    .select('employee_id, start_date, end_date, total_hours, LeaveType(name)')
+                    .select('request_id, employee_id, start_date, end_date, total_hours, LeaveType(name)')
                     .eq('business_id', biz)
                     .eq('status', 'pending')
                     .order('start_date', { ascending: true })
                     .limit(30),
                 ctx.admin
                     .from('ShiftSwapRequest')
-                    .select('requester_id, target_employee_id, Shift:shift_id(start_time, end_time)')
+                    .select('request_id, requester_id, target_employee_id, target_shift_id, Shift:shift_id(start_time, end_time)')
                     .eq('business_id', biz)
                     .eq('status', 'pending_approval')
                     .limit(30),
                 ctx.admin
                     .from('AttendanceEditRequest')
-                    .select('employee_id, requested_actual_start, requested_actual_end, created_at')
+                    .select('request_id, employee_id, requested_actual_start, requested_actual_end, reason, created_at')
                     .eq('business_id', biz)
                     .eq('status', 'pending')
                     .limit(30),
@@ -366,6 +431,7 @@ const TOOLS: ToolDef[] = [
             ]);
             return {
                 leave: (leaveRes.data ?? []).map((r: any) => ({
+                    request_id: r.request_id,
                     name: names.get(r.employee_id) ?? 'Unknown',
                     type: r.LeaveType?.name ?? 'Leave',
                     from: r.start_date,
@@ -373,13 +439,17 @@ const TOOLS: ToolDef[] = [
                     hours: r.total_hours,
                 })),
                 shift_swaps: (swapRes.data ?? []).map((s: any) => ({
+                    request_id: s.request_id,
+                    kind: s.target_shift_id ? 'swap' : 'transfer',
                     from_person: names.get(s.requester_id) ?? 'Unknown',
                     to_person: s.target_employee_id ? names.get(s.target_employee_id) ?? 'Unknown' : 'Open offer',
                     shift_date: localDateOf(s.Shift?.start_time),
                     shift: `${hhmm(s.Shift?.start_time)}–${hhmm(s.Shift?.end_time)}`,
                 })),
                 attendance_corrections: edits.map((e: any) => ({
+                    request_id: e.request_id,
                     name: names.get(e.employee_id) ?? 'Unknown',
+                    reason: e.reason ?? null,
                     requested_start: e.requested_actual_start ? getTimeInTimezone(e.requested_actual_start, ctx.timezone) : null,
                     requested_end: e.requested_actual_end ? getTimeInTimezone(e.requested_actual_end, ctx.timezone) : null,
                 })),
@@ -397,7 +467,7 @@ const TOOLS: ToolDef[] = [
             if (shifts.length === 0) return { date, note: 'You are not rostered on this day.' };
             const { data, error } = await ctx.admin
                 .from('ShiftChecklistItem')
-                .select('shift_id, task_text, status, is_required, item_type, sort_order')
+                .select('checklist_item_id, shift_id, task_text, status, is_required, item_type, sort_order')
                 .eq('business_id', ctx.actor.business_id)
                 .in('shift_id', shifts.map((s: any) => s.shift_id))
                 .order('sort_order', { ascending: true });
@@ -409,6 +479,7 @@ const TOOLS: ToolDef[] = [
                     tasks: (data ?? [])
                         .filter((t: any) => t.shift_id === s.shift_id)
                         .map((t: any) => ({
+                            checklist_item_id: t.checklist_item_id,
                             task: t.task_text,
                             kind: t.item_type ?? 'task',
                             status: t.status,
@@ -429,7 +500,7 @@ const TOOLS: ToolDef[] = [
             if (shifts.length === 0) return { date, shifts: [] };
             const { data, error } = await ctx.admin
                 .from('ShiftChecklistItem')
-                .select('shift_id, task_text, status, item_type, is_required')
+                .select('checklist_item_id, shift_id, task_text, status, item_type, is_required')
                 .eq('business_id', ctx.actor.business_id)
                 .in('shift_id', shifts.map((s: any) => s.shift_id));
             if (error) fail('task progress', error);
@@ -446,7 +517,9 @@ const TOOLS: ToolDef[] = [
                         done: items.filter((t: any) => t.status === 'done').length,
                         not_done: items.filter((t: any) => t.status === 'not_done').length,
                         pending: pending.length,
+                        shift_id: s.shift_id,
                         pending_items: pending.slice(0, 10).map((t: any) => ({
+                            checklist_item_id: t.checklist_item_id,
                             task: t.task_text,
                             kind: t.item_type ?? 'task',
                             required: t.is_required,
@@ -465,7 +538,7 @@ const TOOLS: ToolDef[] = [
             const date = argDate(args.date, ctx.today);
             const { data, error } = await ctx.admin
                 .from('DailyOrderTask')
-                .select('stock_status, order_status, suggested_qty, final_qty, comment_reason, item:OrderGuideItem(product_name, unit), category:OrderCategory(category_name)')
+                .select('order_task_id, item_id, stock_status, order_status, suggested_qty, final_qty, comment_reason, item:OrderGuideItem(product_name, unit), category:OrderCategory(category_name)')
                 .eq('business_id', ctx.actor.business_id)
                 .eq('order_date', date)
                 .limit(500);
@@ -486,11 +559,12 @@ const TOOLS: ToolDef[] = [
                     not_required: rows.filter((r) => r.order_status === 'not_required').length,
                     issues: rows
                         .filter((r) => r.order_status === 'issue')
-                        .map((r) => ({ product: r.item?.product_name ?? 'Item', note: r.comment_reason })),
+                        .map((r) => ({ order_task_id: r.order_task_id, product: r.item?.product_name ?? 'Item', note: r.comment_reason })),
                     to_order: rows
                         .filter((r) => r.order_status === 'pending' && (r.stock_status === 'low' || r.stock_status === 'out_of_stock'))
                         .slice(0, 25)
                         .map((r) => ({
+                            order_task_id: r.order_task_id,
                             product: r.item?.product_name ?? 'Item',
                             qty: r.final_qty ?? r.suggested_qty,
                             unit: r.item?.unit ?? null,
@@ -553,27 +627,68 @@ const TOOLS: ToolDef[] = [
     },
 ];
 
-/** The tools this person may use, in OpenAI/OpenRouter function format. */
-export function toolsFor(actor: AuthUser) {
-    return TOOLS.filter((t) => canReadArea(actor, t.area)).map((t) => ({
+const ALL_MODULES_ON = normaliseAssistantModules({});
+
+/** The tools this person may use, in OpenAI/OpenRouter function format: look-ups, then changes. */
+export function toolsFor(actor: AuthUser, modules: AssistantModules = ALL_MODULES_ON) {
+    const lookups = TOOLS.filter((t) => canUseArea(actor, t.area, modules));
+    const changes = ACTIONS.filter((a) => canUseArea(actor, a.area, modules, a.need));
+    return [...lookups, ...changes].map((t) => ({
         type: 'function' as const,
         function: { name: t.name, description: t.description, parameters: t.parameters },
     }));
 }
 
 /** Names only, for tests and the system prompt. */
-export function toolNamesFor(actor: AuthUser): string[] {
-    return TOOLS.filter((t) => canReadArea(actor, t.area)).map((t) => t.name);
+export function toolNamesFor(actor: AuthUser, modules: AssistantModules = ALL_MODULES_ON): string[] {
+    return toolsFor(actor, modules).map((t) => t.function.name);
 }
 
+const NOT_ON_WHATSAPP = 'This is not available on WhatsApp. The owner can change that in Settings → WhatsApp Assistant.';
+
 /**
- * Run one tool call. Re-checks the area: the model may name a tool it was not
- * offered, and that must be refused here, not trusted.
+ * Run one tool call. Re-checks the area and the owner's level: the model may
+ * name a tool it was not offered, and that must be refused here, not trusted.
+ *
+ * A change tool never changes anything here. It is PROPOSED: checked, stored
+ * as the one change waiting for YES, and reported back so the reply asks the
+ * owner to confirm. lib/whatsapp/handle-message runs it on YES.
  */
 export async function runTool(ctx: ToolContext, name: string, args: Record<string, any>): Promise<unknown> {
+    const action = findAction(name);
+    if (action) {
+        if (!canUseArea(ctx.actor, action.area, ctx.modules, action.need)) return { error: NOT_ON_WHATSAPP };
+        if (!ctx.phone || !ctx.turn) return { error: 'Changes cannot be made from here.' };
+        if (ctx.turn.proposal) {
+            return { error: 'One change at a time. Ask the owner to confirm the change already proposed first.' };
+        }
+        try {
+            const proposal = await action.propose(ctx, args ?? {});
+            if (!proposal.ok) return { error: proposal.error };
+            const stored = await createPending(ctx.admin, {
+                business_id: ctx.actor.business_id,
+                user_id: ctx.actor.user_id,
+                phone: ctx.phone,
+                action: action.name,
+                args: proposal.args,
+                summary: proposal.summary,
+            });
+            if (!stored) return { error: 'Could not prepare that change. Please try again.' };
+            ctx.turn.proposal = { action_id: stored.action_id, summary: proposal.summary };
+            return {
+                status: 'awaiting_confirmation',
+                confirmation: proposal.summary,
+                note: 'Nothing has changed yet. The owner will be asked to reply YES to confirm.',
+            };
+        } catch (err: any) {
+            console.error(`[whatsapp-tools] propose ${name}:`, err?.message ?? err);
+            return { error: 'Could not prepare that change. Please try again.' };
+        }
+    }
+
     const tool = TOOLS.find((t) => t.name === name);
     if (!tool) return { error: `Unknown tool ${name}.` };
-    if (!canReadArea(ctx.actor, tool.area)) return { error: 'You do not have access to this information.' };
+    if (!canUseArea(ctx.actor, tool.area, ctx.modules)) return { error: NOT_ON_WHATSAPP };
     try {
         return await tool.run(ctx, args ?? {});
     } catch (err: any) {

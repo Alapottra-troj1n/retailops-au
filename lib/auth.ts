@@ -606,17 +606,36 @@ export async function requireRole(
  * Cached for 1 hour — business timezone almost never changes.
  * Falls back to 'Australia/Sydney' if none is set.
  */
-export const getBusinessTimezone = unstable_cache(
-    async (businessId: string): Promise<string> => {
-        const supabase = createAdminClient();
-        const { data } = await supabase
-            .from('Business')
-            .select('timezone')
-            .eq('business_id', businessId)
-            .single();
-        return data?.timezone || 'Australia/Sydney';
-    },
+async function readBusinessTimezone(businessId: string): Promise<string> {
+    const supabase = createAdminClient();
+    const { data } = await supabase
+        .from('Business')
+        .select('timezone')
+        .eq('business_id', businessId)
+        .single();
+    return data?.timezone || 'Australia/Sydney';
+}
+
+const cachedBusinessTimezone = unstable_cache(
+    readBusinessTimezone,
     ['business-timezone'],
     { revalidate: 3600 } // 1 hour cache
 );
+
+/**
+ * unstable_cache needs Next's request-scoped cache. Code that runs outside one
+ * — the WhatsApp assistant's work after the webhook has answered, scripts,
+ * tests — gets an "incrementalCache missing" invariant instead of a timezone,
+ * so it reads the row directly.
+ */
+export async function getBusinessTimezone(businessId: string): Promise<string> {
+    try {
+        return await cachedBusinessTimezone(businessId);
+    } catch (err) {
+        if (err instanceof Error && /incrementalCache missing/i.test(err.message)) {
+            return readBusinessTimezone(businessId);
+        }
+        throw err;
+    }
+}
 

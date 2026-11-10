@@ -14,6 +14,87 @@ Phase 1, built 2026-11-01. An AI assistant on WhatsApp that answers questions ab
 | Meta webhook (callback URL + `messages` field) | Not configured; needs a public HTTPS URL |
 | End-to-end on a real phone (link → question → reply) | Not tested yet |
 
+## Access levels and changes from WhatsApp (2026-11-10, migration 060)
+
+The on/off module switches became **access levels**, on the same scale as Custom Roles: No access / View only / Add & edit / Full access (delete). Every change is **confirmed with YES**.
+
+**Settings UI** (`components/settings/whatsapp-assistant-settings-card.tsx`) has one home with three parts:
+1. The on/off switch.
+2. **Your number**, using `WhatsAppConnectPanel`, moved from Profile.
+3. **What it can do**, using `AccessSegmented`, exported from the role matrix with a new `maxLevel` ceiling.
+
+The collapsed summary reads "On · your number is connected · can make changes in N areas". Profile → Security now shows only `WhatsAppProfileLink`, a row linking to `/owner/settings#whatsapp-assistant`, which auto-opens the card.
+
+| Module | Ceiling | Add & edit | Full access adds |
+|---|---|---|---|
+| Roster | Full | add_shift, change_shift, publish_shifts | delete_shift |
+| Attendance | Full | correct_clock_time | delete_clock_entry |
+| Leave | Full | record_leave (approved by default), cancel_leave_request | delete_leave_request |
+| Approvals | Add & edit | decide_leave_request, decide_shift_swap, decide_attendance_correction | — |
+| Tasks & compliance | Full | set_task_status | remove_shift_task |
+| Orders | Full | update_order_line | remove_order_line |
+| Sales | View | — | — |
+
+**Default:** View only everywhere. Old 059 values convert as `false` → none and `true` → read; `normaliseAssistantModules` also reads booleans.
+
+**Flow:**
+- `lib/whatsapp/actions.ts`: each action has **propose** (reads only, checks ids against the business, writes the exact confirmation text, fixes the args) and **execute**.
+- `runTool` stores the proposal in `WhatsAppPendingAction` (`lib/whatsapp/pending.ts`): one per phone, 10-minute expiry. `handle-message` replies with the summary plus "Reply YES / NO", overriding the model's text.
+- **On YES**, handled without the model: it re-checks the module level, claims the row (pending → confirmed, once), executes, settles done/failed, and writes an AuditLog row (`WhatsAppPendingAction`, reason "WhatsApp assistant: <summary>").
+- **NO** cancels. **Any other text** cancels, then is answered normally.
+
+**Same rules as the app: extracted route logic.** These route handlers now call shared functions that take `(db, authUser, input)` and return an `ActionResult` (`lib/action-result.ts`, `toResponse()`):
+- `lib/leave-actions.ts`: createLeaveRequest, decideLeave, deleteLeave, previewLeaveRelease. Routes: `api/leave` POST, `api/leave/[id]` PUT and DELETE.
+- `lib/swap-actions.ts`: actOnSwap. Route: `api/shifts/swaps/[id]` PUT.
+- `lib/attendance-actions.ts`: decideAttendanceEditRequest, updateAttendanceLog, deleteAttendanceLog. Routes: `api/attendance/requests/[id]` and `api/attendance/[id]`.
+- `lib/shift-task-actions.ts`: updateShiftTask, removeShiftTask. Route: `api/shift/[id]/checklist/[itemId]`.
+- `lib/daily-order-actions.ts`: updateDailyOrderTask, deleteDailyOrderTask. Route: `api/daily-orders/[id]`.
+- `lib/shift-actions.ts`: createShift, updateShift, deleteShift, publishShifts. Routes: `api/shift` POST, `api/shift/[id]` PUT and DELETE, `api/shift/publish-many`.
+
+The code was moved by script, with responses converted to results. The only changes are:
+- **Business filters:** explicit `business_id` filters were added where a query relied on RLS.
+- **Optional `db` params:** added to `checkLeaveConflicts`, `checkShiftConflictWithLeave`, `loadApprovedLeave`, `notifyShiftPublished` and `notifyShiftUpdated`. `receiverProblem` has an explicit `opts.leaveDb`. `loadScreenData` passes its client through. Every app caller passes or defaults to its session client, so app behaviour is unchanged.
+- **`getBusinessTimezone`:** falls back to a direct read when `unstable_cache` has no request cache (as after the webhook response).
+
+The assistant never passes `force` or `correction`. An overlap, a past shift or a document-required leave type is refused in propose with a plain reason.
+
+**Verified:**
+- 1,960 tests pass, including 93 WhatsApp tests.
+- tsc is clean.
+- **Live, read-only, against real data:** the proposals for leave approval, add, change and delete shift, and record leave read correctly, and a bad id is refused.
+- **Live AI turn:** "Approve the leave request" → get_pending_approvals → decide_leave_request, proposal stored.
+
+**Not verified:**
+- **Executing any change on real data.** It needs migration 060 and a test record.
+- **The settings card and Profile row in a browser.**
+
+**Migration 060:** run on 2026-11-10 via the Supabase MCP, at the user's request. Verified: the table exists, RLS is on, there are 3 indexes, and no Business needed its values converted.
+
+## Owners only (2026-11-10)
+
+The user changed scope: **only owners** can use the assistant.
+- `assistantAllowed()` refuses every non-owner by base role, whatever their permissions. It returns `ownerOnly: true` so the webhook deletes that person's old link and they get the refusal only once.
+- The owner's one switch is `whatsapp_assistant_enabled`. The manager/staff switches are gone from the UI and API. Their columns (`whatsapp_allow_managers`, `whatsapp_allow_staff`) still exist from migration 053 but are no longer read. They can be dropped later.
+- Profile → Security shows the Connect card to owners only. `POST /api/whatsapp/link` returns 403 for non-owners.
+- The help text and card copy are reworded for owners.
+- The staff-scoped tools (`get_my_*`) and `canReadArea` are kept. They're harmless, and an owner with an Employee row still uses the own-record tools.
+- When this changed, the only linked number belonged to an owner.
+
+## Owner module switches (2026-11-10, migration 059)
+
+The owner chooses what the assistant may look up: **Roster, Attendance, Leave, Approvals, Tasks & compliance, Orders, Sales**. These are switches under the main one in Settings → WhatsApp Assistant.
+- **Storage:** `Business.whatsapp_modules jsonb DEFAULT '{}'`. A module is ON unless it's explicitly `false`, so `{}`, and any module added later, reads as on.
+- **Enforcement:**
+  - `canUseArea(actor, area, modules)` combines the person's access with the switch, using `AREA_MODULE` (the own-record areas map to roster, leave and tasks).
+  - `toolsFor` and `runTool` both apply it, so a switched-off tool is neither offered nor runnable.
+  - The system prompt lists the switched-off modules, so the assistant can say "turned off, switch it on in Settings".
+- **PATCH:** `whatsapp_modules` may be partial; the route merges it over the stored map.
+- **Without migration 059:** every read uses `select('*')`, so a database without 059 still works with everything on. The card shows "needs migration 059", and saving modules returns a clear error.
+- **Verified:**
+  - 50 unit tests pass.
+  - A live AI run with Sales off answered "Sales are turned off for WhatsApp…" and still gave today's roster.
+- **Migration 059:** run on 2026-11-10 via the Supabase MCP. Verified: the jsonb column exists (NOT NULL, default `{}`), and all 8 businesses have every module on.
+
 ## How it works
 
 ```

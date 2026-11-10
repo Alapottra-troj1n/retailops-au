@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
 import { dateKey, formatLeaveDay, formatLeaveRange } from '@/lib/leave-dates';
 
@@ -73,9 +74,11 @@ export async function checkLeaveConflicts(
     businessId: string,
     employeeId: string,
     startDate: string,
-    endDate: string
+    endDate: string,
+    /** Optional client; defaults to the caller's session. The WhatsApp assistant passes the admin client. */
+    db?: SupabaseClient
 ): Promise<ShiftConflict[]> {
-    const supabase = await createClient();
+    const supabase = db ?? await createClient();
 
     // From the day BEFORE the range: an overnight shift that starts the
     // evening before the leave ends on its first day, and is a conflict too.
@@ -114,9 +117,10 @@ export async function checkShiftConflictWithLeave(
     businessId: string,
     employeeId: string,
     shiftDate: string, // YYYY-MM-DD
-    lastDate: string = shiftDate
+    lastDate: string = shiftDate,
+    db?: SupabaseClient
 ) {
-    const supabase = await createClient();
+    const supabase = db ?? await createClient();
 
     // The leave type's NAME rides along: the shift routes put it in their
     // refusal, and reading `.leave_type` off a bare row printed "(undefined)".
@@ -154,11 +158,12 @@ export async function loadApprovedLeave(
     businessId: string,
     employeeIds: string[],
     fromDate: string,
-    toDate: string
+    toDate: string,
+    db?: SupabaseClient
 ): Promise<ApprovedLeaveRow[]> {
     const ids = Array.from(new Set(employeeIds.filter(Boolean)));
     if (ids.length === 0) return [];
-    const supabase = await createClient();
+    const supabase = db ?? await createClient();
 
     const { data, error } = await supabase
         .from('LeaveRequest')

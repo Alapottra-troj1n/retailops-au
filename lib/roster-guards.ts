@@ -166,7 +166,7 @@ export async function loadScreenData(
                 .eq('business_id', businessId)
                 .in('employee_id', ids)
             : Promise.resolve({ data: [], error: null }),
-        loadApprovedLeave(businessId, ids, addDaysToDate(from, -1), to),
+        loadApprovedLeave(businessId, ids, addDaysToDate(from, -1), to, supabase),
     ]);
     if (shiftsRes.error) throw new Error(`Failed to check existing shifts: ${shiftsRes.error.message}`);
     if (employeesRes.error) throw new Error(`Failed to check employees: ${employeesRes.error.message}`);
