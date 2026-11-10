@@ -27,7 +27,7 @@ import { createBusinessTimestamp } from "@/lib/timezone-utils";
 import {
     MAX_EARLY_START_MS,
     activeShiftWindow,
-    classifyShiftsByTime,
+    sortMyShiftTabs,
     detectRosterPeriod,
     pickActiveShift,
     rosterPeriodDates,
@@ -132,20 +132,19 @@ export function useMyShifts({ viewMode, isClockedIn }: { viewMode: "list" | "gri
     const gridShifts = useMemo(() => gridQuery.data ?? [], [gridQuery.data]);
     const windowShifts = useMemo(() => activeWindowQuery.data ?? [], [activeWindowQuery.data]);
 
-    const listShifts = useMemo(() => dedupe([ongoingRaw, upcomingRaw, historyRaw]), [ongoingRaw, upcomingRaw, historyRaw]);
+    // The yesterday-to-tomorrow shifts are part of the list too (2026-11-10).
+    // Only "ongoing" and the active window refetch every minute; "history" is
+    // fetched once and the app never refetches on focus. So when a shift
+    // passed its end time with the page open, the ongoing refetch dropped it
+    // and the stale history did not have it yet: it vanished from every tab,
+    // and the top of History was YESTERDAY's identical shift, whose sales were
+    // closed — the person could neither enter sales nor clock out. The window
+    // refetches every minute, so today's shift is always in the list.
+    const listShifts = useMemo(
+        () => dedupe([windowShifts, ongoingRaw, upcomingRaw, historyRaw]),
+        [windowShifts, ongoingRaw, upcomingRaw, historyRaw]
+    );
     const shifts = viewMode === "grid" ? gridShifts : listShifts;
-
-    // Re-sorted on every tick of the business clock, no refetch needed.
-    const { ongoing, upcoming, past } = useMemo(() => classifyShiftsByTime(listShifts, nowLocal), [listShifts, nowLocal]);
-
-    // First load only: match the grid to the roster length, unless they chose.
-    // Settled during render (React's "adjust state when data arrives" pattern),
-    // once: later data never changes it again.
-    const rosterGuess = useMemo(() => {
-        const withRoster = [...windowShifts, ...listShifts].find((s: any) => s?.Roster);
-        return withRoster ? (detectRosterPeriod(withRoster.Roster) ?? "none") : null;
-    }, [windowShifts, listShifts]);
-    if (detectedPeriod === null && rosterGuess !== null) setDetectedPeriod(rosterGuess);
 
     const parseShiftTime = useCallback((isoStr: string): Date => {
         if (!isoStr) return new Date(0);
@@ -158,6 +157,22 @@ export function useMyShifts({ viewMode, isClockedIn }: { viewMode: "list" | "gri
         () => (now ? pickActiveShift(windowShifts, now, isClockedIn, parseShiftTime, { maxLeadMs: MAX_EARLY_START_MS }) : undefined),
         [windowShifts, now, isClockedIn, parseShiftTime]
     );
+
+    // Re-sorted on every tick of the business clock, no refetch needed. A
+    // shift run past its end while still clocked in stays under Ongoing.
+    const { ongoing, upcoming, past } = useMemo(
+        () => sortMyShiftTabs([listShifts], nowLocal, activeShift, isClockedIn),
+        [listShifts, nowLocal, isClockedIn, activeShift]
+    );
+
+    // First load only: match the grid to the roster length, unless they chose.
+    // Settled during render (React's "adjust state when data arrives" pattern),
+    // once: later data never changes it again.
+    const rosterGuess = useMemo(() => {
+        const withRoster = [...windowShifts, ...listShifts].find((s: any) => s?.Roster);
+        return withRoster ? (detectRosterPeriod(withRoster.Roster) ?? "none") : null;
+    }, [windowShifts, listShifts]);
+    if (detectedPeriod === null && rosterGuess !== null) setDetectedPeriod(rosterGuess);
 
     return {
         now,

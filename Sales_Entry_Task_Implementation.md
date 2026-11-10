@@ -445,3 +445,23 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
 - **Checks:** tsc and eslint are clean; 1900 tests pass. Not checked in the browser (needs an owner login).
 
 - 2026-11-08: migrations 057 and 058 applied via Supabase MCP (apply_migration) and verified: column default 2 with CHECK 1-10 on all 8 businesses; ShiftSale and ShiftChecklistItem both in supabase_realtime.
+
+### Round 13 — 2026-11-10: "after 8:30 PM the app won't let me enter sales or clock out"
+
+**Report:** Zarif (GPP0008, shift 14:00–20:30 on 10 Nov) messaged at 20:38 with photos of both dockets: sales could not be entered, so clock-out was blocked.
+
+**What the data showed (Supabase logs + tables):**
+- Clocked in 14:44, never clocked out. At 20:36 the kiosk blocked clock-out with `SALES_ENTRY_REQUIRED` for the 10 Nov shift (`2107b40b…`), which was correct.
+- At 20:35:52 My Shifts opened **the 9 Nov shift** (`6060ac16…`, also 14:00–20:30) and its sales task. Its 16 h window had closed and it was already `not_done` / "Not submitted — forgot to clock out". So the dialog said "This shift has finished", and Zarif took that to mean today's shift.
+- The server would have allowed today's entry (published, clocked in, inside the window). No photo was ever uploaded.
+- The same thing happened on 9 Nov: clocked in, no clock-out, no sales.
+
+**Root cause (`components/shifts/use-my-shifts.ts`):** the tab lists are separate queries. Only `ongoing` and `active-window` refetch every minute; `history` loads once, and the app sets `refetchOnWindowFocus: false`. With the page open all shift, at 20:30 the `ongoing` refetch dropped today's shift, and the stale `history` (loaded at 14:44) did not have it yet. **Today's shift vanished from every tab**, and the top of History was yesterday's identical-looking, locked shift.
+
+**Fix:**
+- `lib/shift-utils.ts` `sortMyShiftTabs()`: the tabs are built from the active-window shifts (yesterday to tomorrow, refetched every minute) plus the tab queries, so a shift that just ended is always listed.
+- While still clocked in, the shift being worked (`activeShift`, which already stays active for 16 h after the end) stays under **Ongoing** after its end time, instead of jumping to History.
+- `lib/sales-entry-server.ts`: the closed-window message now names the day: "This is the shift on Mon 9 Nov, which has finished… If you are on a shift now, open it from Ongoing in My Shifts."
+- Tests: `lib/__tests__/my-shifts-tabs.test.ts` (5) replay the exact case. tsc clean; 100 files and 1905 tests pass. **Not checked on a device; uncommitted; needs a Vercel deploy.**
+
+**Data left for the owner (not changed by code):** 10 Nov: Zarif is still clocked in and sales are not entered. Until the deploy, a full app reload shows today's shift in History, and its sales can be entered until 12:30 on 11 Nov; then clock out and correct the hours. 9 Nov: sales are recorded as not submitted, so enter them on the Sales page and fix the hours in Attendance.

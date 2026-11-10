@@ -322,6 +322,40 @@ export function classifyShiftsByTime<T extends { start_time: string; end_time: s
     return { ongoing, upcoming, past };
 }
 
+/**
+ * The three My Shifts tabs from every list the page holds (2026-11-10).
+ *
+ * `lists` are merged by shift_id, later lists winning. Pass the active-window
+ * shifts (yesterday to tomorrow, refetched every minute) FIRST: the tab
+ * queries can be stale, and a shift that passed its end with the page open
+ * used to drop out of "ongoing" before the stale "history" had it, so it
+ * vanished, and the top of History was yesterday's identical shift, whose
+ * sales were closed.
+ *
+ * While clocked in, the shift being worked (`activeShift`) stays under
+ * Ongoing after its end time: the person is still closing up and entering
+ * sales, and must find it where they left it.
+ */
+export function sortMyShiftTabs<T extends { shift_id?: string | number; start_time: string; end_time: string }>(
+    lists: T[][],
+    nowLocal: string,
+    activeShift: { shift_id?: string | number } | null | undefined,
+    isClockedIn: boolean
+): { ongoing: T[]; upcoming: T[]; past: T[] } {
+    const byId = new Map<string, T>();
+    for (const list of lists) for (const s of list) if (s?.shift_id) byId.set(String(s.shift_id), s);
+    const sorted = classifyShiftsByTime(Array.from(byId.values()), nowLocal);
+    if (!isClockedIn || !activeShift?.shift_id) return sorted;
+    const id = String(activeShift.shift_id);
+    const overrun = sorted.past.find((s) => String(s.shift_id) === id);
+    if (!overrun) return sorted;
+    return {
+        ongoing: [overrun, ...sorted.ongoing],
+        upcoming: sorted.upcoming,
+        past: sorted.past.filter((s) => String(s.shift_id) !== id),
+    };
+}
+
 /** How far through the shift the business clock is, 0–100. */
 export function shiftProgressPercent(shift: { start_time: string; end_time: string }, nowLocal: string): number {
     const total = minutesBetweenLocal(shift.start_time, shift.end_time);
