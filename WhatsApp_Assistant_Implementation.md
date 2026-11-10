@@ -93,4 +93,5 @@ Optional: `WHATSAPP_BUSINESS_ACCOUNT_ID` (unused in Phase 1; for templates later
 - **Multi-business people:** one number links to one account.
 - **Message log retention:** there is no purge yet; add a cron (e.g. 90 days).
 - **Owner conversation viewer:** no UI yet. Rows are in `WhatsAppMessage`.
-- **Temporary token:** if a 24-hour token is used, replies stop when it expires. Use a system-user token in production.
+- **Temporary token:** if a 24-hour token is used, replies stop when it expires. Use a system-user token in production. The first token expired on 2026-11-01. The current one expires on 2027-01-09.
+- **appsecret_proof (2026-11-10):** the Meta app has "Require app secret" on, so every Graph call carries `appsecret_proof` via `graphUrl()` in cloud-api.ts. Without it, every send failed with "appsecret_proof is required".

@@ -21,8 +21,15 @@ const DEFAULT_GRAPH_VERSION = 'v23.0';
 /** WhatsApp's own ceiling for a text message body. */
 export const MAX_TEXT_LENGTH = 4096;
 
-function graphBase(): string {
-    return `https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION || DEFAULT_GRAPH_VERSION}`;
+/**
+ * A Graph API URL carrying appsecret_proof (HMAC-SHA256 of the token, keyed by
+ * the app secret). An app with "Require app secret" on refuses every call
+ * without it; one with it off accepts it anyway, so it is always sent.
+ */
+export function graphUrl(path: string, token: string, appSecret = process.env.WHATSAPP_APP_SECRET): string {
+    const url = new URL(`https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION || DEFAULT_GRAPH_VERSION}/${path}`);
+    if (appSecret) url.searchParams.set('appsecret_proof', createHmac('sha256', appSecret).update(token).digest('hex'));
+    return url.toString();
 }
 
 /** True when the bot can both receive and send. Drives the settings UI. */
@@ -156,7 +163,7 @@ export async function sendText(to: string, body: string): Promise<SendResult> {
     if (!token || !phoneNumberId) return { ok: false, error: 'WhatsApp is not configured' };
 
     try {
-        const res = await fetch(`${graphBase()}/${phoneNumberId}/messages`, {
+        const res = await fetch(graphUrl(`${phoneNumberId}/messages`, token), {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -187,7 +194,7 @@ export async function markReadWithTyping(messageId: string): Promise<void> {
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
     if (!token || !phoneNumberId) return;
     try {
-        await fetch(`${graphBase()}/${phoneNumberId}/messages`, {
+        await fetch(graphUrl(`${phoneNumberId}/messages`, token), {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -219,7 +226,7 @@ export async function botDisplayNumber(): Promise<string | null> {
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
     if (!token || !phoneNumberId) return null;
     try {
-        const res = await fetch(`${graphBase()}/${phoneNumberId}?fields=display_phone_number`, {
+        const res = await fetch(graphUrl(`${phoneNumberId}?fields=display_phone_number`, token), {
             headers: { Authorization: `Bearer ${token}` },
             signal: AbortSignal.timeout(5_000),
         });
