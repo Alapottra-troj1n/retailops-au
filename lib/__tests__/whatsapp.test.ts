@@ -13,12 +13,19 @@ import {
 import {
     assistantAllowed,
     canReadArea,
+    canUseArea,
+    describeModuleLevels,
+    disabledModuleLabels,
+    levelAllows,
+    normaliseAssistantModules,
     normaliseWhatsAppSettings,
     validateWhatsAppSettings,
     WHATSAPP_SETTINGS_DEFAULTS,
 } from '@/lib/whatsapp/access';
 import { generateLinkCode, hashLinkCode, parseBotCommand, parseLinkCommand, waMeLink } from '@/lib/whatsapp/linking';
 import { toolNamesFor } from '@/lib/whatsapp/tools';
+import { isNo, isYes } from '@/lib/whatsapp/pending';
+import { ACTIONS, describeShiftTime, hhmmArg, shiftTypeFor } from '@/lib/whatsapp/actions';
 
 const user = (over: Partial<AuthUser>): AuthUser => ({
     user_id: 'u1',
@@ -159,34 +166,28 @@ describe('link codes', () => {
     });
 });
 
-describe('owner switches', () => {
+describe('owners only', () => {
     it('defaults to off', () => {
         expect(normaliseWhatsAppSettings(null).whatsapp_assistant_enabled).toBe(false);
     });
-    it('refuses everyone, owner included, while off', () => {
-        expect(assistantAllowed(user({ role: 'owner' }), WHATSAPP_SETTINGS_DEFAULTS).allowed).toBe(false);
+    it('refuses the owner while the switch is off, without dropping the link', () => {
+        const r = assistantAllowed(user({ role: 'owner' }), WHATSAPP_SETTINGS_DEFAULTS);
+        expect(r).toMatchObject({ allowed: false, ownerOnly: false });
     });
-    it('lets the owner in whatever the role switches say', () => {
-        const s = { ...ON, whatsapp_allow_managers: false, whatsapp_allow_staff: false };
-        expect(assistantAllowed(user({ role: 'owner' }), s).allowed).toBe(true);
+    it('lets the owner in once it is on', () => {
+        expect(assistantAllowed(user({ role: 'owner' }), ON).allowed).toBe(true);
     });
-    it('applies the managers switch to managers and custom roles', () => {
-        const s = { ...ON, whatsapp_allow_managers: false };
-        expect(assistantAllowed(user({ role: 'manager' }), s).allowed).toBe(false);
-        expect(assistantAllowed(user({ role: 'custom' }), s).allowed).toBe(false);
-        expect(assistantAllowed(user({ role: 'employee' }), s).allowed).toBe(true);
+    it.each(['manager', 'supervisor', 'employee', 'custom'] as const)('refuses a %s even when it is on', (role) => {
+        expect(assistantAllowed(user({ role }), ON)).toMatchObject({ allowed: false, ownerOnly: true });
     });
-    it('applies the staff switch to staff and supervisors, by base role', () => {
-        const s = { ...ON, whatsapp_allow_staff: false };
-        expect(assistantAllowed(user({ role: 'employee' }), s).allowed).toBe(false);
-        expect(assistantAllowed(user({ role: 'supervisor' }), s).allowed).toBe(false);
-        // An employee served through an add-on keeps the staff switch.
-        expect(assistantAllowed(user({ role: 'custom', base_role: 'employee' }), s).allowed).toBe(false);
+    it('refuses a staff member served through an add-on role', () => {
+        expect(assistantAllowed(user({ role: 'custom', base_role: 'employee' }), ON)).toMatchObject({ allowed: false, ownerOnly: true });
     });
-    it('validates PATCH bodies', () => {
-        expect(validateWhatsAppSettings({ whatsapp_assistant_enabled: true })).toEqual({ updates: { whatsapp_assistant_enabled: true } });
+    it('ignores the retired role switches in a PATCH body', () => {
+        expect(validateWhatsAppSettings({ whatsapp_assistant_enabled: true, whatsapp_allow_staff: true }))
+            .toEqual({ updates: { whatsapp_assistant_enabled: true } });
+        expect('error' in validateWhatsAppSettings({ whatsapp_allow_staff: false })).toBe(true);
         expect('error' in validateWhatsAppSettings({ whatsapp_assistant_enabled: 'yes' })).toBe(true);
-        expect('error' in validateWhatsAppSettings({})).toBe(true);
     });
 });
 
@@ -224,5 +225,136 @@ describe('what each role can look up', () => {
         const staffPlusSales = user({ role: 'employee', permissions: { sales: 'read' } });
         expect(canReadArea(staffPlusSales, 'sales')).toBe(true);
         expect(canReadArea(staffPlusSales, 'team_leave')).toBe(false);
+    });
+});
+
+describe('owner module access levels', () => {
+    const owner = user({ role: 'owner', employee_id: undefined });
+    const levels = (raw: Record<string, unknown>) => normaliseAssistantModules(raw);
+
+    it('reads a missing or empty map as View only everywhere', () => {
+        expect(Object.values(normaliseAssistantModules(undefined)).every((l) => l === 'read')).toBe(true);
+        expect(normaliseWhatsAppSettings({ whatsapp_assistant_enabled: true }).whatsapp_modules.sales).toBe('read');
+    });
+    it("reads 059's switches: false is No access, true is View only", () => {
+        const m = levels({ sales: false, roster: true });
+        expect(m.sales).toBe('none');
+        expect(m.roster).toBe('read');
+    });
+    it('caps a stored level at the module ceiling and ignores nonsense', () => {
+        const m = levels({ sales: 'write', approvals: 'write', roster: 'nonsense' });
+        expect(m.sales).toBe('read');
+        expect(m.approvals).toBe('edit');
+        expect(m.roster).toBe('read');
+    });
+    it('uses the same scale as roles: edit adds and changes, only write deletes', () => {
+        expect(levelAllows('read', 'read')).toBe(true);
+        expect(levelAllows('read', 'write')).toBe(false);
+        expect(levelAllows('edit', 'write')).toBe(true);
+        expect(levelAllows('edit', 'delete')).toBe(false);
+        expect(levelAllows('write', 'delete')).toBe(true);
+        expect(levelAllows('none', 'read')).toBe(false);
+    });
+    it('No access removes the module\'s look-ups', () => {
+        expect(toolNamesFor(owner)).toContain('get_sales_summary');
+        const noSales = toolNamesFor(owner, levels({ sales: 'none' }));
+        expect(noSales).not.toContain('get_sales_summary');
+        expect(noSales).toContain('get_roster');
+    });
+    it('roster covers the own-shift tools too', () => {
+        const withEmployee = user({ role: 'owner', employee_id: 'e1' });
+        const names = toolNamesFor(withEmployee, levels({ roster: 'none' }));
+        for (const t of ['get_roster', 'get_my_shifts', 'get_shift_coworkers']) expect(names).not.toContain(t);
+        expect(canUseArea(withEmployee, 'own_shifts', levels({ roster: 'none' }))).toBe(false);
+    });
+    it('offers no change tools at View only', () => {
+        expect(toolNamesFor(owner)).not.toContain('decide_leave_request');
+    });
+    it('offers the approval changes at Add & edit', () => {
+        const names = toolNamesFor(owner, levels({ approvals: 'edit' }));
+        for (const t of ['decide_leave_request', 'decide_shift_swap', 'decide_attendance_correction']) expect(names).toContain(t);
+    });
+    it('a level never widens what the person may do', () => {
+        expect(canUseArea(user({ role: 'employee' }), 'sales', levels({}))).toBe(false);
+        expect(toolNamesFor(user({ role: 'employee' }), levels({ approvals: 'edit' }))).not.toContain('decide_leave_request');
+    });
+    it('lists No access modules by label, and describes every level', () => {
+        expect(disabledModuleLabels(levels({ sales: 'none', orders: 'none' }))).toEqual(['Orders', 'Sales']);
+        expect(describeModuleLevels(levels({ roster: 'write' }))).toContain('Roster: Full access');
+    });
+    it('validates level PATCH bodies against each ceiling', () => {
+        expect(validateWhatsAppSettings({ whatsapp_modules: { roster: 'write' } })).toEqual({ updates: { whatsapp_modules: { roster: 'write' } } });
+        expect('error' in validateWhatsAppSettings({ whatsapp_modules: { sales: 'edit' } })).toBe(true);
+        expect('error' in validateWhatsAppSettings({ whatsapp_modules: { approvals: 'write' } })).toBe(true);
+        expect('error' in validateWhatsAppSettings({ whatsapp_modules: { payroll: 'read' } })).toBe(true);
+        expect('error' in validateWhatsAppSettings({ whatsapp_modules: { roster: true } })).toBe(true);
+        expect('error' in validateWhatsAppSettings({ whatsapp_modules: [] })).toBe(true);
+    });
+});
+
+describe('confirming a change', () => {
+    it.each(['YES', 'yes', 'Yes!', 'y', 'yes please', 'ok', 'Confirm', 'go ahead', 'yes 👍'])('reads %j as yes', (t) => {
+        expect(isYes(t)).toBe(true);
+    });
+    it.each(['yes but change the date', 'no', 'yesterday', 'approve it', ''])('does not read %j as yes', (t) => {
+        expect(isYes(t)).toBe(false);
+    });
+    it.each(['no', 'No.', 'cancel', "don't", 'nope', 'never mind'])('reads %j as no', (t) => {
+        expect(isNo(t)).toBe(true);
+    });
+    it.each(['not now, show me the roster', 'nobody', 'yes'])('does not read %j as no', (t) => {
+        expect(isNo(t)).toBe(false);
+    });
+});
+
+describe('describeShiftTime', () => {
+    it('formats a business-local shift', () => {
+        expect(describeShiftTime('2026-11-14T09:00:00', '2026-11-14T17:30:00')).toMatch(/14 Nov, 9:00am–5:30pm$/);
+        expect(describeShiftTime('2026-11-14 00:15:00', null)).toMatch(/12:15am$/);
+    });
+});
+
+describe('which changes each level unlocks', () => {
+    const owner = user({ role: 'owner', employee_id: undefined });
+    const at = (mod: string, level: string) => toolNamesFor(owner, normaliseAssistantModules({ [mod]: level }));
+    const CASES: Array<[string, string[], string[]]> = [
+        ['roster', ['add_shift', 'change_shift', 'publish_shifts'], ['delete_shift']],
+        ['attendance', ['correct_clock_time'], ['delete_clock_entry']],
+        ['leave', ['record_leave', 'cancel_leave_request'], ['delete_leave_request']],
+        ['approvals', ['decide_leave_request', 'decide_shift_swap', 'decide_attendance_correction'], []],
+        ['tasks', ['set_task_status'], ['remove_shift_task']],
+        ['orders', ['update_order_line'], ['remove_order_line']],
+    ];
+    it.each(CASES)('%s: Add & edit unlocks changes, only Full access unlocks deletes', (mod, edits, deletes) => {
+        const view = at(mod, 'read');
+        const edit = at(mod, 'edit');
+        const full = at(mod, 'write');
+        for (const t of [...edits, ...deletes]) expect(view).not.toContain(t);
+        for (const t of edits) expect(edit).toContain(t);
+        for (const t of deletes) expect(edit).not.toContain(t);
+        for (const t of [...edits, ...deletes]) expect(full).toContain(t);
+    });
+    it('every change tool belongs to exactly one case above, with a matching need', () => {
+        const listed = CASES.flatMap(([, e, d]) => [...e, ...d]);
+        expect(ACTIONS.map((a) => a.name).sort()).toEqual([...listed].sort());
+        const deletes = new Set(CASES.flatMap(([, , d]) => d));
+        for (const a of ACTIONS) expect(a.need).toBe(deletes.has(a.name) ? 'delete' : 'write');
+    });
+    it('Sales never unlocks a change', () => {
+        expect(ACTIONS.some((a) => a.area === 'sales')).toBe(false);
+    });
+});
+
+describe('roster helpers', () => {
+    it.each([['9:00', '09:00'], ['09:05', '09:05'], ['21:30', '21:30'], ['24:00', null], ['9am', null], ['', null]])('hhmmArg(%j)', (raw, out) => {
+        expect(hhmmArg(raw)).toBe(out);
+    });
+    it('names the shift type from the start time', () => {
+        expect(shiftTypeFor('06:00')).toBe('morning');
+        expect(shiftTypeFor('12:00')).toBe('day');
+        expect(shiftTypeFor('15:00')).toBe('afternoon');
+        expect(shiftTypeFor('18:00')).toBe('evening');
+        expect(shiftTypeFor('22:00')).toBe('night');
+        expect(shiftTypeFor('02:00')).toBe('night');
     });
 });

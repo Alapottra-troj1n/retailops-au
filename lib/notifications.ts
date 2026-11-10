@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from './supabase/server';
 import { createAdminClient } from './supabase/admin';
 import { logAudit } from './audit';
@@ -486,8 +487,12 @@ export async function notifyRosterPublished(rosterId: string, businessId: string
 /**
  * Notify a single employee that a specific shift has been assigned (published).
  */
-export async function notifyShiftPublished(shiftId: string) {
-    const supabase = await createClient();
+export async function notifyShiftPublished(
+    shiftId: string,
+    /** Optional client; defaults to the caller's session. The WhatsApp assistant passes the admin client. */
+    db?: SupabaseClient
+) {
+    const supabase = db ?? await createClient();
 
     const { data: shift } = await supabase
         .from('Shift')
@@ -572,9 +577,10 @@ export async function notifyShiftUpdated(
     previousEnd: string,
     businessId?: string,
     userId?: string,
-    previous?: { shift_type?: string | null; shift_date?: string | null }
+    previous?: { shift_type?: string | null; shift_date?: string | null },
+    db?: SupabaseClient
 ) {
-    const supabase = await createClient();
+    const supabase = db ?? await createClient();
 
     const { data: shift } = await supabase
         .from('Shift')

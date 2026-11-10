@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { checkShiftConflictWithLeave } from '@/lib/leave-logic';
 import { addDaysToDate, hasShiftStarted, localDateOf, minutesBetweenLocal, normalizeLocalTimestamp } from '@/lib/business-time';
 
@@ -99,7 +100,7 @@ export async function receiverProblem(
     businessId: string,
     employeeId: string,
     shift: ShiftLike,
-    opts: { exclude?: Array<string | null | undefined>; who?: string } = {}
+    opts: { exclude?: Array<string | null | undefined>; who?: string; leaveDb?: SupabaseClient } = {}
 ): Promise<string | null> {
     const who = opts.who ?? 'This person';
     const you = who === 'You';
@@ -115,7 +116,10 @@ export async function receiverProblem(
     if (emp.status && emp.status !== 'active') return `${who} ${be} no longer active.`;
 
     const { firstDay, lastDay } = shiftLeaveDays(shift);
-    const leave = await checkShiftConflictWithLeave(businessId, employeeId, firstDay, lastDay);
+    // opts.leaveDb: read leave through a given client instead of the caller's
+    // session. The WhatsApp assistant has no session; it passes the admin
+    // client only where the session would see the same rows (an owner deciding).
+    const leave = await checkShiftConflictWithLeave(businessId, employeeId, firstDay, lastDay, opts.leaveDb);
     if (leave.length > 0) {
         const name = leave[0]?.LeaveType?.name;
         return `${who} ${be} on approved ${name ? `${name} ` : ''}leave on that day.`;

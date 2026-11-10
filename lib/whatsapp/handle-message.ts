@@ -5,10 +5,15 @@ import { consumeRateLimit } from '@/lib/rate-limit';
 import { businessToday } from '@/lib/business-time';
 import { resolveTimezone } from '@/lib/timezone-utils';
 import { markReadWithTyping, sendText, type InboundMessage } from './cloud-api';
-import { assistantAllowed, normaliseWhatsAppSettings, WHATSAPP_SETTINGS_COLUMNS } from './access';
+import { assistantAllowed, normaliseWhatsAppSettings } from './access';
 import { loadActor } from './actor';
 import { hashLinkCode, parseBotCommand, parseLinkCommand } from './linking';
 import { runAssistant, type HistoryTurn } from './assistant';
+import { canUseArea } from './access';
+import { findAction, type ActionContext } from './actions';
+import { claimPending, isNo, isYes, loadPending, settle, PENDING_TTL_MINUTES, type PendingAction } from './pending';
+import { toFriendlyError } from '@/lib/friendly-error';
+import type { AuthUser } from '@/lib/auth';
 
 /**
  * One inbound WhatsApp message, start to finish.
@@ -40,11 +45,11 @@ const NOT_LINKED_REPLY =
 
 const HELP_REPLY =
     'I can look things up for you, for example:\n' +
-    '- "When am I working this week?"\n' +
-    '- "Who\'s on with me Saturday?"\n' +
-    '- "How much leave do I have?"\n' +
-    '- "What tasks are left on my shift?"\n\n' +
-    'Changes (swaps, leave requests, approvals) are done in the app for now.\n' +
+    '- "Who\'s working today?"\n' +
+    '- "What\'s waiting for my approval?"\n' +
+    '- "Which tasks are still pending today?"\n' +
+    '- "How were sales this week?"\n\n' +
+    'Where you allow it in Settings → WhatsApp Assistant, I can also make changes, like "Approve Sam\'s leave". I always show you the change first and only do it when you reply YES.\n' +
     'Send *UNLINK* to disconnect this number.';
 
 interface LogRow {
@@ -212,6 +217,56 @@ async function loadHistory(admin: SupabaseClient, phone: string, beforeId: strin
         .map((m: any) => ({ role: m.direction === 'in' ? 'user' : 'assistant', content: m.body }));
 }
 
+/**
+ * The owner said YES: run the waiting change through the shared rules.
+ * Re-checks the owner's level for that module first — Settings may have
+ * changed in the minutes since it was proposed.
+ */
+async function confirmPending(
+    admin: SupabaseClient,
+    actor: AuthUser,
+    ctx: ActionContext,
+    pending: PendingAction
+): Promise<string> {
+    const action = findAction(pending.action);
+    if (!action || !canUseArea(actor, action.area, ctx.modules, action.need)) {
+        await settle(admin, pending.action_id, 'cancelled', { reason: 'no longer allowed' });
+        return "That change isn't allowed on WhatsApp any more (your settings changed), so nothing was changed.";
+    }
+    if (!(await claimPending(admin, pending.action_id))) {
+        return 'That change has already been handled.';
+    }
+
+    let outcome: { ok: boolean; message?: string; error?: string; status?: number };
+    try {
+        const result = await action.execute(ctx, pending.args);
+        outcome = result.ok
+            ? { ok: true, message: result.message }
+            : { ok: false, error: result.error, status: result.status };
+    } catch (err: any) {
+        console.error(`[whatsapp] action ${pending.action} failed:`, err?.message ?? err);
+        outcome = { ok: false, error: 'Something went wrong', status: 500 };
+    }
+
+    await settle(admin, pending.action_id, outcome.ok ? 'done' : 'failed', outcome);
+    await logAudit({
+        businessId: actor.business_id,
+        tableName: 'WhatsAppPendingAction',
+        recordId: pending.action_id,
+        action: 'UPDATE',
+        changedBy: actor.user_id,
+        afterValue: { action: pending.action, args: pending.args, outcome },
+        reason: `WhatsApp assistant: ${pending.summary}`,
+    });
+
+    if (outcome.ok) {
+        const message = String(outcome.message ?? 'Done').replace(/[.\s]+$/, '');
+        return `✅ Done. ${message}.`;
+    }
+    const friendly = toFriendlyError(outcome.error ?? 'Something went wrong', outcome.status ?? 400).message;
+    return `I couldn't do that: ${friendly.replace(/[.\s]+$/, '')}.`;
+}
+
 export async function handleInboundMessage(msg: InboundMessage): Promise<void> {
     const admin = createAdminClient();
     try {
@@ -255,12 +310,16 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<void> {
 
         const { data: business } = await admin
             .from('Business')
-            .select(`business_name, timezone, ${WHATSAPP_SETTINGS_COLUMNS}`)
+            // '*' so a database without migration 059 still reads (see normaliseWhatsAppSettings).
+            .select('*')
             .eq('business_id', actor.business_id)
             .maybeSingle();
         const settings = normaliseWhatsAppSettings(business as any);
         const allowed = assistantAllowed(actor, settings);
         if (!allowed.allowed) {
+            // A non-owner's link (made before the assistant became owners
+            // only) is dropped, so they get this answer once, not every time.
+            if (allowed.ownerOnly) await admin.from('WhatsAppLink').delete().eq('link_id', link.link_id);
             await reply(admin, msg.from, allowed.reason, { business_id: actor.business_id, user_id: actor.user_id });
             return;
         }
@@ -294,16 +353,52 @@ export async function handleInboundMessage(msg: InboundMessage): Promise<void> {
         await admin.from('WhatsAppLink').update({ last_message_at: new Date().toISOString() }).eq('link_id', link.link_id);
 
         const timezone = resolveTimezone((business as any)?.timezone);
+        const actionCtx: ActionContext = {
+            admin,
+            actor,
+            timezone,
+            today: businessToday(timezone),
+            modules: settings.whatsapp_modules,
+        };
+        const meta = { business_id: actor.business_id, user_id: actor.user_id };
+
+        // A change waiting for YES is answered here, without the model: the
+        // owner's YES must run exactly what they were shown, nothing else.
+        let preface = '';
+        const { pending, expired } = await loadPending(admin, msg.from);
+        if (pending) {
+            if (pending.user_id === actor.user_id && isYes(msg.text)) {
+                await reply(admin, msg.from, await confirmPending(admin, actor, actionCtx, pending), meta);
+                return;
+            }
+            await settle(admin, pending.action_id, 'cancelled');
+            if (isNo(msg.text)) {
+                await reply(admin, msg.from, 'OK, cancelled. Nothing was changed.', meta);
+                return;
+            }
+            preface = "I've cancelled the change you didn't confirm.\n\n";
+        } else if (expired && isYes(msg.text)) {
+            await reply(admin, msg.from, `That change waited more than ${PENDING_TTL_MINUTES} minutes, so it expired and nothing was changed. Ask me again if you still want it.`, meta);
+            return;
+        }
+
         const history = await loadHistory(admin, msg.from, msg.id);
+        const turn: { proposal?: { action_id: string; summary: string } } = {};
         const result = await runAssistant({
             actor,
             businessName: (business as any)?.business_name || 'your business',
-            ctx: { admin, actor, timezone, today: businessToday(timezone) },
+            ctx: { ...actionCtx, phone: msg.from, turn },
             history,
             message: msg.text.slice(0, 2000),
         });
 
-        await reply(admin, msg.from, result.reply, {
+        // A proposed change is always put to the owner in the same exact
+        // words, whatever the model wrote around it.
+        const body = turn.proposal
+            ? `${turn.proposal.summary}\n\nReply *YES* to confirm or *NO* to cancel. (Expires in ${PENDING_TTL_MINUTES} minutes.)`
+            : result.reply;
+
+        await reply(admin, msg.from, preface + body, {
             business_id: actor.business_id,
             user_id: actor.user_id,
             tool_calls: result.toolCalls.length ? result.toolCalls : null,

@@ -76,9 +76,18 @@ interface SegmentedProps {
     /** Announced to screen readers, e.g. "Payroll access level". */
     label: string;
     size?: "sm" | "md";
+    /**
+     * The highest level that means anything here. Options above it stay in
+     * place (so the control still reads as the same four-step scale) but are
+     * disabled, titled with `unavailableHint`. Used by the WhatsApp assistant
+     * settings, where e.g. Sales stops at View.
+     */
+    maxLevel?: AccessLevel;
+    unavailableHint?: string;
 }
 
-function AccessSegmented({ value, onChange, disabled, label, size = "md" }: SegmentedProps) {
+export function AccessSegmented({ value, onChange, disabled, label, size = "md", maxLevel, unavailableHint }: SegmentedProps) {
+    const maxIndex = maxLevel ? LEVELS.findIndex((l) => l.value === maxLevel) : LEVELS.length - 1;
     const refs = React.useRef<(HTMLButtonElement | null)[]>([]);
 
     // A group control shows no selection when its modules are mixed. Roving
@@ -98,9 +107,9 @@ function AccessSegmented({ value, onChange, disabled, label, size = "md" }: Segm
 
         e.preventDefault();
         const from = activeIndex === -1 ? index : activeIndex;
-        const next = forward
-            ? (from + 1) % LEVELS.length
-            : (from - 1 + LEVELS.length) % LEVELS.length;
+        // Wrap within the options that can be chosen.
+        const span = maxIndex + 1;
+        const next = forward ? (from + 1) % span : (from - 1 + span) % span;
         onChange(LEVELS[next].value);
         refs.current[next]?.focus();
     };
@@ -116,6 +125,7 @@ function AccessSegmented({ value, onChange, disabled, label, size = "md" }: Segm
         >
             {LEVELS.map((lvl, i) => {
                 const active = value === lvl.value;
+                const unavailable = i > maxIndex;
                 return (
                     <button
                         key={lvl.value}
@@ -126,14 +136,16 @@ function AccessSegmented({ value, onChange, disabled, label, size = "md" }: Segm
                         // Roving tabindex: the group is one tab stop, the arrow
                         // keys move within it.
                         tabIndex={i === tabStop ? 0 : -1}
-                        disabled={disabled}
-                        title={ACCESS_LEVEL_HINTS[lvl.value]}
+                        disabled={disabled || unavailable}
+                        title={unavailable ? unavailableHint : ACCESS_LEVEL_HINTS[lvl.value]}
+                        aria-disabled={unavailable || undefined}
                         onClick={() => onChange(lvl.value)}
                         onKeyDown={(e) => handleKeyDown(e, i)}
                         className={cn(
                             "flex items-center gap-1.5 rounded-md font-medium transition-all duration-150",
                             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-1",
                             "disabled:cursor-not-allowed",
+                            unavailable && "opacity-40 line-through decoration-[hsl(var(--muted-foreground))]/60",
                             size === "sm" ? "px-2 py-1 text-[11px]" : "px-2.5 py-1.5 text-xs",
                             active
                                 ? LEVEL_ACTIVE_CLASS[lvl.value]

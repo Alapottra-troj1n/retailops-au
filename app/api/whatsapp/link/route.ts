@@ -4,7 +4,7 @@ import { logAudit } from '@/lib/audit';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { botDisplayNumber, isWhatsAppConfigured, maskPhone } from '@/lib/whatsapp/cloud-api';
-import { assistantAllowed, normaliseWhatsAppSettings, WHATSAPP_SETTINGS_COLUMNS } from '@/lib/whatsapp/access';
+import { assistantAllowed, normaliseWhatsAppSettings } from '@/lib/whatsapp/access';
 import { generateLinkCode, hashLinkCode, LINK_CODE_TTL_MINUTES, linkMessageFor, waMeLink } from '@/lib/whatsapp/linking';
 
 const NEEDS_MIGRATION = 'The WhatsApp assistant needs a database update (migration 053) first.';
@@ -15,7 +15,7 @@ const CODE_RULE = { limit: 10, windowMs: 60 * 60_000 };
 async function loadSettings(businessId: string) {
     const { data, error } = await createAdminClient()
         .from('Business')
-        .select(WHATSAPP_SETTINGS_COLUMNS)
+        .select('*')
         .eq('business_id', businessId)
         .maybeSingle();
     return normaliseWhatsAppSettings(error ? null : (data as any));
@@ -70,7 +70,7 @@ export async function GET() {
  *
  * A fresh one-time code. The person sends "LINK <code>" to the bot from the
  * WhatsApp number they want linked; the webhook does the rest.
- * Access: any signed-in person the owner's switches allow.
+ * Access: Owner, with the assistant switched on.
  */
 export async function POST() {
     try {
