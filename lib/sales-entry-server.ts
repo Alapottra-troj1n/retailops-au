@@ -73,6 +73,14 @@ export interface SalesTaskContext {
     readOnlyReason: string | null;
 }
 
+/** "Mon 9 Nov" from a stored date or local timestamp. */
+function shiftDayLabel(value: string): string {
+    const d = normalizeLocalTimestamp(value).slice(0, 10);
+    const [y, m, day] = d.split('-').map(Number);
+    if (!y || !m || !day) return 'another day';
+    return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
 export const NOT_CLOCKED_IN_MESSAGE = 'Clock in to this shift first — sales can only be entered while you are clocked in.';
 
 /**
@@ -164,7 +172,9 @@ export async function loadSalesTaskContext(
     // Why the shift itself is closed to new entries, if it is.
     let closedReason: string | null = null;
     if (locked) closedReason = 'Locked — you have clocked out of this shift.';
-    else if (!windowOpen) closedReason = 'This shift has finished — its sales can no longer be changed here.';
+    // Names the day: two shifts with the same hours on consecutive days look
+    // identical, and "this shift has finished" on yesterday's read as today's.
+    else if (!windowOpen) closedReason = `This is the shift on ${shiftDayLabel(shift.shift_date || shift.start_time)}, which has finished — its sales can no longer be changed here. If you are on a shift now, open it from Ongoing in My Shifts.`;
     // Sales are entered while on the shift, like every other task (9.6).
     else if (shift.employee_id && !(await isClockedInForShift(admin, shift.employee_id, shift.start_time, tz))) {
         closedReason = NOT_CLOCKED_IN_MESSAGE;
