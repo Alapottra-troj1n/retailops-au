@@ -3,6 +3,7 @@ import { createHmac } from 'crypto';
 import type { AuthUser } from '@/lib/auth';
 import {
     clampText,
+    graphUrl,
     maskPhone,
     normalisePhone,
     parseInbound,
@@ -48,6 +49,19 @@ describe('webhook signature', () => {
         expect(verifySignature(body, sign(body), undefined)).toBe(false);
         expect(verifySignature(body, null, secret)).toBe(false);
         expect(verifySignature(body, 'sha1=abc', secret)).toBe(false);
+    });
+});
+
+describe('graphUrl', () => {
+    it('adds appsecret_proof as HMAC-SHA256 of the token', () => {
+        const url = new URL(graphUrl('123/messages', 'tok', 'sec'));
+        expect(url.pathname.endsWith('/123/messages')).toBe(true);
+        expect(url.searchParams.get('appsecret_proof')).toBe(createHmac('sha256', 'sec').update('tok').digest('hex'));
+    });
+    it('keeps an existing query string', () => {
+        const url = new URL(graphUrl('123?fields=display_phone_number', 'tok', 'sec'));
+        expect(url.searchParams.get('fields')).toBe('display_phone_number');
+        expect(url.searchParams.has('appsecret_proof')).toBe(true);
     });
 });
 
