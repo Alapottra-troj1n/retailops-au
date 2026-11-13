@@ -494,3 +494,15 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
   - the safe-drop check from `drawer_variance` (green match, rose when flagged), the note, and the docket photo via `/api/sales/shifts/[id]/image` (shown once per shared photo; tap for full size; a failed load becomes "Photo unavailable"; purged photos say so);
   - Edit day / Delete day in the footer.
 - Verified with CDP-driven headless Chrome (390×844 at 2×, tapping the card). The temporary preview is deleted. 100 test files pass. Not checked on a real phone.
+
+### Round 17 — 2026-11-13: owner Edit / Delete on a SENT-BACK entry
+- **Owner's rules:** **Edit** = correct the figures and approve in one step (counts at once, task closes, employee told "corrected and approved"). **Delete** = discard; the task goes back to "not submitted" and the employee is asked to enter it again.
+- **Server:** `ownerFixAndApprove` / `ownerDiscardSentBack` in `lib/sales-approval-server.ts`; route `app/api/shift/[id]/checklist/[itemId]/sales/sent-back` (PUT / DELETE, `requireRole('owner')`).
+  - Only clerks currently `rejected` are touched; approved or waiting clerks keep their state.
+  - Edit keeps the docket's POS cash and re-checks the safe drop (`clerkFiguresFromRow` + `checkClerkSafeDrop`): it updates `safe_drop_total` / `drawer_variance` / `variance_flagged` when a docket was read.
+  - Delete hands the task's `checklist_item_id` to a surviving clerk when the task's own row is the one removed, unlinks the task first, and deletes photos no survivor uses.
+  - Both run `syncSalesTaskStatus`, `syncDailySalesForDates`, an audit entry and an employee notification. `shiftClerkRows` is now exported from `lib/sales-entry-server.ts`.
+- **UI:** `components/sales/sent-back-menu.tsx`, a ⋮ on every sent-back card (phone agenda, inline, and the laptop table/calendar via `WaitingEntry`), shown only to the owner (`useAuth`).
+  - "Edit & approve" opens a bottom sheet: your reason, Cash/Card per sent-back clerk, a line saying what saving does, the total, and Save & approve.
+  - "Delete" opens a danger confirmation naming the clerks, date and amount, and that the employee re-enters.
+- Tests: `lib/__tests__/sales-sent-back-owner.test.ts` (5). 101 files pass. Verified with CDP-driven headless Chrome (card → menu → edit sheet; footer order fixed). Preview and temporary server removed. **Not tested live against the database or on a phone.**

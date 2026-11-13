@@ -15,6 +15,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { formatWhen, SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
 import { SalesApprovalActions } from "@/components/sales-entry/sales-approval-actions";
 import type { ApprovalEntry } from "./sales-approvals";
+import { SentBackMenu } from "./sent-back-menu";
 
 /* ============================================
    A staff Sales Entry on its own day, not yet in the totals.
@@ -89,6 +90,8 @@ export function WaitingEntry({
                     </span>
                     {dateLabel && <span className="min-w-0 truncate text-[15px] font-semibold tabular-nums">{dateLabel}</span>}
                     <span className="ml-auto shrink-0 text-base font-bold tabular-nums">{formatCurrency(entry.total)}</span>
+                    {/* Sent back: the owner's Edit & approve / Delete. */}
+                    <SentBackMenu entry={entry} />
                 </div>
 
                 {/* Who and when; the total is not counted yet. */}
@@ -201,6 +204,7 @@ export function WaitingEntry({
                         <Button variant="ghost" size="sm" className="h-11 sm:h-9" onClick={() => setOpen(true)}>
                             <Eye size={14} aria-hidden="true" /> View
                         </Button>
+                        <SentBackMenu entry={entry} />
                         {waiting && (
                             <SalesApprovalActions
                                 shiftId={entry.shift_id}

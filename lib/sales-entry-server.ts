@@ -214,7 +214,7 @@ export async function getDefaultClerks(client: Client, businessId: string): Prom
 }
 
 /** Every clerk row on a shift: the task's own first, then the others. */
-async function shiftClerkRows(db: Db, shiftId: string, itemId: string): Promise<Row[]> {
+export async function shiftClerkRows(db: Db, shiftId: string, itemId: string): Promise<Row[]> {
     const { data: own } = await db.from('ShiftSale').select('*').eq('checklist_item_id', itemId);
     const { data: others } = await db.from('ShiftSale').select('*').eq('shift_id', shiftId).is('checklist_item_id', null);
     return [...(Array.isArray(own) ? own : []), ...(Array.isArray(others) ? others : [])] as Row[];
