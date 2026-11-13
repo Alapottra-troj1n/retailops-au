@@ -1,0 +1,226 @@
+"use client";
+
+import * as React from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { MoreVertical, Pencil, Trash2 } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+    Dialog,
+    DialogBody,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { ConfirmationModal } from "@/components/ui/confirmation-modal";
+import { useAuth } from "@/hooks/use-auth";
+import { apiDelete, apiPut } from "@/lib/api-client";
+import { formatCurrency } from "@/lib/utils";
+import { tradingDateSentence } from "@/lib/calendar-period";
+import { salesTaskQueryKey } from "@/components/sales-entry/sales-entry-summary";
+import type { ApprovalEntry } from "./sales-approvals";
+
+/* ============================================
+   ⋮ on a SENT-BACK staff sales entry — the owner's Edit and Delete.
+
+   Owner's rules (2026-11-13):
+     Edit & approve — correct the figures and approve in one step: they count
+       in the totals straight away and the employee's task closes.
+     Delete — discard the sent-back figures; the employee is asked to enter
+       them again.
+
+   Owner only (the server checks too). Shown on the phone agenda and on the
+   larger table and calendar, wherever a sent-back entry appears.
+   ============================================ */
+
+type Clerk = ApprovalEntry["clerks"][number];
+
+export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
+    const { user } = useAuth();
+    const isOwner = user?.role === "owner" || user?.base_role === "owner";
+    const [editing, setEditing] = React.useState(false);
+    const [confirmDelete, setConfirmDelete] = React.useState(false);
+    const queryClient = useQueryClient();
+
+    const refresh = () => {
+        queryClient.invalidateQueries({ queryKey: ["sales-approvals"] });
+        queryClient.invalidateQueries({ queryKey: ["sales-shifts"] });
+        queryClient.invalidateQueries({ queryKey: ["sales-summary"] });
+        queryClient.invalidateQueries({ queryKey: ["sales"] });
+        queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(entry.shift_id, entry.checklist_item_id) });
+    };
+
+    const remove = useMutation({
+        mutationFn: () => apiDelete(`/shift/${entry.shift_id}/checklist/${entry.checklist_item_id}/sales/sent-back`),
+        onSuccess: () => {
+            toast.success("Removed. The employee has been asked to enter the sales again.");
+            setConfirmDelete(false);
+            refresh();
+        },
+        onError: (err: Error) => toast.error(err?.message || "Could not remove the sales."),
+    });
+
+    if (!isOwner || entry.approval_status !== "rejected") return null;
+
+    const sentBack = entry.clerks.filter((c) => !c.approval_status || c.approval_status === "rejected");
+
+    return (
+        <>
+            <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                    <button
+                        type="button"
+                        aria-label={`Actions for the sent-back sales on ${tradingDateSentence(entry.trading_date)}`}
+                        className="-my-2 -mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]/30 data-[state=open]:bg-[hsl(var(--muted))] data-[state=open]:text-[hsl(var(--foreground))]"
+                    >
+                        <MoreVertical size={18} aria-hidden="true" />
+                    </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-52">
+                    <DropdownMenuItem onSelect={() => setEditing(true)} className="min-h-11">
+                        <Pencil size={15} aria-hidden="true" /> Edit &amp; approve
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                        onSelect={() => setConfirmDelete(true)}
+                        className="min-h-11 text-[hsl(var(--danger-fg))] focus:bg-[hsl(var(--danger-light))] focus:text-[hsl(var(--danger-fg))]"
+                    >
+                        <Trash2 size={15} aria-hidden="true" /> Delete
+                    </DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
+
+            {editing && (
+                <FixAndApproveSheet
+                    entry={entry}
+                    clerks={sentBack}
+                    onClose={() => setEditing(false)}
+                    onDone={() => { setEditing(false); refresh(); }}
+                />
+            )}
+
+            <ConfirmationModal
+                isOpen={confirmDelete}
+                onClose={() => setConfirmDelete(false)}
+                onConfirm={() => remove.mutate()}
+                isLoading={remove.isPending}
+                variant="danger"
+                title="Delete the sent-back sales?"
+                description={
+                    <>
+                        {sentBack.map((c) => c.operator_label || "Clerk").join(", ")} on {tradingDateSentence(entry.trading_date)} ({formatCurrency(entry.total)}) will be removed.
+                        {" "}{entry.entered_by_name || "The employee"} will be asked to enter them again.
+                    </>
+                }
+                confirmLabel="Delete"
+            />
+        </>
+    );
+}
+
+/** Correct the sent-back clerks' figures and approve them in one step. */
+function FixAndApproveSheet({
+    entry,
+    clerks,
+    onClose,
+    onDone,
+}: {
+    entry: ApprovalEntry;
+    clerks: Clerk[];
+    onClose: () => void;
+    onDone: () => void;
+}) {
+    const [rows, setRows] = React.useState(() =>
+        clerks.map((c) => ({ id: c.shift_sale_id ?? "", label: c.operator_label || "Clerk", cash: String(c.cash_sales ?? ""), card: String(c.eftpos_sales ?? "") })),
+    );
+    const set = (id: string, field: "cash" | "card", value: string) =>
+        setRows((r) => r.map((row) => (row.id === id ? { ...row, [field]: value } : row)));
+
+    const amount = (v: string) => (v.trim() === "" ? 0 : Number(v));
+    const invalid = rows.find((r) => [r.cash, r.card].some((v) => v.trim() !== "" && (!Number.isFinite(Number(v)) || Number(v) < 0)) || (r.cash.trim() === "" && r.card.trim() === ""));
+    const total = rows.reduce((s, r) => s + amount(r.cash) + amount(r.card), 0);
+
+    const save = useMutation({
+        mutationFn: () => apiPut(`/shift/${entry.shift_id}/checklist/${entry.checklist_item_id}/sales/sent-back`, {
+            clerks: rows.map((r) => ({ shift_sale_id: r.id, cash_sales: r.cash, eftpos_sales: r.card })),
+        }),
+        onSuccess: () => {
+            toast.success("Corrected and approved. It now counts in your totals.");
+            onDone();
+        },
+        onError: (err: Error) => toast.error(err?.message || "Could not save."),
+    });
+
+    const moneyInput = "pl-7 text-right tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
+
+    return (
+        <Dialog open onOpenChange={(v) => { if (!v) onClose(); }}>
+            <DialogContent variant="sheet" className="sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
+                <DialogHeader className="text-left">
+                    <DialogTitle>Edit &amp; approve</DialogTitle>
+                    <DialogDescription>
+                        {tradingDateSentence(entry.trading_date)} · {entry.entered_by_name || "Staff"}
+                    </DialogDescription>
+                </DialogHeader>
+
+                <DialogBody className="space-y-4 pb-4">
+                    {entry.rejection_reason && (
+                        <p className="rounded-lg bg-[hsl(var(--danger-light))] px-3 py-2 text-sm text-[hsl(var(--danger-fg))]">
+                            You sent it back: “{entry.rejection_reason}”
+                        </p>
+                    )}
+
+                    <ul className="space-y-4">
+                        {rows.map((r) => (
+                            <li key={r.id} className="space-y-2">
+                                <p className="text-sm font-semibold">{r.label}</p>
+                                <div className="grid grid-cols-2 gap-3">
+                                    {(["cash", "card"] as const).map((field) => (
+                                        <div key={field}>
+                                            <Label htmlFor={`${r.id}-${field}`} className="text-xs">{field === "cash" ? "Cash sales" : "Card sales"}</Label>
+                                            <div className="relative mt-1">
+                                                <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-[hsl(var(--muted-foreground))]">$</span>
+                                                <Input
+                                                    id={`${r.id}-${field}`}
+                                                    type="number"
+                                                    inputMode="decimal"
+                                                    step="0.01"
+                                                    min="0"
+                                                    className={moneyInput}
+                                                    value={r[field]}
+                                                    onChange={(e) => set(r.id, field, e.target.value)}
+                                                    onWheel={(e) => e.currentTarget.blur()}
+                                                />
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+
+                    <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                        Saving approves these sales: they count in your totals straight away, and {entry.entered_by_name || "the employee"} is told there is nothing more to do.
+                    </p>
+                </DialogBody>
+
+                <DialogFooter className="flex-col sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-sm tabular-nums">
+                        <span className="text-[hsl(var(--muted-foreground))]">Total </span>
+                        <span className="font-bold">{formatCurrency(total)}</span>
+                    </p>
+                    <div className="flex flex-col-reverse gap-2.5 sm:flex-row">
+                        <Button variant="outline" className="h-11 sm:h-10" onClick={onClose}>Cancel</Button>
+                        <Button className="h-11 sm:h-10" loading={save.isPending} disabled={!!invalid} onClick={() => save.mutate()}>
+                            Save &amp; approve
+                        </Button>
+                    </div>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
