@@ -15,7 +15,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { formatWhen, SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
 import { SalesApprovalActions } from "@/components/sales-entry/sales-approval-actions";
 import type { ApprovalEntry } from "./sales-approvals";
-import { SentBackMenu } from "./sent-back-menu";
+import { FixAndApproveButton, SentBackMenu } from "./sent-back-menu";
 
 /* ============================================
    A staff Sales Entry on its own day, not yet in the totals.
@@ -129,6 +129,8 @@ export function WaitingEntry({
                     <Button variant="ghost" size="sm" className="-ml-2 h-11 text-[hsl(var(--brand))] sm:h-9" onClick={() => setOpen(true)}>
                         <Eye size={15} aria-hidden="true" /> View entry
                     </Button>
+                    {/* Sent back: fixing it is the usual next step, so it is a button, not a menu item. */}
+                    <FixAndApproveButton entry={entry} className="ml-auto" />
                     {waiting && (
                         <SalesApprovalActions
                             shiftId={entry.shift_id}
@@ -204,6 +206,7 @@ export function WaitingEntry({
                         <Button variant="ghost" size="sm" className="h-11 sm:h-9" onClick={() => setOpen(true)}>
                             <Eye size={14} aria-hidden="true" /> View
                         </Button>
+                        <FixAndApproveButton entry={entry} />
                         <SentBackMenu entry={entry} />
                         {waiting && (
                             <SalesApprovalActions

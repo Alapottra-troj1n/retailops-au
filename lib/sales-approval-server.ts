@@ -231,11 +231,23 @@ export async function ownerFixAndApprove(args: {
             ? checkClerkSafeDrop({ operator_label: before.operator_label || 'Clerk', pos_cash_sales: drop !== null ? pos : null, safe_drop_total: newCash }, threshold)
             : null;
 
-        const { error } = await admin
+        // A real correction (a figure changed) is recorded as one, with the
+        // employee's original figures (migration 061). Approving the figures
+        // unchanged is just an approval.
+        const oldCash = Number(before.cash_sales) || 0;
+        const oldCard = Number(before.eftpos_sales) || 0;
+        const newCard = card ?? 0;
+        const corrected = Math.abs(oldCash - newCash) >= 0.005 || Math.abs(oldCard - newCard) >= 0.005;
+        const correction = corrected
+            ? { corrected_by: authUser.user_id, corrected_at: now, corrected_from: { cash_sales: oldCash, eftpos_sales: oldCard } }
+            : {};
+
+        const write = (withCorrection: boolean) => admin
             .from('ShiftSale')
             .update({
+                ...(withCorrection ? correction : {}),
                 cash_sales: newCash,
-                eftpos_sales: card ?? 0,
+                eftpos_sales: newCard,
                 ...(drop !== null ? { safe_drop_total: newCash, drawer_variance: check?.difference ?? null, variance_flagged: !!check?.flagged } : {}),
                 ...(edit.notes !== undefined ? { notes: typeof edit.notes === 'string' && edit.notes.trim() ? edit.notes.trim().slice(0, 1000) : null } : {}),
                 approval_status: 'approved',
@@ -247,6 +259,9 @@ export async function ownerFixAndApprove(args: {
             .eq('shift_sale_id', edit.shift_sale_id)
             .eq('business_id', authUser.business_id)
             .eq('approval_status', 'rejected');
+        let { error } = await write(true);
+        // Before migration 061: save the correction without the note.
+        if (error && corrected && /corrected_/.test(error.message || '')) ({ error } = await write(false));
         if (error) return { ok: false, status: 400, error: error.message };
         saved++;
     }

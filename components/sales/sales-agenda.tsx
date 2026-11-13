@@ -154,6 +154,10 @@ export function SalesAgenda({ summary, recordsByDate, waitingByDate, onAdd, onEd
                                             {r.entered_by_name && (
                                                 <span className="block truncate text-[11px] text-[hsl(var(--muted-foreground))]">{r.entered_by_name}</span>
                                             )}
+                                            {/* The owner changed these figures (migration 061): its own line, never cut off. */}
+                                            {!!r.corrected_at && (
+                                                <span className="block text-[11px] font-medium text-[hsl(var(--foreground))]">Corrected by owner</span>
+                                            )}
                                         </span>
                                         <span className="text-right">{formatCurrency(money(r.cash_sales))}</span>
                                         <span className="text-right">{formatCurrency(money(r.eftpos_sales))}</span>

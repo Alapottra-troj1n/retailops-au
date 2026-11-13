@@ -39,6 +39,9 @@ export interface SalesTaskResponse {
         notes?: string;
         entered_by_name?: string | null;
         entered_at?: string | null;
+        /** The owner corrected these figures (migration 061), and what was entered before. */
+        corrected_at?: string | null;
+        corrected_from?: { cash_sales?: number; eftpos_sales?: number } | null;
         /** This clerk's own decision: each clerk is approved on its own. */
         approval_status?: "pending" | "approved" | "rejected";
         approval_decided_at?: string | null;
@@ -240,6 +243,16 @@ export function SalesEntrySummary({
                                 )}
                             </dl>
                             {clerk.notes && <p className="mt-2 text-[11px] text-[hsl(var(--muted-foreground))]">{clerk.notes}</p>}
+                            {clerk.corrected_at && (
+                                <p className="mt-2 text-[11px] text-[hsl(var(--foreground))]">
+                                    <span className="font-medium">Corrected by owner</span>
+                                    {clerk.corrected_from && (
+                                        <span className="text-[hsl(var(--muted-foreground))]">
+                                            {" "}· entered as Cash {money(clerk.corrected_from.cash_sales)} · Card {money(clerk.corrected_from.eftpos_sales)}
+                                        </span>
+                                    )}
+                                </p>
+                            )}
                         </div>
                     ))}
 
