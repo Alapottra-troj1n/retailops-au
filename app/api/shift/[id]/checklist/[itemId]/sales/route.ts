@@ -236,6 +236,9 @@ export async function GET(
             approval_status: approvalStatusOf(s),
             approval_decided_at: s.approval_decided_at ?? null,
             rejection_reason: s.rejection_reason ?? null,
+            // The owner corrected this clerk's figures (migration 061).
+            corrected_at: s.corrected_at ?? null,
+            corrected_from: s.corrected_from ?? null,
             can_edit: clerkOpen(s),
         }));
 

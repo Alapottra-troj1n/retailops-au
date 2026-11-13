@@ -81,6 +81,20 @@ describe('ownerFixAndApprove', () => {
         expect(state.notes[0]).toMatchObject({ type: 'SALES_APPROVED', user_ids: ['u-emp'] });
     });
 
+    it('records a real correction, with the employee\'s original figures', async () => {
+        await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', clerks: [{ shift_sale_id: 'r2', cash_sales: '26.55', eftpos_sales: '316.65' }] });
+        const sale = state.updates.find((u) => u.table === 'ShiftSale')!;
+        expect(sale.row).toMatchObject({ corrected_by: 'u-owner', corrected_from: { cash_sales: 23.55, eftpos_sales: 316.65 } });
+        expect(typeof sale.row.corrected_at).toBe('string');
+    });
+
+    it('does not mark it corrected when the owner approves the figures unchanged', async () => {
+        await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', clerks: [{ shift_sale_id: 'r2', cash_sales: '23.55', eftpos_sales: '316.65' }] });
+        const sale = state.updates.find((u) => u.table === 'ShiftSale')!;
+        expect(sale.row).not.toHaveProperty('corrected_by');
+        expect(sale.row.approval_status).toBe('approved');
+    });
+
     it('refuses a clerk that is not sent back, and empty figures', async () => {
         expect(await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', clerks: [{ shift_sale_id: 'r1', cash_sales: 1, eftpos_sales: 1 }] }))
             .toMatchObject({ ok: false, status: 400 });

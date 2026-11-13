@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, Camera, CheckCircle2, Keyboard, Pencil, Trash2, User } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, Keyboard, Pencil, PencilLine, Trash2, User } from "lucide-react";
 import {
     Dialog,
     DialogBody,
@@ -39,6 +39,21 @@ function when(record: ShiftRecord): string | null {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return null;
     return d.toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+}
+
+/** When the owner corrected this clerk's figures (migration 061). */
+function correctedOn(record: ShiftRecord): string | null {
+    const iso = record.corrected_at as string | null | undefined;
+    if (!iso) return null;
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? null : d.toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+}
+
+/** What the employee had entered before the owner corrected it: "Cash $23.55 · Card $316.65". */
+function originalFigures(record: ShiftRecord): string | null {
+    const from = record.corrected_from as { cash_sales?: unknown; eftpos_sales?: unknown } | null | undefined;
+    if (!from || typeof from !== "object") return null;
+    return `Cash ${formatCurrency(money(from.cash_sales))} · Card ${formatCurrency(money(from.eftpos_sales))}`;
 }
 
 /** How the figures got here, in the owner's words. */
@@ -138,6 +153,20 @@ export function SalesDaySheet({
                                             {at ? `, ${at}` : ""}
                                         </span>
                                     </p>
+
+                                    {/* The owner changed the employee's figures (migration 061). */}
+                                    {r.corrected_at ? (
+                                        <p className="flex gap-1.5 text-xs leading-snug text-[hsl(var(--foreground))]">
+                                            <PencilLine size={12} className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                                            <span>
+                                                <span className="font-medium">Corrected by owner</span>
+                                                {correctedOn(r) ? `, ${correctedOn(r)}` : ""}
+                                                {originalFigures(r) && (
+                                                    <span className="text-[hsl(var(--muted-foreground))]"> · entered as {originalFigures(r)}</span>
+                                                )}
+                                            </span>
+                                        </p>
+                                    ) : null}
 
                                     {check && (
                                         <p className={cn("inline-flex items-center gap-1.5 text-xs font-medium", check.ok ? "text-[hsl(var(--success-fg))]" : "text-[hsl(var(--danger-fg))]")}>

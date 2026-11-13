@@ -506,3 +506,12 @@ Tests: `lib/__tests__/clock-out-sales-gate.test.ts` (8), including the 13:10 two
   - "Edit & approve" opens a bottom sheet: your reason, Cash/Card per sent-back clerk, a line saying what saving does, the total, and Save & approve.
   - "Delete" opens a danger confirmation naming the clerks, date and amount, and that the employee re-enters.
 - Tests: `lib/__tests__/sales-sent-back-owner.test.ts` (5). 101 files pass. Verified with CDP-driven headless Chrome (card → menu → edit sheet; footer order fixed). Preview and temporary server removed. **Not tested live against the database or on a phone.**
+
+### Round 18 — 2026-11-13: Fix & approve in plain sight; "Corrected by owner"
+Owner asked for suggestions 1 and 2 only (3, describing old → new figures in the employee's notification, was built and then removed at the owner's request).
+- **1. Visible button:** `FixAndApproveButton` (`components/sales/sent-back-menu.tsx`) sits on every sent-back card next to View entry (phone and laptop). The ⋮ (`SentBackMenu`) now holds **Delete only**. The sheet is titled "Fix & approve". Both use a shared `useSentBack` (owner + rejected check, cache refresh).
+- **2. "Corrected by owner":** **`migrations/061_sales_owner_correction.sql` (run 2026-11-13 via Supabase MCP, verified)** adds `ShiftSale.corrected_by` (auth.users), `corrected_at`, and `corrected_from` (jsonb: the employee's cash and card). `ownerFixAndApprove` writes them only when a figure actually changed (an unchanged approval is not a correction). Before 061 is run it retries without them, so saving still works with no note.
+  - Shown as a "Corrected by owner" line on the Sales list clerk row (its own line, never truncated).
+  - In the day details sheet: "Corrected by owner, <when> · entered as Cash … · Card …".
+  - In the entry view `SalesEntrySummary` (the employee sees it in My Shifts; the GET passes `corrected_at` / `corrected_from` per clerk).
+- Tests: 2 more in `sales-sent-back-owner.test.ts` (correction recorded with originals; none when unchanged). 101 files pass. Verified with CDP-driven headless Chrome; preview and temporary server removed.

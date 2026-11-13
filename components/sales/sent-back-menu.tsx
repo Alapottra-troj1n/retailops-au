@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { useAuth } from "@/hooks/use-auth";
 import { apiDelete, apiPut } from "@/lib/api-client";
-import { formatCurrency } from "@/lib/utils";
+import { cn, formatCurrency } from "@/lib/utils";
 import { tradingDateSentence } from "@/lib/calendar-period";
 import { salesTaskQueryKey } from "@/components/sales-entry/sales-entry-summary";
 import type { ApprovalEntry } from "./sales-approvals";
@@ -40,13 +40,11 @@ import type { ApprovalEntry } from "./sales-approvals";
 
 type Clerk = ApprovalEntry["clerks"][number];
 
-export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
+/** Owner, on a sent-back entry: who may act, which clerks, and how to refresh after. */
+function useSentBack(entry: ApprovalEntry) {
     const { user } = useAuth();
     const isOwner = user?.role === "owner" || user?.base_role === "owner";
-    const [editing, setEditing] = React.useState(false);
-    const [confirmDelete, setConfirmDelete] = React.useState(false);
     const queryClient = useQueryClient();
-
     const refresh = () => {
         queryClient.invalidateQueries({ queryKey: ["sales-approvals"] });
         queryClient.invalidateQueries({ queryKey: ["sales-shifts"] });
@@ -54,6 +52,41 @@ export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
         queryClient.invalidateQueries({ queryKey: ["sales"] });
         queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(entry.shift_id, entry.checklist_item_id) });
     };
+    const active = isOwner && entry.approval_status === "rejected";
+    const sentBack = entry.clerks.filter((c) => !c.approval_status || c.approval_status === "rejected");
+    return { active, sentBack, refresh };
+}
+
+/**
+ * The main way out of a sent-back entry, in plain sight: correct the figures
+ * and approve. (It was inside the ⋮ menu, where an owner looking at the card
+ * to fix it could miss it.)
+ */
+export function FixAndApproveButton({ entry, className }: { entry: ApprovalEntry; className?: string }) {
+    const { active, sentBack, refresh } = useSentBack(entry);
+    const [editing, setEditing] = React.useState(false);
+    if (!active) return null;
+    return (
+        <>
+            <Button variant="outline" size="sm" className={cn("h-11 sm:h-9", className)} onClick={() => setEditing(true)}>
+                <Pencil size={14} aria-hidden="true" /> Fix &amp; approve
+            </Button>
+            {editing && (
+                <FixAndApproveSheet
+                    entry={entry}
+                    clerks={sentBack}
+                    onClose={() => setEditing(false)}
+                    onDone={() => { setEditing(false); refresh(); }}
+                />
+            )}
+        </>
+    );
+}
+
+/** ⋮ on a sent-back entry: Delete (used less, and destructive, so tucked away). */
+export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
+    const { active, sentBack, refresh } = useSentBack(entry);
+    const [confirmDelete, setConfirmDelete] = React.useState(false);
 
     const remove = useMutation({
         mutationFn: () => apiDelete(`/shift/${entry.shift_id}/checklist/${entry.checklist_item_id}/sales/sent-back`),
@@ -65,9 +98,7 @@ export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
         onError: (err: Error) => toast.error(err?.message || "Could not remove the sales."),
     });
 
-    if (!isOwner || entry.approval_status !== "rejected") return null;
-
-    const sentBack = entry.clerks.filter((c) => !c.approval_status || c.approval_status === "rejected");
+    if (!active) return null;
 
     return (
         <>
@@ -82,9 +113,6 @@ export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
                     </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-52">
-                    <DropdownMenuItem onSelect={() => setEditing(true)} className="min-h-11">
-                        <Pencil size={15} aria-hidden="true" /> Edit &amp; approve
-                    </DropdownMenuItem>
                     <DropdownMenuItem
                         onSelect={() => setConfirmDelete(true)}
                         className="min-h-11 text-[hsl(var(--danger-fg))] focus:bg-[hsl(var(--danger-light))] focus:text-[hsl(var(--danger-fg))]"
@@ -93,15 +121,6 @@ export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
                     </DropdownMenuItem>
                 </DropdownMenuContent>
             </DropdownMenu>
-
-            {editing && (
-                <FixAndApproveSheet
-                    entry={entry}
-                    clerks={sentBack}
-                    onClose={() => setEditing(false)}
-                    onDone={() => { setEditing(false); refresh(); }}
-                />
-            )}
 
             <ConfirmationModal
                 isOpen={confirmDelete}
@@ -161,7 +180,7 @@ function FixAndApproveSheet({
         <Dialog open onOpenChange={(v) => { if (!v) onClose(); }}>
             <DialogContent variant="sheet" className="sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
                 <DialogHeader className="text-left">
-                    <DialogTitle>Edit &amp; approve</DialogTitle>
+                    <DialogTitle>Fix &amp; approve</DialogTitle>
                     <DialogDescription>
                         {tradingDateSentence(entry.trading_date)} · {entry.entered_by_name || "Staff"}
                     </DialogDescription>
