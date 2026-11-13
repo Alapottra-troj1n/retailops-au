@@ -108,7 +108,7 @@ export function AssignDialog({
             <DialogContent variant="sheet" className="sm:max-w-xl">
                 <DialogHeader>
                     <DialogTitle>Assign training</DialogTitle>
-                    <DialogDescription>It shows up on their My Training page.</DialogDescription>
+                    <DialogDescription>It shows up on their Knowledge page.</DialogDescription>
                 </DialogHeader>
 
                 <DialogBody className="space-y-6">

@@ -352,8 +352,8 @@ export const NAV: Record<NavRole, NavEntry[]> = {
           Staff member reaches only through a custom role granting Training
           (then it appears as "Team Training" — see withAddOnEntries).
         */
-        entry('training', 'My Training', 'GraduationCap', [
-            m('training', 'My Training', '/employee/training'),
+        entry('training', 'Knowledge', 'GraduationCap', [
+            m('training', 'Knowledge', '/employee/training'),
         ]),
     ],
 
@@ -1045,9 +1045,10 @@ export const MOBILE_BAR_KEYS: Partial<Record<NavRole, ModuleKey[]>> = {
     // there for approval, with its badge). Five tabs plus More.
     owner: ['dashboard', 'roster', 'attendance', 'checklists', 'sales'],
     manager: ['dashboard', 'employees', 'roster', 'shifts'],
-    // The four an employee opens on shift: today, my shifts, clock in, leave.
-    // Availability, timesheets, visitor log, compliance and orders sit under More.
-    employee: ['dashboard', 'shifts', 'attendance', 'leave'],
+    // Employee bar (2026-11-13): my shifts, clock in, leave, orders, Knowledge.
+    // Dashboard came off the bar (still in More); availability, timesheets,
+    // visitor log and compliance sit under More. Five tabs plus More.
+    employee: ['shifts', 'attendance', 'leave', 'orders', 'training'],
 };
 
 /**

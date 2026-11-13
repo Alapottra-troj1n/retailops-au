@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, GraduationCap } from "lucide-react";
+import { ChevronRight, GraduationCap, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { CONTENT_TYPE_LABEL } from "@/lib/training-rules";
 import { apiGet } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { CONTENT_ICON } from "@/components/training/content-icon";
@@ -18,10 +19,27 @@ import { MY_TRAINING_KEY, formatDay, formatStamp, type MyTrainingCard, type MyTr
  */
 export function MyTraining() {
     const [openId, setOpenId] = useState<string | null>(null);
+    const [query, setQuery] = useState("");
     const { data, isLoading, error } = useQuery<MyTrainingData>({
         queryKey: MY_TRAINING_KEY,
         queryFn: () => apiGet<MyTrainingData>("/training/me"),
     });
+
+    // Search narrows every section at once; the stats above stay as the
+    // person's real totals, not the filtered view.
+    const terms = useMemo(() => searchTerms(query), [query]);
+    const searching = terms.length > 0;
+    const filtered = useMemo(() => {
+        if (!data || !searching) return data;
+        const keep = (cards: MyTrainingCard[]) => cards.filter(c => cardMatches(c, terms));
+        return {
+            ...data,
+            overdue: keep(data.overdue),
+            required: keep(data.required),
+            completed: keep(data.completed),
+            for_your_role: keep(data.for_your_role),
+        };
+    }, [data, terms, searching]);
 
     if (isLoading) {
         return (
@@ -33,7 +51,7 @@ export function MyTraining() {
     if (error) {
         return <p className="rounded-xl bg-[hsl(var(--danger-light))] p-4 text-sm text-[hsl(var(--danger-fg))]">{(error as Error).message}</p>;
     }
-    if (!data) return null;
+    if (!data || !filtered) return null;
 
     const todo = data.overdue.length + data.required.length;
     const nothing = todo === 0 && data.completed.length === 0 && data.for_your_role.length === 0;
@@ -54,11 +72,45 @@ export function MyTraining() {
                         <Stat label="Completed" value={data.completed.length} tone="success" />
                     </div>
 
-                    <Section title="Overdue" cards={data.overdue} onOpen={setOpenId} />
-                    <Section title="Required" cards={data.required} onOpen={setOpenId}
-                        empty={data.overdue.length === 0 ? "You're all caught up." : undefined} />
-                    <Section title="For your role" hint="Not assigned to you, but useful for your job." cards={data.for_your_role} onOpen={setOpenId} />
-                    <Section title="Completed" cards={data.completed} onOpen={setOpenId} />
+                    <div className="relative sm:max-w-md">
+                        <Search
+                            size={16}
+                            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
+                            aria-hidden="true"
+                        />
+                        <input
+                            type="search"
+                            value={query}
+                            onChange={e => setQuery(e.target.value)}
+                            placeholder="Search training materials..."
+                            aria-label="Search training materials"
+                            className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2.5 pl-9 pr-9 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus:border-[hsl(var(--brand))] [&::-webkit-search-cancel-button]:hidden"
+                        />
+                        {query && (
+                            <button
+                                type="button"
+                                onClick={() => setQuery("")}
+                                aria-label="Clear search"
+                                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                            >
+                                <X size={16} />
+                            </button>
+                        )}
+                    </div>
+
+                    {searching && countCards(filtered) === 0 ? (
+                        <p className="rounded-xl border border-dashed border-[hsl(var(--border))] px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                            No training matches &ldquo;{query.trim()}&rdquo;
+                        </p>
+                    ) : (
+                        <>
+                            <Section title="Overdue" cards={filtered.overdue} onOpen={setOpenId} />
+                            <Section title="Required" cards={filtered.required} onOpen={setOpenId}
+                                empty={!searching && data.overdue.length === 0 ? "You're all caught up." : undefined} />
+                            <Section title="For your role" hint="Not assigned to you, but useful for your job." cards={filtered.for_your_role} onOpen={setOpenId} />
+                            <Section title="Completed" cards={filtered.completed} onOpen={setOpenId} />
+                        </>
+                    )}
                 </>
             )}
 
@@ -131,4 +183,24 @@ function TrainingCard({ card, onOpen }: { card: MyTrainingCard; onOpen: () => vo
             </button>
         </li>
     );
+}
+
+/** Lower-cased words of the query; every one must appear somewhere on the card. */
+function searchTerms(query: string): string[] {
+    return query.toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function cardMatches(card: MyTrainingCard, terms: string[]): boolean {
+    const haystack = [
+        card.title,
+        card.description,
+        card.category,
+        CONTENT_TYPE_LABEL[card.content_type],
+        card.has_quiz ? "quiz" : null,
+    ].filter(Boolean).join(" ").toLowerCase();
+    return terms.every(t => haystack.includes(t));
+}
+
+function countCards(d: MyTrainingData): number {
+    return d.overdue.length + d.required.length + d.completed.length + d.for_your_role.length;
 }
