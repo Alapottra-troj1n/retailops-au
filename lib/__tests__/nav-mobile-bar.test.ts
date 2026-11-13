@@ -19,6 +19,12 @@ describe('mobileBarItems', () => {
         expect(mobileBarItems(entries, 'owner', 5).map((i) => i.key)).toEqual(['dashboard', 'roster', 'attendance', 'checklists', 'sales']);
     });
 
+    it('gives an employee Shifts, Attendance, Leave, Orders and Knowledge — no Dashboard', () => {
+        const items = mobileBarItems(navEntriesFor('employee'), 'employee', 5);
+        expect(items.map((i) => i.key)).toEqual(['shifts', 'attendance', 'leave', 'orders', 'training']);
+        expect(items.find((i) => i.key === 'training')?.label).toBe('Knowledge');
+    });
+
     it('keeps the default first-four for a role with no pick list', () => {
         const keys = mobileBarItems(navEntriesFor('supervisor'), 'supervisor', 4).map((i) => i.key);
         expect(keys).toHaveLength(4);

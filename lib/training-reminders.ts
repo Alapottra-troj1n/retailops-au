@@ -151,7 +151,7 @@ export async function sendTrainingReminders(
                     user_ids: [userId],
                     type: 'TRAINING_DUE',
                     title: c.overdue > 0 ? 'Training overdue' : 'Training refresher due',
-                    message: `You have ${parts} training. Open My Training to finish it.`,
+                    message: `You have ${parts} training. Open Knowledge to finish it.`,
                     entity_type: 'training',
                     party_user_ids: [userId],
                 });

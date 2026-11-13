@@ -66,8 +66,12 @@ export function MobileNav({ role }: MobileNavProps) {
     // the flat list filling in behind — a manager gets My Shifts here instead of
     // Task Management.
     const primary = useMemo(
-        // The owner's bar holds five (Dashboard plus four); everyone else four.
-        () => mobileBarItems(entries, navRole, navRole === "owner" ? 5 : PRIMARY_TAB_LIMIT),
+        // The owner's and employee's bars hold five; everyone else four.
+        () => mobileBarItems(
+            entries,
+            navRole,
+            navRole === "owner" || navRole === "employee" ? 5 : PRIMARY_TAB_LIMIT
+        ),
         [entries, navRole]
     );
 

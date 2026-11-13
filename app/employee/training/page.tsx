@@ -12,7 +12,7 @@ export default function EmployeeTrainingPage() {
     return (
         <DashboardLayout
             role="employee"
-            pageTitle="My Training"
+            pageTitle="Knowledge"
             pageDescription="Short videos, guides and checklists for your job"
         >
             <MyTraining />
