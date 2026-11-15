@@ -169,28 +169,6 @@ export async function insertEmployeeWithGeneratedId(
 }
 
 /**
- * Insert with the id the caller supplied, no allocation and no retry.
- *
- * Used when a caller hands over an id that is already in the business-prefixed
- * format — it is theirs, and quietly moving them to a different one would be
- * worse than telling them it is taken.
- */
-export async function insertEmployeeExactly(
-    client: EmployeeIdClient,
-    businessId: string,
-    employeeId: string,
-    row: Record<string, unknown>
-): Promise<{ data: any; error: { code?: string; message: string } | null; employeeId: string | null }> {
-    const { data, error } = await client
-        .from('Employee')
-        .insert({ ...row, employee_id: employeeId, business_id: businessId })
-        .select()
-        .single();
-
-    return { data, error, employeeId: error ? null : employeeId };
-}
-
-/**
  * Turn an insert failure into something an owner can act on.
  *
  * Employee carries four unique constraints, and Postgres reports all of them
@@ -218,7 +196,7 @@ export function describeEmployeeInsertError(
             return 'That login account is already linked to another employee.';
         }
         if (error.message.includes('employee_pkey') || error.message.includes('employee_id')) {
-            return 'Could not allocate an employee ID — too many staff were added at once. Please try again.';
+            return 'Could not assign an employee ID right now. Please try again — if it keeps happening, contact support.';
         }
     }
 
