@@ -4,7 +4,6 @@ import {
     formatEmpSuffix,
     getNumericSuffix,
     insertEmployeeWithGeneratedId,
-    insertEmployeeExactly,
     describeEmployeeInsertError,
 } from '../utils/employee-id';
 
@@ -128,27 +127,6 @@ describe('insertEmployeeWithGeneratedId', () => {
         const res = await insertEmployeeWithGeneratedId(client, 'biz-1', null, {});
 
         expect(res.employeeId).toBe('EMP0001');
-    });
-});
-
-describe('insertEmployeeExactly', () => {
-    it('uses the id the caller supplied without allocating one', async () => {
-        const { client, attempts } = fakeClient(['BEV0001']);
-
-        const res = await insertEmployeeExactly(client, 'biz-1', 'BEV0042', { first_name: 'Mia' });
-
-        expect(attempts.map(a => a.employee_id)).toEqual(['BEV0042']);
-        expect(res.employeeId).toBe('BEV0042');
-    });
-
-    it('reports a taken id rather than quietly moving them to another one', async () => {
-        const { client, attempts } = fakeClient([], [COLLISION]);
-
-        const res = await insertEmployeeExactly(client, 'biz-1', 'BEV0042', {});
-
-        expect(attempts).toHaveLength(1);
-        expect(res.error).toEqual(COLLISION);
-        expect(res.employeeId).toBeNull();
     });
 });
 

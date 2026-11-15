@@ -14,7 +14,6 @@ import { validatePassword } from '@/lib/utils/password';
 import { reclaimOrphanAuthUser, describeReclaimFailure, ACCOUNT_IN_USE } from '@/lib/supabase/reclaim-auth-user';
 import {
     insertEmployeeWithGeneratedId,
-    insertEmployeeExactly,
     describeEmployeeInsertError,
 } from '@/lib/utils/employee-id';
 import {
@@ -469,7 +468,6 @@ export async function POST(request: NextRequest) {
             'first_name',
             'last_name',
             'start_date',
-            'employee_id',
         ]);
         if (validationError) {
             return errorResponse(validationError, 400);
@@ -499,7 +497,6 @@ export async function POST(request: NextRequest) {
             pay_cycle,
             start_date,
             end_date,
-            employee_id,
             invite_as = 'employee',
             custom_role_id: bodyCustomRoleId,
             // Rate fields
@@ -602,16 +599,12 @@ export async function POST(request: NextRequest) {
             authUserId = authData.user.id;
         }
 
-        // The caller supplies an employee_id, but it is only honoured when it is
-        // already in the business-prefixed format; anything else is regenerated.
-        // Allocation and insert happen together so a collision can be retried —
-        // employee_id is the PRIMARY KEY, and three routes were all computing
-        // max+1 from a stale read.
-        const keepsSuppliedId =
-            typeof employee_id === 'string' &&
-            !employee_id.startsWith('EMP-') &&
-            /^[A-Z]{3}\d{4}$/.test(employee_id);
-
+        // employee_id is ALWAYS allocated here, never taken from the request.
+        // The add form used to suggest one by taking max+1 over the employee
+        // list it had loaded — but that list is one paginated, filtered page,
+        // so once the highest id sat on another page the form kept sending an
+        // id that was already taken, and every save failed on employee_pkey.
+        // The database counter (next_employee_serial) is the only authority.
         const employeeRow = {
             first_name,
             last_name,
@@ -648,9 +641,8 @@ export async function POST(request: NextRequest) {
             role: ['manager', 'supervisor', 'custom'].includes(invite_as) ? invite_as : 'employee',
         };
 
-        const { data: employeeData, error: employeeError, employeeId: allocatedId } = keepsSuppliedId
-            ? await insertEmployeeExactly(supabase, authUser.business_id, employee_id, employeeRow)
-            : await insertEmployeeWithGeneratedId(supabase, authUser.business_id, business?.business_name, employeeRow);
+        const { data: employeeData, error: employeeError, employeeId: allocatedId } =
+            await insertEmployeeWithGeneratedId(supabase, authUser.business_id, business?.business_name, employeeRow);
 
         if (employeeError || !employeeData) {
             // Cleanup: delete auth user if employee creation fails

@@ -27,7 +27,6 @@ import { useAuth } from "@/hooks/use-auth";
 import { useStartImpersonation } from "@/hooks/use-start-impersonation";
 import { CustomRolesPicker } from "@/components/employees/custom-roles-picker";
 import { createClient } from "@/lib/supabase/client";
-import { generateBusinessPrefix, formatEmpSuffix, getNumericSuffix } from "@/lib/utils/employee-id";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone } from "@/lib/timezone-utils";
 
@@ -222,26 +221,6 @@ export default function OwnerEmployeesPage() {
         };
     }, [user?.business_id, queryClient]);
 
-    // Auto-generate employee_id for manual add
-    React.useEffect(() => {
-        if (manualAddOpen && user?.business?.business_name) {
-            const prefix = generateBusinessPrefix(user.business.business_name);
-            const activeEmps = employees.map((e: Employee) => e.employee_id);
-
-            let maxSerial = 0;
-            for (const id of activeEmps) {
-                const serial = getNumericSuffix(id);
-                if (serial > maxSerial) maxSerial = serial;
-            }
-
-            const nextId = `${prefix}${formatEmpSuffix(maxSerial + 1)}`;
-            // Bail out if unchanged — returning prev keeps the same reference so React
-            // skips the re-render, preventing an infinite update loop (the `employees`
-            // array is a fresh reference each render).
-            setManualData((prev: any) => prev.employee_id === nextId ? prev : { ...prev, employee_id: nextId });
-        }
-    }, [manualAddOpen, user?.business?.business_name, employees]);
-
     // We don't need client-side filtering anymore since server handles it
     const filteredEmployees = employees;
 
@@ -327,7 +306,6 @@ export default function OwnerEmployeesPage() {
                 weekday_rate: '',
                 password: '',
                 role: 'employee',
-                employee_id: '',
                 bank_account_name: '', bank_bsb: '', bank_account_number: '', abn: '', tfn: ''
             });
         },
@@ -1206,7 +1184,7 @@ export default function OwnerEmployeesPage() {
                             <div className="grid grid-cols-2 gap-4">
                                 <Input label="First Name" showAsterisk placeholder="John" value={manualData.first_name} onChange={(e) => setManualData({ ...manualData, first_name: e.target.value })} />
                                 <Input label="Last Name" showAsterisk placeholder="Doe" value={manualData.last_name} onChange={(e) => setManualData({ ...manualData, last_name: e.target.value })} />
-                                <Input label="Email (Optional)" type="email" placeholder="john@example.com" value={manualData.email} onChange={(e) => setManualData({ ...manualData, email: e.target.value })} />
+                                <Input label="Email (Optional)" type="email" autoComplete="email" placeholder="john@example.com" value={manualData.email} onChange={(e) => setManualData({ ...manualData, email: e.target.value })} />
                                 <Input label="Phone Number" type="tel" placeholder="0400 000 000" value={manualData.phone} onChange={(e) => setManualData({ ...manualData, phone: e.target.value })} />
                             </div>
                         </section>
@@ -1222,7 +1200,7 @@ export default function OwnerEmployeesPage() {
                                 </div>
                                 <div className="space-y-4">
                                     {manualData.role === "employee" && (
-                                        <Input label="Job Title" placeholder="e.g. Senior Barista" value={manualData.role_title} onChange={(e) => setManualData({ ...manualData, role_title: e.target.value })} />
+                                        <Input label="Job Title" autoComplete="organization-title" placeholder="e.g. Senior Barista" value={manualData.role_title} onChange={(e) => setManualData({ ...manualData, role_title: e.target.value })} />
                                     )}
                                     <div className="space-y-1.5">
                                         <label className="text-xs font-semibold ml-0.5 text-slate-600">

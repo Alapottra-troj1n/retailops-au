@@ -7,6 +7,7 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { EMPLOYEE_SELECT } from '@/lib/employee-columns';
 import { validatePassword } from '@/lib/utils/password';
 import { reclaimOrphanAuthUser, describeReclaimFailure, ACCOUNT_IN_USE } from '@/lib/supabase/reclaim-auth-user';
+import { insertEmployeeWithGeneratedId, describeEmployeeInsertError } from '@/lib/utils/employee-id';
 
 /**
  * GET /api/managers
@@ -78,7 +79,6 @@ export async function GET() {
  *   "role_title": "Shift Manager",
  *   "kiosk_pin": "5678",
  *   "start_date": "2026-03-01",
- *   "employee_id": "MGR001",
  *   "weekday_rate": 35.00
  * }
  */
@@ -99,7 +99,6 @@ export async function POST(request: NextRequest) {
             'last_name',
             'role_title',
             'start_date',
-            'employee_id',
             'weekday_rate',
         ]);
         if (validationError) {
@@ -120,7 +119,6 @@ export async function POST(request: NextRequest) {
             pay_cycle,
             start_date,
             end_date,
-            employee_id,
             weekday_rate,
             saturday_multiplier = 1.25,
             sunday_multiplier = 1.50,
@@ -185,10 +183,20 @@ export async function POST(request: NextRequest) {
         }
 
 
-        const { error: employeeError } = await supabase
-            .from('Employee')
-            .insert({
-                employee_id,
+        // employee_id is allocated by the database counter, never taken from
+        // the request — a caller-chosen id can already be in use (see
+        // lib/utils/employee-id.ts).
+        const { data: business } = await supabase
+            .from('Business')
+            .select('business_name')
+            .eq('business_id', authUser.business_id)
+            .single();
+
+        const { error: employeeError, employeeId: employee_id } = await insertEmployeeWithGeneratedId(
+            supabase,
+            authUser.business_id,
+            business?.business_name,
+            {
                 first_name,
                 last_name,
                 phone: phone || null,
@@ -205,13 +213,14 @@ export async function POST(request: NextRequest) {
                 user_id: authData.user.id,
                 status: 'active',
                 role: 'manager',
-            });
+            }
+        );
 
-        if (employeeError) {
+        if (employeeError || !employee_id) {
             // Cleanup User and Auth
             await supabase.from('User').delete().eq('user_id', authData.user.id);
             await adminClient.auth.admin.deleteUser(authData.user.id);
-            return errorResponse(`Failed to create employee record: ${employeeError.message}`, 400);
+            return errorResponse(describeEmployeeInsertError(employeeError), 400);
         }
 
         // Step 4: Create initial EmployeeRateHistory
