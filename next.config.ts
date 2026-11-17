@@ -61,6 +61,21 @@ const nextConfig: NextConfig = {
    * indefinitely, which makes it painful to undo if these paths are ever
    * reinstated.
    */
+  /**
+   * OAuth discovery for the ChatGPT connector (lib/mcp, migration 063).
+   * ChatGPT looks for these exact /.well-known paths; the handlers live under
+   * /api/oauth. The path-suffixed forms (RFC 8414 / RFC 9728) are served too.
+   */
+  async rewrites() {
+    return [
+      { source: '/.well-known/oauth-protected-resource', destination: '/api/oauth/protected-resource' },
+      { source: '/.well-known/oauth-protected-resource/:path*', destination: '/api/oauth/protected-resource' },
+      { source: '/.well-known/oauth-authorization-server', destination: '/api/oauth/metadata' },
+      { source: '/.well-known/oauth-authorization-server/:path*', destination: '/api/oauth/metadata' },
+      { source: '/.well-known/openid-configuration', destination: '/api/oauth/metadata' },
+    ];
+  },
+
   async redirects() {
     const roles = ['owner', 'manager'];
     const moved: Record<string, string> = {
