@@ -63,7 +63,13 @@ export default function LoginPage() {
             // and relied on the middleware bouncing onward — so a successful
             // login navigated to a forbidden page and hoped for a redirect.
             const role = data.data?.role || data.data?.user?.role;
+            // ?next= sends a person back to where sign-in interrupted them,
+            // e.g. the ChatGPT consent page (/oauth/authorize). Same-site
+            // paths only: "//evil.com" or a full URL would be an open redirect.
+            const next = searchParams.get("next");
+            const safeNext = next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : null;
             const destination =
+                safeNext ??
                 data.data?.redirect ??
                 (role === "owner" ? "/owner/dashboard"
                     : role === "manager" ? "/manager/dashboard"

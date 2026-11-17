@@ -16,6 +16,7 @@ import { TimesheetSettingsCard } from "@/components/settings/timesheet-settings-
 import { TaskReminderSettingsCard } from "@/components/settings/task-reminder-settings-card";
 import { SalesEntrySettingsCard } from "@/components/settings/sales-entry-settings-card";
 import { WhatsAppAssistantSettingsCard } from "@/components/settings/whatsapp-assistant-settings-card";
+import { ChatGPTConnectorSettingsCard } from "@/components/settings/chatgpt-connector-settings-card";
 
 export default function OwnerSettingsPage() {
     const queryClient = useQueryClient();
@@ -207,6 +208,11 @@ export default function OwnerSettingsPage() {
             {/* WhatsApp assistant: who may use it (migration 053) */}
             <div className="mb-6">
                 <WhatsAppAssistantSettingsCard />
+            </div>
+
+            {/* ChatGPT connector: MCP + OAuth, shares the AI access levels (migration 063) */}
+            <div className="mb-6">
+                <ChatGPTConnectorSettingsCard />
             </div>
 
             {/* Timesheet rules: grace, rounding, auto-approve, pay week, super */}

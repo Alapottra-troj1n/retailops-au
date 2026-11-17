@@ -639,6 +639,23 @@ export function toolsFor(actor: AuthUser, modules: AssistantModules = ALL_MODULE
     }));
 }
 
+/**
+ * Look-up tools only, for the ChatGPT connector (lib/mcp, Phase 1). Same
+ * checks as toolsFor; change actions are never included, whatever the level.
+ */
+export function lookupToolsFor(actor: AuthUser, modules: AssistantModules = ALL_MODULES_ON) {
+    return TOOLS.filter((t) => canUseArea(actor, t.area, modules)).map((t) => ({
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+    }));
+}
+
+/** Is `name` one of the read-only look-ups (not a change action)? */
+export function isLookupTool(name: string): boolean {
+    return TOOLS.some((t) => t.name === name);
+}
+
 /** Names only, for tests and the system prompt. */
 export function toolNamesFor(actor: AuthUser, modules: AssistantModules = ALL_MODULES_ON): string[] {
     return toolsFor(actor, modules).map((t) => t.function.name);
