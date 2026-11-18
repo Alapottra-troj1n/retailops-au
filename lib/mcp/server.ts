@@ -1,20 +1,31 @@
 import type { AuthUser } from '@/lib/auth';
-import { describeModuleLevels, type AssistantModules } from '@/lib/whatsapp/access';
+import { toFriendlyError } from '@/lib/friendly-error';
+import { canUseArea, describeModuleLevels, type AssistantModules } from '@/lib/whatsapp/access';
+import { ACTIONS, findAction, type ActionDef } from '@/lib/whatsapp/actions';
 import { isLookupTool, lookupToolsFor, runTool, type ToolContext } from '@/lib/whatsapp/tools';
+import type { PendingStore } from './pending';
 
 /**
  * The MCP server ChatGPT talks to (Model Context Protocol, Streamable HTTP,
  * stateless: every POST carries a bearer token and is answered with JSON).
  *
  * SAME RULES AS THE WHATSAPP ASSISTANT
- *   The tools are lib/whatsapp/tools.ts, offered through canUseArea(): the
- *   owner's own access AND the owner's level per module (Business.whatsapp_modules,
- *   one setting shared by WhatsApp and ChatGPT). Payroll, pay rates, TFN, bank
- *   details and settings have no tool, so no prompt can reach them.
+ *   Look-ups are lib/whatsapp/tools.ts and changes are lib/whatsapp/actions.ts,
+ *   offered through canUseArea(): the owner's own access AND the owner's level
+ *   per module (Business.whatsapp_modules, one setting shared by WhatsApp and
+ *   ChatGPT). Payroll, pay rates, TFN, bank details and settings have no tool,
+ *   so no prompt can reach them.
  *
- * PHASE 1: LOOK-UPS ONLY
- *   Only the read tools are listed or runnable, even where a module is set to
- *   Add & edit. Each is annotated readOnlyHint so ChatGPT shows it as safe.
+ * CHANGES ARE ALWAYS TWO STEPS (Phase 2, migration 064)
+ *   1. The change tool (add_shift, decide_leave_request, ...) only PREPARES:
+ *      the action's propose() checks it and writes the sentence to confirm;
+ *      it is stored in McpPendingAction. Nothing in the business changes.
+ *   2. confirm_change(action_id), called once the owner has said yes, runs
+ *      the stored arguments (never new ones from the model) through the
+ *      action's execute(): the same rule functions the app's routes use.
+ *      The level is re-checked first, and an AuditLog row is written.
+ *   confirm_change is annotated as a write (destructive) tool, so ChatGPT asks
+ *   the owner to approve it in its own UI too.
  *
  * OWNERS ONLY
  *   chatgptAllowed() is checked on every request, so a role change or the
@@ -23,10 +34,15 @@ import { isLookupTool, lookupToolsFor, runTool, type ToolContext } from '@/lib/w
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
-export const SERVER_INFO = { name: 'au-payroll', title: 'AU Payroll', version: '1.0.0' };
+export const SERVER_INFO = { name: 'au-payroll', title: 'AU Payroll', version: '2.0.0' };
 
 export const OWNER_ONLY_REASON = 'The ChatGPT connector is only available to the business owner.';
 export const TURNED_OFF_REASON = 'ChatGPT access is turned off. The owner can turn it on in Settings → ChatGPT.';
+const NO_ACCESS = 'That area is set to No access for AI assistants. The owner can change it in Settings → ChatGPT.';
+const NOT_ALLOWED_CHANGE = "That change isn't allowed: the owner's level for this area doesn't include it. They can raise it in Settings → ChatGPT.";
+
+export const CONFIRM_TOOL = 'confirm_change';
+export const CANCEL_TOOL = 'cancel_change';
 
 export function chatgptAllowed(
     user: Pick<AuthUser, 'role' | 'base_role'>,
@@ -44,6 +60,8 @@ export interface McpSession {
     businessName: string;
     /** Builds the tool context lazily: tools/list never touches the database. */
     toolContext: () => ToolContext;
+    /** Prepared changes for this connection. */
+    pending: PendingStore;
 }
 
 type JsonRpcId = string | number | null;
@@ -68,24 +86,75 @@ export function toolTitle(name: string): string {
     return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** The change actions this owner may prepare, by their levels. */
+export function allowedActions(session: Pick<McpSession, 'actor' | 'modules'>): ActionDef[] {
+    return ACTIONS.filter((a) => canUseArea(session.actor, a.area, session.modules, a.need));
+}
+
+const PREPARE_NOTE =
+    ' This only PREPARES the change and returns the exact sentence to confirm, plus an action_id. Nothing changes until you show the owner that sentence, they say yes, and you call confirm_change with the action_id.';
+
+/** The WhatsApp wording ("reply YES") swapped for this two-step flow. */
+export function changeDescription(description: string): string {
+    return description.replace(/\s*Proposes the change;[^.]*\.\s*$/, '') + PREPARE_NOTE;
+}
+
+const ACTION_ID_SCHEMA = {
+    type: 'object',
+    properties: { action_id: { type: 'string', description: 'The action_id a change tool returned.' } },
+    required: ['action_id'],
+};
+
 export function listTools(session: McpSession) {
     if (!chatgptAllowed(session.actor, session.enabled).allowed) return [];
-    return lookupToolsFor(session.actor, session.modules).map((t) => ({
+    const lookups = lookupToolsFor(session.actor, session.modules).map((t) => ({
         name: t.name,
         title: toolTitle(t.name),
         description: t.description,
         inputSchema: { type: 'object', properties: {}, ...(t.parameters as object) },
         annotations: { title: toolTitle(t.name), readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }));
+    const actions = allowedActions(session);
+    if (!actions.length) return lookups;
+
+    // Preparing reads only and changes nothing in the business, so it is
+    // read-only; the write is confirm_change, which ChatGPT asks the owner to approve.
+    const prepares = actions.map((a) => ({
+        name: a.name,
+        title: `${toolTitle(a.name)} (prepare)`,
+        description: changeDescription(a.description),
+        inputSchema: { type: 'object', properties: {}, ...(a.parameters as object) },
+        annotations: { title: `${toolTitle(a.name)} (prepare)`, readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }));
+    const confirm = {
+        name: CONFIRM_TOOL,
+        title: 'Confirm change',
+        description:
+            'Carry out a change prepared by a change tool. ONLY call this after showing the owner the exact confirmation sentence and the owner has clearly said yes in this chat. Prepared changes expire after 10 minutes.',
+        inputSchema: ACTION_ID_SCHEMA,
+        annotations: { title: 'Confirm change', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    };
+    const cancel = {
+        name: CANCEL_TOOL,
+        title: 'Cancel change',
+        description: 'Drop a prepared change the owner does not want. Nothing changes.',
+        inputSchema: ACTION_ID_SCHEMA,
+        annotations: { title: 'Cancel change', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    };
+    return [...lookups, ...prepares, confirm, cancel];
 }
 
 function instructions(session: McpSession): string {
     const ctx = session.toolContext();
+    const canChange = allowedActions(session).length > 0;
     return [
         `You are connected to AU Payroll for ${session.businessName}, as its owner (${session.actor.first_name || 'owner'}).`,
         `Business timezone: ${ctx.timezone}. Today is ${ctx.today}. Dates are YYYY-MM-DD in that timezone.`,
         `Access the owner allows, per area: ${describeModuleLevels(session.modules)}.`,
-        'This connection can look things up only; it cannot change anything yet. If asked to make a change, say so and suggest doing it in the app.',
+        canChange
+            ? 'Changes are two steps. A change tool only prepares the change and returns a confirmation sentence and action_id. Show the owner that exact sentence and ask them to confirm. Call confirm_change only after they clearly say yes; if they say no, call cancel_change. Never confirm on your own initiative, and prepare one change at a time.'
+            : 'The owner has not allowed any changes, so this connection can only look things up. If asked to make a change, say the owner can allow it in Settings → ChatGPT.',
+        'Use the look-up tools to find ids (find_staff, get_roster, get_pending_approvals, ...) before preparing a change; never guess an id.',
         'Payroll, pay rates, tax file numbers, bank details and settings are never available here.',
     ].join('\n');
 }
@@ -100,6 +169,63 @@ function toolResult(value: unknown) {
     };
 }
 
+async function prepareChange(session: McpSession, action: ActionDef, args: Record<string, unknown>) {
+    if (!canUseArea(session.actor, action.area, session.modules, action.need)) return { error: NOT_ALLOWED_CHANGE };
+    try {
+        const proposal = await action.propose(session.toolContext(), args);
+        if (!proposal.ok) return { error: proposal.error };
+        const stored = await session.pending.create({ action: action.name, args: proposal.args, summary: proposal.summary });
+        if (!stored) return { error: 'Could not prepare that change. Please try again.' };
+        return {
+            status: 'awaiting_confirmation',
+            action_id: stored.action_id,
+            confirmation: proposal.summary,
+            note: 'Nothing has changed yet. Show the owner the confirmation sentence; call confirm_change with this action_id only after they say yes.',
+        };
+    } catch (e) {
+        console.error(`[mcp] propose ${action.name}:`, e instanceof Error ? e.message : e);
+        return { error: 'Could not prepare that change. Please try again.' };
+    }
+}
+
+async function confirmChange(session: McpSession, actionId: string) {
+    const pending = await session.pending.load(actionId);
+    if (!pending) return { error: 'No prepared change with that action_id. Prepare the change again.' };
+    if (pending.status !== 'pending') return { error: `That change was already ${pending.status}. Nothing more was done.` };
+    if (new Date(pending.expires_at).getTime() <= Date.now()) {
+        await session.pending.settle(actionId, 'expired');
+        return { error: 'That prepared change expired (10 minutes). Prepare it again.' };
+    }
+    const action = findAction(pending.action);
+    if (!action || !canUseArea(session.actor, action.area, session.modules, action.need)) {
+        await session.pending.settle(actionId, 'cancelled', { reason: 'no longer allowed' });
+        return { error: "That change isn't allowed any more (the owner's settings changed), so nothing was changed." };
+    }
+    if (!(await session.pending.claim(actionId))) return { error: 'That change has already been handled.' };
+
+    let outcome: { ok: boolean; message?: string; error?: string; status?: number };
+    try {
+        const result = await action.execute(session.toolContext(), pending.args);
+        outcome = result.ok ? { ok: true, message: result.message } : { ok: false, error: result.error, status: result.status };
+    } catch (e) {
+        console.error(`[mcp] execute ${pending.action}:`, e instanceof Error ? e.message : e);
+        outcome = { ok: false, error: 'Something went wrong', status: 500 };
+    }
+    await session.pending.settle(actionId, outcome.ok ? 'done' : 'failed', outcome);
+    await session.pending.audit({ action_id: actionId, action: pending.action, args: pending.args, summary: pending.summary, outcome });
+
+    if (outcome.ok) return { status: 'done', change: pending.summary, message: outcome.message ?? 'Done' };
+    return { error: `Not done: ${toFriendlyError(outcome.error ?? 'Something went wrong', outcome.status ?? 400).message}` };
+}
+
+async function cancelChange(session: McpSession, actionId: string) {
+    const pending = await session.pending.load(actionId);
+    if (!pending) return { error: 'No prepared change with that action_id.' };
+    if (pending.status !== 'pending') return { status: pending.status, note: 'Nothing to cancel.' };
+    await session.pending.settle(actionId, 'cancelled');
+    return { status: 'cancelled', change: pending.summary, note: 'Nothing was changed.' };
+}
+
 async function callTool(session: McpSession, params: Record<string, unknown> | undefined) {
     const name = params?.name;
     if (typeof name !== 'string') return { invalid: 'params.name is required.' } as const;
@@ -110,15 +236,18 @@ async function callTool(session: McpSession, params: Record<string, unknown> | u
     const gate = chatgptAllowed(session.actor, session.enabled);
     if (!gate.allowed) return toolResult({ error: gate.reason });
 
-    if (!isLookupTool(name)) {
-        return toolResult({ error: `${name} is not available. This connection can only look things up for now.` });
+    if (name === CONFIRM_TOOL || name === CANCEL_TOOL) {
+        const actionId = typeof args.action_id === 'string' ? args.action_id.trim() : '';
+        if (!actionId) return toolResult({ error: 'action_id is required.' });
+        return toolResult(name === CONFIRM_TOOL ? await confirmChange(session, actionId) : await cancelChange(session, actionId));
     }
-    if (!lookupToolsFor(session.actor, session.modules).some((t) => t.name === name)) {
-        return toolResult({ error: 'That area is set to No access for AI assistants. The owner can change it in Settings.' });
-    }
-    // No phone and no turn: runTool refuses every change action, a second lock behind isLookupTool.
-    const result = await runTool(session.toolContext(), name, args);
-    return toolResult(result);
+
+    const action = findAction(name);
+    if (action) return toolResult(await prepareChange(session, action, args));
+
+    if (!isLookupTool(name)) return toolResult({ error: `Unknown tool ${name}.` });
+    if (!lookupToolsFor(session.actor, session.modules).some((t) => t.name === name)) return toolResult({ error: NO_ACCESS });
+    return toolResult(await runTool(session.toolContext(), name, args));
 }
 
 /** Handle one JSON-RPC message. Returns null for notifications (no reply). */

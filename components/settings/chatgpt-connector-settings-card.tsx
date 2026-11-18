@@ -15,6 +15,7 @@ import type { AccessLevel } from "@/lib/permissions/modules";
 import {
     ASSISTANT_MODULES,
     WHATSAPP_SETTINGS_DEFAULTS,
+    levelAllows,
     normaliseWhatsAppSettings,
     type AssistantModuleKey,
     type WhatsAppSettings,
@@ -30,8 +31,17 @@ import { AccessSegmented } from "@/components/settings/role-permission-matrix";
         accounts connected now, each with Disconnect;
      3. what it can see: the AI ACCESS LEVELS SHARED WITH THE WHATSAPP
         ASSISTANT (Business.whatsapp_modules). Changing one here changes both.
-        Phase 1: ChatGPT only looks things up, whatever the level.
+        Changes (Phase 2, migration 064) are prepared first and only made
+        after the owner confirms them in ChatGPT.
    ============================================ */
+
+/** What the selected level lets ChatGPT do, in one sentence. */
+function levelSentence(mod: (typeof ASSISTANT_MODULES)[number], level: AccessLevel): string {
+    if (level === "none") return "ChatGPT won't look at or change anything here.";
+    const levels = mod.levels as Partial<Record<AccessLevel, string>>;
+    if (level === "write" && levels.edit && levels.write) return `${levels.edit} ${levels.write}`;
+    return levels[level] ?? levels.read ?? "";
+}
 
 export const CHATGPT_SETTINGS_ANCHOR = "chatgpt-connector";
 const QUERY_KEY = ["chatgpt-settings"];
@@ -45,12 +55,15 @@ type Status = {
 };
 type ModulesStatus = WhatsAppSettings & { modules_migrated: boolean };
 
-function summaryFor(data: Status | undefined): string {
+function summaryFor(data: Status | undefined, modules: WhatsAppSettings["whatsapp_modules"] | null): string {
     if (!data) return "Ask ChatGPT about your venue.";
     if (!data.migrated) return "Needs a database update.";
     if (!data.chatgpt_enabled) return "Off.";
     const n = data.connections.length;
-    return `On · ${n === 0 ? "not connected yet" : n === 1 ? "1 ChatGPT account connected" : `${n} ChatGPT accounts connected`} · look-up only`;
+    const connected = n === 0 ? "not connected yet" : n === 1 ? "1 ChatGPT account connected" : `${n} ChatGPT accounts connected`;
+    if (!modules) return `On · ${connected}`;
+    const changers = ASSISTANT_MODULES.filter((m) => levelAllows(modules[m.key], "write")).length;
+    return `On · ${connected} · ${changers === 0 ? "look-up only" : `can make changes in ${changers} ${changers === 1 ? "area" : "areas"}`}`;
 }
 
 export function ChatGPTConnectorSettingsCard() {
@@ -68,7 +81,6 @@ export function ChatGPTConnectorSettingsCard() {
     const { data: modulesData } = useQuery({
         queryKey: MODULES_QUERY_KEY,
         queryFn: () => apiGet<ModulesStatus>("/business/whatsapp-settings"),
-        enabled: expanded,
     });
     const modules = (modulesData ? normaliseWhatsAppSettings(modulesData) : WHATSAPP_SETTINGS_DEFAULTS).whatsapp_modules;
     const enabled = data?.chatgpt_enabled ?? false;
@@ -126,7 +138,7 @@ export function ChatGPTConnectorSettingsCard() {
                     <CardTitle className="flex items-center gap-2 text-base font-bold">
                         <Bot size={20} aria-hidden="true" /> ChatGPT
                     </CardTitle>
-                    <CardDescription>{summaryFor(data)}</CardDescription>
+                    <CardDescription>{summaryFor(data, modulesData ? modules : null)}</CardDescription>
                 </div>
                 <div className="shrink-0 text-[hsl(var(--muted-foreground))]">
                     {expanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
@@ -211,9 +223,9 @@ export function ChatGPTConnectorSettingsCard() {
 
                             {/* 3. What it can see — shared with WhatsApp */}
                             <section aria-labelledby="chatgpt-access-heading" className={cn("p-6", !enabled && "opacity-60")}>
-                                <h3 id="chatgpt-access-heading" className="text-sm font-semibold">What it can see</h3>
+                                <h3 id="chatgpt-access-heading" className="text-sm font-semibold">What it can do</h3>
                                 <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                                    The same AI access levels as your WhatsApp assistant: change one here and it changes for both. For now ChatGPT only looks things up, even where a level allows changes.
+                                    The same AI access levels as your WhatsApp assistant: change one here and it changes for both. Before any change, ChatGPT shows you exactly what it will do and waits for you to confirm. After changing a level, refresh the connector in ChatGPT (or start a new chat) so it sees the new tools.
                                 </p>
                                 <ul className="mt-4 divide-y divide-[hsl(var(--border))] rounded-lg border border-[hsl(var(--border))]">
                                     {ASSISTANT_MODULES.map((m) => {
@@ -226,7 +238,7 @@ export function ChatGPTConnectorSettingsCard() {
                                                 <div className="min-w-0">
                                                     <p className="text-sm font-medium">{m.label}</p>
                                                     <p className="text-xs text-[hsl(var(--muted-foreground))]">
-                                                        {level === "none" ? "ChatGPT won't see this." : m.levels.read}
+                                                        {levelSentence(m, level)}
                                                     </p>
                                                 </div>
                                                 <AccessSegmented
@@ -245,7 +257,7 @@ export function ChatGPTConnectorSettingsCard() {
                                 </ul>
                                 <p className="mt-4 flex items-start gap-2 text-xs text-[hsl(var(--muted-foreground))]">
                                     <ShieldCheck size={14} className="mt-px shrink-0" aria-hidden="true" />
-                                    Payroll, pay rates, tax file numbers, bank details and settings are never available to ChatGPT.
+                                    Payroll, pay rates, tax file numbers, bank details and settings are never available to ChatGPT. Every change follows the same rules as the app and is recorded in the audit log.
                                 </p>
                             </section>
                         </div>

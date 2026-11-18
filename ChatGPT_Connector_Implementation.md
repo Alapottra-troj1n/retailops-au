@@ -1,6 +1,6 @@
 # ChatGPT Connector — Implementation Record
 
-Phase 1 was built on 2026-11-17. The owner connects their own ChatGPT account to the app through **MCP** (Model Context Protocol) with **OAuth**, then asks ChatGPT about the venue. Phase 1 is **look-ups only**.
+Phase 1 was built on 2026-11-17; Phase 2 (changes) on 2026-11-18. The owner connects their own ChatGPT account to the app through **MCP** (Model Context Protocol) with **OAuth**, then asks ChatGPT about the venue. Phase 1 is **look-ups only**.
 
 ## Decisions (from the user, 2026-11-17)
 
@@ -69,8 +69,45 @@ None required. Optionally set `MCP_PUBLIC_URL` to pin the issuer origin; otherwi
 2. Create a connector: name "AU Payroll", URL `https://<domain>/api/mcp`, auth OAuth.
 3. Sign in, press Allow, then ask, for example, "Who's working Saturday?" or "What's waiting for my approval?"
 
-## Phase 2 (not built)
+## Phase 2: changes, confirmed first (built 2026-11-18, migration 064)
 
-- **Change tools:** reuse `lib/whatsapp/actions.ts` propose/execute. Use ChatGPT's own confirmation for non-readOnly tools, plus an AuditLog row per change. Possibly also a two-step propose → confirm with a `confirm_change` tool.
+The user saw that ChatGPT stayed view-only after Roster was set to Add & edit. That was Phase 1 by design, and it is why Phase 2 was built.
+
+**Flow, always two steps:**
+1. **Prepare.** A change tool (the same 13 as WhatsApp: add_shift, change_shift, publish_shifts, delete_shift, decide_leave_request, ...) runs the action's `propose()`. It checks ids against the business and writes the exact sentence. The proposal is stored in `McpPendingAction` and the tool returns `{ status: 'awaiting_confirmation', action_id, confirmation }`. Nothing in the business changes.
+2. **Confirm.** `confirm_change(action_id)` is called after the owner says yes. In order, it:
+   - loads the row, scoped to this connection and business;
+   - refuses it if it is not pending or has expired (10 minutes);
+   - re-checks the module level;
+   - claims the row once;
+   - runs `execute()` with the **stored** args (never new ones from the model);
+   - settles it as done or failed;
+   - writes an AuditLog row (`McpPendingAction`, reason "ChatGPT: <summary>").
+
+`cancel_change(action_id)` drops a prepared change.
+
+**Tool listing by level:** look-ups at View only; plus add, change and approve tools at Add & edit; plus delete tools at Full access. `confirm_change` and `cancel_change` are listed only when at least one change tool is. Only `confirm_change` is annotated as a write (`readOnlyHint: false`, `destructiveHint: true`), so ChatGPT asks the owner to approve it in its own UI. The prepare tools are marked read-only because they change no business data. The WhatsApp wording ("reply YES") is rewritten by `changeDescription()`.
+
+**Caveats:**
+- ChatGPT caches the tool list. After changing a level, refresh the connector in ChatGPT or start a new chat.
+- Guides say write tools may need a Business, Enterprise or Edu workspace; Plus may be read-only. This is unverified.
+- Confirmation relies on the model following instructions, plus ChatGPT's own approval prompt on `confirm_change`. The server cannot see whether the human typed "yes".
+
+**Files:**
+- `migrations/064_chatgpt_connector_actions.sql`
+- `lib/mcp/pending.ts`: the `PendingStore` interface and the Supabase implementation.
+- `lib/mcp/server.ts`: `allowedActions`, `changeDescription`, the prepare, confirm and cancel handlers, and new instructions.
+- `app/api/mcp/route.ts`: passes `createPendingStore`.
+- Consent page: now has an "It will be able to change" list.
+- Settings card: "What it can do" with level sentences; the summary shows "can make changes in N areas".
+
+**Tests:** 29 MCP tests. They cover prepare (stores and does not execute), confirm (runs the stored args once, audits, refuses a second confirm), expired and no-longer-allowed changes, cancel, and listing by level. The full suite of 1,995 tests passes and tsc is clean.
+
+**Migration 064:** run 2026-11-18 via Supabase MCP. Verified: table exists with 12 columns, RLS on, no policies, 3 indexes.
+
+**Not verified:** a real change made from ChatGPT.
+
+## Later (not built)
+
 - **Cleanup:** a cron to purge expired codes and connections and stale DCR clients.
 - **CIMD:** client ID metadata documents, if ChatGPT moves to them from DCR.
