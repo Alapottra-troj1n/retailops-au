@@ -3,6 +3,7 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
     AlertTriangle,
     CalendarOff,
@@ -166,5 +167,96 @@ export function TimesheetFlags({ flags, max, className }: TimesheetFlagsProps) {
                 </Badge>
             )}
         </div>
+    );
+}
+
+
+/* ── Compact: one chip per row ──────────────────────────── */
+
+/** Chip colours by severity: the wash with its -fg text tone (Text-Tone Rule). */
+const CHIP_TONE: Record<Severity, string> = {
+    danger: "bg-[hsl(var(--danger-light))] text-[hsl(var(--danger-fg))]",
+    warning: "bg-[hsl(var(--warning-light))] text-[hsl(var(--warning-fg))]",
+    info: "bg-[hsl(var(--info-light))] text-[hsl(var(--info-fg))]",
+    // Same darker neutral as the secondary Badge: muted-foreground is 4.3:1 here.
+    neutral: "bg-[hsl(var(--muted))] text-[hsl(215_20%_40%)]",
+};
+
+/** The icon colour inside the popover list: the raw accent, as icons may use it. */
+const ICON_TONE: Record<Severity, string> = {
+    danger: "text-[hsl(var(--danger))]",
+    warning: "text-[hsl(var(--warning))]",
+    info: "text-[hsl(var(--info))]",
+    neutral: "text-[hsl(var(--muted-foreground))]",
+};
+
+/**
+ * The Notes cell on the desktop table.
+ *
+ * The full chips ran two flags plus "+n more" across the row, which made Notes
+ * the widest column and pushed the table into a horizontal scroll. This keeps
+ * one chip: the most serious flag's icon and a short label, plus a count when
+ * there is more than one. Pressing it opens the full list with what to do
+ * about each, so nothing is hidden, only folded.
+ *
+ * Stops propagation: the row's onClick opens the detail sheet, and opening the
+ * list must not open that on top of it.
+ */
+export function TimesheetFlagsCompact({ flags }: { flags: string | null | undefined }) {
+    const parsed = parseFlags(flags);
+    if (parsed.length === 0) {
+        return <span className="text-[hsl(var(--muted-foreground))]" aria-label="No notes">—</span>;
+    }
+
+    const top = specFor(parsed[0]);
+    const TopIcon = top.Icon;
+    const more = parsed.length - 1;
+
+    return (
+        <Popover>
+            <PopoverTrigger asChild>
+                <button
+                    type="button"
+                    onClick={e => e.stopPropagation()}
+                    aria-label={`${parsed.length} note${parsed.length === 1 ? "" : "s"}: ${parsed.join(", ")}`}
+                    title={parsed.join(", ")}
+                    className={cn(
+                        "inline-flex h-7 max-w-[10.5rem] items-center gap-1 rounded-full px-2 text-xs font-medium transition-[filter] hover:brightness-95 xl:px-2.5",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]/20 focus-visible:ring-offset-2",
+                        CHIP_TONE[top.severity]
+                    )}
+                >
+                    <TopIcon size={12} className="shrink-0" aria-hidden="true" />
+                    {/* Below xl the label folds away: icon and count only, so the
+                        column holds at laptop width. The name is in aria-label,
+                        the tooltip and the list this opens. */}
+                    <span className="hidden truncate xl:inline">{parsed[0]}</span>
+                    {more > 0 && <span className="shrink-0 tabular-nums font-semibold">+{more}</span>}
+                </button>
+            </PopoverTrigger>
+            <PopoverContent
+                align="start"
+                onClick={e => e.stopPropagation()}
+                className="w-80 rounded-xl border-[hsl(var(--border))] bg-[hsl(var(--card))] p-0 text-[hsl(var(--foreground))] shadow-lg"
+            >
+                <p className="border-b border-[hsl(var(--border))] px-4 py-2.5 text-sm font-semibold">
+                    {parsed.length === 1 ? "1 note" : `${parsed.length} notes`}
+                </p>
+                <ul className="max-h-72 divide-y divide-[hsl(var(--border))] overflow-y-auto">
+                    {parsed.map(flag => {
+                        const { severity, Icon, hint } = specFor(flag);
+                        return (
+                            <li key={flag} className="flex gap-2.5 px-4 py-2.5">
+                                <Icon size={14} className={cn("mt-0.5 shrink-0", ICON_TONE[severity])} aria-hidden="true" />
+                                <div className="min-w-0">
+                                    <p className="text-sm font-medium">{flag}</p>
+                                    {hint && <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{hint}</p>}
+                                </div>
+                            </li>
+                        );
+                    })}
+                </ul>
+            </PopoverContent>
+        </Popover>
     );
 }

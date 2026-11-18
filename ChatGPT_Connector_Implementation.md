@@ -111,3 +111,47 @@ The user saw that ChatGPT stayed view-only after Roster was set to Add & edit. T
 
 - **Cleanup:** a cron to purge expired codes and connections and stale DCR clients.
 - **CIMD:** client ID metadata documents, if ChatGPT moves to them from DCR.
+
+## 2026-11-18: "ChatGPT can't create or save shifts" + copy_shifts
+
+**Report:** with Roster on Add & edit and Phase 2 deployed, ChatGPT (on the phone) said the connection "doesn't allow me to create or save" when asked to copy this week's 20 shifts to next week and add one shift.
+
+**Findings:**
+- **The production deploy was fine.** PR #195 (13e46de) went to Production at 07:56 UTC.
+- **The access levels were right.** Genesis Prime has Roster at edit; Fresh Drink has Roster at write.
+- **`McpPendingAction` had 0 rows,** so ChatGPT never called a change tool.
+- **The connector was created at 03:57 UTC, in the Phase 1 era,** and last used at 08:29. ChatGPT keeps the tool list it fetched when the connector was created, so it still saw look-ups only.
+- **There was no copy tool,** so a week copy meant 20 separate add_shift prepare-and-confirm pairs.
+
+**Fix:**
+- **Refresh the connector.** In ChatGPT on the web, Settings → Apps/Plugins → AU Payroll → Refresh, or delete and re-add it.
+- **New `copy_shifts` action** in `lib/whatsapp/actions.ts`, so ChatGPT and WhatsApp both get it:
+  - Area Roster, need write.
+  - Copies a date range to a new start date as **drafts**, keeping the person, times and tasks.
+  - One confirmation covers the whole copy.
+  - Propose refuses: bad dates, more than 31 days, the same start date, a start in the past, and an empty source range.
+- **Shared copy logic.** The copy logic moved from `app/api/rosters/copy-shifts/route.ts` to `lib/roster-copy-actions.ts` (`copyShiftsRange`). The route is a thin wrapper and returns the same response shape as before.
+- **Server changes:** the MCP instructions now tell ChatGPT to use `copy_shifts` for week copies, and the server version is bumped to 2.1.0.
+- **Tests:** the full suite of 1,996 passes, including new `copy_shifts` input tests.
+
+**Not verified:** a real copy from ChatGPT; this needs a deploy and a connector refresh. The app's own Copy shifts button should be re-tried once after the extraction.
+
+## 2026-11-18: owner decides: Sales and Approvals go to Full access
+
+**Decision (owner):** "all decisions are up to the owner, we cannot restrict it." Every module's ceiling is now Full access. Before this, Sales was capped at View only (so takings were never changed from chat) and Approvals at Add & edit (it had nothing to delete).
+
+**New tools** (in `lib/whatsapp/actions.ts` / `tools.ts`; shared by ChatGPT and WhatsApp, and always proposed and confirmed first):
+
+| Tool | Level | Uses |
+|---|---|---|
+| `get_sales_entries` (look-up) | Sales: View | Pending or sent-back entries with shift and clerk ids |
+| `decide_sales_entry` | Sales: Add & edit | `decideSalesEntry`: approve, or send back with a reason (≤500 characters) |
+| `correct_sales_entry` | Sales: Add & edit | `ownerFixAndApprove`: correct the figures on sent-back takings and approve; originals are kept (migration 061) |
+| `delete_sales_entry` | Sales: Full | `ownerDiscardSentBack`: sent-back entries only |
+| `remove_leave_request` | Approvals: Full | Same propose/execute as `delete_leave_request` (refused once paid) |
+
+`ASSISTANT_MODULES` gained level texts for these. The Settings cards and consent page pick up the new ceilings automatically.
+
+**Tests:** the whatsapp tests were updated to the new rule (the old "Sales never unlocks a change" test was replaced). The full suite of 1,997 passes and tsc is clean. The ShiftSale columns the look-up reads were checked against the live database.
+
+**Not verified:** a real sales approve, correct or delete from ChatGPT or WhatsApp.

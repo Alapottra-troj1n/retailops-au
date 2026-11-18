@@ -34,7 +34,7 @@ import type { PendingStore } from './pending';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
-export const SERVER_INFO = { name: 'au-payroll', title: 'AU Payroll', version: '2.0.0' };
+export const SERVER_INFO = { name: 'au-payroll', title: 'AU Payroll', version: '2.1.0' };
 
 export const OWNER_ONLY_REASON = 'The ChatGPT connector is only available to the business owner.';
 export const TURNED_OFF_REASON = 'ChatGPT access is turned off. The owner can turn it on in Settings → ChatGPT.';
@@ -155,6 +155,7 @@ function instructions(session: McpSession): string {
             ? 'Changes are two steps. A change tool only prepares the change and returns a confirmation sentence and action_id. Show the owner that exact sentence and ask them to confirm. Call confirm_change only after they clearly say yes; if they say no, call cancel_change. Never confirm on your own initiative, and prepare one change at a time.'
             : 'The owner has not allowed any changes, so this connection can only look things up. If asked to make a change, say the owner can allow it in Settings → ChatGPT.',
         'Use the look-up tools to find ids (find_staff, get_roster, get_pending_approvals, ...) before preparing a change; never guess an id.',
+        'To copy a week (or any range) of shifts, use copy_shifts: one prepared change and one confirmation cover the whole copy. Do not add the shifts one by one.',
         'Payroll, pay rates, tax file numbers, bank details and settings are never available here.',
     ].join('\n');
 }

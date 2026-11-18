@@ -13,6 +13,32 @@ import {
 } from '@/lib/training-rules';
 
 export * from '@/lib/training-rules';
+import { validateItemInput as validateItemFields } from '@/lib/training-rules';
+import { isRichText, richTextIsEmpty } from '@/lib/training-rich-text';
+import { sanitizeTrainingHtml } from '@/lib/training-html';
+
+/**
+ * The server's item validation: the shared rules, then the guide/notes HTML
+ * cleaned to the allow-list before it can be saved (lib/training-html.ts).
+ * Every save route imports this one, not the client-safe version.
+ */
+export function validateItemInput(raw: unknown): ReturnType<typeof validateItemFields> {
+    const parsed = validateItemFields(raw);
+    if (!parsed.ok) return parsed;
+    const value = parsed.value;
+    // Anything with a tag in it is treated as HTML and cleaned, whether or not
+    // it starts like the editor's output; the result is made recognisable to
+    // the viewer (isRichText) so it is never shown as raw markup.
+    if (value.steps && value.content_type !== 'checklist' && (isRichText(value.steps) || /<[a-z!/]/i.test(value.steps))) {
+        let clean = sanitizeTrainingHtml(value.steps);
+        if (clean && !isRichText(clean)) clean = `<div>${clean}</div>`;
+        value.steps = richTextIsEmpty(clean) ? null : clean;
+        if (value.content_type === 'quick_guide' && !value.steps && !value.url) {
+            return { ok: false, error: 'Write the guide, or paste a link to it.' };
+        }
+    }
+    return parsed;
+}
 
 /*
  * Training & SOP Hub — database side (migration 050). Every function takes the

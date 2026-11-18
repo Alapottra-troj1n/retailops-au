@@ -12,6 +12,11 @@ import { useIsMobile } from "@/hooks/use-mobile";
 export interface Column<T> {
     key: string;
     label: string;
+    /**
+     * Desktop header content in place of `label`, e.g. a select-all checkbox.
+     * `label` is still used by the mobile fallback cards.
+     */
+    header?: React.ReactNode;
     sortable?: boolean;
     render?: (row: T) => React.ReactNode;
     className?: string;
@@ -342,7 +347,7 @@ export function DataTable<T extends Record<string, any>>({
                                             onClick={() => col.sortable && handleSort(col.key)}
                                         >
                                             <div className="flex items-center gap-1">
-                                                {col.label}
+                                                {col.header ?? col.label}
                                                 {col.sortable && sortKey === col.key && (
                                                     sortDir === "asc"
                                                         ? <ChevronUp className="h-3.5 w-3.5" />

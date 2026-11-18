@@ -241,10 +241,10 @@ describe('owner module access levels', () => {
         expect(m.sales).toBe('none');
         expect(m.roster).toBe('read');
     });
-    it('caps a stored level at the module ceiling and ignores nonsense', () => {
+    it('lets every module go to Full access (owner decides) and ignores nonsense', () => {
         const m = levels({ sales: 'write', approvals: 'write', roster: 'nonsense' });
-        expect(m.sales).toBe('read');
-        expect(m.approvals).toBe('edit');
+        expect(m.sales).toBe('write');
+        expect(m.approvals).toBe('write');
         expect(m.roster).toBe('read');
     });
     it('uses the same scale as roles: edit adds and changes, only write deletes', () => {
@@ -284,8 +284,9 @@ describe('owner module access levels', () => {
     });
     it('validates level PATCH bodies against each ceiling', () => {
         expect(validateWhatsAppSettings({ whatsapp_modules: { roster: 'write' } })).toEqual({ updates: { whatsapp_modules: { roster: 'write' } } });
-        expect('error' in validateWhatsAppSettings({ whatsapp_modules: { sales: 'edit' } })).toBe(true);
-        expect('error' in validateWhatsAppSettings({ whatsapp_modules: { approvals: 'write' } })).toBe(true);
+        expect(validateWhatsAppSettings({ whatsapp_modules: { sales: 'write' } })).toEqual({ updates: { whatsapp_modules: { sales: 'write' } } });
+        expect(validateWhatsAppSettings({ whatsapp_modules: { approvals: 'write' } })).toEqual({ updates: { whatsapp_modules: { approvals: 'write' } } });
+        expect('error' in validateWhatsAppSettings({ whatsapp_modules: { sales: 'admin' } })).toBe(true);
         expect('error' in validateWhatsAppSettings({ whatsapp_modules: { payroll: 'read' } })).toBe(true);
         expect('error' in validateWhatsAppSettings({ whatsapp_modules: { roster: true } })).toBe(true);
         expect('error' in validateWhatsAppSettings({ whatsapp_modules: [] })).toBe(true);
@@ -318,10 +319,11 @@ describe('which changes each level unlocks', () => {
     const owner = user({ role: 'owner', employee_id: undefined });
     const at = (mod: string, level: string) => toolNamesFor(owner, normaliseAssistantModules({ [mod]: level }));
     const CASES: Array<[string, string[], string[]]> = [
-        ['roster', ['add_shift', 'change_shift', 'publish_shifts'], ['delete_shift']],
+        ['roster', ['add_shift', 'change_shift', 'publish_shifts', 'copy_shifts'], ['delete_shift']],
         ['attendance', ['correct_clock_time'], ['delete_clock_entry']],
         ['leave', ['record_leave', 'cancel_leave_request'], ['delete_leave_request']],
-        ['approvals', ['decide_leave_request', 'decide_shift_swap', 'decide_attendance_correction'], []],
+        ['approvals', ['decide_leave_request', 'decide_shift_swap', 'decide_attendance_correction'], ['remove_leave_request']],
+        ['sales', ['decide_sales_entry', 'correct_sales_entry'], ['delete_sales_entry']],
         ['tasks', ['set_task_status'], ['remove_shift_task']],
         ['orders', ['update_order_line'], ['remove_order_line']],
     ];
@@ -340,8 +342,9 @@ describe('which changes each level unlocks', () => {
         const deletes = new Set(CASES.flatMap(([, , d]) => d));
         for (const a of ACTIONS) expect(a.need).toBe(deletes.has(a.name) ? 'delete' : 'write');
     });
-    it('Sales never unlocks a change', () => {
-        expect(ACTIONS.some((a) => a.area === 'sales')).toBe(false);
+    it('Sales changes need Add & edit; View only stays look-up only', () => {
+        expect(at('sales', 'read')).toContain('get_sales_entries');
+        expect(at('sales', 'read')).not.toContain('decide_sales_entry');
     });
 });
 

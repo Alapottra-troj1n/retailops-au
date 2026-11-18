@@ -19,7 +19,7 @@ import { formatCalendarDate, type TimesheetRecord } from "./timesheet-table";
    ============================================ */
 
 export type PendingAction =
-    | { kind: "approve" | "reject" | "reopen"; ts: TimesheetRecord }
+    | { kind: "approve" | "reject" | "reopen" | "match-roster"; ts: TimesheetRecord }
     | { kind: "bulk-approve" | "bulk-reject" | "bulk-match-roster"; count: number };
 
 interface Copy {
@@ -70,6 +70,14 @@ function copyFor(action: PendingAction): Copy {
                 title: "Reopen this timesheet?",
                 description: `${recordLine(action.ts)}. Unlocks it for editing and returns it to Pending, so it will not be paid until approved again.`,
                 confirmLabel: "Reopen",
+                variant: "warning",
+            };
+        // Overwrites what the clock captured, so it says so (see bulk-match-roster).
+        case "match-roster":
+            return {
+                title: "Match this timesheet to the roster?",
+                description: `${recordLine(action.ts)}. Worked hours ${formatDecimalHours(action.ts.actual_hours)} are replaced with the rostered ${formatDecimalHours(action.ts.rostered_hours)}, breaks cleared, and the pay recalculated.`,
+                confirmLabel: "Match roster",
                 variant: "warning",
             };
         // Singular is spelled out rather than patched with "(s)": selecting a

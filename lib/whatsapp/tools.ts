@@ -575,6 +575,46 @@ const TOOLS: ToolDef[] = [
         },
     },
     {
+        name: 'get_sales_entries',
+        area: 'sales',
+        description: "Sales Entries staff submitted from their shift docket, by status: 'pending' (waiting for the owner's approval, the default) or 'rejected' (sent back for correction). Gives each entry's shift_id and each clerk's shift_sale_id, cash, EFTPOS and whether the cash was flagged as not matching the safe drop — the ids the sales change tools take.",
+        parameters: {
+            type: 'object',
+            properties: { status: { type: 'string', enum: ['pending', 'rejected'], description: 'Default pending.' } },
+        },
+        async run(ctx, args) {
+            const status = args.status === 'rejected' ? 'rejected' : 'pending';
+            const { data, error } = await ctx.admin
+                .from('ShiftSale')
+                .select('shift_sale_id, shift_id, trading_date, operator_label, cash_sales, eftpos_sales, variance_flagged, drawer_variance, rejection_reason, submitted_at')
+                .eq('business_id', ctx.actor.business_id)
+                .not('shift_id', 'is', null)
+                .eq('approval_status', status)
+                .order('trading_date', { ascending: false })
+                .limit(200);
+            if (error) fail('sales entries', error);
+            const byShift = new Map<string, any[]>();
+            for (const r of data ?? []) byShift.set(r.shift_id, [...(byShift.get(r.shift_id) ?? []), r]);
+            return {
+                status,
+                currency: 'AUD',
+                entries: [...byShift.entries()].map(([shift_id, rows]) => ({
+                    shift_id,
+                    trading_date: rows[0].trading_date,
+                    reason_sent_back: status === 'rejected' ? rows[0].rejection_reason ?? null : undefined,
+                    clerks: rows.map((r) => ({
+                        shift_sale_id: r.shift_sale_id,
+                        clerk: r.operator_label ?? 'Clerk',
+                        cash_sales: Number(r.cash_sales) || 0,
+                        eftpos_sales: Number(r.eftpos_sales) || 0,
+                        cash_mismatch_flagged: !!r.variance_flagged,
+                        drawer_difference: r.drawer_variance == null ? null : Number(r.drawer_variance),
+                    })),
+                })),
+            };
+        },
+    },
+    {
         name: 'get_sales_summary',
         area: 'sales',
         description: 'Takings per trading day from saved shift dockets: nett, cash and EFTPOS sales, and any flagged cash variances. Default: the last 7 days.',
