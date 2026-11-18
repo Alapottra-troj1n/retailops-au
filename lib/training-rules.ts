@@ -10,6 +10,7 @@
  */
 
 import type { Audience, AudienceRole } from '@/lib/staff-messages-rules';
+import { htmlToPlainLines, isRichText, richTextIsEmpty } from '@/lib/training-rich-text';
 
 export type { Audience, AudienceRole };
 
@@ -44,7 +45,12 @@ export const DEFAULT_CATEGORIES = [
 
 export const TITLE_MAX = 150;
 export const DESCRIPTION_MAX = 1000;
-export const STEPS_MAX = 5000;
+/**
+ * Guides and notes are effectively unlimited (2026-11-18, the owner asked for
+ * "unlimited text"). Two million characters is a safety stop, not a writing
+ * limit: about 300 pages, and images are links, not embedded data.
+ */
+export const STEPS_MAX = 2_000_000;
 export const URL_MAX = 2000;
 export const PACK_NAME_MAX = 120;
 export const CATEGORY_NAME_MAX = 60;
@@ -250,8 +256,15 @@ export function validateItemInput(raw: unknown): Result<ItemInput> {
     const description = optionalText(b.description, DESCRIPTION_MAX);
     if (description === 'too-long') return { ok: false, error: `Keep the description to ${DESCRIPTION_MAX} characters.` };
 
-    const steps = optionalText(b.steps, STEPS_MAX);
-    if (steps === 'too-long') return { ok: false, error: `Keep the steps to ${STEPS_MAX} characters.` };
+    let steps = optionalText(b.steps, STEPS_MAX);
+    if (steps === 'too-long') return { ok: false, error: 'That guide is too long to save. Split it into two items.' };
+    // A checklist is one plain line per tick box; formatted text from the
+    // editor is flattened to lines. Elsewhere an untouched editor ("<p></p>")
+    // counts as nothing written.
+    if (steps && isRichText(steps)) {
+        if (content_type === 'checklist') steps = htmlToPlainLines(steps) || null;
+        else if (richTextIsEmpty(steps)) steps = null;
+    }
     if (content_type === 'checklist' && checklistLines(steps).length === 0) {
         return { ok: false, error: 'Add at least one checklist line.' };
     }

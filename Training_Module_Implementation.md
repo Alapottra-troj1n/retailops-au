@@ -135,3 +135,29 @@ Tests: `lib/__tests__/training-enhancements.test.ts` (21) covers:
 - `npx tsc --noEmit` clean. `eslint` on the new files clean.
 - `npx vitest run`: all tests pass, including `training-rules.test.ts`.
 - **Not tested against a real database**, and the endpoints haven't been called live.
+
+## Rich-text guides and notes (2026-11-18, migration 065)
+
+**Request:** guide and step notes with unlimited text, in HTML format with images, and pasting from ChatGPT should keep its bullet lists and emoji.
+
+**What changed:**
+- **Editor.** Guides and notes (every content type except Checklist) now use `components/training/rich-text-editor.tsx`, built on TipTap 3 (StarterKit plus Image):
+  - Toolbar: bold, italic, underline, heading, subheading, bulleted and numbered lists, quote, divider, link, image, undo/redo.
+  - **Pasting from ChatGPT** keeps its HTML (lists, bold, headings, emoji).
+  - **Plain-text paste** with "-", "•" or "1." lines is turned into real lists.
+  - **Images** can be added from the toolbar, by pasting or by dropping them in. They upload to `POST /api/training/media` (JPEG, PNG, WebP or GIF up to 5 MB; Training write permission) and go into the public `documents` bucket at `training/<business_id>/`. The guide stores only the https URL.
+- **Checklists stay plain text,** one line per tick box. Switching a formatted item to Checklist flattens it to lines, and the server does the same.
+- **Storage.** `steps` holds HTML for guides and notes; older items keep their plain text. `isRichText` tells them apart, so there is no data migration.
+- **Safety.** `validateItemInput` in `lib/training-engine.ts` (the server version every save route imports) cleans any steps containing markup with `sanitizeTrainingHtml` (`lib/training-html.ts`, sanitize-html). It keeps an allow-list of formatting tags, links (`target="_blank"`, `rel="noopener noreferrer nofollow"`) and https-only images. Scripts, styles, handlers, iframes and data: URLs are dropped, and h1 becomes h2. The viewer renders the stored HTML with the shared `.rich-text` styles (`app/globals.css`); plain text is still shown as text. sanitize-html is server-only.
+- **Length.** `STEPS_MAX` is 2,000,000 (a safety stop, about 300 pages). Migration 065 replaces the database's 5,000-character rule.
+- **New dependencies:** `@tiptap/react`, `@tiptap/pm`, `@tiptap/starter-kit`, `@tiptap/extension-image`, `sanitize-html`, and `@types/sanitize-html` (dev). Installed with pnpm; `package-lock.json` was not regenerated.
+
+**Verified:**
+- 12 new tests (`lib/__tests__/training-rich-text.test.ts`). The full suite of 2,009 passes; tsc and eslint are clean on the new files.
+- The editor and the staff view, screenshotted on a temporary preview page (since deleted), render identically at desktop width and in a 375px phone frame (the toolbar scrolls sideways).
+
+**Not verified:**
+- (Migration 065 was run 2026-11-18 via Supabase MCP; verified the rule is now ≤ 2,000,000.)
+- A real image upload.
+- A real paste from ChatGPT in a browser.
+- Saving in the live app.

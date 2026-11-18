@@ -38,7 +38,11 @@ export function TimesheetBulkBar({
     onReject: () => void;
     /** Replace the worked hours with the rostered shift. Omit to hide it. */
     onMatchRoster?: () => void;
-    onSelectAll: () => void;
+    /**
+     * Select every selectable row in view. Omit where the view has its own
+     * select-all (the list table's header checkbox) so there is one, not two.
+     */
+    onSelectAll?: () => void;
     onClear: () => void;
     pending?: boolean;
 }) {
@@ -98,7 +102,7 @@ export function TimesheetBulkBar({
                     {selectedCount} selected
                 </span>
 
-                {!allSelected && selectableCount > selectedCount && (
+                {onSelectAll && !allSelected && selectableCount > selectedCount && (
                     <Button
                         variant="ghost"
                         size="sm"

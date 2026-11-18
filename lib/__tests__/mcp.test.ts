@@ -197,7 +197,7 @@ describe('MCP server', () => {
 
     it('offers change tools by level: edit adds/changes, full access also deletes', () => {
         const edit = listTools(session({ modules: normaliseAssistantModules({ roster: 'edit' }) })).map((t) => t.name);
-        expect(edit).toEqual(expect.arrayContaining(['add_shift', 'change_shift', 'publish_shifts', 'confirm_change', 'cancel_change']));
+        expect(edit).toEqual(expect.arrayContaining(['add_shift', 'change_shift', 'publish_shifts', 'copy_shifts', 'confirm_change', 'cancel_change']));
         expect(edit).not.toContain('delete_shift');
         expect(edit).not.toContain('decide_leave_request');
         const full = listTools(session({ modules: normaliseAssistantModules({ roster: 'write' }) })).map((t) => t.name);
@@ -209,6 +209,16 @@ describe('MCP server', () => {
         const writes = tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name);
         expect(writes).toEqual(['confirm_change']);
         expect(tools.every((t) => t.inputSchema.type === 'object')).toBe(true);
+    });
+
+    it('copy_shifts refuses bad input before touching the database', async () => {
+        const copy = findAction('copy_shifts')!;
+        const ctx = { admin: {} as any, actor: owner, timezone: 'Australia/Sydney', today: '2026-11-18', modules: normaliseAssistantModules({ roster: 'edit' }) };
+        expect(await copy.propose(ctx, { source_from: '16/11', source_to: '2026-11-22', target_start: '2026-11-23' })).toMatchObject({ ok: false });
+        expect(await copy.propose(ctx, { source_from: '2026-11-22', source_to: '2026-11-16', target_start: '2026-11-23' })).toMatchObject({ ok: false });
+        expect(await copy.propose(ctx, { source_from: '2026-11-16', source_to: '2026-11-22', target_start: '2026-11-16' })).toMatchObject({ ok: false });
+        expect(await copy.propose(ctx, { source_from: '2026-11-09', source_to: '2026-11-15', target_start: '2026-11-10' })).toMatchObject({ ok: false, error: expect.stringMatching(/past/) });
+        expect(await copy.propose(ctx, { source_from: '2026-09-01', source_to: '2026-11-15', target_start: '2026-11-23' })).toMatchObject({ ok: false, error: expect.stringMatching(/month/) });
     });
 
     it('rewrites the WhatsApp YES wording for ChatGPT', () => {

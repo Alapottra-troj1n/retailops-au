@@ -12,7 +12,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
-    CONTENT_TYPES, CONTENT_TYPE_LABEL, DESCRIPTION_MAX, RETRAIN_LABEL, RETRAIN_OPTIONS, SOURCES, SOURCE_LABEL, STEPS_MAX, TITLE_MAX,
+    CONTENT_TYPES, CONTENT_TYPE_LABEL, DESCRIPTION_MAX, RETRAIN_LABEL, RETRAIN_OPTIONS, SOURCES, SOURCE_LABEL, TITLE_MAX,
     checklistLines, guessSource, isHttpsUrl, needsUrl, toEmbedUrl,
     type AudienceRole, type ContentType, type Source, type TrainingCategory, type TrainingItem,
 } from "@/lib/training-rules";
@@ -20,6 +20,8 @@ import { CONTENT_ICON } from "@/components/training/content-icon";
 import { RoleChips } from "@/components/training/role-chips";
 import { QuizBuilder, quizProblem, type DraftQuestion } from "@/components/training/quiz-builder";
 import { TRAINING_HUB_KEY } from "@/components/training/types";
+import { RichTextEditor } from "@/components/training/rich-text-editor";
+import { htmlToPlainLines, isRichText, richTextIsEmpty } from "@/lib/training-rich-text";
 
 const groupLabel = "text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))]";
 const textareaClass = "w-full resize-y rounded-lg border border-[hsl(var(--input))] bg-[hsl(var(--card))] px-3 py-2 text-base leading-relaxed placeholder:text-[hsl(var(--muted-foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] md:text-sm";
@@ -68,6 +70,8 @@ export function ItemEditor({
         }
     };
     const onType = (t: ContentType) => {
+        // A checklist is plain lines; formatted notes are flattened into them.
+        if (t === "checklist" && isRichText(steps)) setSteps(htmlToPlainLines(steps));
         setType(t);
         if (!sourceTouched && (t === "checklist" || t === "quick_guide") && !url.trim()) setSource("internal_app");
     };
@@ -98,7 +102,7 @@ export function ItemEditor({
         trimmedUrl && !isHttpsUrl(trimmedUrl) ? "Link must start with https://" :
         needsUrl(type) && !trimmedUrl ? "Paste the link" :
         type === "checklist" && checklistLines(steps).length === 0 ? "Add checklist lines" :
-        type === "quick_guide" && !steps.trim() && !trimmedUrl ? "Write the guide" :
+        type === "quick_guide" && richTextIsEmpty(steps) && !trimmedUrl ? "Write the guide" :
         mins !== null && (!Number.isInteger(mins) || mins < 1 || mins > 600) ? "Time: 1–600 minutes" :
         quizProblem(quiz) ??
         (quiz.length > 0 && !(Number(passPercent) >= 1 && Number(passPercent) <= 100) ? "Pass mark: 1–100%" : null);
@@ -178,10 +182,26 @@ export function ItemEditor({
                                 placeholder="What this covers, in a sentence or two" className={textareaClass} />
                         </div>
                         <div>
-                            <label htmlFor="training-steps" className="mb-1.5 block text-sm font-medium text-[hsl(var(--foreground))]">{stepsLabel}</label>
-                            <textarea id="training-steps" value={steps} maxLength={STEPS_MAX} rows={type === "checklist" || type === "quick_guide" ? 7 : 3} onChange={e => setSteps(e.target.value)}
-                                placeholder={type === "checklist" ? "Count the till\nLock the back door\nTurn off the coffee machine" : "1. Open the POS\n2. …"}
-                                className={textareaClass} />
+                            <label id="training-steps-label" htmlFor="training-steps" className="mb-1.5 block text-sm font-medium text-[hsl(var(--foreground))]">{stepsLabel}</label>
+                            {type === "checklist" ? (
+                                <textarea id="training-steps" value={steps} rows={7} onChange={e => setSteps(e.target.value)}
+                                    placeholder={"Count the till\nLock the back door\nTurn off the coffee machine"}
+                                    className={textareaClass} />
+                            ) : (
+                                <>
+                                    <RichTextEditor
+                                        id="training-steps"
+                                        ariaLabelledBy="training-steps-label"
+                                        value={steps}
+                                        onChange={setSteps}
+                                        minHeight={type === "quick_guide" ? "12rem" : "7rem"}
+                                        placeholder={type === "quick_guide" ? "Write the guide, or paste it from ChatGPT or a document" : "Steps or notes. Paste from ChatGPT keeps the bullets."}
+                                    />
+                                    <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                                        No length limit. Paste formatted text, or add images with the picture button, by pasting, or by dropping them in.
+                                    </p>
+                                </>
+                            )}
                             {type === "checklist" && (
                                 <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">{checklistLines(steps).length} tick {checklistLines(steps).length === 1 ? "box" : "boxes"}</p>
                             )}

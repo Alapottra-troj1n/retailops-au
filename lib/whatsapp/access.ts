@@ -37,9 +37,10 @@ import { ACCESS_LEVEL_LABELS, hasApiAccess, type AccessLevel, type AccessNeed } 
  *   edit   Add & edit   — also make changes (always confirmed with YES first)
  *   write  Full access  — also delete
  *
- * Each module has a CEILING: the highest level that means anything on
- * WhatsApp. Approvals has nothing to delete, so it stops at 'edit'; sales
- * figures are never changed from a chat message, so Sales stops at 'read'.
+ * Each module has a CEILING: the highest level that means anything to an
+ * assistant. Every module now goes to Full access (2026-11-18, the owner's
+ * call: "all decisions are up to the owner"). Sales changes go through the
+ * owner's own Sales approval functions, always confirmed first.
  * Payroll, pay rates, TFN, bank details and settings are not modules here at
  * all: no tool reads or writes them.
  */
@@ -65,8 +66,12 @@ export const ASSISTANT_MODULES = [
     {
         key: 'approvals',
         label: 'Approvals',
-        ceiling: 'edit',
-        levels: { read: 'See what is waiting for you.', edit: 'Approve or decline leave, shift swaps and attendance corrections.' },
+        ceiling: 'write',
+        levels: {
+            read: 'See what is waiting for you.',
+            edit: 'Approve or decline leave, shift swaps and attendance corrections.',
+            write: 'Also remove a leave request from the queue.',
+        },
     },
     {
         key: 'tasks',
@@ -83,8 +88,12 @@ export const ASSISTANT_MODULES = [
     {
         key: 'sales',
         label: 'Sales',
-        ceiling: 'read',
-        levels: { read: 'See takings per day and flagged cash variances.' },
+        ceiling: 'write',
+        levels: {
+            read: 'See takings per day, flagged cash variances and entries waiting for you.',
+            edit: 'Approve submitted takings, send them back with a reason, or correct sent-back figures and approve them.',
+            write: 'Also delete a sent-back sales entry.',
+        },
     },
 ] as const satisfies ReadonlyArray<{
     key: string;

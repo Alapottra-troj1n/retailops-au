@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { CONTENT_TYPE_LABEL, RETRAIN_LABEL, SOURCE_LABEL, checklistLines, toEmbedUrl, type TrainingItem } from "@/lib/training-rules";
+import { isRichText } from "@/lib/training-rich-text";
 import { StatusPill } from "@/components/training/status-pill";
 import { MY_TRAINING_KEY, TRAINING_HUB_KEY, formatDay, formatStamp, type CompleteResult, type TrainingDetail } from "@/components/training/types";
 
@@ -209,7 +210,17 @@ export function TrainingViewer({
                                     <h3 className="mb-2 text-[10px] font-black uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
                                         {detail.content_type === "quick_guide" ? "Guide" : "Steps & notes"}
                                     </h3>
-                                    <div className="whitespace-pre-line rounded-xl bg-[hsl(var(--muted))]/50 p-4 text-sm leading-relaxed text-[hsl(var(--foreground))]">{detail.steps}</div>
+                                    {isRichText(detail.steps) ? (
+                                        // Cleaned to an allow-list on the server before it was
+                                        // saved (lib/training-html.ts): formatting, links and
+                                        // https images only.
+                                        <div
+                                            className="rich-text rounded-xl bg-[hsl(var(--muted))]/50 p-4 text-sm"
+                                            dangerouslySetInnerHTML={{ __html: detail.steps! }}
+                                        />
+                                    ) : (
+                                        <div className="whitespace-pre-line rounded-xl bg-[hsl(var(--muted))]/50 p-4 text-sm leading-relaxed text-[hsl(var(--foreground))]">{detail.steps}</div>
+                                    )}
                                 </section>
                             )}
 

@@ -21,8 +21,9 @@ import {
 } from "lucide-react";
 import { cn, formatDecimalHours } from "@/lib/utils";
 import {
-    TimesheetTable, type TimesheetRecord, formatCalendarDate, formatStoredTime, isSelectable,
+    TimesheetTable, type TimesheetRecord, formatCalendarDate, formatStoredTime, isSelectable, matchesTimesheetSearch,
 } from "@/components/timesheet/timesheet-table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { TimesheetBulkBar } from "@/components/timesheet/timesheet-bulk-bar";
 import { TimesheetConfirm, type PendingAction } from "@/components/timesheet/timesheet-confirm";
 import { TimesheetCalendar } from "@/components/timesheet/timesheet-calendar";
@@ -80,6 +81,9 @@ export default function ManagerTimesheetsPage() {
 
     const [statusFilter, setStatusFilter] = useState<StatusKey>("all");
     const [employeeFilter, setEmployeeFilter] = useState<string>("all");
+    /** The list's search box, lifted so the cards and select-all follow it. */
+    const [search, setSearch] = useState("");
+    const isMobile = useIsMobile();
     const [detailTs, setDetailTs] = useState<TimesheetRecord | null>(null);
 
     const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
@@ -289,6 +293,17 @@ export default function ManagerTimesheetsPage() {
         return list;
     }, [timesheets, statusFilter, employeeFilter]);
 
+    /**
+     * What is actually on screen in the list: the filters above, then the
+     * search box. The cards and the header's select-all both read this, so
+     * searching "Sam" makes every card Sam's figures for the dates in view.
+     * The calendar has no search box, so the term is cleared on the way there.
+     */
+    const searched = useMemo(
+        () => (search.trim() ? filtered.filter(t => matchesTimesheetSearch(t, search)) : filtered),
+        [filtered, search]
+    );
+
     const counts: Record<StatusKey, number> = {
         all: timesheets.length,
         pending: timesheets.filter(t => t.status === "pending").length,
@@ -305,9 +320,9 @@ export default function ManagerTimesheetsPage() {
      * that person's hours for the period in view.
      */
     const overview = useMemo(() => {
-        const approved = filtered.filter(t => t.status === "approved");
-        const worked = filtered.reduce((s, t) => s + (t.actual_hours || 0), 0);
-        const rostered = filtered.reduce((s, t) => s + (t.rostered_hours || 0), 0);
+        const approved = searched.filter(t => t.status === "approved");
+        const worked = searched.reduce((s, t) => s + (t.actual_hours || 0), 0);
+        const rostered = searched.reduce((s, t) => s + (t.rostered_hours || 0), 0);
         const gross = approved.reduce((s, t) => s + (t.gross_pay || 0), 0);
         const variance = worked - rostered;
         // `formatDecimalHours` renders anything <= 0 as "0m", so the sign is
@@ -319,8 +334,8 @@ export default function ManagerTimesheetsPage() {
             ? "On roster"
             : `${variance > 0 ? "+" : "−"}${magnitude >= 10 ? `${Math.round(magnitude)}h` : formatDecimalHours(magnitude)}`;
         return {
-            count: filtered.length,
-            pending: filtered.filter(t => t.status === "pending").length,
+            count: searched.length,
+            pending: searched.filter(t => t.status === "pending").length,
             worked,
             rostered,
             variance,
@@ -328,7 +343,7 @@ export default function ManagerTimesheetsPage() {
             gross,
             superAmount: superRate != null ? calculateSuper(gross, superRate) : null,
         };
-    }, [filtered, superRate]);
+    }, [searched, superRate]);
 
     const uniqueEmployees = useMemo(() => {
         const map = new Map<string, string>();
@@ -348,7 +363,8 @@ export default function ManagerTimesheetsPage() {
             ? (uniqueEmployees.find(e => e.id === employeeFilter)?.name ?? "one employee")
             : "all employees",
         statusFilter !== "all" ? `${STATUS_OPTIONS.find(o => o.key === statusFilter)?.label} only` : null,
-    ].filter(Boolean).join(" · "), [period, dates, weekStartsOn, employeeFilter, uniqueEmployees, statusFilter]);
+        search.trim() ? `matching “${search.trim()}”` : null,
+    ].filter(Boolean).join(" · "), [period, dates, weekStartsOn, employeeFilter, uniqueEmployees, statusFilter, search]);
 
 
     /* ── Bulk selection ─────────────────────────────────── */
@@ -368,11 +384,11 @@ export default function ManagerTimesheetsPage() {
      */
     const selectableIds = useMemo(() => {
         const days = new Set(dates);
-        return filtered
+        return searched
             .filter(t => days.has(String(t.date).slice(0, 10)))
             .filter(canSelect)
             .map(t => t.timesheet_id);
-    }, [filtered, canSelect, dates]);
+    }, [searched, canSelect, dates]);
 
     /**
      * What a bulk action will actually touch.
@@ -585,6 +601,9 @@ export default function ManagerTimesheetsPage() {
             case "bulk-match-roster":
                 matchRosterMutation.mutate();
                 break;
+            case "match-roster":
+                matchRosterMutation.mutate([action.ts.timesheet_id]);
+                break;
         }
         setConfirmAction(null);
     };
@@ -721,7 +740,10 @@ export default function ManagerTimesheetsPage() {
             {([["list", "List", ListIcon], ["calendar", "Calendar", CalendarRange]] as const).map(([mode, label, Icon]) => (
                 <button
                     key={mode}
-                    onClick={() => setViewMode(mode)}
+                    onClick={() => {
+                        setViewMode(mode);
+                        if (mode === "calendar") setSearch("");
+                    }}
                     aria-pressed={viewMode === mode}
                     // The label is the accessible name once the text is
                     // hidden, and aria-pressed still carries which one
@@ -758,7 +780,7 @@ export default function ManagerTimesheetsPage() {
             {/* Only when a filter narrows the cards. The bar below already
                 names the dates; repeating them here was noise, but "Pending
                 only" or a single name is something a card cannot say. */}
-            {(employeeFilter !== "all" || statusFilter !== "all") && (
+            {(employeeFilter !== "all" || statusFilter !== "all" || search.trim() !== "") && (
                 <p className="mb-2 text-xs text-[hsl(var(--muted-foreground))]" aria-live="polite">
                     Overview for <span className="font-semibold text-[hsl(var(--foreground))]">{scopeLabel}</span>
                 </p>
@@ -882,6 +904,10 @@ export default function ManagerTimesheetsPage() {
                 viewerEmployeeId={viewerEmployeeId}
                 selectedIds={effectiveSelected}
                 onToggleSelect={toggleSelect}
+                selectableCount={selectableIds.length}
+                onToggleAll={select => setSelectedIds(select ? new Set(selectableIds) : new Set())}
+                onSearchChange={setSearch}
+                onMatchRoster={ts => setConfirmAction({ kind: "match-roster", ts })}
                 onRowClick={setDetailTs}
                 onEdit={openEditDialog}
                 onApprove={ts => setConfirmAction({ kind: "approve", ts })}
@@ -905,7 +931,9 @@ export default function ManagerTimesheetsPage() {
                 onApprove={() => setConfirmAction({ kind: "bulk-approve", count: effectiveSelected.size })}
                 onReject={() => setConfirmAction({ kind: "bulk-reject", count: effectiveSelected.size })}
                 onMatchRoster={() => setConfirmAction({ kind: "bulk-match-roster", count: effectiveSelected.size })}
-                onSelectAll={() => setSelectedIds(new Set(selectableIds))}
+                // The desktop list has its select-all in the table header; the
+                // calendar and the phone cards have no header, so it lives here.
+                onSelectAll={viewMode === "calendar" || isMobile ? () => setSelectedIds(new Set(selectableIds)) : undefined}
                 onClear={() => setSelectedIds(new Set())}
             />
 

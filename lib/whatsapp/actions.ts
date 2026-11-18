@@ -12,6 +12,11 @@ import { decideAttendanceEditRequest, deleteAttendanceLog, updateAttendanceLog }
 import { removeShiftTask, updateShiftTask } from '@/lib/shift-task-actions';
 import { deleteDailyOrderTask, updateDailyOrderTask } from '@/lib/daily-order-actions';
 import { createShift, deleteShift, publishShifts, updateShift } from '@/lib/shift-actions';
+import { copyShiftsRange, daysBetween } from '@/lib/roster-copy-actions';
+import { decideSalesEntry, ownerDiscardSentBack, ownerFixAndApprove } from '@/lib/sales-approval-server';
+import { SALES_REJECTION_REASON_MAX } from '@/lib/sales-approval';
+import { actionFail, actionOk } from '@/lib/action-result';
+import { addDaysToDate } from '@/lib/business-time';
 import { buildShiftTimes, businessNow, hasShiftEnded, hasShiftStarted, localDateOf, moveShiftToDate } from '@/lib/business-time';
 import type { AssistantArea, AssistantModules } from './access';
 
@@ -685,6 +690,83 @@ const publishShiftsAction: ActionDef = {
     },
 };
 
+/** "Mon 16 Nov" for a plain YYYY-MM-DD date. */
+function dayLabel(date: string): string {
+    const [y, m, d] = date.split('-').map(Number);
+    return new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d)));
+}
+
+/**
+ * Copy a period of shifts (typically last week onto next week) as DRAFTS,
+ * through lib/roster-copy-actions.ts — the same rules as the Roster screen's
+ * copy. One confirmation for the whole copy, instead of one per shift.
+ */
+const copyShiftsAction: ActionDef = {
+    name: 'copy_shifts',
+    area: 'team_roster',
+    need: 'write',
+    description: 'Copy every shift in a date range (e.g. this week) to start on another date (e.g. next Monday), as DRAFTS: nobody is notified until they are published. Each copy keeps its person, times and tasks. Copies that would overlap another shift, fall on approved leave, belong to an inactive employee, start in the past or land in a locked roster are skipped and reported. Use this for "copy this week to next week" instead of adding shifts one by one. Proposes the change; the owner must reply YES before anything happens.',
+    parameters: {
+        type: 'object',
+        properties: {
+            source_from: { type: 'string', description: 'First day to copy from, YYYY-MM-DD.' },
+            source_to: { type: 'string', description: 'Last day to copy from, inclusive, YYYY-MM-DD.' },
+            target_start: { type: 'string', description: 'Where source_from lands, YYYY-MM-DD. E.g. the Monday of next week.' },
+            keep_assigned: { type: 'boolean', description: 'Keep each shift assigned to the same person. Default true; false copies them as open shifts.' },
+        },
+        required: ['source_from', 'source_to', 'target_start'],
+    },
+    async propose(ctx, args) {
+        const { source_from, source_to, target_start } = args;
+        if (![source_from, source_to, target_start].every((d) => typeof d === 'string' && DATE_RE.test(d))) {
+            return { ok: false, error: 'I need the dates as YYYY-MM-DD: the first and last day to copy, and the day the copy starts.' };
+        }
+        if (source_to < source_from) return { ok: false, error: 'The last day to copy is before the first.' };
+        const span = daysBetween(source_from, source_to);
+        if (span > 30) return { ok: false, error: 'That is more than a month. Copy up to 31 days at a time.' };
+        if (target_start === source_from) return { ok: false, error: 'Pick a different start date to copy the shifts to.' };
+        if (target_start < ctx.today) return { ok: false, error: 'The copy would start in the past. Pick a start date from today on.' };
+
+        const { data, error } = await ctx.admin
+            .from('Shift')
+            .select('shift_id, shift_status')
+            .eq('business_id', ctx.actor.business_id)
+            .gte('shift_date', source_from)
+            .lte('shift_date', source_to);
+        if (error) return { ok: false, error: 'I could not read the roster for those dates. Please try again.' };
+        const count = data?.length ?? 0;
+        if (count === 0) return { ok: false, error: `There are no shifts between ${dayLabel(source_from)} and ${dayLabel(source_to)} to copy.` };
+
+        const keep = args.keep_assigned !== false;
+        const targetEnd = addDaysToDate(target_start, span);
+        return {
+            ok: true,
+            summary:
+                `Copy ${count} shift${count === 1 ? '' : 's'} from ${dayLabel(source_from)} – ${dayLabel(source_to)} to ${dayLabel(target_start)} – ${dayLabel(targetEnd)} as drafts` +
+                `${keep ? ', each with the same person' : ', as open (unassigned) shifts'}? Nobody is notified until you publish. ` +
+                'Any that would overlap, fall on approved leave or are in the past are skipped.',
+            args: { source_from, source_to, target_start, keep_assigned: keep, copy_tasks: true },
+        };
+    },
+    async execute(ctx, args) {
+        const result = await copyShiftsRange(ctx.admin, ctx.actor, {
+            source_from: args.source_from,
+            source_to: args.source_to,
+            target_start: args.target_start,
+            keep_assigned: args.keep_assigned !== false,
+            copy_tasks: true,
+        });
+        if (!result.ok) return result;
+        const data = result.data as { copiedCount?: number; overlapDetails?: string[] };
+        const copied = data?.copiedCount ?? 0;
+        const reasons = data?.overlapDetails ?? [];
+        const skippedText = reasons.length
+            ? ` ${reasons.length} skipped: ${reasons.slice(0, 5).join('; ')}${reasons.length > 5 ? `; and ${reasons.length - 5} more` : ''}`
+            : '';
+        return { ...result, message: `Copied ${copied} shift${copied === 1 ? '' : 's'} as drafts.${skippedText}` };
+    },
+};
+
 const deleteShiftAction: ActionDef = {
     name: 'delete_shift',
     area: 'team_roster',
@@ -856,6 +938,185 @@ const deleteLeaveAction: ActionDef = {
     },
 };
 
+// ── Sales (2026-11-18) ──────────────────────────────────────────────────────
+
+const money = (n: unknown) => `$${(Number(n) || 0).toFixed(2)}`;
+
+interface SaleRow {
+    shift_sale_id: string;
+    shift_id: string;
+    checklist_item_id: string | null;
+    trading_date: string;
+    operator_label: string | null;
+    cash_sales: number | null;
+    eftpos_sales: number | null;
+    variance_flagged: boolean | null;
+    approval_status: string | null;
+}
+
+/**
+ * One shift's Sales Entry: the task id (carried by clerk 1's row) and the
+ * clerk rows in the wanted state. Scoped to the business.
+ */
+async function loadSalesEntry(ctx: ActionContext, rawShiftId: unknown, status: 'pending' | 'rejected') {
+    const shiftId = validId(rawShiftId);
+    if (!shiftId) return { error: 'I need the shift id from get_sales_entries.' } as const;
+    const { data, error } = await ctx.admin
+        .from('ShiftSale')
+        .select('shift_sale_id, shift_id, checklist_item_id, trading_date, operator_label, cash_sales, eftpos_sales, variance_flagged, approval_status')
+        .eq('business_id', ctx.actor.business_id)
+        .eq('shift_id', shiftId);
+    if (error) return { error: 'I could not read that sales entry. Please try again.' } as const;
+    const rows = (data ?? []) as SaleRow[];
+    const itemId = rows.find((r) => r.checklist_item_id)?.checklist_item_id ?? null;
+    if (!itemId) return { error: 'That sales entry was not found.' } as const;
+    const inState = rows.filter((r) => (r.approval_status ?? 'approved') === status);
+    if (inState.length === 0) {
+        return { error: status === 'pending' ? 'Nothing on that shift is waiting for approval.' : 'Nothing on that shift has been sent back.' } as const;
+    }
+    const day = formatLeaveDay(inState[0].trading_date);
+    const clerks = inState
+        .map((r) => `${r.operator_label || 'Clerk'}: cash ${money(r.cash_sales)}, EFTPOS ${money(r.eftpos_sales)}${r.variance_flagged ? ' (cash mismatch flagged)' : ''}`)
+        .join('; ');
+    return { shiftId, itemId, rows: inState, day, clerks } as const;
+}
+
+const toActionResult = (r: { ok: true; rows?: number } | { ok: false; status: number; error: string }, message: string) =>
+    r.ok ? actionOk(null, message) : actionFail(r.status, r.error);
+
+const decideSalesEntryAction: ActionDef = {
+    name: 'decide_sales_entry',
+    area: 'sales',
+    need: 'write',
+    description: 'Approve submitted takings for a shift (they then count in the sales totals), or send them back to the person who entered them with a reason so they fix and resubmit. Use get_sales_entries for the shift id. Proposes the change; the owner must reply YES before anything happens.',
+    parameters: {
+        type: 'object',
+        properties: {
+            shift_id: idParam('shift (from get_sales_entries)'),
+            decision: { type: 'string', enum: ['approve', 'reject'] },
+            reason: { type: 'string', description: 'Required to reject: what to fix. Shown to the employee.' },
+        },
+        required: ['shift_id', 'decision'],
+    },
+    async propose(ctx, args) {
+        if (args.decision !== 'approve' && args.decision !== 'reject') return { ok: false, error: 'Say whether to approve or send back the takings.' };
+        const found = await loadSalesEntry(ctx, args.shift_id, 'pending');
+        if ('error' in found) return { ok: false, error: found.error as string };
+        if (args.decision === 'approve') {
+            return {
+                ok: true,
+                summary: `Approve the takings for ${found.day} (${found.clerks})? They will count in your sales totals.`,
+                args: { shift_id: found.shiftId, item_id: found.itemId, decision: 'approve', reason: null },
+            };
+        }
+        const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+        if (!reason) return { ok: false, error: 'Say why the takings are being sent back, so the employee knows what to fix.' };
+        if (reason.length > SALES_REJECTION_REASON_MAX) return { ok: false, error: `Keep the reason under ${SALES_REJECTION_REASON_MAX} characters.` };
+        return {
+            ok: true,
+            summary: `Send back the takings for ${found.day} (${found.clerks}) with the reason "${reason}"? The employee is told to fix and resubmit.`,
+            args: { shift_id: found.shiftId, item_id: found.itemId, decision: 'reject', reason },
+        };
+    },
+    async execute(ctx, args) {
+        const r = await decideSalesEntry({ authUser: ctx.actor, shiftId: args.shift_id, itemId: args.item_id, decision: args.decision, reason: args.reason ?? null });
+        return r.ok
+            ? actionOk(null, r.status === 'approved' ? `Takings approved (${r.rows} clerk${r.rows === 1 ? '' : 's'})` : 'Takings sent back to the employee')
+            : actionFail(r.status, r.error);
+    },
+};
+
+const correctSalesEntryAction: ActionDef = {
+    name: 'correct_sales_entry',
+    area: 'sales',
+    need: 'write',
+    description: 'Correct the cash and EFTPOS figures on SENT-BACK takings and approve them in one step, instead of waiting for the employee to resubmit. The original figures are kept as a correction record. Use get_sales_entries (status rejected) for the shift id and each clerk\'s shift_sale_id. Proposes the change; the owner must reply YES before anything happens.',
+    parameters: {
+        type: 'object',
+        properties: {
+            shift_id: idParam('shift (from get_sales_entries)'),
+            clerks: {
+                type: 'array',
+                description: 'One entry per clerk to correct.',
+                items: {
+                    type: 'object',
+                    properties: {
+                        shift_sale_id: { type: 'string' },
+                        cash_sales: { type: 'number', description: 'Cash sales in dollars (the safe drop).' },
+                        eftpos_sales: { type: 'number', description: 'EFTPOS sales in dollars.' },
+                    },
+                    required: ['shift_sale_id'],
+                },
+            },
+        },
+        required: ['shift_id', 'clerks'],
+    },
+    async propose(ctx, args) {
+        const found = await loadSalesEntry(ctx, args.shift_id, 'rejected');
+        if ('error' in found) return { ok: false, error: found.error as string };
+        const list = Array.isArray(args.clerks) ? args.clerks : [];
+        const byId = new Map(found.rows.map((r) => [r.shift_sale_id, r]));
+        const edits: Array<{ shift_sale_id: string; cash_sales: number | null; eftpos_sales: number | null }> = [];
+        const lines: string[] = [];
+        for (const c of list) {
+            const row = byId.get(String(c?.shift_sale_id ?? ''));
+            if (!row) return { ok: false, error: 'One of those clerks is not a sent-back entry on that shift. Use get_sales_entries with status rejected.' };
+            const num = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v));
+            const cash = num(c.cash_sales);
+            const card = num(c.eftpos_sales);
+            if ([cash, card].some((v) => v !== null && (!Number.isFinite(v) || v < 0))) return { ok: false, error: 'Amounts must be $0 or more.' };
+            if (cash === null && card === null) return { ok: false, error: `Give cash, EFTPOS or both for ${row.operator_label || 'the clerk'}.` };
+            const newCash = cash ?? (Number(row.cash_sales) || 0);
+            const newCard = card ?? (Number(row.eftpos_sales) || 0);
+            edits.push({ shift_sale_id: row.shift_sale_id, cash_sales: newCash, eftpos_sales: newCard });
+            lines.push(`${row.operator_label || 'Clerk'}: cash ${money(row.cash_sales)} → ${money(newCash)}, EFTPOS ${money(row.eftpos_sales)} → ${money(newCard)}`);
+        }
+        if (edits.length === 0) return { ok: false, error: 'Say which clerk figures to correct.' };
+        return {
+            ok: true,
+            summary: `Correct and approve the sent-back takings for ${found.day}?\n${lines.map((l) => `- ${l}`).join('\n')}\nThe original figures are kept on record and the employee is told.`,
+            args: { shift_id: found.shiftId, item_id: found.itemId, clerks: edits },
+        };
+    },
+    async execute(ctx, args) {
+        const r = await ownerFixAndApprove({ authUser: ctx.actor, shiftId: args.shift_id, itemId: args.item_id, clerks: args.clerks ?? [] });
+        return toActionResult(r, 'Takings corrected and approved');
+    },
+};
+
+const discardSalesEntryAction: ActionDef = {
+    name: 'delete_sales_entry',
+    area: 'sales',
+    need: 'delete',
+    description: 'Delete SENT-BACK takings for a shift entirely (figures and photos), e.g. a duplicate or a test entry. Only sent-back entries can be deleted. Proposes the change; the owner must reply YES before anything happens.',
+    parameters: { type: 'object', properties: { shift_id: idParam('shift (from get_sales_entries)') }, required: ['shift_id'] },
+    async propose(ctx, args) {
+        const found = await loadSalesEntry(ctx, args.shift_id, 'rejected');
+        if ('error' in found) return { ok: false, error: found.error as string };
+        return {
+            ok: true,
+            summary: `Delete the sent-back takings for ${found.day} (${found.clerks})? The figures and docket photos are removed and cannot be recovered.`,
+            args: { shift_id: found.shiftId, item_id: found.itemId },
+        };
+    },
+    async execute(ctx, args) {
+        const r = await ownerDiscardSentBack({ authUser: ctx.actor, shiftId: args.shift_id, itemId: args.item_id });
+        return toActionResult(r, 'Sent-back takings deleted');
+    },
+};
+
+/**
+ * Full access on Approvals: take a leave request out of the queue. The same
+ * propose/execute as Leave's delete_leave_request (same rules, same refusal
+ * once paid), offered under Approvals so that level means something.
+ */
+const removeLeaveFromQueueAction: ActionDef = {
+    ...deleteLeaveAction,
+    name: 'remove_leave_request',
+    area: 'team_approvals',
+    description: 'Remove a leave request from the approvals queue entirely (not possible once paid in a payroll run). Use the request id from get_pending_approvals. Proposes the change; the owner must reply YES before anything happens.',
+};
+
 // ── Attendance ──────────────────────────────────────────────────────────────
 
 const EVENT_WORDS: Record<string, string> = { CLOCK_IN: 'clock-in', CLOCK_OUT: 'clock-out', BREAK_START: 'break start', BREAK_END: 'break end' };
@@ -936,10 +1197,15 @@ export const ACTIONS: ActionDef[] = [
     addShift,
     changeShift,
     publishShiftsAction,
+    copyShiftsAction,
     deleteShiftAction,
     recordLeave,
     cancelLeave,
     deleteLeaveAction,
+    removeLeaveFromQueueAction,
+    decideSalesEntryAction,
+    correctSalesEntryAction,
+    discardSalesEntryAction,
     correctClockTime,
     deleteClockEntry,
 ];

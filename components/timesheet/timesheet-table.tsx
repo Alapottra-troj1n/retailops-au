@@ -5,8 +5,15 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn, formatDecimalHours } from "@/lib/utils";
-import { TimesheetFlags, hasWarning } from "./timesheet-flags";
-import { CheckCircle, XCircle, Pencil, Lock, CalendarDays } from "lucide-react";
+import { TimesheetFlags, TimesheetFlagsCompact, hasWarning } from "./timesheet-flags";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { CheckCircle, XCircle, Pencil, Lock, CalendarDays, CalendarCheck, MoreHorizontal, LockOpen } from "lucide-react";
 import type { TimeSheet } from "@/types/database";
 
 /* ============================================
@@ -40,6 +47,10 @@ interface TimesheetTableProps {
     onReject?: (ts: TimesheetRecord) => void;
     onEdit?: (ts: TimesheetRecord) => void;
     onUnapprove?: (ts: TimesheetRecord) => void;
+    /** Replace this row's worked hours with its rostered shift (confirmed by the page). */
+    onMatchRoster?: (ts: TimesheetRecord) => void;
+    /** The search box's text, so the page's summary cards can follow it. */
+    onSearchChange?: (search: string) => void;
     filters?: React.ReactNode;
     actions?: React.ReactNode;
     emptyMessage?: string;
@@ -54,6 +65,24 @@ interface TimesheetTableProps {
      */
     selectedIds?: Set<string>;
     onToggleSelect?: (id: string) => void;
+    /**
+     * Header select-all. `selectableCount` is every row in view a bulk action
+     * could touch (all pages, after filters and search); `onToggleAll(true)`
+     * selects them, `false` clears.
+     */
+    selectableCount?: number;
+    onToggleAll?: (select: boolean) => void;
+}
+
+/** The fields the search box looks in; the page's cards use the same test. */
+export const TIMESHEET_SEARCH_KEYS = ["employee_name", "date", "flags", "notes"] as const;
+
+/** Does this record match the search box text? Same rule as DataTable's search. */
+export function matchesTimesheetSearch(ts: TimesheetRecord, search: string): boolean {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    const row: Record<string, unknown> = { ...ts, employee_name: employeeName(ts) };
+    return TIMESHEET_SEARCH_KEYS.some(key => String(row[key] ?? "").toLowerCase().includes(q));
 }
 
 /**
@@ -133,126 +162,176 @@ const employeeInitials = (ts: TimesheetRecord) =>
 
 /* ── Row actions ────────────────────────────────────────── */
 
+type ActionHandlers = Pick<
+    TimesheetTableProps,
+    "role" | "viewerEmployeeId" | "onApprove" | "onReject" | "onEdit" | "onUnapprove" | "onMatchRoster"
+>;
+
+/**
+ * LOAD-BEARING. `DataTable` puts its onClick on the row, so a click on any
+ * control in a cell bubbles up and opens the detail dialog on top of whatever
+ * the control did. That is the stacked-dialog bug from the visitor log — every
+ * control in a row stops propagation.
+ */
+const stopRow = (e: React.SyntheticEvent) => e.stopPropagation();
+
+/**
+ * The Actions cell: Approve as the one always-visible button, everything else
+ * in a "More actions" menu.
+ *
+ * It used to be Edit, Reject and Approve as three 44px buttons, plus a divider,
+ * which with the notes chips pushed the table into a horizontal scroll. Approve
+ * stays out because it is what this screen is for; Edit, Match roster hours and
+ * Reject are one click further, with Reject last and in the danger tone so it
+ * is never the item the pointer lands on by accident.
+ */
 function RowActions({
-    ts, role, viewerEmployeeId, onApprove, onReject, onEdit, onUnapprove, compact,
-}: Pick<TimesheetTableProps, "role" | "viewerEmployeeId" | "onApprove" | "onReject" | "onEdit" | "onUnapprove"> & {
+    ts, role, viewerEmployeeId, onApprove, onReject, onEdit, onUnapprove, onMatchRoster, compact,
+}: ActionHandlers & {
     ts: TimesheetRecord;
     /**
      * Phone layout: render the single primary action only.
      *
      * Three 44px buttons on a 390px card left 72px for the employee name, so
-     * every name in the list was clipped — "JASMIN…", "jasmin jj…" — and the one
-     * column you need to identify a record by was the one being sacrificed.
-     * Reject and Edit move into the detail sheet, which the card already opens.
+     * every name in the list was clipped. Reject, Edit and Match roster live in
+     * the detail sheet, which the card already opens.
      */
     compact?: boolean;
 }) {
     const isApproved = ts.status === "approved";
+    const who = `${employeeName(ts)} on ${formatCalendarDate(ts.date)}`;
 
     /**
      * A manager may correct their own hours but not approve or reject them —
-     * the API enforces this with a 403, so the buttons must not be offered.
+     * the API enforces this with a 403, so those are not offered.
      */
     const isOwnRecord = !!viewerEmployeeId && ts.employee_id === viewerEmployeeId;
     const canDecide = !(role === "manager" && isOwnRecord);
-
-    /**
-     * LOAD-BEARING. `DataTable` puts its onClick on the row, so a click on any
-     * button in a cell bubbles up and opens the detail dialog on top of whatever
-     * the button did. That is the stacked-dialog bug from the visitor log — do
-     * not remove.
-     */
-    const stop = (fn?: (ts: TimesheetRecord) => void) => (e: React.MouseEvent) => {
-        e.stopPropagation();
-        fn?.(ts);
-    };
+    const hasRoster = ts.rostered_hours != null && Number(ts.rostered_hours) > 0;
 
     if (isApproved) {
-        // The route returns 409 on editing an approved timesheet, so offering an
-        // Edit button here would be offering a guaranteed failure. Only an owner
-        // can reopen it.
+        // The route returns 409 on editing an approved timesheet, so there is
+        // nothing to offer but Reopen, and only to an owner.
         return (
-            <div className="flex items-center justify-end gap-1">
+            <div className="flex items-center justify-end">
                 {role === "owner" && onUnapprove ? (
                     <Button
                         size="sm"
                         variant="ghost"
-                        onClick={stop(onUnapprove)}
-                        className="h-11 gap-1.5 text-[hsl(var(--muted-foreground))]"
-                        aria-label={`Reopen timesheet for ${employeeName(ts)} on ${formatCalendarDate(ts.date)}`}
+                        onClick={e => { stopRow(e); onUnapprove(ts); }}
+                        className={cn(
+                            "gap-1.5 text-xs text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                            compact ? "h-11 w-11 p-0" : "h-9 w-9 p-0 xl:w-auto xl:px-2"
+                        )}
+                        aria-label={`Reopen timesheet for ${who}`}
+                        title="Approved and locked. Reopen to edit."
                     >
-                        <Lock size={14} aria-hidden="true" />
-                        <span className="hidden xl:inline">Reopen</span>
+                        <LockOpen size={compact ? 18 : 14} aria-hidden="true" />
+                        {!compact && <span className="hidden xl:inline">Reopen</span>}
                     </Button>
                 ) : (
                     <span
-                        className="inline-flex h-11 items-center gap-1.5 px-2 text-xs text-[hsl(var(--muted-foreground))]"
+                        className="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-[hsl(var(--muted-foreground))]"
                         title="Approved timesheets are locked. An owner can reopen it for editing."
                     >
                         <Lock size={14} aria-hidden="true" />
-                        <span className="hidden xl:inline">Locked</span>
+                        <span className={compact ? "sr-only" : "hidden xl:inline"}>Locked</span>
                     </span>
                 )}
             </div>
         );
     }
 
-    if (!canDecide) {
-        return (
-            <div className="flex items-center justify-end gap-1">
-                <span
-                    className="inline-flex h-11 items-center px-2 text-xs text-[hsl(var(--muted-foreground))]"
-                    title="You cannot approve your own timesheet. An owner must review it."
-                >
-                    Owner review
-                </span>
-            </div>
-        );
-    }
-
-    // Phone: approve is the one action worth a permanent slot. The rest are a
-    // tap away in the sheet.
+    // Phone: approve is the one action worth a permanent slot.
     if (compact) {
-        return onApprove ? (
-            <Button size="sm" variant="ghost" onClick={stop(onApprove)}
+        return canDecide && onApprove ? (
+            <Button size="sm" variant="ghost" onClick={e => { stopRow(e); onApprove(ts); }}
                 className="h-11 w-11 shrink-0 p-0 text-[hsl(var(--success))]"
-                aria-label={`Approve timesheet for ${employeeName(ts)} on ${formatCalendarDate(ts.date)}`}>
+                aria-label={`Approve timesheet for ${who}`}>
                 <CheckCircle size={18} aria-hidden="true" />
             </Button>
         ) : null;
     }
 
+    const showMenu = !!onEdit || !!onMatchRoster || (canDecide && !!onReject);
+
     return (
         <div className="flex items-center justify-end gap-1">
-            {onEdit && (
-                <Button size="sm" variant="ghost" onClick={stop(onEdit)} className="h-11 w-11 p-0"
-                    aria-label={`Edit timesheet for ${employeeName(ts)} on ${formatCalendarDate(ts.date)}`}>
-                    <Pencil size={15} aria-hidden="true" />
+            {canDecide && onApprove ? (
+                /* Keeps the bright accent: as an icon it only has to clear 3:1
+                   (it measures 3.8), and the saturated green is what makes it
+                   findable at a glance down a column. */
+                <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={e => { stopRow(e); onApprove(ts); }}
+                    className="h-9 w-9 p-0 text-[hsl(var(--success))] hover:bg-[hsl(var(--success-light))]"
+                    aria-label={`Approve timesheet for ${who}`}
+                    title="Approve"
+                >
+                    <CheckCircle size={17} aria-hidden="true" />
                 </Button>
-            )}
-            {/* These two keep the bright accent, not the darker -fg text token:
-                as icons they only have to clear 3:1 (they measure 3.8 and 3.3),
-                and at 15px the saturated red/green is what makes reject and
-                approve tellable apart at a glance. */}
-            {onReject && (
-                <Button size="sm" variant="ghost" onClick={stop(onReject)}
-                    className="h-11 w-11 p-0 text-[hsl(var(--danger))]"
-                    aria-label={`Reject timesheet for ${employeeName(ts)} on ${formatCalendarDate(ts.date)}`}>
-                    <XCircle size={15} aria-hidden="true" />
-                </Button>
-            )}
-            {/* Approve pays someone. Reject sat 4px from it, so the two
-                irreversible-feeling decisions were a thumb-width apart; this
-                gives the destructive one its own group. */}
-            {onReject && onApprove && (
-                <span className="mx-0.5 h-5 w-px shrink-0 bg-[hsl(var(--border))]" aria-hidden="true" />
-            )}
-            {onApprove && (
-                <Button size="sm" variant="ghost" onClick={stop(onApprove)}
-                    className="h-11 w-11 p-0 text-[hsl(var(--success))]"
-                    aria-label={`Approve timesheet for ${employeeName(ts)} on ${formatCalendarDate(ts.date)}`}>
-                    <CheckCircle size={15} aria-hidden="true" />
-                </Button>
+            ) : !canDecide ? (
+                <span
+                    className="inline-flex h-9 items-center px-1.5 text-xs text-[hsl(var(--muted-foreground))]"
+                    title="You cannot approve your own timesheet. An owner must review it."
+                >
+                    Owner review
+                </span>
+            ) : null}
+
+            {showMenu && (
+                <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                        <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={stopRow}
+                            className="h-9 w-9 p-0 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] data-[state=open]:bg-[hsl(var(--muted))] data-[state=open]:text-[hsl(var(--foreground))]"
+                            aria-label={`More actions for ${who}`}
+                            title="More actions"
+                        >
+                            <MoreHorizontal size={17} aria-hidden="true" />
+                        </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-56" onClick={stopRow}>
+                        {onEdit && (
+                            <DropdownMenuItem onSelect={() => onEdit(ts)} className="h-9 cursor-pointer">
+                                <Pencil size={15} aria-hidden="true" className="text-[hsl(var(--muted-foreground))]" />
+                                Edit hours
+                            </DropdownMenuItem>
+                        )}
+                        {onMatchRoster && (
+                            <DropdownMenuItem
+                                onSelect={() => onMatchRoster(ts)}
+                                disabled={!hasRoster}
+                                className="cursor-pointer items-start py-2"
+                            >
+                                <CalendarCheck size={15} aria-hidden="true" className="mt-0.5 text-[hsl(var(--muted-foreground))]" />
+                                <span className="min-w-0">
+                                    <span className="block">Match roster hours</span>
+                                    <span className="block text-xs text-[hsl(var(--muted-foreground))]">
+                                        {hasRoster
+                                            ? `Use the rostered ${formatTimeRange(ts.rostered_start, ts.rostered_end)}`
+                                            : "No rostered shift to match"}
+                                    </span>
+                                </span>
+                            </DropdownMenuItem>
+                        )}
+                        {canDecide && onReject && (
+                            <>
+                                {(onEdit || onMatchRoster) && <DropdownMenuSeparator />}
+                                <DropdownMenuItem
+                                    onSelect={() => onReject(ts)}
+                                    className="h-9 cursor-pointer text-[hsl(var(--danger-fg))] focus:bg-[hsl(var(--danger-light))] focus:text-[hsl(var(--danger-fg))]"
+                                >
+                                    <XCircle size={15} aria-hidden="true" />
+                                    Reject
+                                </DropdownMenuItem>
+                            </>
+                        )}
+                    </DropdownMenuContent>
+                </DropdownMenu>
             )}
         </div>
     );
@@ -270,12 +349,16 @@ export function TimesheetTable({
     onReject,
     onEdit,
     onUnapprove,
+    onMatchRoster,
+    onSearchChange,
     filters,
     actions,
     emptyMessage = "No timesheets for this period",
     maxHeight = "calc(100vh - 430px)",
     selectedIds,
     onToggleSelect,
+    selectableCount = 0,
+    onToggleAll,
 }: TimesheetTableProps) {
     const showEmployee = role !== "employee";
     const canAct = role === "owner" || role === "manager";
@@ -319,6 +402,40 @@ export function TimesheetTable({
     };
 
     /**
+     * Select-all in the header, where a table's select-all is expected, rather
+     * than in the floating bar that only appears after the first tick. Covers
+     * every selectable row in view (all pages, after filters and search), and
+     * is part-ticked when only some are.
+     */
+    const selectedInView = selectedIds?.size ?? 0;
+    const allChecked = selectableCount > 0 && selectedInView >= selectableCount;
+    const someChecked = selectedInView > 0 && !allChecked;
+    const headerBoxRef = React.useRef<HTMLInputElement>(null);
+    React.useEffect(() => {
+        if (headerBoxRef.current) headerBoxRef.current.indeterminate = someChecked;
+    }, [someChecked]);
+
+    const headerSelect = onToggleAll ? (
+        <label
+            className={cn(
+                "-my-2 flex h-11 w-11 shrink-0 items-center justify-center",
+                selectableCount === 0 ? "cursor-not-allowed opacity-30" : "cursor-pointer"
+            )}
+            title={selectableCount === 0 ? "Nothing here can be selected: approved timesheets are locked." : undefined}
+        >
+            <input
+                ref={headerBoxRef}
+                type="checkbox"
+                checked={allChecked}
+                disabled={selectableCount === 0}
+                onChange={() => onToggleAll(!allChecked)}
+                aria-label={allChecked ? "Clear selection" : `Select all ${selectableCount} timesheets`}
+                className="h-3.5 w-3.5 cursor-pointer rounded border-[hsl(var(--border))] accent-[hsl(var(--brand))] disabled:cursor-not-allowed"
+            />
+        </label>
+    ) : undefined;
+
+    /**
      * The API nulls `gross_pay` for a manager viewing someone else's record.
      * Rendering that as "$0.00" is indistinguishable from a genuinely unpaid
      * shift, so redacted values show an em dash instead.
@@ -336,7 +453,8 @@ export function TimesheetTable({
             ? [{
                 key: "select",
                 label: "",
-                className: "w-11",
+                header: headerSelect,
+                className: "w-11 pr-0",
                 render: (ts: TimesheetRecord) => <SelectBox ts={ts} />,
             } as Column<TimesheetRecord>]
             : []),
@@ -348,9 +466,12 @@ export function TimesheetTable({
                 key: "employee_name",
                 label: "Employee",
                 sortable: true,
+                className: "px-3 xl:px-4",
                 render: (ts: TimesheetRecord) => (
                     <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs font-bold">
+                        {/* The initials repeat the name; below xl their 42px is
+                            what keeps the Actions column on screen beside the sidebar. */}
+                        <span aria-hidden="true" className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--brand-light))] text-[hsl(var(--brand))] text-xs font-bold xl:flex">
                             {employeeInitials(ts)}
                         </span>
                         <span className="min-w-0">
@@ -369,6 +490,7 @@ export function TimesheetTable({
             key: "date",
             label: "Date",
             sortable: true,
+            className: "px-3 xl:px-4",
             render: ts => (
                 <span className="whitespace-nowrap">
                     {formatCalendarDate(ts.date, { weekday: "short", day: "numeric", month: "short" })}
@@ -376,20 +498,21 @@ export function TimesheetTable({
             ),
         },
         {
-            key: "rostered",
-            label: "Rostered",
-            render: ts => (
-                <span className="tabular-nums whitespace-nowrap text-[hsl(var(--muted-foreground))]">
-                    {formatTimeRange(ts.rostered_start, ts.rostered_end)}
-                </span>
-            ),
-        },
-        {
+            // Rostered and Actual were two columns; side by side they cost
+            // ~260px of a row that already ran off the screen. Stacked, the
+            // clock times lead and the roster sits under them as the reference,
+            // which is also the order the comparison is read in.
             key: "actual",
-            label: "Actual",
+            label: "Shift",
+            className: "px-3 xl:px-4",
             render: ts => (
-                <span className="tabular-nums whitespace-nowrap">
-                    {formatTimeRange(ts.actual_start, ts.actual_end)}
+                <span className="block whitespace-nowrap leading-tight">
+                    <span className="block tabular-nums">{formatTimeRange(ts.actual_start, ts.actual_end)}</span>
+                    <span className="block text-xs tabular-nums text-[hsl(var(--muted-foreground))]">
+                        {ts.rostered_start || ts.rostered_end
+                            ? `Rostered ${formatTimeRange(ts.rostered_start, ts.rostered_end)}`
+                            : "Not rostered"}
+                    </span>
                 </span>
             ),
         },
@@ -398,7 +521,7 @@ export function TimesheetTable({
             label: "Hours",
             sortable: true,
             // Tabular figures so the column does not jitter between rows.
-            className: "text-right",
+            className: "px-3 text-right xl:px-4",
             render: ts => (
                 <span className="tabular-nums font-semibold">{formatDecimalHours(ts.actual_hours)}</span>
             ),
@@ -407,25 +530,28 @@ export function TimesheetTable({
             key: "gross_pay",
             label: "Gross",
             sortable: true,
-            className: "text-right",
+            className: "px-3 text-right xl:px-4",
             render: payCell,
         },
         {
             key: "status",
             label: "Status",
             sortable: true,
+            className: "px-3 xl:px-4",
             render: ts => <StatusBadge status={ts.status || "pending"} />,
         },
         {
             key: "flags",
             label: "Notes",
-            render: ts => <TimesheetFlags flags={ts.flags} max={2} />,
+            className: "px-3 xl:px-4",
+            render: ts => <TimesheetFlagsCompact flags={ts.flags} />,
         },
         ...(canAct
             ? [{
                 key: "actions",
-                label: "",
-                className: "text-right",
+                label: "Actions",
+                header: <span className="sr-only">Actions</span>,
+                className: "w-24 pl-2 pr-3 text-right xl:pr-4",
                 render: (ts: TimesheetRecord) => (
                     <RowActions
                         ts={ts}
@@ -435,6 +561,7 @@ export function TimesheetTable({
                         onReject={onReject}
                         onEdit={onEdit}
                         onUnapprove={onUnapprove}
+                        onMatchRoster={onMatchRoster}
                     />
                 ),
             } as Column<TimesheetRecord>]
@@ -533,7 +660,8 @@ export function TimesheetTable({
             loading={loading}
             searchable
             searchPlaceholder="Search by employee, date or note…"
-            searchKeys={["employee_name", "date", "flags", "notes"]}
+            searchKeys={[...TIMESHEET_SEARCH_KEYS]}
+            onSearchChange={onSearchChange}
             emptyMessage={emptyMessage}
             emptyIcon={<CalendarDays size={40} aria-hidden="true" />}
             onRowClick={onRowClick}
