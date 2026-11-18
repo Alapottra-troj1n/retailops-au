@@ -1,11 +1,11 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { ShieldCheck, Eye, EyeOff, Lock } from "lucide-react";
+import { ShieldCheck, Eye, EyeOff, Lock, PencilLine } from "lucide-react";
 import { getAuthUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadClient, validateAuthorizeRequest, withParams } from "@/lib/mcp/oauth";
 import { OWNER_ONLY_REASON } from "@/lib/mcp/server";
-import { ASSISTANT_MODULES, normaliseWhatsAppSettings } from "@/lib/whatsapp/access";
+import { ASSISTANT_MODULES, levelAllows, normaliseWhatsAppSettings } from "@/lib/whatsapp/access";
 
 /**
  * /oauth/authorize: where ChatGPT sends the owner to approve a connection.
@@ -88,6 +88,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
     const modules = normaliseWhatsAppSettings(row).whatsapp_modules;
     const canSee = ASSISTANT_MODULES.filter((m) => modules[m.key] !== "none");
     const cannotSee = ASSISTANT_MODULES.filter((m) => modules[m.key] === "none");
+    const canChange = ASSISTANT_MODULES.filter((m) => levelAllows(modules[m.key], "write"));
     const req = check.request;
     const clientName = client!.client_name;
 
@@ -95,7 +96,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
         <Shell>
             <h1 className="text-xl font-bold">Connect {clientName}?</h1>
             <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
-                {clientName} wants to look things up in <strong className="text-[hsl(var(--foreground))]">{String(row?.business_name || "your business")}</strong> for you, {user.first_name || user.email}.
+                {clientName} wants to work with <strong className="text-[hsl(var(--foreground))]">{String(row?.business_name || "your business")}</strong> for you, {user.first_name || user.email}.
             </p>
 
             <section className="mt-6 space-y-3">
@@ -117,9 +118,26 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
                         Not: {cannotSee.map((m) => m.label).join(", ")}. You set these to No access.
                     </p>
                 )}
+                <h2 className="flex items-center gap-2 pt-2 text-sm font-semibold">
+                    <PencilLine size={16} aria-hidden="true" /> It will be able to change
+                </h2>
+                {canChange.length ? (
+                    <>
+                        <ul className="flex flex-wrap gap-2">
+                            {canChange.map((m) => (
+                                <li key={m.key} className="rounded-full bg-[hsl(var(--muted))] px-3 py-1 text-xs font-medium">{m.label}</li>
+                            ))}
+                        </ul>
+                        <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                            Every change is shown to you first and only made after you confirm it in ChatGPT. Each one is recorded in your audit log.
+                        </p>
+                    </>
+                ) : (
+                    <p className="text-sm text-[hsl(var(--muted-foreground))]">Nothing. Every area is View only or No access.</p>
+                )}
                 <p className="flex items-start gap-2 text-xs text-[hsl(var(--muted-foreground))]">
                     <Lock size={14} className="mt-px shrink-0" aria-hidden="true" />
-                    It can&apos;t change anything, and it never sees payroll, pay rates, tax file numbers, bank details or settings.
+                    It never sees payroll, pay rates, tax file numbers, bank details or settings.
                 </p>
                 <p className="flex items-start gap-2 text-xs text-[hsl(var(--muted-foreground))]">
                     <ShieldCheck size={14} className="mt-px shrink-0" aria-hidden="true" />

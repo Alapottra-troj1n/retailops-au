@@ -7,6 +7,7 @@ import { loadActor } from '@/lib/whatsapp/actor';
 import { normaliseWhatsAppSettings } from '@/lib/whatsapp/access';
 import { connectionForAccessToken, publicOrigin, revokeConnection, wwwAuthenticate } from '@/lib/mcp/oauth';
 import { handleBody, parseErrorReply, type McpSession } from '@/lib/mcp/server';
+import { createPendingStore } from '@/lib/mcp/pending';
 
 /**
  * /api/mcp: the MCP endpoint ChatGPT connects to (migration 063).
@@ -96,6 +97,7 @@ export async function POST(request: NextRequest) {
         modules: settings.whatsapp_modules,
         businessName: row?.business_name || 'your business',
         toolContext: () => ({ admin, actor, timezone, today: businessToday(timezone), modules: settings.whatsapp_modules }),
+        pending: createPendingStore(admin, { business_id: actor.business_id, user_id: actor.user_id, connection_id: connection.connection_id }),
     };
 
     const [reply] = await Promise.all([
