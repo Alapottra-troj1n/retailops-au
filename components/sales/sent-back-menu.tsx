@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
-import { useAuth } from "@/hooks/use-auth";
+import { useIsSalesOwner } from "@/components/sales-entry/sales-approval-actions";
 import { apiDelete, apiPut } from "@/lib/api-client";
 import { cn, formatCurrency } from "@/lib/utils";
 import { tradingDateSentence } from "@/lib/calendar-period";
@@ -42,8 +42,7 @@ type Clerk = ApprovalEntry["clerks"][number];
 
 /** Owner, on a sent-back entry: who may act, which clerks, and how to refresh after. */
 function useSentBack(entry: ApprovalEntry) {
-    const { user } = useAuth();
-    const isOwner = user?.role === "owner" || user?.base_role === "owner";
+    const isOwner = useIsSalesOwner();
     const queryClient = useQueryClient();
     const refresh = () => {
         queryClient.invalidateQueries({ queryKey: ["sales-approvals"] });

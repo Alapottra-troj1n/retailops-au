@@ -10,6 +10,18 @@ import { apiPost } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { SALES_REJECTION_REASON_MAX, type SalesApprovalStatus } from "@/lib/sales-approval";
 import { formatWhen, salesTaskQueryKey } from "./sales-entry-summary";
+import { useAuth } from "@/hooks/use-auth";
+
+/**
+ * Whether the signed-in person decides staff sales. Only the owner does:
+ * someone the owner gave Sales access to can SEE waiting and sent-back
+ * entries (2026-11-19) but never approve them, whatever their Sales level.
+ * The decision routes check the same thing on the server.
+ */
+export function useIsSalesOwner(): boolean {
+    const { user } = useAuth();
+    return user?.role === "owner" || user?.base_role === "owner";
+}
 
 /* ============================================
    The owner's Approve / Reject for one Sales Entry (migration 054).
@@ -66,6 +78,7 @@ export function SalesApprovalActions({
     onDone?: (status: "approved" | "rejected") => void;
     className?: string;
 }) {
+    const isOwner = useIsSalesOwner();
     const queryClient = useQueryClient();
     const [rejecting, setRejecting] = React.useState(false);
     const [reason, setReason] = React.useState("");
@@ -86,6 +99,9 @@ export function SalesApprovalActions({
         },
         onError: (err: Error) => toast.error(err?.message || "Could not save the decision."),
     });
+
+    // A Sales viewer sees the entry, not the buttons.
+    if (!isOwner) return null;
 
     if (rejecting) {
         return (

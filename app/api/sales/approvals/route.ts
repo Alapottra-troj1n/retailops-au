@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { requireRole } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { approvalStatusOf, entryApprovalStatus, isMissingApprovalColumn, type SalesApprovalStatus } from '@/lib/sales-approval';
@@ -16,7 +16,13 @@ import { approvalStatusOf, entryApprovalStatus, isMissingApprovalColumn, type Sa
  * (migration 054). One entry per shift. Each clerk is approved on its own
  * (2026-11-07), so a tab lists the shifts with a clerk in that state and
  * shows those clerks: a second register's clerk submitted after the first
- * was approved appears under Waiting by itself. Owner only.
+ * was approved appears under Waiting by itself.
+ *
+ * Who may read it (2026-11-19): the owner, and anyone the owner gave Sales
+ * access ("View only" and up), so a viewer sees the waiting and sent-back
+ * entries as well as the approved totals. READING only: approving, rejecting,
+ * fixing and deleting stay owner-only on their own routes (decision/,
+ * sent-back/), whatever the Sales level.
  */
 const COLUMNS = 'shift_sale_id, shift_id, checklist_item_id, trading_date, operator_label, cash_sales, eftpos_sales, variance_flagged, entered_by, entered_by_employee_id, submitted_at, updated_at, edit_count, locked_at, image_path, approval_status, approval_decided_at, rejection_reason, created_at';
 
@@ -30,7 +36,7 @@ function photoPathsOf(r: Row): string[] {
 
 export async function GET(request: NextRequest) {
     try {
-        const authUser = await requireRole('owner');
+        const authUser = await requirePermission('sales', 'read', 'owner');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const raw = request.nextUrl.searchParams.get('status');

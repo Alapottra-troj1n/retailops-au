@@ -18,6 +18,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import type { SalesApprovalStatus } from "@/lib/sales-approval";
 import { SalesEntrySummary, formatWhen } from "@/components/sales-entry/sales-entry-summary";
 import { Button } from "@/components/ui/button";
+import { useIsSalesOwner } from "@/components/sales-entry/sales-approval-actions";
 import { WaitingEntry } from "./waiting-entry";
 
 /* ============================================
@@ -73,6 +74,8 @@ function tradingDay(date: string): string {
 export function SalesApprovals() {
     const router = useRouter();
     const params = useSearchParams();
+    // The owner decides; anyone else here has Sales access and only looks.
+    const isOwner = useIsSalesOwner();
     const reviewShift = params.get("review");
 
     const [sheetOpen, setSheetOpen] = React.useState(false);
@@ -155,17 +158,17 @@ export function SalesApprovals() {
                         </span>
                         <div className="min-w-0">
                             <p className="text-sm font-semibold">
-                                {waitingList.length} staff {waitingList.length === 1 ? "entry" : "entries"} waiting for your approval
+                                {waitingList.length} staff {waitingList.length === 1 ? "entry" : "entries"} waiting for {isOwner ? "your" : "the owner's"} approval
                             </p>
                             <p className="text-xs text-[hsl(var(--muted-foreground))]">
                                 <span className="font-medium tabular-nums text-[hsl(var(--foreground))]">{formatCurrency(waitingTotal)}</span> not in the totals yet
                                 {sentBackList.length > 0 && <> · {sentBackList.length} sent back to staff</>}
-                                <span className="hidden sm:inline"> · or approve on each day below</span>
+                                {isOwner && <span className="hidden sm:inline"> · or approve on each day below</span>}
                             </p>
                         </div>
                     </div>
                     <Button className="h-11 w-full shrink-0 sm:h-10 sm:w-auto" onClick={() => openSheet("pending")}>
-                        Review {waitingList.length > 1 ? `all ${waitingList.length}` : ""} <ChevronRight size={16} aria-hidden="true" />
+                        {isOwner ? "Review" : "View"} {waitingList.length > 1 ? `all ${waitingList.length}` : ""} <ChevronRight size={16} aria-hidden="true" />
                     </Button>
                 </div>
             ) : (
@@ -188,7 +191,9 @@ export function SalesApprovals() {
                     <DialogHeader className="text-left">
                         <DialogTitle>Staff sales entries</DialogTitle>
                         <DialogDescription>
-                            Approved sales count in your totals; sent-back ones go to the employee with your reason.
+                            {isOwner
+                                ? "Approved sales count in your totals; sent-back ones go to the employee with your reason."
+                                : "Only approved sales count in the totals. Waiting entries are for the owner to approve."}
                         </DialogDescription>
                         <div role="tablist" aria-label="Status" className="mt-3 grid grid-cols-3 rounded-lg bg-[hsl(var(--muted))] p-0.5">
                             {TABS.map((t) => (
@@ -274,9 +279,11 @@ export function SalesApprovals() {
             <Dialog open={!!open} onOpenChange={(v) => { if (!v) close(); }}>
                 <DialogContent variant="sheet" className="sm:max-w-2xl">
                     <DialogHeader className="text-left">
-                        <DialogTitle>Review sales entry</DialogTitle>
+                        <DialogTitle>{isOwner ? "Review sales entry" : "Sales entry"}</DialogTitle>
                         <DialogDescription>
-                            Check the figures and receipts. Approved sales count in your totals; sent-back ones go to the employee with your reason.
+                            {isOwner
+                                ? "Check the figures and receipts. Approved sales count in your totals; sent-back ones go to the employee with your reason."
+                                : "The figures and receipts as entered. Only the owner can approve or send it back."}
                         </DialogDescription>
                     </DialogHeader>
                     <DialogBody className="pb-5">
