@@ -294,8 +294,12 @@ export default function OwnerEmployeesPage() {
 
     const addManualMutation = useMutation({
         mutationFn: (data: any) => apiPost("/employees", data),
-        onSuccess: () => {
-            toast.success("Employee added successfully!");
+        onSuccess: (_res, sent: { email?: string; password?: string }) => {
+            toast.success(
+                sent?.email && !sent?.password
+                    ? "Employee added. They have no login yet: use Invite Now on their row to send an invitation."
+                    : "Employee added successfully!"
+            );
             queryClient.invalidateQueries({ queryKey: ["employees"] });
             setManualAddOpen(false);
             setManualData({
@@ -316,6 +320,10 @@ export default function OwnerEmployeesPage() {
     const handleManualAdd = () => {
         if (!manualData.first_name || !manualData.last_name || !manualData.start_date) {
             return toast.error("Please fill in first name, last name, and start date.");
+        }
+        // Marked required on the form, but was never checked.
+        if (!manualData.employment_type) {
+            return toast.error("Choose an employment type.");
         }
         const manualRoleIds: string[] = manualData.custom_role_ids ?? [];
         if (manualData.role === 'custom' && manualRoleIds.length === 0) {
@@ -1115,7 +1123,7 @@ export default function OwnerEmployeesPage() {
                         <div className="absolute right-20 bottom-0 h-16 w-16 bg-white/10 rounded-full blur-2xl" />
                     </div>
 
-                    <div className="flex-1 min-h-0 overflow-y-auto max-h-[calc(88dvh-160px)] p-6 space-y-8 custom-scrollbar">
+                    <div className="flex-1 min-h-0 overflow-y-auto max-h-[calc(88dvh-160px)] p-4 sm:p-6 space-y-6 sm:space-y-8 custom-scrollbar">
                         {/* Access Level Selector */}
                         <div className="bg-slate-50 border border-slate-100 p-5 rounded-2xl space-y-4">
                             <div className="flex items-center gap-3 border-b border-slate-200/50 pb-3">
@@ -1181,7 +1189,8 @@ export default function OwnerEmployeesPage() {
                                 </div>
                                 <h3 className="font-bold text-slate-800 tracking-tight">Personal Identity</h3>
                             </div>
-                            <div className="grid grid-cols-2 gap-4">
+                            {/* One column on a phone, two from sm up (2026-11-20). */}
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                 <Input label="First Name" showAsterisk placeholder="John" value={manualData.first_name} onChange={(e) => setManualData({ ...manualData, first_name: e.target.value })} />
                                 <Input label="Last Name" showAsterisk placeholder="Doe" value={manualData.last_name} onChange={(e) => setManualData({ ...manualData, last_name: e.target.value })} />
                                 <Input label="Email (Optional)" type="email" autoComplete="email" placeholder="john@example.com" value={manualData.email} onChange={(e) => setManualData({ ...manualData, email: e.target.value })} />
@@ -1189,7 +1198,7 @@ export default function OwnerEmployeesPage() {
                             </div>
                         </section>
 
-                        <div className="grid grid-cols-2 gap-6">
+                        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
                             {/* Employment Section */}
                             <section className="bg-white rounded-2xl border p-5 shadow-sm space-y-5 h-full">
                                 <div className="flex items-center gap-3 border-b border-slate-50 pb-3 mb-1">
@@ -1228,6 +1237,12 @@ export default function OwnerEmployeesPage() {
                                         <h3 className="font-bold text-slate-800 tracking-tight">Access Security</h3>
                                     </div>
                                     <PasswordInput label="Temporary Password (Optional)" placeholder="Min. 8 characters" value={manualData.password} onChange={(e) => setManualData({ ...manualData, password: e.target.value })} />
+                                    {/* Saving without a password creates no login and sends nothing (2026-11-20). */}
+                                    <p className="text-xs text-slate-500">
+                                        {manualData.email && !manualData.password
+                                            ? "No password: they are saved as Invited with no login, and no email is sent. Use Invite Now on their row to send them an invitation."
+                                            : "With an email and password they can sign in straight away. Leave it empty to add them without a login."}
+                                    </p>
                                 </section>
 
                                 {/* Emergency Section */}
