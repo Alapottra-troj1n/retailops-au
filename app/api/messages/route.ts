@@ -5,6 +5,8 @@ import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { createBusinessTimestamp } from '@/lib/timezone-utils';
 import { logAudit } from '@/lib/audit';
 import { validateMessageInput, scheduleProblem, deliverMessage, type StaffMessageRow } from '@/lib/staff-messages';
+import { validatePhotoPaths } from '@/lib/staff-messages-rules';
+import { isMissingPhotoColumn, PHOTO_MIGRATION_MESSAGE } from '@/lib/announcement-photos';
 
 /**
  * GET /api/messages
@@ -73,7 +75,8 @@ export async function GET() {
  * POST /api/messages
  * Send a reminder, instruction or warning now, or schedule it.
  *
- * Body: { kind, title, body, audience, requires_ack?, schedule?: { date, time } }
+ * Body: { kind, title, body, audience, requires_ack?, schedule?: { date, time }, photo_paths?: string[] }
+ *   photo_paths: up to 4 photos already uploaded via POST /api/messages/photos (066).
  *   audience: { type: 'all' } | { type: 'roles', roles: [...], custom_role_ids: [...] }
  *           | { type: 'people', employee_ids: [...] }
  *   schedule is on the business's own clock.
@@ -84,9 +87,13 @@ export async function POST(request: NextRequest) {
         const authUser = await requireRole('owner', 'manager');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
-        const parsed = validateMessageInput(await request.json().catch(() => null));
+        const raw = await request.json().catch(() => null);
+        const parsed = validateMessageInput(raw);
         if (!parsed.ok) return errorResponse(parsed.error, 400);
         const input = parsed.value;
+        const photos = validatePhotoPaths((raw as Record<string, unknown> | null)?.photo_paths, authUser.business_id);
+        if (!photos.ok) return errorResponse(photos.error, 400);
+        const photoPaths = photos.value ?? [];
 
         const db = createAdminClient();
 
@@ -122,9 +129,13 @@ export async function POST(request: NextRequest) {
                 requires_ack: input.requires_ack,
                 send_at: sendAt,
                 status: sendAt ? 'scheduled' : 'sending',
+                // Only written when there are photos, so a message without any
+                // still sends before migration 066 is run.
+                ...(photoPaths.length > 0 ? { photo_paths: photoPaths } : {}),
             })
             .select('message_id, business_id, sender_user_id, kind, title, body, audience, requires_ack')
             .single();
+        if (error && isMissingPhotoColumn(error)) return errorResponse(PHOTO_MIGRATION_MESSAGE, 409);
         if (error || !created) return errorResponse(error?.message || 'Could not save the message.', 400);
 
         await logAudit({

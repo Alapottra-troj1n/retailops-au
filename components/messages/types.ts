@@ -30,8 +30,15 @@ export interface AnnouncementRecipient {
     acknowledged_at: string | null;
 }
 
+/** A photo on an announcement (066): its storage path and a short-lived URL to show it. */
+export interface AnnouncementPhoto {
+    path: string;
+    url: string | null;
+}
+
 export interface AnnouncementDetail extends Omit<Announcement, "read_count" | "acknowledged_count" | "sender_name"> {
     recipients: AnnouncementRecipient[];
+    photos?: AnnouncementPhoto[];
 }
 
 /** What the "who receives this" picker offers. */

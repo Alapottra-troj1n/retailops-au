@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
-import { requireRole } from '@/lib/auth';
+import { getAuthUser } from '@/lib/auth';
+import { canDecideSales } from '@/lib/sales-entry-server';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { validateSalesDecision } from '@/lib/sales-approval';
 import { decideSalesEntry } from '@/lib/sales-approval-server';
@@ -9,7 +10,7 @@ import { decideSalesEntry } from '@/lib/sales-approval-server';
  *
  * The owner approves or rejects a submitted Sales Entry (migration 054).
  * Body: { decision: 'approve' } or { decision: 'reject', reason: '…' }.
- * Owner only. Approving makes the figures count in the sales totals;
+ * The owner, or anyone with Sales "Full access" (canDecideSales). Approving makes the figures count in the sales totals;
  * rejecting sends the entry back to the employee with the reason.
  */
 export async function POST(
@@ -17,8 +18,9 @@ export async function POST(
     { params }: { params: Promise<{ id: string; itemId: string }> }
 ) {
     try {
-        const authUser = await requireRole('owner');
-        if (!authUser) return errorResponse('Only the owner can approve or reject sales.', 403);
+        const authUser = await getAuthUser();
+        if (!authUser) return errorResponse('Unauthorized', 401);
+        if (!canDecideSales(authUser)) return errorResponse('Only the owner or someone with Sales full access can approve or reject sales.', 403);
 
         const { id, itemId } = await params;
         const parsed = validateSalesDecision(await request.json().catch(() => null));

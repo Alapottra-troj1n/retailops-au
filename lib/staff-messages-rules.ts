@@ -38,6 +38,37 @@ export const BODY_MAX = 4000;
 /** How far ahead a message may be scheduled. */
 export const MAX_SCHEDULE_DAYS = 90;
 
+/** Photos on one announcement (migration 066), and what each may be. */
+export const PHOTO_MAX = 4;
+export const PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+
+/**
+ * Checks the photo list sent with an announcement. `undefined` means "not
+ * sent", which leaves an announcement's photos as they are. Every path must be
+ * one this business uploaded (announcement-photos/<business_id>/…), so a
+ * request cannot point an announcement at another business's file.
+ */
+export function validatePhotoPaths(
+    raw: unknown,
+    businessId: string
+): { ok: true; value: string[] | undefined } | { ok: false; error: string } {
+    if (raw === undefined || raw === null) return { ok: true, value: undefined };
+    if (!Array.isArray(raw)) return { ok: false, error: 'Photos were not sent correctly. Try again.' };
+    const paths = Array.from(new Set(raw.filter((p): p is string => typeof p === 'string').map(p => p.trim()).filter(Boolean)));
+    if (paths.length !== raw.length) return { ok: false, error: 'Photos were not sent correctly. Try again.' };
+    if (paths.length > PHOTO_MAX) return { ok: false, error: `Add up to ${PHOTO_MAX} photos.` };
+    const prefix = `${businessId}/`;
+    if (paths.some(p => !p.startsWith(prefix) || p.includes('..') || p.includes('//'))) {
+        return { ok: false, error: 'One of the photos was not found. Remove it and add it again.' };
+    }
+    return { ok: true, value: paths };
+}
+
+/** Same photos in the same order. */
+export const samePhotos = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((p, i) => p === b[i]);
+
 const asStringArray = (v: unknown): string[] =>
     Array.isArray(v) ? Array.from(new Set(v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()))) : [];
 
