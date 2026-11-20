@@ -515,3 +515,13 @@ Owner asked for suggestions 1 and 2 only (3, describing old → new figures in t
   - In the day details sheet: "Corrected by owner, <when> · entered as Cash … · Card …".
   - In the entry view `SalesEntrySummary` (the employee sees it in My Shifts; the GET passes `corrected_at` / `corrected_from` per clerk).
 - Tests: 2 more in `sales-sent-back-owner.test.ts` (correction recorded with originals; none when unchanged). 101 files pass. Verified with CDP-driven headless Chrome; preview and temporary server removed.
+
+### Round 19 — 2026-11-19: Sales viewers see waiting and sent-back entries (read only)
+- **Owner's rule:** someone the owner gave Sales access ("View only" and up) sees the **waiting** and **sent-back** staff entries as well as the approved ones. They **cannot approve, reject, fix or delete**, whatever their Sales level. Only the owner decides.
+- **Why it was hidden before:** `GET /api/sales/approvals` was `requireRole('owner')`. The Sales page asked for the lists anyway, got a 401, and a viewer saw "No staff sales waiting for approval", which was wrong.
+- **Server:** `app/api/sales/approvals/route.ts` now uses `requirePermission('sales', 'read', 'owner')`. Unchanged and still owner-only: `…/sales/decision` (approve/reject) and `…/sales/sent-back` (fix & approve / delete), both `requireRole('owner')`. The entry detail GET (`loadSalesTaskContext`) already let Sales readers see figures and photos; its `can_decide` is owner-only.
+- **UI:**
+  - New `useIsSalesOwner()` in `components/sales-entry/sales-approval-actions.tsx`. `SalesApprovalActions` renders nothing for a non-owner, and `sent-back-menu.tsx` uses the same hook.
+  - Viewer wording: "Waiting for owner" / "Waiting for owner approval" on the day cards (`waiting-entry.tsx`). The top bar reads "waiting for the owner's approval" with a **View** button (the owner's says Review) and no "approve on each day below". The sheet and entry dialog descriptions say only the owner can approve.
+- **Not changed:** the menu badge (`usePendingSalesApprovals`) stays owner-only, because it is a to-do prompt. Totals still count approved sales only. Live updates (`useSalesLive`) were not checked for viewers; the lists also refresh every minute and on focus.
+- Tests: `lib/__tests__/sales-approvals-route.test.ts` mocks `requirePermission` and adds 3 tests (asks for sales/read/owner; a viewer gets pending; refused → 401). 12 sales test files and 201 tests pass; tsc and eslint are clean. **Not checked in the browser** as a viewer.

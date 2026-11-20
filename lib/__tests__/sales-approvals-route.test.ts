@@ -37,7 +37,12 @@ function query(table: string) {
 }
 
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => ({ from: query }) }));
-vi.mock('@/lib/auth', () => ({ requireRole: async () => ({ user_id: 'owner-1', business_id: 'biz-1', role: 'owner' }) }));
+// The caller requirePermission lets through (null = refused), and what it was asked.
+let caller: Record<string, unknown> | null = { user_id: 'owner-1', business_id: 'biz-1', role: 'owner' };
+let asked: unknown[] = [];
+vi.mock('@/lib/permissions', () => ({
+    requirePermission: async (...args: unknown[]) => { asked = args; return caller; },
+}));
 
 import { GET } from '@/app/api/sales/approvals/route';
 
@@ -54,6 +59,8 @@ const sale = (over: Record<string, unknown>) => ({
 
 beforeEach(() => {
     saleFilters = [];
+    caller = { user_id: 'owner-1', business_id: 'biz-1', role: 'owner' };
+    asked = [];
     tables = {
         ShiftSale: [
             // Returned in the order the database would give for newest-first.
@@ -64,6 +71,26 @@ beforeEach(() => {
         Shift: [{ shift_id: 'shift-1', employee_id: 'FRE0002' }],
         Employee: [{ employee_id: 'FRE0002', first_name: 'Fred', last_name: 'Smith' }],
     };
+});
+
+describe('GET /api/sales/approvals — who may read it (2026-11-19)', () => {
+    it('asks for Sales read access, with the owner always allowed', async () => {
+        await call('status=pending');
+        expect(asked).toEqual(['sales', 'read', 'owner']);
+    });
+
+    it('a Sales viewer (not the owner) sees the waiting entries too', async () => {
+        caller = { user_id: 'staff-1', business_id: 'biz-1', role: 'custom', base_role: 'employee', permissions: { sales: 'read' } };
+        const { status, body } = await call('status=pending');
+        expect(status).toBe(200);
+        expect(body.data.entries.map((e: any) => e.approval_status)).toEqual(['pending']);
+    });
+
+    it('someone without Sales access is refused', async () => {
+        caller = null;
+        const { status } = await call('status=pending');
+        expect(status).toBe(401);
+    });
 });
 
 describe('GET /api/sales/approvals', () => {
