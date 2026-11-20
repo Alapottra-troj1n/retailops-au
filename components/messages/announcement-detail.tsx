@@ -9,6 +9,7 @@ import { apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { KIND_META } from "@/components/messages/kind-meta";
+import { AnnouncementPhotos } from "@/components/messages/announcement-photos";
 import { formatWhen, type Announcement, type AnnouncementDetail } from "@/components/messages/types";
 import { remindWaitMinutes } from "@/lib/staff-messages-rules";
 import { useBusinessTimezone } from "@/lib/timezone-context";
@@ -95,6 +96,7 @@ export function AnnouncementDetailSheet({
 
                         <DialogBody className="space-y-5">
                             <p className="whitespace-pre-line text-sm leading-relaxed text-[hsl(var(--foreground))]">{a.body}</p>
+                            <AnnouncementPhotos photos={a.photos} />
 
                             {a.status === "sent" && total > 0 && (
                                 <section aria-label="Who has seen it" className="space-y-3">

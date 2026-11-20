@@ -11,16 +11,21 @@ import { cn } from "@/lib/utils";
 import { SALES_REJECTION_REASON_MAX, type SalesApprovalStatus } from "@/lib/sales-approval";
 import { formatWhen, salesTaskQueryKey } from "./sales-entry-summary";
 import { useAuth } from "@/hooks/use-auth";
+import { hasAccess } from "@/lib/permissions/modules";
 
 /**
- * Whether the signed-in person decides staff sales. Only the owner does:
- * someone the owner gave Sales access to can SEE waiting and sent-back
- * entries (2026-11-19) but never approve them, whatever their Sales level.
- * The decision routes check the same thing on the server.
+ * Whether the signed-in person decides staff sales: approve, reject, and fix
+ * or delete a sent-back entry. The owner, and anyone the owner gave Sales
+ * "Full access" (2026-11-20). "Add & edit" and "View only" see the entries
+ * without the buttons. The server checks the same rule (canDecideSales).
  */
-export function useIsSalesOwner(): boolean {
+export function useCanDecideSales(): boolean {
     const { user } = useAuth();
-    return user?.role === "owner" || user?.base_role === "owner";
+    if (!user) return false;
+    if (user.role === "owner" || user.base_role === "owner") return true;
+    // A direct grant on the matrix (a custom role, or an add-on role on top of
+    // manager/supervisor/employee). Same rule as canDecideSales on the server.
+    return hasAccess(user.permissions ?? undefined, "sales", "delete");
 }
 
 /* ============================================
@@ -78,7 +83,7 @@ export function SalesApprovalActions({
     onDone?: (status: "approved" | "rejected") => void;
     className?: string;
 }) {
-    const isOwner = useIsSalesOwner();
+    const canDecide = useCanDecideSales();
     const queryClient = useQueryClient();
     const [rejecting, setRejecting] = React.useState(false);
     const [reason, setReason] = React.useState("");
@@ -101,7 +106,7 @@ export function SalesApprovalActions({
     });
 
     // A Sales viewer sees the entry, not the buttons.
-    if (!isOwner) return null;
+    if (!canDecide) return null;
 
     if (rejecting) {
         return (

@@ -77,6 +77,7 @@ vi.mock('@/lib/sales-entry-server', () => ({
     }),
     getSalesVarianceThreshold: async () => 2.0,
     isOwnerUser: (u: any) => u?.role === 'owner',
+    canDecideSales: (u: any) => u?.role === 'owner' || u?.permissions?.sales === 'write',
     notifyOwnersOfSalesSubmission: async (args: any) => { notifyCalls.push(args); },
     syncSalesTaskStatus: async () => ({ entered: 1, needed: 1, missing: 0, approved: 0, waiting: 1, rejected: 0, canClockOut: true, done: false }),
 }));

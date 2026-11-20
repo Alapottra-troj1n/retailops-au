@@ -11,7 +11,7 @@ import { MAX_DOCKET_PHOTOS } from '@/lib/receipt-extract';
 import { checkClerkSafeDrop, clerkFiguresFromRow, normaliseDefaultClerks, type ClerkSafeDropCheck, type SalesVariance } from '@/lib/sales-entry';
 import { approvalStatusOf, entryApprovalStatus, salesTaskProgress } from '@/lib/sales-approval';
 import {
-    isOwnerUser,
+    canDecideSales,
     getSalesVarianceThreshold,
     loadSalesTaskContext,
     notifyOwnersOfSalesSubmission,
@@ -195,6 +195,17 @@ export async function GET(
                 .eq('user_id', decisive.approval_decided_by)
                 .maybeSingle();
             decidedByName = decider ? [decider.first_name, decider.last_name].filter(Boolean).join(' ') || null : null;
+            // A Sales full-access employee may decide (2026-11-20); plain
+            // employees have no "User" row, so read their Employee name.
+            if (!decidedByName) {
+                const { data: emp } = await admin
+                    .from('Employee')
+                    .select('first_name, last_name')
+                    .eq('business_id', authUser.business_id)
+                    .eq('user_id', decisive.approval_decided_by)
+                    .maybeSingle();
+                decidedByName = emp ? [emp.first_name, emp.last_name].filter(Boolean).join(' ') || null : null;
+            }
         }
 
         // How many clerk rows the form opens with (migration 057; 2 before it).
@@ -287,7 +298,7 @@ export async function GET(
                 }
                 : null,
             // Only the owner decides, and only clerks still waiting.
-            can_decide: isOwnerUser(authUser) && allSales.some((r) => approvalStatusOf(r) === 'pending'),
+            can_decide: canDecideSales(authUser) && allSales.some((r) => approvalStatusOf(r) === 'pending'),
             can_edit: ctx.canWrite,
             // After clock-out only the clerks sent back can change; none can be added.
             only_rejected: ctx.onlyRejected,

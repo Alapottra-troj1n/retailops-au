@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatWhen, SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
-import { SalesApprovalActions, useIsSalesOwner } from "@/components/sales-entry/sales-approval-actions";
+import { SalesApprovalActions, useCanDecideSales } from "@/components/sales-entry/sales-approval-actions";
 import type { ApprovalEntry } from "./sales-approvals";
 import { FixAndApproveButton, SentBackMenu } from "./sent-back-menu";
 
@@ -61,7 +61,7 @@ export function WaitingEntry({
     const [open, setOpen] = React.useState(false);
     // A Sales viewer (not the owner) sees the same card without the buttons,
     // and "for the owner" rather than "for you".
-    const isOwner = useIsSalesOwner();
+    const canDecide = useCanDecideSales();
     const waiting = entry.approval_status === "pending";
     const clerks = entry.clerks;
 
@@ -89,7 +89,7 @@ export function WaitingEntry({
                         )}
                     >
                         {waiting ? <Clock size={12} aria-hidden="true" /> : <AlertTriangle size={12} aria-hidden="true" />}
-                        {waiting ? (isOwner ? "Waiting for you" : "Waiting for owner") : "Sent back"}
+                        {waiting ? (canDecide ? "Waiting for you" : "Waiting for owner") : "Sent back"}
                     </span>
                     {dateLabel && <span className="min-w-0 truncate text-[15px] font-semibold tabular-nums">{dateLabel}</span>}
                     <span className="ml-auto shrink-0 text-base font-bold tabular-nums">{formatCurrency(entry.total)}</span>
@@ -169,7 +169,7 @@ export function WaitingEntry({
                             )}
                         >
                             {waiting ? <Clock size={12} aria-hidden="true" /> : <AlertTriangle size={12} aria-hidden="true" />}
-                            {waiting ? (isOwner ? "Waiting for your approval" : "Waiting for owner approval") : "Sent back"}
+                            {waiting ? (canDecide ? "Waiting for your approval" : "Waiting for owner approval") : "Sent back"}
                         </span>
                         <span className="text-sm font-semibold">{entry.entered_by_name || "Staff"}</span>
                         {entry.submitted_at && (

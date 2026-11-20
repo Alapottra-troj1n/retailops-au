@@ -525,3 +525,15 @@ Owner asked for suggestions 1 and 2 only (3, describing old → new figures in t
   - Viewer wording: "Waiting for owner" / "Waiting for owner approval" on the day cards (`waiting-entry.tsx`). The top bar reads "waiting for the owner's approval" with a **View** button (the owner's says Review) and no "approve on each day below". The sheet and entry dialog descriptions say only the owner can approve.
 - **Not changed:** the menu badge (`usePendingSalesApprovals`) stays owner-only, because it is a to-do prompt. Totals still count approved sales only. Live updates (`useSalesLive`) were not checked for viewers; the lists also refresh every minute and on focus.
 - Tests: `lib/__tests__/sales-approvals-route.test.ts` mocks `requirePermission` and adds 3 tests (asks for sales/read/owner; a viewer gets pending; refused → 401). 12 sales test files and 201 tests pass; tsc and eslint are clean. **Not checked in the browser** as a viewer.
+
+### Round 20 — 2026-11-20: Sales "Full access" decides like the owner
+- **Owner's rule:** anyone given Sales **Full access** can do what the owner does with staff sales: approve, reject, **Fix & approve** and **Delete** a sent-back entry. **Add & edit** and **View only** see waiting and sent-back entries (Round 19) but cannot decide.
+- **Server:** new `canDecideSales(authUser)` in `lib/sales-entry-server.ts` = owner, or `hasAccess(permissions, 'sales', 'delete')`. The 'delete' need is what only Full access clears, and only a direct grant counts (implied read never decides).
+  - Used by `…/sales/decision` (POST) and `…/sales/sent-back` (PUT / DELETE), which now call `getAuthUser()` and return 403 otherwise; before, they were `requireRole('owner')`.
+  - Also used for `can_decide` in the entry GET.
+  - A plain manager with no Sales grant still cannot decide.
+- **Who decided:** the entry GET reads the decider's name from `Employee` when there is no `User` row (plain employees), so "Approved by <name>" still shows.
+- **Wording:** the employee notifications no longer say "The owner…" ("Your sales for … were corrected and approved", "The sent-back sales for … were removed"). The audit reasons dropped "by the owner"; `changedBy` still records who did it.
+- **UI:** `useIsSalesOwner` was replaced by `useCanDecideSales()` (same rule, from `useAuth().permissions`). It drives the Approve/Reject buttons, Fix & approve, the ⋮ Delete, the "your approval" wording, and now the **pending badge** in the menu (`usePendingSalesApprovals`).
+- **Not changed (gap):** "sales submitted" push notifications still go to owners only (`notifyOwnersOfSalesSubmission` looks up `User.role = 'owner'`). Full-access people find entries through the badge and the Sales page. Self-approval is not blocked: a Full-access employee could approve their own entry, but the audit log records it.
+- Tests: new `lib/__tests__/sales-decide-access.test.ts` (7); `sales-entry-task-route.test.ts` mock gained `canDecideSales`. 104 test files and 2019 tests pass; tsc is clean. **Not checked in the browser.**

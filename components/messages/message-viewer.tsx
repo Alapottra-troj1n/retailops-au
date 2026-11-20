@@ -9,7 +9,8 @@ import { apiGet, apiPatch } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody } from "@/components/ui/dialog";
 import { KIND_META } from "@/components/messages/kind-meta";
-import { formatWhen } from "@/components/messages/types";
+import { AnnouncementPhotos } from "@/components/messages/announcement-photos";
+import { formatWhen, type AnnouncementPhoto } from "@/components/messages/types";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import type { MessageKind } from "@/lib/staff-messages-rules";
 
@@ -22,6 +23,7 @@ interface ViewedMessage {
     sent_at: string | null;
     created_at: string;
     edited_at?: string | null;
+    photos?: AnnouncementPhoto[];
     receipt: { read_at: string | null; acknowledged_at: string | null } | null;
 }
 
@@ -103,6 +105,7 @@ export function MessageViewer({ messageId, onClose }: { messageId: string | null
                         </DialogHeader>
                         <DialogBody style={{ paddingBottom: "calc(24px + env(safe-area-inset-bottom))" }}>
                             <p className="whitespace-pre-line text-sm leading-relaxed text-[hsl(var(--foreground))]">{message.body}</p>
+                            <AnnouncementPhotos photos={message.photos} className="mt-4" />
 
                             {message.requires_ack && (
                                 <div className="mt-5">

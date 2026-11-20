@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Check, Info, Search, Send, Users } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CalendarClock, Check, ImagePlus, Info, Loader2, Search, Send, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { apiPatch, apiPost } from "@/lib/api-client";
+import { apiGet, apiPatch, apiPost, apiUpload } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -14,9 +14,9 @@ import { useBusinessTimezone } from "@/lib/timezone-context";
 import { businessToday } from "@/lib/business-time";
 import { getDateInTimezone, getTimeInTimezone } from "@/lib/timezone-utils";
 import { KIND_META } from "@/components/messages/kind-meta";
-import { ROLE_LABEL, type Announcement, type AudienceOptions } from "@/components/messages/types";
+import { ROLE_LABEL, type Announcement, type AnnouncementDetail, type AnnouncementPhoto, type AudienceOptions } from "@/components/messages/types";
 import {
-    MESSAGE_KINDS, TITLE_MAX, BODY_MAX, selectRecipients,
+    MESSAGE_KINDS, TITLE_MAX, BODY_MAX, PHOTO_MAX, PHOTO_MAX_BYTES, PHOTO_TYPES, selectRecipients,
     type Audience, type AudienceRole, type MessageKind,
 } from "@/lib/staff-messages-rules";
 
@@ -25,7 +25,8 @@ type AudienceMode = "all" | "roles" | "people";
 /**
  * New announcement, or edit an existing one.
  *   editing a scheduled announcement: everything can change.
- *   editing a sent one: type and wording only (who received it is fixed).
+ *   editing a sent one: type, wording and photos (who received it is fixed).
+ * Photos (066): each is uploaded as it is picked and sent as photo_paths.
  */
 export function AnnouncementComposer({
     open, onClose, audience, editing,
@@ -51,6 +52,22 @@ export function AnnouncementComposer({
     const [scheduled, setScheduled] = useState(false);
     const [date, setDate] = useState("");
     const [time, setTime] = useState("09:00");
+    // Photos on it. `photosTouched` says the list was changed here: only then is
+    // it sent on an edit, so photos not loaded yet are never wiped by a save.
+    const [photos, setPhotos] = useState<AnnouncementPhoto[]>([]);
+    const [photosTouched, setPhotosTouched] = useState(false);
+    const [uploading, setUploading] = useState(0);
+    const fileInput = useRef<HTMLInputElement>(null);
+
+    // Editing: the announcement's current photos come with its details.
+    const { data: editingDetail } = useQuery<AnnouncementDetail>({
+        queryKey: ["staff-message-detail", editing?.message_id],
+        queryFn: () => apiGet<AnnouncementDetail>(`/messages/${editing!.message_id}`),
+        enabled: open && !!editing,
+    });
+    useEffect(() => {
+        if (open && editing && editingDetail && !photosTouched) setPhotos(editingDetail.photos ?? []);
+    }, [open, editing, editingDetail, photosTouched]);
 
     // Fill the form each time it opens: blank for a new one, the announcement's values when editing.
     useEffect(() => {
@@ -69,7 +86,37 @@ export function AnnouncementComposer({
         setScheduled(e?.status === "scheduled");
         setDate(e?.send_at ? getDateInTimezone(e.send_at, businessTimezone) : "");
         setTime(e?.send_at ? getTimeInTimezone(e.send_at, businessTimezone) : "09:00");
+        setPhotos([]);
+        setPhotosTouched(false);
+        setUploading(0);
     }, [open, editing, businessTimezone]);
+
+    const addPhotos = async (files: FileList | null) => {
+        const list = Array.from(files ?? []);
+        if (fileInput.current) fileInput.current.value = "";
+        const room = PHOTO_MAX - photos.length - uploading;
+        if (list.length > room) toast.error(`Up to ${PHOTO_MAX} photos per announcement.`);
+        for (const file of list.slice(0, Math.max(0, room))) {
+            if (!(PHOTO_TYPES as readonly string[]).includes(file.type)) { toast.error(`${file.name}: photos must be JPEG, PNG or WebP.`); continue; }
+            if (file.size > PHOTO_MAX_BYTES) { toast.error(`${file.name}: photos must be 10 MB or smaller.`); continue; }
+            setUploading(n => n + 1);
+            try {
+                const form = new FormData();
+                form.append("file", file);
+                const added = await apiUpload<AnnouncementPhoto>("/messages/photos", form);
+                setPhotos(prev => [...prev, added]);
+                setPhotosTouched(true);
+            } catch (err) {
+                toast.error((err as Error)?.message || "The photo could not be uploaded. Try again.");
+            } finally {
+                setUploading(n => n - 1);
+            }
+        }
+    };
+    const removePhoto = (path: string) => {
+        setPhotos(prev => prev.filter(p => p.path !== path));
+        setPhotosTouched(true);
+    };
 
     const chosenAudience: Audience =
         mode === "all" ? { type: "all" }
@@ -87,9 +134,11 @@ export function AnnouncementComposer({
 
     const save = useMutation({
         mutationFn: () => {
-            const full = { kind, title, body, audience: chosenAudience, requires_ack: requiresAck, schedule: scheduled ? { date, time } : null };
+            // New: always the photos. Edit: only when changed here (see photosTouched).
+            const photoField = !editing || photosTouched ? { photo_paths: photos.map(p => p.path) } : {};
+            const full = { kind, title, body, audience: chosenAudience, requires_ack: requiresAck, schedule: scheduled ? { date, time } : null, ...photoField };
             if (!editing) return apiPost<Announcement>("/messages", full);
-            return apiPatch<Announcement>(`/messages/${editing.message_id}`, sentEdit ? { kind, title, body } : full);
+            return apiPatch<Announcement>(`/messages/${editing.message_id}`, sentEdit ? { kind, title, body, ...photoField } : full);
         },
         onSuccess: () => {
             toast.success(
@@ -109,11 +158,12 @@ export function AnnouncementComposer({
     const filteredPeople = (audience?.people ?? []).filter(p =>
         !search.trim() || `${p.name} ${p.role_label}`.toLowerCase().includes(search.trim().toLowerCase()));
     const toggle = <T,>(list: T[], v: T, set: (l: T[]) => void) => set(list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
-    const unchanged = sentEdit && kind === editing?.kind && title.trim() === editing?.title && body.trim() === editing?.body;
+    const unchanged = sentEdit && kind === editing?.kind && title.trim() === editing?.title && body.trim() === editing?.body && !photosTouched;
 
     const problem =
         !title.trim() ? "Add a title" :
         !body.trim() ? "Write the announcement" :
+        uploading > 0 ? "Adding photos…" :
         unchanged ? "No changes yet" :
         !sentEdit && recipientCount === 0 ? (mode === "all" ? "Nobody can receive announcements yet" : mode === "roles" ? "Choose a role with people in it" : "Choose at least one person") :
         !sentEdit && scheduled && (!date || !time) ? "Pick when to send" : null;
@@ -136,7 +186,7 @@ export function AnnouncementComposer({
                         <p className="flex gap-2.5 rounded-lg bg-[hsl(var(--info-light))] p-3 text-sm leading-relaxed text-[hsl(var(--info-fg))]">
                             <Info size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
                             <span>
-                                Staff will see the new wording marked <strong>Edited</strong> and get a short &ldquo;updated&rdquo; notification.
+                                Staff will see the changes marked <strong>Edited</strong> and get a short &ldquo;updated&rdquo; notification.
                                 {editing?.requires_ack && " Everyone will need to acknowledge it again."}
                             </span>
                         </p>
@@ -187,6 +237,59 @@ export function AnnouncementComposer({
                                 className="w-full resize-y rounded-lg border border-[hsl(var(--input))] bg-[hsl(var(--card))] px-3 py-2 text-base leading-relaxed placeholder:text-[hsl(var(--muted-foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] md:text-sm"
                             />
                             <p className="mt-1 text-right text-xs tabular-nums text-[hsl(var(--muted-foreground))]">{body.length}/{BODY_MAX}</p>
+                        </div>
+
+                        {/* Photos (066): shown under the details when staff open it. */}
+                        <div>
+                            <div className="mb-1.5 flex items-baseline justify-between">
+                                <span className="text-sm font-medium text-[hsl(var(--foreground))]">Photos <span className="font-normal text-[hsl(var(--muted-foreground))]">(optional)</span></span>
+                                <span className="text-xs tabular-nums text-[hsl(var(--muted-foreground))]">{photos.length + uploading}/{PHOTO_MAX}</span>
+                            </div>
+                            <ul className="grid grid-cols-4 gap-2">
+                                {photos.map((p, i) => (
+                                    <li key={p.path} className="relative aspect-square overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]">
+                                        {p.url && (
+                                            // eslint-disable-next-line @next/next/no-img-element -- signed storage URL
+                                            <img src={p.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => removePhoto(p.path)}
+                                            aria-label={`Remove photo ${i + 1}`}
+                                            className="absolute right-1 top-1 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                                        >
+                                            <X size={15} aria-hidden="true" />
+                                        </button>
+                                    </li>
+                                ))}
+                                {Array.from({ length: uploading }).map((_, i) => (
+                                    <li key={`uploading-${i}`} className="flex aspect-square items-center justify-center rounded-lg border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]" aria-label="Adding photo">
+                                        <Loader2 size={18} className="animate-spin" aria-hidden="true" />
+                                    </li>
+                                ))}
+                                {photos.length + uploading < PHOTO_MAX && (
+                                    <li>
+                                        <button
+                                            type="button"
+                                            // Editing: wait for its photos, so adding one cannot drop the others.
+                                            disabled={!!editing && !editingDetail && !photosTouched}
+                                            onClick={() => fileInput.current?.click()}
+                                            className="flex aspect-square w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[hsl(var(--input))] text-xs font-medium text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))]/60 hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] disabled:opacity-45"
+                                        >
+                                            <ImagePlus size={20} aria-hidden="true" />
+                                            Add photo
+                                        </button>
+                                    </li>
+                                )}
+                            </ul>
+                            <input
+                                ref={fileInput}
+                                type="file"
+                                accept={PHOTO_TYPES.join(",")}
+                                multiple
+                                hidden
+                                onChange={e => addPhotos(e.target.files)}
+                            />
                         </div>
                     </div>
 

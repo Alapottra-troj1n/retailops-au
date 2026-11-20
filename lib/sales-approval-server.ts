@@ -277,7 +277,7 @@ export async function ownerFixAndApprove(args: {
         changedBy: authUser.user_id,
         beforeValue: { clerks: edits.map((e) => { const b = byId.get(e.shift_sale_id)!; return { operator_label: b.operator_label, cash_sales: b.cash_sales, eftpos_sales: b.eftpos_sales, approval_status: 'rejected' }; }) },
         afterValue: { clerks: edits.map((e) => ({ operator_label: byId.get(e.shift_sale_id)!.operator_label, cash_sales: e.cash_sales, eftpos_sales: e.eftpos_sales, approval_status: 'approved' })) },
-        reason: 'Sent-back sales corrected and approved by the owner',
+        reason: 'Sent-back sales corrected and approved',
     });
 
     const login = await enteredByLogin(admin, authUser.business_id, sentBack[0]);
@@ -290,7 +290,7 @@ export async function ownerFixAndApprove(args: {
                 actor_id: authUser.user_id,
                 type: 'SALES_APPROVED',
                 title: '✅ Sales corrected and approved',
-                message: `The owner corrected and approved your sales for ${sentBack[0].trading_date}${who ? ` (${who})` : ''}. Nothing more to do.`,
+                message: `Your sales for ${sentBack[0].trading_date}${who ? ` (${who})` : ''} were corrected and approved. Nothing more to do.`,
                 entity_id: shiftId,
                 entity_type: 'shift',
                 link_url: `/employee/shifts?shiftId=${shiftId}`,
@@ -348,7 +348,7 @@ export async function ownerDiscardSentBack(args: { authUser: AuthUser; shiftId: 
         action: 'DELETE',
         changedBy: authUser.user_id,
         beforeValue: { clerks: sentBack.map((r) => ({ operator_label: r.operator_label, cash_sales: r.cash_sales, eftpos_sales: r.eftpos_sales, rejection_reason: r.rejection_reason })) },
-        reason: 'Sent-back sales discarded by the owner; the employee re-enters them',
+        reason: 'Sent-back sales discarded; the employee re-enters them',
     });
 
     const login = await enteredByLogin(admin, authUser.business_id, sentBack[0]);
@@ -361,7 +361,7 @@ export async function ownerDiscardSentBack(args: { authUser: AuthUser; shiftId: 
                 actor_id: authUser.user_id,
                 type: 'SALES_REJECTED',
                 title: '🧾 Please enter your sales again',
-                message: `The owner removed the sent-back sales for ${sentBack[0].trading_date}${who ? ` (${who})` : ''}. Open My Shifts and enter them again.`,
+                message: `The sent-back sales for ${sentBack[0].trading_date}${who ? ` (${who})` : ''} were removed. Open My Shifts and enter them again.`,
                 entity_id: shiftId,
                 entity_type: 'shift',
                 link_url: `/employee/shifts?shiftId=${shiftId}`,

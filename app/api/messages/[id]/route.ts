@@ -6,6 +6,8 @@ import { createBusinessTimestamp } from '@/lib/timezone-utils';
 import { logAudit } from '@/lib/audit';
 import { createNotification } from '@/lib/notifications';
 import { validateMessageInput, validateSentEdit, scheduleProblem, hideMessages, KIND_LABEL } from '@/lib/staff-messages';
+import { samePhotos, validatePhotoPaths } from '@/lib/staff-messages-rules';
+import { deleteRemovedPhotos, isMissingPhotoColumn, PHOTO_MIGRATION_MESSAGE, readPhotoPaths, signPhotos } from '@/lib/announcement-photos';
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -35,6 +37,9 @@ export async function GET(_request: NextRequest, { params }: Params) {
             .maybeSingle();
         if (!message) return errorResponse('Announcement not found', 404);
 
+        // Photos (066): read on their own so the rest works before it is run.
+        const photos = await signPhotos(await readPhotoPaths(db, authUser.business_id, id));
+
         const { data: mine } = await db
             .from('StaffMessageRecipient')
             .select('read_at, acknowledged_at')
@@ -48,7 +53,7 @@ export async function GET(_request: NextRequest, { params }: Params) {
             const forStaff: Record<string, unknown> = { ...message };
             delete forStaff.hidden_at;
             delete forStaff.last_reminded_at;
-            return successResponse({ ...forStaff, receipt: mine });
+            return successResponse({ ...forStaff, photos, receipt: mine });
         }
 
         const { data: receipts, error } = await db
@@ -81,7 +86,7 @@ export async function GET(_request: NextRequest, { params }: Params) {
             }))
             .sort((a, b) => a.name.localeCompare(b.name));
 
-        return successResponse({ ...message, receipt: mine ?? null, recipients });
+        return successResponse({ ...message, photos, receipt: mine ?? null, recipients });
     } catch (err) {
         console.error('Get announcement error:', err);
         return errorResponse('Internal server error', 500);
@@ -92,9 +97,11 @@ export async function GET(_request: NextRequest, { params }: Params) {
  * PATCH /api/messages/[id]
  * Edit an announcement.
  *   Scheduled: everything can change (type, wording, who, acknowledgement, time).
- *   Sent: type and wording only. It is marked "Edited", recipients get a short
+ *   Sent: type, wording and photos. It is marked "Edited", recipients get a short
  *   "updated" notification, and a required acknowledgement is reset so everyone
  *   confirms the new wording.
+ *   photo_paths (066), either way: the full list after the edit. Left out, the
+ *   photos stay as they are. Files taken off are deleted from storage.
  * Access: Owner, Manager
  */
 export async function PATCH(request: NextRequest, { params }: Params) {
@@ -114,6 +121,14 @@ export async function PATCH(request: NextRequest, { params }: Params) {
             .maybeSingle();
         if (!current) return errorResponse('Announcement not found', 404);
         const now = new Date().toISOString();
+
+        const photoInput = validatePhotoPaths((body as Record<string, unknown> | null)?.photo_paths, authUser.business_id);
+        if (!photoInput.ok) return errorResponse(photoInput.error, 400);
+        const photosBefore = await readPhotoPaths(db, authUser.business_id, id);
+        const photosAfter = photoInput.value ?? photosBefore;
+        const photosChanged = !samePhotos(photosBefore, photosAfter);
+        // Only written when they changed, so edits work before 066 is run.
+        const photoUpdate = photosChanged ? { photo_paths: photosAfter } : {};
 
         if (current.status === 'scheduled') {
             const parsed = validateMessageInput(body);
@@ -140,15 +155,18 @@ export async function PATCH(request: NextRequest, { params }: Params) {
                 .update({
                     kind: input.kind, title: input.title, body: input.body, audience: input.audience,
                     requires_ack: input.requires_ack, send_at: sendAt, updated_at: now,
+                    ...photoUpdate,
                 })
                 .eq('message_id', id)
                 .eq('business_id', authUser.business_id)
                 .eq('status', 'scheduled')
                 .select(MESSAGE_COLUMNS);
+            if (error && isMissingPhotoColumn(error)) return errorResponse(PHOTO_MIGRATION_MESSAGE, 409);
             if (error) return errorResponse(error.message, 400);
             if (!updated || updated.length === 0) return errorResponse('It has just been sent, so it can no longer be fully edited. Refresh and try again.', 409);
 
-            await logAudit({ businessId: authUser.business_id, tableName: 'StaffMessage', recordId: id, action: 'UPDATE', changedBy: authUser.user_id, beforeValue: current, afterValue: updated[0], reason: 'Scheduled announcement edited' });
+            if (photosChanged) await deleteRemovedPhotos(photosBefore, photosAfter);
+            await logAudit({ businessId: authUser.business_id, tableName: 'StaffMessage', recordId: id, action: 'UPDATE', changedBy: authUser.user_id, beforeValue: { ...current, photo_paths: photosBefore }, afterValue: { ...updated[0], photo_paths: photosAfter }, reason: 'Scheduled announcement edited' });
             return successResponse(updated[0], 'Scheduled announcement updated');
         }
 
@@ -157,17 +175,18 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         const parsed = validateSentEdit(body);
         if (!parsed.ok) return errorResponse(parsed.error, 400);
         const edit = parsed.value;
-        if (edit.kind === current.kind && edit.title === current.title && edit.body === current.body) {
+        if (edit.kind === current.kind && edit.title === current.title && edit.body === current.body && !photosChanged) {
             return successResponse(current, 'Nothing changed');
         }
 
         const { data: updated, error } = await db
             .from('StaffMessage')
-            .update({ kind: edit.kind, title: edit.title, body: edit.body, edited_at: now, updated_at: now })
+            .update({ kind: edit.kind, title: edit.title, body: edit.body, edited_at: now, updated_at: now, ...photoUpdate })
             .eq('message_id', id)
             .eq('business_id', authUser.business_id)
             .select(MESSAGE_COLUMNS)
             .single();
+        if (error && isMissingPhotoColumn(error)) return errorResponse(PHOTO_MIGRATION_MESSAGE, 409);
         if (error || !updated) return errorResponse(error?.message || 'Could not save the change.', 400);
 
         // New wording needs a fresh confirmation.
@@ -186,14 +205,15 @@ export async function PATCH(request: NextRequest, { params }: Params) {
                 title: `Updated — ${KIND_LABEL[edit.kind]}: ${edit.title}`,
                 message: current.requires_ack
                     ? 'This announcement was changed. Please open it and acknowledge the new version.'
-                    : 'This announcement was changed. Open it to see the new wording.',
+                    : 'This announcement was changed. Open it to see what is new.',
                 entity_id: id,
                 entity_type: `staff_message:${edit.kind}`,
                 supabaseClient: db,
             });
         }
 
-        await logAudit({ businessId: authUser.business_id, tableName: 'StaffMessage', recordId: id, action: 'UPDATE', changedBy: authUser.user_id, beforeValue: current, afterValue: updated, reason: 'Sent announcement edited' });
+        if (photosChanged) await deleteRemovedPhotos(photosBefore, photosAfter);
+        await logAudit({ businessId: authUser.business_id, tableName: 'StaffMessage', recordId: id, action: 'UPDATE', changedBy: authUser.user_id, beforeValue: { ...current, photo_paths: photosBefore }, afterValue: { ...updated, photo_paths: photosAfter }, reason: 'Sent announcement edited' });
         return successResponse(updated, current.requires_ack ? 'Updated — everyone has been asked to acknowledge again' : 'Updated — recipients were told it changed');
     } catch (err) {
         console.error('Edit announcement error:', err);

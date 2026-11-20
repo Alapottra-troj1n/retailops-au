@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
-import { useIsSalesOwner } from "@/components/sales-entry/sales-approval-actions";
+import { useCanDecideSales } from "@/components/sales-entry/sales-approval-actions";
 import { apiDelete, apiPut } from "@/lib/api-client";
 import { cn, formatCurrency } from "@/lib/utils";
 import { tradingDateSentence } from "@/lib/calendar-period";
@@ -42,7 +42,7 @@ type Clerk = ApprovalEntry["clerks"][number];
 
 /** Owner, on a sent-back entry: who may act, which clerks, and how to refresh after. */
 function useSentBack(entry: ApprovalEntry) {
-    const isOwner = useIsSalesOwner();
+    const canDecide = useCanDecideSales();
     const queryClient = useQueryClient();
     const refresh = () => {
         queryClient.invalidateQueries({ queryKey: ["sales-approvals"] });
@@ -51,7 +51,7 @@ function useSentBack(entry: ApprovalEntry) {
         queryClient.invalidateQueries({ queryKey: ["sales"] });
         queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(entry.shift_id, entry.checklist_item_id) });
     };
-    const active = isOwner && entry.approval_status === "rejected";
+    const active = canDecide && entry.approval_status === "rejected";
     const sentBack = entry.clerks.filter((c) => !c.approval_status || c.approval_status === "rejected");
     return { active, sentBack, refresh };
 }

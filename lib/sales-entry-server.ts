@@ -22,7 +22,7 @@ import {
 import { getBusinessTimezone, type AuthUser } from './auth';
 import { approvalStatusOf, entryApprovalStatus, salesTaskProgress, type SalesTaskProgress } from './sales-approval';
 import { FORGOT_CLOCK_OUT_NOTE, isStillClockedIn } from './forgotten-clock-out';
-import { hasApiAccess } from './permissions/modules';
+import { hasAccess, hasApiAccess } from './permissions/modules';
 import { callerEmployeeId, canManageShiftTasks } from './roster-guards';
 import { isTaskWindowOpen } from './roster-rules';
 
@@ -48,6 +48,19 @@ export const SALES_REJECTED_PREFIX = 'Sales Entry Required: the owner sent your 
 /** The business owner: the only one who approves or rejects a sales entry. */
 export function isOwnerUser(authUser: Pick<AuthUser, 'role' | 'base_role'>): boolean {
     return authUser.role === 'owner' || authUser.base_role === 'owner';
+}
+
+/**
+ * Who decides staff sales: approve, reject, and fix or delete a sent-back
+ * entry (2026-11-20, owner's rule). The owner, and anyone the owner gave
+ * Sales "Full access", who can do everything the owner does here. "Add &
+ * edit" and "View only" see the entries but cannot decide them.
+ *
+ * Full access is the level that clears a 'delete' need, which is why that is
+ * the check. A direct grant only: implied read access never decides.
+ */
+export function canDecideSales(authUser: Pick<AuthUser, 'role' | 'base_role' | 'permissions'>): boolean {
+    return isOwnerUser(authUser) || hasAccess(authUser.permissions, 'sales', 'delete');
 }
 
 export interface SalesTaskContext {
