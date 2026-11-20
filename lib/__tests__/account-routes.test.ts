@@ -23,8 +23,8 @@ import type { NextRequest } from 'next/server';
  */
 
 type Result = { data?: unknown; error?: { message: string } | null };
-type Op = { table: string; op: string; payload?: any; filters: Array<[string, unknown]> };
-type AuthUser = { user_id: string; role: string; business_id: string; employee_id?: string };
+type Op = { table: string; op: string; payload?: any; filters: Array<[string, unknown]>; client?: 'session' | 'admin' };
+type AuthUser = { user_id: string; role: string; business_id: string; employee_id?: string; permissions?: Record<string, string> };
 
 let ops: Op[] = [];
 let tables: Record<string, Result> = {};
@@ -46,11 +46,11 @@ let signInResult: any = null;
 /** Arguments the holiday sync was called with. */
 let holidaySyncCalls: Array<[string, string]> = [];
 
-function makeQuery(table: string, result: Result) {
+function makeQuery(table: string, result: Result, client: 'session' | 'admin' = 'session') {
     const filters: Array<[string, unknown]> = [];
     let op = 'select';
     let payload: any;
-    const record = () => { ops.push({ table, op, payload, filters }); };
+    const record = () => { ops.push({ table, op, payload, filters, client }); };
     /** Resolved late, because `op` is only known once the chain ends. */
     const resultFor = () => tablesByOp[table]?.[op] ?? result;
 
@@ -62,6 +62,8 @@ function makeQuery(table: string, result: Result) {
         delete: () => { op = 'delete'; return q; },
         eq: (c: string, v: unknown) => { filters.push([c, v]); return q; },
         in: (c: string, v: unknown[]) => { filters.push([`in:${c}`, v]); return q; },
+        neq: (c: string, v: unknown) => { filters.push([`neq:${c}`, v]); return q; },
+        ilike: (c: string, v: unknown) => { filters.push([`ilike:${c}`, v]); return q; },
         or: () => q,
         limit: () => q,
         order: () => q,
@@ -76,6 +78,7 @@ function makeQuery(table: string, result: Result) {
 }
 
 const fromTable = (t: string) => makeQuery(t, tables[t] ?? { data: [], error: null });
+const fromAdminTable = (t: string) => makeQuery(t, tables[t] ?? { data: [], error: null }, 'admin');
 
 vi.mock('@/lib/supabase/server', () => ({
     createClient: async () => ({
@@ -90,7 +93,7 @@ vi.mock('@/lib/supabase/server', () => ({
 
 vi.mock('@/lib/supabase/admin', () => ({
     createAdminClient: () => ({
-        from: fromTable,
+        from: fromAdminTable,
         auth: {
             admin: {
                 createUser: async (...args: any[]) => {
@@ -268,6 +271,57 @@ describe('POST /api/employees — the fields the form collects are the fields th
         expect(res.status).toBe(400);
         expect(res.body.error).toBe(PASSWORD_TOO_SHORT);
         expect(adminAuthCalls).toHaveLength(0);
+    });
+
+    // ── 2026-11-20: a staff complaint about adding employees by hand ──
+
+    it('stores the email trimmed and lower-case, so "Mia@" and "mia@" are one person', async () => {
+        await call(CREATE_EMPLOYEE, validEmployee({ email: '  Mia@Example.COM ' }));
+        expect(opFor('Employee', 'insert')!.payload.email).toBe('mia@example.com');
+        const lookup = ops.find(o => o.table === 'Employee' && o.op === 'select' && o.filters.some(([c]) => c === 'ilike:email'));
+        expect(lookup?.filters).toContainEqual(['ilike:email', 'mia@example.com']);
+    });
+
+    it('an email held by someone who LEFT says so and how to bring them back, before creating anything', async () => {
+        tablesByOp.Employee = {
+            ...tablesByOp.Employee,
+            select: { data: [{ employee_id: 'BVL0003', business_id: 'biz-1', first_name: 'Mia', last_name: 'Old', status: 'inactive' }], error: null },
+        };
+        const res = await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com', password: GOOD_PASSWORD }));
+
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatch(/Mia Old \(BVL0003\).*Inactive tab.*Active/);
+        expect(adminAuthCalls).toHaveLength(0);
+        expect(opFor('Employee', 'insert')).toBeUndefined();
+    });
+
+    it('an email used at ANOTHER business says so without naming anyone there', async () => {
+        tablesByOp.Employee = {
+            ...tablesByOp.Employee,
+            select: { data: [{ employee_id: 'XYZ0001', business_id: 'biz-other', first_name: 'Secret', last_name: 'Person', status: 'active' }], error: null },
+        };
+        const res = await call(CREATE_EMPLOYEE, validEmployee({ email: 'mia@example.com' }));
+
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatch(/another business/);
+        expect(res.body.error).not.toMatch(/Secret|XYZ0001/);
+        expect(opFor('Employee', 'insert')).toBeUndefined();
+    });
+
+    it('a custom role with Staff access can add someone: the insert does not go through the RLS-bound session', async () => {
+        // The Employee RLS policy only admits owners and managers, so this
+        // insert used to fail with "row-level security" for a custom role.
+        authUser = { user_id: 'u-custom', role: 'custom', business_id: 'biz-1', permissions: { employees: 'edit' } };
+        const res = await call(CREATE_EMPLOYEE, validEmployee());
+
+        expect(res.status).toBe(201);
+        expect(opFor('Employee', 'insert')!.client).toBe('admin');
+        expect(opFor('Employee', 'insert')!.payload.business_id).toBe('biz-1');
+    });
+
+    it('the owner still inserts through their own session, as before', async () => {
+        await call(CREATE_EMPLOYEE, validEmployee());
+        expect(opFor('Employee', 'insert')!.client).toBe('session');
     });
 });
 

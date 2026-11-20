@@ -169,7 +169,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             .lte('effective_from', today)
             .order('effective_from', { ascending: false })
             .limit(1)
-            .single();
+            .maybeSingle(); // no rate yet is normal, not an error
 
         // Get certificates
         const { data: certificates } = await supabase
@@ -339,8 +339,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
         updateData.updated_at = new Date().toISOString();
 
-        // Fetch before value for audit log
-        const { data: beforeValue } = await supabase
+        // Fetch before value for audit log. It is also the scope check: for a
+        // plain employee the session's RLS returns only their own row. A custom
+        // role granted Staff access (authorised by requirePermission) is not in
+        // the RLS policy's owner/manager list, so it read nothing and every
+        // edit said "Employee not found" (2026-11-20); it reads through the
+        // admin client, still limited to this business.
+        const scopedDb = authUser.role === 'custom' ? adminClient : supabase;
+        const { data: beforeValue } = await scopedDb
             .from('Employee')
             .select(EMPLOYEE_SELECT)
             .eq('employee_id', id)
@@ -890,9 +896,11 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
         const hardDelete = searchParams.get('hard') === 'true';
 
         const supabase = await createClient();
+        // Custom roles with Staff "Full access": see PUT. Same business scope.
+        const employeeDb = authUser.role === 'custom' ? createAdminClient() : supabase;
 
         // Verify employee belongs to this business
-        const { data: employee, error: findError } = await supabase
+        const { data: employee, error: findError } = await employeeDb
             .from('Employee')
             .select(EMPLOYEE_SELECT)
             .eq('employee_id', id)
@@ -958,32 +966,32 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
 
             // 1. Delete/nullify dependent records first to avoid foreign key violations
             // ShiftSwapRequest (requester or target)
-            await supabase.from('ShiftSwapRequest').delete().eq('requester_id', id);
-            await supabase.from('ShiftSwapRequest').delete().eq('target_employee_id', id);
+            await employeeDb.from('ShiftSwapRequest').delete().eq('requester_id', id);
+            await employeeDb.from('ShiftSwapRequest').delete().eq('target_employee_id', id);
 
             // LeaveRequest
-            await supabase.from('LeaveRequest').delete().eq('employee_id', id);
+            await employeeDb.from('LeaveRequest').delete().eq('employee_id', id);
 
             // LeaveBalance
-            await supabase.from('LeaveBalance').delete().eq('employee_id', id);
+            await employeeDb.from('LeaveBalance').delete().eq('employee_id', id);
 
             // EmployeeAvailability
-            await supabase.from('employee_availability').delete().eq('employee_id', id);
+            await employeeDb.from('employee_availability').delete().eq('employee_id', id);
 
             // AttendanceEditRequest
-            await supabase.from('AttendanceEditRequest').delete().eq('employee_id', id);
+            await employeeDb.from('AttendanceEditRequest').delete().eq('employee_id', id);
 
             // Certificate
-            await supabase.from('Certificate').delete().eq('employee_id', id);
+            await employeeDb.from('Certificate').delete().eq('employee_id', id);
 
             // EmployeeRateHistory
-            await supabase.from('EmployeeRateHistory').delete().eq('employee_id', id);
+            await employeeDb.from('EmployeeRateHistory').delete().eq('employee_id', id);
 
             // TimeSheet
-            await supabase.from('TimeSheet').delete().eq('employee_id', id);
+            await employeeDb.from('TimeSheet').delete().eq('employee_id', id);
 
             // Shift (nullable, set to null)
-            const { data: releasedShifts } = await supabase
+            const { data: releasedShifts } = await employeeDb
                 .from('Shift')
                 .update({ employee_id: null })
                 .eq('employee_id', id)
@@ -992,28 +1000,29 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
             await resyncShiftTasksSafely(
                 (releasedShifts || []).map((s: { shift_id: string }) => s.shift_id),
                 authUser.business_id,
-                supabase
+                employeeDb
             );
 
             // AttendanceLog (nullable, set to null)
-            await supabase.from('AttendanceLog').update({ employee_id: null }).eq('employee_id', id);
+            await employeeDb.from('AttendanceLog').update({ employee_id: null }).eq('employee_id', id);
 
             // PayrollLine (nullable, set to null)
-            await supabase.from('PayrollLine').update({ employee_id: null }).eq('employee_id', id);
+            await employeeDb.from('PayrollLine').update({ employee_id: null }).eq('employee_id', id);
 
             // User record (if exists) and its dependencies
             if (employee.user_id) {
                 // Set ordered_by to null in DailyOrderTask if it references this user
-                await supabase.from('DailyOrderTask').update({ ordered_by: null }).eq('ordered_by', employee.user_id);
+                await employeeDb.from('DailyOrderTask').update({ ordered_by: null }).eq('ordered_by', employee.user_id);
                 // Delete User record
-                await supabase.from('User').delete().eq('user_id', employee.user_id);
+                await employeeDb.from('User').delete().eq('user_id', employee.user_id).eq('business_id', authUser.business_id);
             }
 
             // 2. Delete the main Employee record
-            const { error: deleteError } = await supabase
+            const { error: deleteError } = await employeeDb
                 .from('Employee')
                 .delete()
-                .eq('employee_id', id);
+                .eq('employee_id', id)
+                .eq('business_id', authUser.business_id);
 
             if (deleteError) {
                 return errorResponse('Failed to delete employee. Please check for dependencies and try again.', 400);
@@ -1041,7 +1050,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
             // a day early for an Australian morning). Timesheets are generated
             // up to and including it (ROSTER_AUDIT 5.2).
             const nowLocal = businessNow(await getBusinessTimezone(authUser.business_id));
-            const { data: updatedEmployee, error: updateError } = await supabase
+            const { data: updatedEmployee, error: updateError } = await employeeDb
                 .from('Employee')
                 .update({
                     status: 'inactive',
@@ -1049,6 +1058,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
                     updated_at: new Date().toISOString(),
                 })
                 .eq('employee_id', id)
+                .eq('business_id', authUser.business_id)
                 .select()
                 .single();
 

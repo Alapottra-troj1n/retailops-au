@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server';
 import { requireRole, getBusinessTimezone } from '@/lib/auth';
 import { businessNow } from '@/lib/business-time';
 import { requirePermission, hasAccess } from '@/lib/permissions';
+import { emailInUseMessage, findEmployeeByEmail, normaliseEmail } from '@/lib/employee-email';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { logAudit } from '@/lib/audit';
 import { shiftLeaveDays } from '@/lib/swap-rules';
@@ -479,7 +480,6 @@ export async function POST(request: NextRequest) {
         if (!taxIds.ok) return errorResponse(taxIds.reason, 400);
 
         const {
-            email,
             password,
             first_name,
             last_name,
@@ -509,6 +509,10 @@ export async function POST(request: NextRequest) {
             evening_end_time,
             opening_balances, // Optional: { [leave_type_id]: hours }
         } = body;
+        // Stored trimmed and lower-case (2026-11-20): the unique check on
+        // Employee.email is case-sensitive, so "John@x.com" and "john@x.com"
+        // were let through as two people. '' means no email.
+        const email = normaliseEmail(body.email);
 
         // --- ACCESS: authorise and validate BEFORE anything is created ---
         // Only the owner may create someone above Staff, or give them custom
@@ -544,7 +548,22 @@ export async function POST(request: NextRequest) {
             if (invalid) return errorResponse(invalid, 400);
         }
 
+        // Email already used? Say who has it, and what to do, BEFORE a login
+        // is created. The constraint is system-wide, so the clash is often
+        // someone who left (Inactive tab, hidden by default) or a person at
+        // another business — both invisible in the owner's list.
+        if (email) {
+            const holder = await findEmployeeByEmail(createAdminClient(), email);
+            if (holder) return errorResponse(emailInUseMessage(holder, authUser.business_id), 409);
+        }
+
         const supabase = await createClient();
+        // A custom role (or an add-on role on Staff) granted Staff access is
+        // authorised above, but the Employee RLS policy only lets owners and
+        // managers write. Their insert went through the user's session and
+        // was refused ("row-level security"). requirePermission is the gate
+        // here; every write below stays scoped to authUser.business_id.
+        const employeeDb = authUser.role === 'custom' ? createAdminClient() : supabase;
 
         const { data: business } = await supabase
             .from('Business')
@@ -642,7 +661,7 @@ export async function POST(request: NextRequest) {
         };
 
         const { data: employeeData, error: employeeError, employeeId: allocatedId } =
-            await insertEmployeeWithGeneratedId(supabase, authUser.business_id, business?.business_name, employeeRow);
+            await insertEmployeeWithGeneratedId(employeeDb, authUser.business_id, business?.business_name, employeeRow);
 
         if (employeeError || !employeeData) {
             // Cleanup: delete auth user if employee creation fails
@@ -698,7 +717,7 @@ export async function POST(request: NextRequest) {
             const adminClient = createAdminClient();
             const undo = async () => {
                 await adminClient.auth.admin.deleteUser(authUserId!);
-                await supabase.from('Employee').delete().eq('employee_id', employeeData.employee_id);
+                await employeeDb.from('Employee').delete().eq('employee_id', employeeData.employee_id).eq('business_id', authUser.business_id);
             };
 
             const { error: userError } = await supabase.from('User').insert(userInsert);
