@@ -104,6 +104,46 @@ describe('ownerFixAndApprove', () => {
     });
 });
 
+describe('Edit before approving a WAITING entry (2026-11-22)', () => {
+    beforeEach(() => {
+        // Clerk 1 approved, Clerk 2 waiting.
+        state.rows[1] = { ...state.rows[1], approval_status: 'pending', rejection_reason: null };
+    });
+
+    it('corrects and approves the waiting clerk, records the correction, and only touches waiting rows', async () => {
+        const result = await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', from: 'pending', clerks: [{ shift_sale_id: 'r2', cash_sales: '26.55', eftpos_sales: '300' }] });
+        expect(result).toEqual({ ok: true, rows: 1 });
+        const sale = state.updates.find((u) => u.table === 'ShiftSale')!;
+        expect(sale.filters).toContainEqual(['shift_sale_id', 'r2']);
+        // Guarded on the state it was read in: a clerk resubmitted or decided meanwhile is left alone.
+        expect(sale.filters).toContainEqual(['approval_status', 'pending']);
+        expect(sale.row).toMatchObject({ cash_sales: 26.55, eftpos_sales: 300, approval_status: 'approved', corrected_by: 'u-owner', corrected_from: { cash_sales: 23.55, eftpos_sales: 316.65 } });
+        expect(state.notes[0]).toMatchObject({ type: 'SALES_APPROVED', title: '✅ Sales corrected and approved' });
+    });
+
+    it('unchanged figures are a plain approval: no correction, and the employee is told "approved"', async () => {
+        await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', from: 'pending', clerks: [{ shift_sale_id: 'r2', cash_sales: '23.55', eftpos_sales: '316.65' }] });
+        const sale = state.updates.find((u) => u.table === 'ShiftSale')!;
+        expect(sale.row).not.toHaveProperty('corrected_by');
+        expect(state.notes[0]).toMatchObject({ title: '✅ Sales approved' });
+        expect(state.notes[0].message).toMatch(/were approved\./);
+    });
+
+    it('will not edit an approved clerk, and says so when nothing is waiting', async () => {
+        expect(await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', from: 'pending', clerks: [{ shift_sale_id: 'r1', cash_sales: 1, eftpos_sales: 1 }] }))
+            .toMatchObject({ ok: false, status: 400 });
+        state.rows[1] = { ...state.rows[1], approval_status: 'approved' };
+        expect(await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', from: 'pending', clerks: [{ shift_sale_id: 'r2', cash_sales: 1, eftpos_sales: 1 }] }))
+            .toMatchObject({ ok: false, status: 409 });
+        expect(state.updates.filter((u) => u.table === 'ShiftSale')).toHaveLength(0);
+    });
+
+    it('the sent-back Fix & approve does not act on a waiting clerk', async () => {
+        expect(await ownerFixAndApprove({ authUser: owner, shiftId: 's1', itemId: 'i1', clerks: [{ shift_sale_id: 'r2', cash_sales: 1, eftpos_sales: 1 }] }))
+            .toMatchObject({ ok: false, status: 409 });
+    });
+});
+
 describe('ownerDiscardSentBack', () => {
     it('removes only the sent-back clerk and sends the task back', async () => {
         const result = await ownerDiscardSentBack({ authUser: owner, shiftId: 's1', itemId: 'i1' });

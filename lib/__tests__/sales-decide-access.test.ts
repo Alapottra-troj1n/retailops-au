@@ -19,7 +19,7 @@ vi.mock('@/lib/sales-approval-server', () => ({
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => ({}) }));
 
 import { canDecideSales } from '@/lib/sales-entry-server';
-import { POST as decide } from '@/app/api/shift/[id]/checklist/[itemId]/sales/decision/route';
+import { POST as decide, PUT as editAndApprove } from '@/app/api/shift/[id]/checklist/[itemId]/sales/decision/route';
 import { PUT as fix, DELETE as discard } from '@/app/api/shift/[id]/checklist/[itemId]/sales/sent-back/route';
 
 const owner = { user_id: 'o', business_id: 'b', role: 'owner' };
@@ -67,6 +67,16 @@ describe('approve / reject and sent-back routes', () => {
         expect((await fix(req({ clerks: [] }), params)).status).toBe(403);
         expect((await discard(req(null), params)).status).toBe(403);
         expect(decided).toHaveLength(2);
+    });
+
+    it('Edit & approve on a waiting entry (2026-11-22): Full access may, Add & edit may not, and it edits WAITING clerks', async () => {
+        caller = custom('write');
+        const res = await editAndApprove(req({ clerks: [{ shift_sale_id: 'r2', cash_sales: 10, eftpos_sales: 5 }] }), params);
+        expect(res.status).toBe(200);
+        expect(decided[0]).toMatchObject({ from: 'pending', clerks: [{ shift_sale_id: 'r2' }] });
+        caller = custom('edit');
+        expect((await editAndApprove(req({ clerks: [] }), params)).status).toBe(403);
+        expect(decided).toHaveLength(1);
     });
 
     it('signed out is 401', async () => {

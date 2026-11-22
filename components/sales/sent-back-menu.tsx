@@ -82,6 +82,43 @@ export function FixAndApproveButton({ entry, className }: { entry: ApprovalEntry
     );
 }
 
+/**
+ * Edit before approving (2026-11-22): on a WAITING entry, correct the figures
+ * and approve in one step. The owner, or someone with Sales Full access.
+ * Approve / Reject stay beside it for when the figures are right.
+ */
+export function EditAndApproveButton({ entry, className }: { entry: ApprovalEntry; className?: string }) {
+    const canDecide = useCanDecideSales();
+    const queryClient = useQueryClient();
+    const [editing, setEditing] = React.useState(false);
+    if (!canDecide || entry.approval_status !== "pending") return null;
+    const waiting = entry.clerks.filter((c) => !c.approval_status || c.approval_status === "pending");
+    if (waiting.length === 0) return null;
+    const refresh = () => {
+        queryClient.invalidateQueries({ queryKey: ["sales-approvals"] });
+        queryClient.invalidateQueries({ queryKey: ["sales-shifts"] });
+        queryClient.invalidateQueries({ queryKey: ["sales-summary"] });
+        queryClient.invalidateQueries({ queryKey: ["sales"] });
+        queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(entry.shift_id, entry.checklist_item_id) });
+    };
+    return (
+        <>
+            <Button variant="outline" size="sm" className={cn("h-11 sm:h-9", className)} onClick={() => setEditing(true)}>
+                <Pencil size={14} aria-hidden="true" /> Edit
+            </Button>
+            {editing && (
+                <FixAndApproveSheet
+                    entry={entry}
+                    clerks={waiting}
+                    mode="pending"
+                    onClose={() => setEditing(false)}
+                    onDone={() => { setEditing(false); refresh(); }}
+                />
+            )}
+        </>
+    );
+}
+
 /** ⋮ on a sent-back entry: Delete (used less, and destructive, so tucked away). */
 export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
     const { active, sentBack, refresh } = useSentBack(entry);
@@ -144,14 +181,18 @@ export function SentBackMenu({ entry }: { entry: ApprovalEntry }) {
 function FixAndApproveSheet({
     entry,
     clerks,
+    mode = "rejected",
     onClose,
     onDone,
 }: {
     entry: ApprovalEntry;
     clerks: Clerk[];
+    /** rejected: Fix & approve a sent-back entry. pending: Edit a waiting one before approving. */
+    mode?: "rejected" | "pending";
     onClose: () => void;
     onDone: () => void;
 }) {
+    const waitingMode = mode === "pending";
     const [rows, setRows] = React.useState(() =>
         clerks.map((c) => ({ id: c.shift_sale_id ?? "", label: c.operator_label || "Clerk", cash: String(c.cash_sales ?? ""), card: String(c.eftpos_sales ?? "") })),
     );
@@ -161,13 +202,22 @@ function FixAndApproveSheet({
     const amount = (v: string) => (v.trim() === "" ? 0 : Number(v));
     const invalid = rows.find((r) => [r.cash, r.card].some((v) => v.trim() !== "" && (!Number.isFinite(Number(v)) || Number(v) < 0)) || (r.cash.trim() === "" && r.card.trim() === ""));
     const total = rows.reduce((s, r) => s + amount(r.cash) + amount(r.card), 0);
+    // Any figure different from what the employee entered (to the cent).
+    const changed = rows.some((r) => {
+        const c = clerks.find((k) => k.shift_sale_id === r.id);
+        return !c || Math.abs(amount(r.cash) - (Number(c.cash_sales) || 0)) >= 0.005 || Math.abs(amount(r.card) - (Number(c.eftpos_sales) || 0)) >= 0.005;
+    });
 
     const save = useMutation({
-        mutationFn: () => apiPut(`/shift/${entry.shift_id}/checklist/${entry.checklist_item_id}/sales/sent-back`, {
+        mutationFn: () => apiPut(`/shift/${entry.shift_id}/checklist/${entry.checklist_item_id}/sales/${waitingMode ? "decision" : "sent-back"}`, {
             clerks: rows.map((r) => ({ shift_sale_id: r.id, cash_sales: r.cash, eftpos_sales: r.card })),
         }),
         onSuccess: () => {
-            toast.success("Corrected and approved. It now counts in your totals.");
+            toast.success(
+                waitingMode && !changed
+                    ? "Approved. It now counts in your totals."
+                    : "Corrected and approved. It now counts in your totals.",
+            );
             onDone();
         },
         onError: (err: Error) => toast.error(err?.message || "Could not save."),
@@ -179,14 +229,19 @@ function FixAndApproveSheet({
         <Dialog open onOpenChange={(v) => { if (!v) onClose(); }}>
             <DialogContent variant="sheet" className="sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
                 <DialogHeader className="text-left">
-                    <DialogTitle>Fix &amp; approve</DialogTitle>
+                    <DialogTitle>{waitingMode ? "Edit & approve" : "Fix & approve"}</DialogTitle>
                     <DialogDescription>
                         {tradingDateSentence(entry.trading_date)} · {entry.entered_by_name || "Staff"}
                     </DialogDescription>
                 </DialogHeader>
 
                 <DialogBody className="space-y-4 pb-4">
-                    {entry.rejection_reason && (
+                    {waitingMode && (
+                        <p className="rounded-lg bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))]">
+                            Correct anything that is wrong, then approve. {entry.entered_by_name || "The employee"} sees that the figures were corrected, and what they entered.
+                        </p>
+                    )}
+                    {!waitingMode && entry.rejection_reason && (
                         <p className="rounded-lg bg-[hsl(var(--danger-light))] px-3 py-2 text-sm text-[hsl(var(--danger-fg))]">
                             You sent it back: “{entry.rejection_reason}”
                         </p>
@@ -223,6 +278,7 @@ function FixAndApproveSheet({
 
                     <p className="text-xs text-[hsl(var(--muted-foreground))]">
                         Saving approves these sales: they count in your totals straight away, and {entry.entered_by_name || "the employee"} is told there is nothing more to do.
+                        {waitingMode && !changed && " Nothing changed yet, so this is the same as Approve."}
                     </p>
                 </DialogBody>
 
@@ -234,7 +290,7 @@ function FixAndApproveSheet({
                     <div className="flex flex-col-reverse gap-2.5 sm:flex-row">
                         <Button variant="outline" className="h-11 sm:h-10" onClick={onClose}>Cancel</Button>
                         <Button className="h-11 sm:h-10" loading={save.isPending} disabled={!!invalid} onClick={() => save.mutate()}>
-                            Save &amp; approve
+                            {waitingMode && !changed ? "Approve" : "Save & approve"}
                         </Button>
                     </div>
                 </DialogFooter>
