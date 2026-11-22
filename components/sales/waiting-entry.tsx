@@ -15,7 +15,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { formatWhen, SalesEntrySummary } from "@/components/sales-entry/sales-entry-summary";
 import { SalesApprovalActions, useCanDecideSales } from "@/components/sales-entry/sales-approval-actions";
 import type { ApprovalEntry } from "./sales-approvals";
-import { FixAndApproveButton, SentBackMenu } from "./sent-back-menu";
+import { EditAndApproveButton, FixAndApproveButton, SentBackMenu } from "./sent-back-menu";
 
 /* ============================================
    A staff Sales Entry on its own day, not yet in the totals.
@@ -134,12 +134,13 @@ export function WaitingEntry({
                     </Button>
                     {/* Sent back: fixing it is the usual next step, so it is a button, not a menu item. */}
                     <FixAndApproveButton entry={entry} className="ml-auto" />
+                    {/* Waiting: correct the figures before approving. */}
+                    <EditAndApproveButton entry={entry} className="ml-auto" />
                     {waiting && (
                         <SalesApprovalActions
                             shiftId={entry.shift_id}
                             itemId={entry.checklist_item_id}
                             waiting={clerks.length}
-                            className="ml-auto"
                         />
                     )}
                 </div>
@@ -210,6 +211,7 @@ export function WaitingEntry({
                             <Eye size={14} aria-hidden="true" /> View
                         </Button>
                         <FixAndApproveButton entry={entry} />
+                        <EditAndApproveButton entry={entry} />
                         <SentBackMenu entry={entry} />
                         {waiting && (
                             <SalesApprovalActions

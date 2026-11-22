@@ -537,3 +537,16 @@ Owner asked for suggestions 1 and 2 only (3, describing old → new figures in t
 - **UI:** `useIsSalesOwner` was replaced by `useCanDecideSales()` (same rule, from `useAuth().permissions`). It drives the Approve/Reject buttons, Fix & approve, the ⋮ Delete, the "your approval" wording, and now the **pending badge** in the menu (`usePendingSalesApprovals`).
 - **Not changed (gap):** "sales submitted" push notifications still go to owners only (`notifyOwnersOfSalesSubmission` looks up `User.role = 'owner'`). Full-access people find entries through the badge and the Sales page. Self-approval is not blocked: a Full-access employee could approve their own entry, but the audit log records it.
 - Tests: new `lib/__tests__/sales-decide-access.test.ts` (7); `sales-entry-task-route.test.ts` mock gained `canDecideSales`. 104 test files and 2019 tests pass; tsc is clean. **Not checked in the browser.**
+
+### Round 21 — 2026-11-22: Edit before approving (owner and Sales Full access)
+- **Request:** an edit option on a WAITING staff entry before approving it, for the owner and roles with Sales Full access.
+- **UI:** an **Edit** button on every waiting entry (`EditAndApproveButton` in `components/sales/sent-back-menu.tsx`), placed by Approve / Reject in `WaitingEntry`. That covers the table and calendar, the phone agenda (where Edit sits next to Approve / Reject), and the review sheet. It is shown only when `useCanDecideSales()` is true.
+  - It opens the same sheet as Fix & approve (`FixAndApproveSheet`, now with `mode="pending"`), titled **Edit & approve**, with Cash / Card per waiting clerk and a note that the employee sees the correction.
+  - The button reads **Save & approve** when a figure changed, or **Approve** when nothing changed (then it is the same as Approve).
+- **Server:** `ownerFixAndApprove` takes `from: 'rejected' | 'pending'` (default 'rejected'); the loader was renamed `loadClerksIn`.
+  - Only clerks in that state are edited, and the update is guarded on `approval_status = from`, so a clerk the employee resubmitted, or someone else decided, meanwhile is left alone.
+  - The safe drop is re-checked against the docket's POS cash. A figure change is recorded as a correction (061: corrected_by / at / from), shown as "Corrected by owner".
+  - The audit reason is "Waiting sales edited and approved". The employee is notified "Sales corrected and approved", or just "Sales approved" if nothing changed.
+- **Route:** new `PUT /api/shift/[id]/checklist/[itemId]/sales/decision` with `{ clerks: [...] }`, gated by `canDecideSales` (owner or Sales Full access). POST (approve / reject) is unchanged; sent-back Delete still acts on sent-back clerks only.
+- **Not added:** Edit inside the Attendance drawer and roster entry view (`SalesEntrySummary`), which still offer Approve / Reject only.
+- Tests: 4 in `sales-sent-back-owner.test.ts` and 1 in `sales-decide-access.test.ts`. 105 test files and 2039 tests pass; tsc and eslint are clean. **Not checked in the browser.**

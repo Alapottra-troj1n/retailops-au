@@ -163,11 +163,20 @@ export async function decideSalesEntry(args: {
      Delete → the sent-back clerks are discarded; the task goes back to
               "not submitted" and the employee enters them again.
    Only clerks currently sent back are touched; approved or waiting clerks on
-   the same shift keep their state. */
+   the same shift keep their state.
+
+   2026-11-22: the same Edit also works on a WAITING entry, before approving
+   it (from: 'pending'): the owner, or someone with Sales Full access,
+   corrects the figures and approves in one step. Only the waiting clerks are
+   touched, and a change is recorded as a correction (migration 061), as it is
+   for sent-back ones. */
 
 type OwnerActionResult = { ok: true; rows: number } | { ok: false; status: number; error: string };
 
-async function loadSentBack(authUser: AuthUser, shiftId: string, itemId: string) {
+/** Which clerks an Edit acts on: the ones sent back, or the ones waiting. */
+export type EditableSalesState = 'rejected' | 'pending';
+
+async function loadClerksIn(authUser: AuthUser, shiftId: string, itemId: string, from: EditableSalesState) {
     const admin = createAdminClient();
     const { data: item } = await admin
         .from('ShiftChecklistItem')
@@ -178,8 +187,13 @@ async function loadSentBack(authUser: AuthUser, shiftId: string, itemId: string)
         .maybeSingle();
     if (!item || item.item_type !== SALES_ENTRY_ITEM_TYPE) return { admin, error: { ok: false as const, status: 404, error: 'Sales entry not found.' } };
     const rows = (await shiftClerkRows(admin, shiftId, itemId)).filter((r) => r.business_id === authUser.business_id);
-    const sentBack = rows.filter((r) => approvalStatusOf(r) === 'rejected');
-    if (sentBack.length === 0) return { admin, error: { ok: false as const, status: 409, error: 'Nothing on this sales entry is sent back.' } };
+    const sentBack = rows.filter((r) => approvalStatusOf(r) === from);
+    if (sentBack.length === 0) {
+        const error = from === 'pending'
+            ? 'Nothing on this sales entry is waiting for approval. It may have just been approved or sent back.'
+            : 'Nothing on this sales entry is sent back.';
+        return { admin, error: { ok: false as const, status: 409, error } };
+    }
     return { admin, rows, sentBack, error: null };
 }
 
@@ -197,15 +211,18 @@ export async function ownerFixAndApprove(args: {
     shiftId: string;
     itemId: string;
     clerks: Array<{ shift_sale_id: string; cash_sales: unknown; eftpos_sales: unknown; notes?: unknown }>;
+    /** Sent-back clerks (default), or waiting ones: Edit before approving. */
+    from?: EditableSalesState;
 }): Promise<OwnerActionResult> {
     const { authUser, shiftId, itemId } = args;
-    const loaded = await loadSentBack(authUser, shiftId, itemId);
+    const from: EditableSalesState = args.from ?? 'rejected';
+    const loaded = await loadClerksIn(authUser, shiftId, itemId, from);
     if (loaded.error) return loaded.error;
     const { admin, sentBack } = loaded;
 
     const byId = new Map(sentBack.map((r) => [r.shift_sale_id, r]));
     const edits = args.clerks.filter((c) => byId.has(c.shift_sale_id));
-    if (edits.length === 0) return { ok: false, status: 400, error: 'Send the sent-back clerks to correct.' };
+    if (edits.length === 0) return { ok: false, status: 400, error: from === 'pending' ? 'Send the waiting clerks to approve.' : 'Send the sent-back clerks to correct.' };
 
     const toMoney = (v: unknown): number | null => {
         if (v === null || v === undefined || String(v).trim() === '') return null;
@@ -216,6 +233,7 @@ export async function ownerFixAndApprove(args: {
     const threshold = await getSalesVarianceThreshold(admin, authUser.business_id);
     const now = new Date().toISOString();
     let saved = 0;
+    let anyCorrected = false;
     for (const edit of edits) {
         const before = byId.get(edit.shift_sale_id)!;
         const cash = toMoney(edit.cash_sales);
@@ -238,6 +256,7 @@ export async function ownerFixAndApprove(args: {
         const oldCard = Number(before.eftpos_sales) || 0;
         const newCard = card ?? 0;
         const corrected = Math.abs(oldCash - newCash) >= 0.005 || Math.abs(oldCard - newCard) >= 0.005;
+        if (corrected) anyCorrected = true;
         const correction = corrected
             ? { corrected_by: authUser.user_id, corrected_at: now, corrected_from: { cash_sales: oldCash, eftpos_sales: oldCard } }
             : {};
@@ -258,7 +277,9 @@ export async function ownerFixAndApprove(args: {
             })
             .eq('shift_sale_id', edit.shift_sale_id)
             .eq('business_id', authUser.business_id)
-            .eq('approval_status', 'rejected');
+            // Still in the state it was read in: a clerk the employee resubmitted,
+            // or someone else decided, meanwhile is left alone.
+            .eq('approval_status', from);
         let { error } = await write(true);
         // Before migration 061: save the correction without the note.
         if (error && corrected && /corrected_/.test(error.message || '')) ({ error } = await write(false));
@@ -275,9 +296,11 @@ export async function ownerFixAndApprove(args: {
         recordId: edits[0].shift_sale_id,
         action: 'UPDATE',
         changedBy: authUser.user_id,
-        beforeValue: { clerks: edits.map((e) => { const b = byId.get(e.shift_sale_id)!; return { operator_label: b.operator_label, cash_sales: b.cash_sales, eftpos_sales: b.eftpos_sales, approval_status: 'rejected' }; }) },
+        beforeValue: { clerks: edits.map((e) => { const b = byId.get(e.shift_sale_id)!; return { operator_label: b.operator_label, cash_sales: b.cash_sales, eftpos_sales: b.eftpos_sales, approval_status: from }; }) },
         afterValue: { clerks: edits.map((e) => ({ operator_label: byId.get(e.shift_sale_id)!.operator_label, cash_sales: e.cash_sales, eftpos_sales: e.eftpos_sales, approval_status: 'approved' })) },
-        reason: 'Sent-back sales corrected and approved',
+        reason: from === 'pending'
+            ? (anyCorrected ? 'Waiting sales edited and approved' : 'Waiting sales approved from the edit sheet')
+            : 'Sent-back sales corrected and approved',
     });
 
     const login = await enteredByLogin(admin, authUser.business_id, sentBack[0]);
@@ -289,8 +312,8 @@ export async function ownerFixAndApprove(args: {
                 user_ids: [login],
                 actor_id: authUser.user_id,
                 type: 'SALES_APPROVED',
-                title: '✅ Sales corrected and approved',
-                message: `Your sales for ${sentBack[0].trading_date}${who ? ` (${who})` : ''} were corrected and approved. Nothing more to do.`,
+                title: anyCorrected || from === 'rejected' ? '✅ Sales corrected and approved' : '✅ Sales approved',
+                message: `Your sales for ${sentBack[0].trading_date}${who ? ` (${who})` : ''} were ${anyCorrected || from === 'rejected' ? 'corrected and approved' : 'approved'}. Nothing more to do.`,
                 entity_id: shiftId,
                 entity_type: 'shift',
                 link_url: `/employee/shifts?shiftId=${shiftId}`,
@@ -305,7 +328,7 @@ export async function ownerFixAndApprove(args: {
 
 export async function ownerDiscardSentBack(args: { authUser: AuthUser; shiftId: string; itemId: string }): Promise<OwnerActionResult> {
     const { authUser, shiftId, itemId } = args;
-    const loaded = await loadSentBack(authUser, shiftId, itemId);
+    const loaded = await loadClerksIn(authUser, shiftId, itemId, 'rejected');
     if (loaded.error) return loaded.error;
     const { admin, rows, sentBack } = loaded;
 
