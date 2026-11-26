@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RequiredMark } from "@/components/ui/required-mark";
 import { PhotoCapture } from "@/components/ui/photo-capture";
+import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { downscale } from "@/components/sales/docket-upload";
 import { apiPut } from "@/lib/api-client";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -69,6 +70,8 @@ interface ClerkRow {
     /** This clerk's own decision, once submitted. */
     approval?: "pending" | "approved" | "rejected";
     rejection_reason?: string | null;
+    /** When the row was last saved (the owner's edit is refused if it changed since). */
+    updated_at?: string | null;
 }
 
 function moneyOrNull(value: string): number | null {
@@ -202,6 +205,7 @@ export function SalesEntryDialog({
     itemId,
     taskText,
     onSaved,
+    review = false,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -209,6 +213,12 @@ export function SalesEntryDialog({
     itemId: string;
     taskText?: string;
     onSaved?: () => void;
+    /**
+     * The owner (or Sales Full access) editing a staff entry (2026-11-26):
+     * every clerk and photo can change, clerks can be added or removed, and
+     * the footer offers Save draft (nothing approved) and Save & approve.
+     */
+    review?: boolean;
 }) {
     const queryClient = useQueryClient();
     const { data, isLoading } = useSalesTask(shiftId, itemId, open);
@@ -230,7 +240,7 @@ export function SalesEntryDialog({
         if (!open || !data) return;
 
         // The owner's number of clerk rows (Settings → Sales Entry); blank ones are never submitted.
-        const want = data.can_edit && !data.only_rejected ? (data.default_clerks ?? SALES_DEFAULT_CLERKS) : 0;
+        const want = !review && data.can_edit && !data.only_rejected ? (data.default_clerks ?? SALES_DEFAULT_CLERKS) : 0;
         const pad = (list: ClerkRow[]) => {
             const out = [...list];
             while (out.length < want) out.push(emptyRow(out.length, `clerk-new-${out.length}`));
@@ -258,9 +268,11 @@ export function SalesEntryDialog({
                     pos_cash: pos,
                     noteAuto: notes === "" || (pos !== "" && notes === autoSafeDropNote(moneyOrNull(pos), moneyOrNull(cash))),
                     // Each clerk is decided on its own: an approved one is final.
-                    locked: !(c.can_edit ?? data.can_edit),
+                    // The owner's edit opens every clerk, approved ones included.
+                    locked: review ? false : !(c.can_edit ?? data.can_edit),
                     approval: c.approval_status,
                     rejection_reason: c.rejection_reason ?? null,
+                    updated_at: c.updated_at ?? null,
                 };
             }));
         } else {
@@ -275,7 +287,7 @@ export function SalesEntryDialog({
                 : data.sale?.image_path ? [data.sale.image_path] : []
             ).map((path: string, i: number) => ({ path, url: data.image_urls?.[i] ?? null }));
 
-        setPhotos(fromServer.map((p: { path: string; url: string | null; locked?: boolean }) => ({ key: p.path, kind: "saved" as const, path: p.path, url: p.url, locked: !!p.locked })));
+        setPhotos(fromServer.map((p: { path: string; url: string | null; locked?: boolean }) => ({ key: p.path, kind: "saved" as const, path: p.path, url: p.url, locked: !review && !!p.locked })));
         // What was saved when the form opened: a change is measured against this.
         setInitial({
             rows: Object.fromEntries(seeded.filter((r) => r.shift_sale_id).map((r) => [r.shift_sale_id as string, fingerprint(r)])),
@@ -283,15 +295,15 @@ export function SalesEntryDialog({
         });
         setWarnings([]);
         setReadFailed(false);
-    }, [open, data]);
+    }, [open, data, review]);
 
 
-    const canEdit = !!data?.can_edit;
+    const canEdit = review ? !!data?.can_review : !!data?.can_edit;
     const threshold = data?.threshold ?? 2;
     const newCount = photos.filter((p) => p.kind === "new").length;
     const room = MAX_PHOTOS - photos.length;
 
-    const canAdd = canEdit && !data?.only_rejected;
+    const canAdd = canEdit && (review || !data?.only_rejected);
     const rowsInPlay = rows.filter((r) => !isBlankRow(r));
     // What a submit sends: the clerks still open. Approved clerks are shown, never resent.
     const activeRows = rowsInPlay.filter((r) => !r.locked);
@@ -303,6 +315,10 @@ export function SalesEntryDialog({
     const savedPaths = photos.flatMap((p) => (p.kind === "saved" ? [p.path] : []));
     const removedSaved = Object.keys(initial.rows).filter((id) => !rows.some((r) => r.shift_sale_id === id));
     const photosChanged = savedPaths.length !== initial.photos.length || savedPaths.some((p) => !initial.photos.includes(p));
+
+    const dirty = (review ? activeRows.some(isChanged) : toSubmit.length > 0) || removedSaved.length > 0 || photosChanged;
+    // The owner's edit: clerks not yet approved (Save draft leaves them waiting).
+    const undecided = rowsInPlay.filter((r) => r.approval !== "approved");
 
     const clerkOk = activeRows.every((r) => r.operator_label.trim() !== "");
     const tenderOk = activeRows.every((r) => r.cash_sales.trim() !== "" || r.eftpos_sales.trim() !== "");
@@ -317,7 +333,8 @@ export function SalesEntryDialog({
     const blocker = (() => {
         if (reading) return "Reading your receipts…";
         if (activeRows.length === 0) return "Enter a clerk's sales to submit.";
-        if (toSubmit.length === 0 && removedSaved.length === 0 && !photosChanged) return "Nothing has changed. Edit a clerk or add the next one.";
+        // The owner may approve unchanged figures; only the employee needs a change.
+        if (!review && !dirty) return "Nothing has changed. Edit a clerk or add the next one.";
         if (newCount > 0) return `${newCount === 1 ? "A photo was" : "Some photos were"} not read. Tap Try again, or remove ${newCount === 1 ? "it" : "them"}.`;
         for (const r of activeRows) {
             if (!r.operator_label.trim()) return "Every clerk needs a name.";
@@ -436,6 +453,50 @@ export function SalesEntryDialog({
         });
     };
 
+    const refreshSales = () => {
+        queryClient.invalidateQueries({ queryKey: salesTaskQueryKey(shiftId, itemId) });
+        queryClient.invalidateQueries({ queryKey: ["sales-approvals"] });
+        queryClient.invalidateQueries({ queryKey: ["sales-shifts"] });
+        queryClient.invalidateQueries({ queryKey: ["sales-summary"] });
+        queryClient.invalidateQueries({ queryKey: ["sales"] });
+    };
+
+    /**
+     * The owner's save. Draft keeps the changes and approves nothing, and the
+     * form stays open (fix Clerk 1, save, fix Clerk 2, then approve both).
+     * Approve saves and approves every clerk shown, then closes.
+     */
+    const reviewSave = useMutation({
+        mutationFn: (approve: boolean) => apiPut<{ status: "approved" | "draft"; changed: number; approved: number }>(
+            `/shift/${shiftId}/checklist/${itemId}/sales/review`,
+            {
+                approve,
+                loaded_ids: Object.keys(initial.rows),
+                image_paths: photos.flatMap((p) => (p.kind === "saved" ? [p.path] : [])),
+                clerks: rowsInPlay.map((r) => ({
+                    shift_sale_id: r.shift_sale_id,
+                    updated_at: r.shift_sale_id ? (r.updated_at ?? null) : undefined,
+                    operator_label: r.operator_label.trim(),
+                    safe_drop_total: r.cash_sales,
+                    pos_cash_sales: r.pos_cash,
+                    eftpos_sales: r.eftpos_sales,
+                    notes: r.notes.trim() || null,
+                })),
+            },
+        ),
+        onSuccess: (result, approve) => {
+            refreshSales();
+            onSaved?.();
+            if (approve) {
+                toast.success("Saved and approved. It now counts in your totals.");
+                onOpenChange(false);
+            } else {
+                toast.success("Draft saved. Nothing is approved yet. Edit the next clerk, then Save & approve.");
+            }
+        },
+        onError: (err: Error) => toast.error(err?.message || "Could not save."),
+    });
+
     const submit = useMutation({
         mutationFn: () => {
             const savedPaths = photos.flatMap((p) => (p.kind === "saved" ? [p.path] : []));
@@ -473,16 +534,22 @@ export function SalesEntryDialog({
         onError: (err: Error) => toast.error(err?.message || "Could not submit sales."),
     });
 
-    const busy = submit.isPending || reading || preparing;
+    const busy = submit.isPending || reviewSave.isPending || reading || preparing;
+    // The owner's edit: leaving with unsaved changes asks first.
+    const [confirmClose, setConfirmClose] = React.useState(false);
+    const requestClose = (next: boolean) => {
+        if (!next && review && dirty && !reviewSave.isPending) { setConfirmClose(true); return; }
+        onOpenChange(next);
+    };
     // Clerk | Cash sales | Card sales | Notes | Total | remove — the owner form's grid.
     const gridCols = "sm:grid-cols-[minmax(0,1.15fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.25fr)_6rem_2.75rem]";
     const approval = data?.approval?.status;
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
+        <Dialog open={open} onOpenChange={requestClose}>
             <DialogContent variant="sheet" className="sm:max-w-4xl" onOpenAutoFocus={(e) => e.preventDefault()}>
                 <DialogHeader className="space-y-1 border-b border-[hsl(var(--border))] pb-4 text-left">
-                    <DialogTitle className="text-lg font-semibold tracking-tight">Enter sales</DialogTitle>
+                    <DialogTitle className="text-lg font-semibold tracking-tight">{review ? "Edit sales" : "Enter sales"}</DialogTitle>
                     <DialogDescription className="text-sm text-[hsl(var(--muted-foreground))]">
                         {data?.sale ? (
                             <>
@@ -503,19 +570,33 @@ export function SalesEntryDialog({
                         </div>
                     ) : (
                         <>
-                            {approval === "rejected" && (
+                            {review && (
+                                <div className="space-y-1 rounded-lg bg-[hsl(var(--muted))] px-3.5 py-3 text-sm">
+                                    <p className="font-medium text-[hsl(var(--foreground))]">
+                                        You are editing {data.entered_by_name || "the employee"}&apos;s sales. Change any clerk, add or remove one, and add receipt photos.
+                                    </p>
+                                    <p className="text-[hsl(var(--muted-foreground))]">
+                                        <span className="font-medium text-[hsl(var(--foreground))]">Save draft</span> keeps your changes without approving, so you can fix one clerk, save, then the next.{" "}
+                                        <span className="font-medium text-[hsl(var(--foreground))]">Save &amp; approve</span> approves every clerk here and counts them in the totals.
+                                    </p>
+                                    {approval === "rejected" && data.approval?.rejection_reason && (
+                                        <p className="text-[hsl(var(--danger-fg))]">Sent back: “{data.approval.rejection_reason}”</p>
+                                    )}
+                                </div>
+                            )}
+                            {!review && approval === "rejected" && (
                                 <div role="alert" className="rounded-lg bg-[hsl(var(--danger-light))] px-3.5 py-3 text-sm text-[hsl(var(--danger-fg))]">
                                     <p className="font-semibold">The owner sent {(data.approval?.rejected ?? 1) > 1 ? "some clerks" : "a clerk"} back{data.approval?.decided_by_name ? ` (${data.approval.decided_by_name})` : ""}.</p>
                                     {data.approval?.rejection_reason && <p className="mt-0.5">“{data.approval.rejection_reason}”</p>}
                                     {canEdit && <p className="mt-1 text-xs">Fix the clerk marked “Sent back” and resubmit. It goes back to the owner.</p>}
                                 </div>
                             )}
-                            {approval === "pending" && data.sale && (
+                            {!review && approval === "pending" && data.sale && (
                                 <p className="rounded-lg bg-[hsl(var(--warning-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--warning-fg))]">
                                     {(data.approval?.waiting ?? 1) > 1 ? `${data.approval?.waiting} clerks are` : "A clerk is"} waiting for the owner to approve.{canEdit ? " You can still correct them until you clock out." : ""}
                                 </p>
                             )}
-                            {(data.progress?.missing ?? 0) > 0 && data.sale && canAdd && (
+                            {!review && (data.progress?.missing ?? 0) > 0 && data.sale && canAdd && (
                                 <p className="flex items-start gap-2 rounded-lg bg-[hsl(var(--warning-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--warning-fg))]">
                                     <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
                                     <span>
@@ -523,7 +604,7 @@ export function SalesEntryDialog({
                                     </span>
                                 </p>
                             )}
-                            {approvedCount > 0 && canAdd && (
+                            {!review && approvedCount > 0 && canAdd && (
                                 <p className="flex items-start gap-2 rounded-lg bg-[hsl(var(--success-light))] px-3.5 py-2.5 text-sm text-[hsl(var(--success-fg))]">
                                     <CheckCircle2 size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
                                     <span>{approvedCount === 1 ? "One clerk is" : `${approvedCount} clerks are`} approved. Until you clock out you can still add the next clerk or change one — a changed clerk goes back to the owner.</span>
@@ -804,10 +885,12 @@ export function SalesEntryDialog({
                                                 </div>
 
                                                 {row.approval && (() => {
-                                                    const changedApproved = row.approval === "approved" && !row.locked && isChanged(row);
+                                                    const changedApproved = !review && row.approval === "approved" && !row.locked && isChanged(row);
                                                     const chip = changedApproved
                                                         ? { label: "Changed — goes back to the owner", className: APPROVAL_CHIP.pending.className, Icon: Clock }
-                                                        : APPROVAL_CHIP[row.approval];
+                                                        : review && row.approval === "pending"
+                                                            ? { ...APPROVAL_CHIP.pending, label: "Waiting for approval" }
+                                                            : APPROVAL_CHIP[row.approval];
                                                     return (
                                                         <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                                                             <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium", chip.className)}>
@@ -819,13 +902,16 @@ export function SalesEntryDialog({
                                                             {row.approval === "rejected" && row.rejection_reason && (
                                                                 <span className="text-xs text-[hsl(var(--danger-fg))]">“{row.rejection_reason}”</span>
                                                             )}
+                                                            {review && isChanged(row) && (
+                                                                <span className="text-xs font-medium text-[hsl(var(--warning-fg))]">Edited, not saved yet</span>
+                                                            )}
                                                         </div>
                                                     );
                                                 })()}
                                                 {check.flagged && !row.locked && (
                                                     <p role="alert" className="mt-2.5 flex items-start gap-1.5 text-xs font-medium text-[hsl(var(--danger-fg))]">
                                                         <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
-                                                        Mismatch warning for {row.operator_label.trim() || "this clerk"}: the safe drop is {(check.difference ?? 0) > 0 ? "short" : "over"} by {formatCurrency(Math.abs(check.difference ?? 0))} against POS cash. The owner will be told.
+                                                        Mismatch warning for {row.operator_label.trim() || "this clerk"}: the safe drop is {(check.difference ?? 0) > 0 ? "short" : "over"} by {formatCurrency(Math.abs(check.difference ?? 0))} against POS cash.{review ? "" : " The owner will be told."}
                                                     </p>
                                                 )}
                                             </li>
@@ -849,11 +935,11 @@ export function SalesEntryDialog({
                                 <span className="text-[hsl(var(--warning-fg))]">{blocker}</span>
                             ) : canEdit && mismatched.length > 0 ? (
                                 <span className="font-medium text-[hsl(var(--danger-fg))]">
-                                    Mismatch for {mismatched.map((r) => r.operator_label.trim() || "a clerk").join(", ")}. You can still submit.
+                                    Mismatch for {mismatched.map((r) => r.operator_label.trim() || "a clerk").join(", ")}. You can still {review ? "save" : "submit"}.
                                 </span>
                             ) : (
                                 <span className="text-[hsl(var(--muted-foreground))]">
-                                    Total{rowsInPlay.length > 1 ? ` · ${rowsInPlay.length} clerks` : ""}{toSubmit.length > 0 && toSubmit.length < rowsInPlay.length ? ` · sending ${toSubmit.length} to the owner` : ""}
+                                    Total{rowsInPlay.length > 1 ? ` · ${rowsInPlay.length} clerks` : ""}{review ? (dirty ? " · unsaved changes" : "") : toSubmit.length > 0 && toSubmit.length < rowsInPlay.length ? ` · sending ${toSubmit.length} to the owner` : ""}
                                 </span>
                             )}
                         </div>
@@ -863,10 +949,33 @@ export function SalesEntryDialog({
                         <span className="hidden text-xl font-bold tabular-nums tracking-tight sm:inline">{formatCurrency(total)}</span>
                         {/* Phone: the sheet's ✕ and swipe-down close it; the footer keeps one action.
                             Read-only, Close is the only action, so it stays. */}
-                        <Button variant="outline" onClick={() => onOpenChange(false)} className={cn("h-11 w-full sm:inline-flex sm:h-10 sm:w-auto", canEdit && "hidden")}>
+                        <Button variant="outline" onClick={() => requestClose(false)} className={cn("h-11 w-full sm:inline-flex sm:h-10 sm:w-auto", canEdit && "hidden")}>
                             Close
                         </Button>
-                        {canEdit && (
+                        {canEdit && review && (
+                            <>
+                                {undecided.length > 0 && (
+                                    <Button
+                                        variant="outline"
+                                        onClick={() => reviewSave.mutate(false)}
+                                        loading={reviewSave.isPending && reviewSave.variables === false}
+                                        disabled={!!blocker || busy || !dirty}
+                                        className="h-11 w-full sm:h-10 sm:w-auto"
+                                    >
+                                        Save draft
+                                    </Button>
+                                )}
+                                <Button
+                                    onClick={() => reviewSave.mutate(true)}
+                                    loading={reviewSave.isPending && reviewSave.variables === true}
+                                    disabled={!!blocker || busy || (undecided.length === 0 && !dirty)}
+                                    className="h-11 w-full sm:h-10 sm:w-auto"
+                                >
+                                    {undecided.length === 0 ? "Save changes" : dirty ? "Save & approve" : undecided.length > 1 ? `Approve ${undecided.length} clerks` : "Approve"}
+                                </Button>
+                            </>
+                        )}
+                        {canEdit && !review && (
                             <Button onClick={() => submit.mutate()} loading={submit.isPending} disabled={!!blocker || busy} className="h-11 w-full sm:h-10 sm:w-auto">
                                 {toSubmit.length === 1 && !toSubmit[0].shift_sale_id
                                     ? `Submit ${toSubmit[0].operator_label.trim() || "clerk"}`
@@ -878,6 +987,15 @@ export function SalesEntryDialog({
                     </div>
                 </DialogFooter>
             </DialogContent>
+            <ConfirmationModal
+                isOpen={confirmClose}
+                onClose={() => setConfirmClose(false)}
+                onConfirm={() => { setConfirmClose(false); onOpenChange(false); }}
+                variant="danger"
+                title="Discard your changes?"
+                description="You have changes that are not saved. Use Save draft to keep them without approving."
+                confirmLabel="Discard"
+            />
         </Dialog>
     );
 }

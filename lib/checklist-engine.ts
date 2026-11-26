@@ -878,6 +878,33 @@ export async function validateClockOutChecklist(shiftId: string, supabase: Supab
 }
 
 /**
+ * "Remove Expired Special Tickets", "A, B and 2 more": the tasks still to do,
+ * by name, so a blocked clock-out says WHAT is left, not just how many
+ * (2026-11-26: a count alone let someone walk away with one task undone).
+ */
+export function pendingTaskList(tasks: string[], max = 3): string {
+    const names = tasks.map((t) => (t || '').trim()).filter(Boolean);
+    if (names.length === 0) return '';
+    const shown = names.slice(0, max);
+    const more = names.length - shown.length;
+    if (more > 0) return `${shown.join(', ')} and ${more} more`;
+    return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+}
+
+/**
+ * The 422 message for a clock-out blocked by required tasks. Starts with
+ * "Incomplete Checklist" (the kiosk looks for it) and names the tasks, since
+ * the API client passes on only the message text and a `details` array.
+ */
+export function checklistBlockedMessage(tasks: string[], pendingCount: number): string {
+    const list = pendingTaskList(tasks);
+    const it = pendingCount === 1 ? 'it' : 'them';
+    return list
+        ? `Incomplete Checklist: Still to do: ${list}. Finish ${it} in My Shifts (or mark ${it} N/A), then clock out.`
+        : `Incomplete Checklist: You have ${pendingCount} required task${pendingCount === 1 ? '' : 's'} still to do. Finish ${it} in My Shifts, then clock out.`;
+}
+
+/**
  * Triggers an in-app + push notification to the employee about their shift checklist.
  * - CLOCK_IN_REMINDER: sent when they clock in and have pending checklist tasks
  * - CLOCK_OUT_BLOCKED: sent when they try to clock out with incomplete required tasks
@@ -888,12 +915,16 @@ export async function notifyChecklistStatus(
     type: 'CLOCK_IN_REMINDER' | 'CLOCK_OUT_BLOCKED',
     shiftType: string,
     pendingCount: number,
-    shiftId?: string
+    shiftId?: string,
+    /** The tasks still to do, named in the CLOCK_OUT_BLOCKED message. */
+    pendingTasks: string[] = []
 ) {
     const title = type === 'CLOCK_IN_REMINDER' ? '📋 Shift Checklist' : '⚠️ Clock-Out Blocked';
     const message = type === 'CLOCK_IN_REMINDER'
         ? `You've clocked in for your ${shiftType} shift. You have ${pendingCount} task${pendingCount !== 1 ? 's' : ''} to complete — open the app to get started.`
-        : `Clock-out blocked — you have ${pendingCount} required task${pendingCount !== 1 ? 's' : ''} to complete. Finish your checklist, then try again.`;
+        : pendingTaskList(pendingTasks)
+            ? `Clock-out blocked. Still to do: ${pendingTaskList(pendingTasks)}. Finish ${pendingCount === 1 ? 'it' : 'them'}, then clock out again.`
+            : `Clock-out blocked — you have ${pendingCount} required task${pendingCount !== 1 ? 's' : ''} to complete. Finish your checklist, then try again.`;
 
     await createNotification({
         business_id: businessId,

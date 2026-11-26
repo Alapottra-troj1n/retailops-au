@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import type { SalesVariance } from "@/lib/sales-entry";
 import { SalesMismatchBadge } from "./sales-entry-badges";
 import { SalesApprovalActions, SalesApprovalBadge, SalesApprovalNote } from "./sales-approval-actions";
+import { ReviewEditButton } from "./review-edit-button";
 
 /* ============================================
    Who entered the sales, when, and what — the read-only view of a Sales
@@ -48,6 +49,8 @@ export interface SalesTaskResponse {
         rejection_reason?: string | null;
         /** The person may still change this clerk. */
         can_edit?: boolean;
+        /** When the row was last saved; the owner's edit is refused if it changed since. */
+        updated_at?: string | null;
     }>;
     image_url: string | null;
     /** Every receipt photo (migration 052), signed for 5 minutes. */
@@ -72,6 +75,8 @@ export interface SalesTaskResponse {
     /** The caller is the owner and the entry is waiting for a decision. */
     can_decide?: boolean;
     can_edit: boolean;
+    /** The owner or Sales Full access may open the full edit (Save draft / Save & approve). */
+    can_review?: boolean;
     /** After clock-out only the clerks sent back may change; none can be added. */
     only_rejected?: boolean;
     /** How many clerk rows the form opens with (owner setting, migration 057). */
@@ -309,14 +314,20 @@ export function SalesEntrySummary({
                 </>
             )}
 
-            {data.can_decide && !hideActions && (
+            {(data.can_review || (data.can_decide && !hideActions)) && (
                 <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
-                    {(data.approval?.waiting ?? 0) > 0 && (data.approval?.approved ?? 0) + (data.approval?.rejected ?? 0) > 0 && (
+                    {data.can_decide && !hideActions && (data.approval?.waiting ?? 0) > 0 && (data.approval?.approved ?? 0) + (data.approval?.rejected ?? 0) > 0 && (
                         <p className="mb-2 text-[11px] text-[hsl(var(--muted-foreground))]">
                             Your decision covers the {data.approval?.waiting === 1 ? "clerk" : `${data.approval?.waiting} clerks`} waiting; clerks already decided keep their decision.
                         </p>
                     )}
-                    <SalesApprovalActions shiftId={shiftId} itemId={itemId} onDone={onDecided} waiting={data.approval?.waiting ?? 1} />
+                    <div className="flex flex-wrap items-center gap-2">
+                        {/* The full edit: any clerk, add a clerk, photos; Save draft or Save & approve. */}
+                        {data.can_review && <ReviewEditButton shiftId={shiftId} itemId={itemId} />}
+                        {data.can_decide && !hideActions && (
+                            <SalesApprovalActions shiftId={shiftId} itemId={itemId} onDone={onDecided} waiting={data.approval?.waiting ?? 1} className="flex-1" />
+                        )}
+                    </div>
                 </div>
             )}
         </section>

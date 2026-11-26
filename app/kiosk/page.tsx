@@ -23,7 +23,7 @@ export default function KioskPage() {
     const [employeeData, setEmployeeData] = useState<{ name: string; available_actions: KioskAction[] } | null>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [lastAction, setLastAction] = useState<string>("");
-    const [checklistError, setChecklistError] = useState<{ count: number, message: string } | null>(null);
+    const [checklistError, setChecklistError] = useState<{ tasks: string[], message: string } | null>(null);
     // Sales Entry task not submitted (lib/sales-entry-server.ts). Its own pop-up: there is no skip.
     const [salesRequired, setSalesRequired] = useState(false);
     /** Set when the owner sent the sales back: the pop-up says so, with their reason. */
@@ -120,10 +120,16 @@ export default function KioskPage() {
                 // pop-up and could close it before it was read.
                 startAutoReset(30000);
             } else if (err.message?.includes('Incomplete Checklist')) {
+                // The tasks still to do, by name (the route sends them as details).
+                const tasks = Array.isArray(err.details) ? err.details.filter((t: unknown): t is string => typeof t === 'string' && t.trim() !== '') : [];
                 setChecklistError({
-                    count: 0, // We could extract this if needed
-                    message: err.message
+                    tasks,
+                    message: tasks.length > 0
+                        ? `You can't clock out yet. ${tasks.length === 1 ? 'This required task is' : 'These required tasks are'} still to do:`
+                        : err.message.replace(/^Incomplete Checklist:\s*/, ''),
                 });
+                // Long enough to read the list before the kiosk resets.
+                startAutoReset(30000);
             } else {
                 console.error('[Kiosk Action Error]', err);
                 toast.error(err.message || "Action failed");
@@ -288,9 +294,20 @@ export default function KioskPage() {
                         </DialogDescription>
                     </DialogHeader>
                     
+                    {checklistError && checklistError.tasks.length > 0 && (
+                        <ul className="space-y-2 text-left">
+                            {checklistError.tasks.map((task, i) => (
+                                <li key={`${task}-${i}`} className="flex items-start gap-2.5 rounded-lg border border-[hsl(var(--danger))]/25 bg-[hsl(var(--danger))]/5 px-3.5 py-2.5 text-base font-semibold text-[hsl(var(--foreground))]">
+                                    <ClipboardList size={18} className="mt-0.5 shrink-0 text-[hsl(var(--danger))]" aria-hidden="true" />
+                                    <span>{task}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+
                     <div className="py-4">
                         <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                            You must complete all required tasks in your mobile app before you can clock out.
+                            Open My Shifts in the app, finish {checklistError?.tasks.length === 1 ? 'it' : 'them'} or mark {checklistError?.tasks.length === 1 ? 'it' : 'them'} N/A, then clock out again.
                         </p>
                     </div>
 

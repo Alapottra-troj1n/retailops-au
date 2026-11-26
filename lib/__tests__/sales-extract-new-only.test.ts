@@ -13,7 +13,7 @@ const { extractCalls, downloads, uploads } = vi.hoisted(() => ({
     uploads: [] as string[],
 }));
 
-vi.mock('@/lib/auth', () => ({ getBusinessTimezone: async () => 'Australia/Sydney' }));
+vi.mock('@/lib/auth', () => ({ getBusinessTimezone: async () => 'Australia/Sydney', getAuthUser: async () => ({ user_id: 'u1', business_id: 'biz-1', role: 'employee' }) }));
 vi.mock('@/lib/permissions', () => ({
     requireAnyPermission: async () => ({ user_id: 'u1', business_id: 'biz-1', role: 'employee' }),
 }));
@@ -23,7 +23,8 @@ vi.mock('@/lib/storage', () => ({
     uploadPrivateBuffer: async () => { const path = `biz-1/sales-task/new-${uploads.length + 1}.jpg`; uploads.push(path); return { path }; },
 }));
 vi.mock('@/lib/sales-entry-server', () => ({
-    loadSalesTaskContext: async () => ({ canWrite: true, readOnlyReason: null }),
+    loadSalesTaskContext: async () => ({ canWrite: true, readOnlyReason: null, rows: [] }),
+    canDecideSales: () => false,
 }));
 vi.mock('@/lib/receipt-extract', async (orig) => ({
     ...(await orig<typeof import('@/lib/receipt-extract')>()),

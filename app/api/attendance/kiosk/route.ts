@@ -12,7 +12,7 @@ import { verifyKioskToken } from '@/lib/kiosk-auth';
 import { getBusinessTimezone } from '@/lib/auth';
 import { getDateInTimezone } from '@/lib/timezone-utils';
 import { generateBusinessPrefix } from '@/lib/utils/employee-id';
-import { getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
+import { checklistBlockedMessage, getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
 import { validateClockOutSales, notifySalesEntryRequired, lockShiftSales } from '@/lib/sales-entry-server';
 import { detectShiftHasOrdering, notifyOrderStatus } from '@/lib/order-guide-engine';
 
@@ -161,7 +161,7 @@ export async function POST(request: NextRequest) {
                 }
 
                 // 1. Regular checklist
-                const { blocked, pendingCount } = await validateClockOutChecklist(shift.shift_id, supabase);
+                const { blocked, pendingCount, pendingTasks } = await validateClockOutChecklist(shift.shift_id, supabase);
                 if (blocked) {
                     // Send blocked notification
                     if (employee.user_id) {
@@ -171,14 +171,17 @@ export async function POST(request: NextRequest) {
                             'CLOCK_OUT_BLOCKED',
                             shift.shift_type,
                             pendingCount,
-                            shift.shift_id
+                            shift.shift_id,
+                            pendingTasks
                         ));
                     }
 
+                    // Names the tasks left (a bare count let someone walk away
+                    // with one undone, 2026-11-24). `details` reaches the client.
                     return errorResponse(
-                        `Incomplete Checklist: Please complete your shift checklist before clocking out. You have ${pendingCount} pending task(s).`,
+                        checklistBlockedMessage(pendingTasks, pendingCount),
                         422,
-                        { blocked: true, pending_count: pendingCount }
+                        { blocked: true, pending_count: pendingCount, pending_tasks: pendingTasks, details: pendingTasks }
                     );
                 }
 
