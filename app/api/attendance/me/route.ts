@@ -11,7 +11,7 @@ import { notifyAttendanceEvent } from '@/lib/attendance-notifications';
 import { groupAttendanceIntoSessions } from '@/lib/attendance-grouper';
 import { getTodayRangeInTimezone, getDateInTimezone } from '@/lib/timezone-utils';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
+import { checklistBlockedMessage, getShiftChecklistProgress, validateClockOutChecklist, notifyChecklistStatus, validateClockOutOrdering } from '@/lib/checklist-engine';
 import { validateClockOutSales, notifySalesEntryRequired, lockShiftSales } from '@/lib/sales-entry-server';
 import { detectShiftHasOrdering, notifyOrderStatus } from '@/lib/order-guide-engine';
 
@@ -197,7 +197,7 @@ export async function POST(request: NextRequest) {
                 }
 
                 // 1. Regular checklist
-                const { blocked, pendingCount } = await validateClockOutChecklist(shift.shift_id, supabase);
+                const { blocked, pendingCount, pendingTasks } = await validateClockOutChecklist(shift.shift_id, supabase);
                 if (blocked) {
                     // Send blocked notification
                     if (authUser.user_id) {
@@ -207,14 +207,17 @@ export async function POST(request: NextRequest) {
                             'CLOCK_OUT_BLOCKED',
                             shift.shift_type,
                             pendingCount,
-                            shift.shift_id
+                            shift.shift_id,
+                            pendingTasks
                         ));
                     }
 
+                    // Names the tasks left (a bare count let someone walk away
+                    // with one undone, 2026-11-24). `details` reaches the client.
                     return errorResponse(
-                        `Incomplete Checklist: Please complete your shift checklist in the My Shifts page before clocking out. You have ${pendingCount} pending required task(s).`,
+                        checklistBlockedMessage(pendingTasks, pendingCount),
                         422,
-                        { blocked: true, pending_count: pendingCount }
+                        { blocked: true, pending_count: pendingCount, pending_tasks: pendingTasks, details: pendingTasks }
                     );
                 }
 

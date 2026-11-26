@@ -550,3 +550,40 @@ Owner asked for suggestions 1 and 2 only (3, describing old → new figures in t
 - **Route:** new `PUT /api/shift/[id]/checklist/[itemId]/sales/decision` with `{ clerks: [...] }`, gated by `canDecideSales` (owner or Sales Full access). POST (approve / reject) is unchanged; sent-back Delete still acts on sent-back clerks only.
 - **Not added:** Edit inside the Attendance drawer and roster entry view (`SalesEntrySummary`), which still offer Approve / Reject only.
 - Tests: 4 in `sales-sent-back-owner.test.ts` and 1 in `sales-decide-access.test.ts`. 105 test files and 2039 tests pass; tsc and eslint are clean. **Not checked in the browser.**
+
+### Round 22 — 2026-11-26: the owner's full edit of a staff entry (Save draft / Save & approve)
+- **Request:** when the owner or Sales Full access edits staff sales, give them everything the employee form has (add another clerk, receipt photos), put an Edit button in the details view, and stop the owner having to save two clerks one at a time. Suggested: "Save as draft", edit the next clerk, then save.
+- **UI:** `SalesEntryDialog` has a `review` mode, opened by the new `ReviewEditButton` (`components/sales-entry/review-edit-button.tsx`).
+  - Every clerk is editable, approved ones included. Clerks can be added or removed, photos added or removed (AI reads new ones), notes edited. No default-clerk padding.
+  - A banner explains Save draft vs Save & approve. A clerk changed on screen shows "Edited, not saved yet".
+  - Footer: **Save draft** (only when some clerk is not approved; disabled until something changed). It saves, keeps the dialog open, and refetches. **Save & approve** (or "Approve N clerks" when unchanged, or "Save changes" when every clerk is already approved).
+  - Closing with unsaved changes asks "Discard your changes?".
+  - Where it opens: **Edit** on waiting entries, **Fix & approve** on sent-back ones (both in `sent-back-menu.tsx`; the old cash/card-only `FixAndApproveSheet` is removed), and a new **Edit** button in `SalesEntrySummary`. That covers the View entry dialog, the approvals sheet, the Attendance drawer and the roster entry view, closing the Round 21 gap. Shown when the GET's `can_review` is true.
+- **Server:** `PUT /api/shift/[id]/checklist/[itemId]/sales/review`, gated by `canDecideSales`. Body: `{ clerks, loaded_ids, image_paths, approve }`.
+  - `lib/sales-review.ts` `planReviewSave` (pure) plans the writes; `lib/sales-review-server.ts` `reviewerSaveSales` carries them out.
+  - Only clerks the form loaded are touched; one the employee added meanwhile is left alone.
+  - Each sent clerk carries its `updated_at`. A mismatch gives a 409, and the update is also guarded on `updated_at`.
+  - Draft: no approval changes, and new clerks are `pending`. Approve: every clerk shown becomes approved.
+  - A figure change on someone else's clerk is recorded as a correction (061), keeping the employee's original figures across drafts.
+  - Removing clerk 1 unlinks it and hands `checklist_item_id` to the next clerk. Removing every clerk is refused (use Delete).
+  - Photos no remaining clerk uses are deleted. The safe drop is re-checked against the docket POS cash.
+  - Then task status sync, DailySales rollup, and audit ("edited (draft, not approved)" or "edited and approved"). The employee is notified only on approve.
+- **GET …/sales** adds `can_review` and per-clerk `updated_at`. **…/sales/extract** now also lets a decider read photos (they may lack checklist/shift write).
+- Old routes kept (WhatsApp uses `ownerFixAndApprove`): `PUT …/decision`, `PUT …/sent-back`.
+- **Gaps:** when the employee edits a row after an owner correction, the stale "Corrected by owner" fields are not cleared. A hand-typed old row (safe_drop_total 0) counts as changed on any save (no correction, only edit_count). **Not checked in the browser or on a phone.**
+- Tests: `lib/__tests__/sales-review-plan.test.ts` (13). The extract test mocks were updated. 106 files and 2052 tests pass; tsc is clean.
+
+### 2026-11-26: "Zarif couldn't clock out" (investigation only, no code change)
+- The blocked clock-out was on **Tue 24 Nov at 20:52**, not 25 Nov.
+  - Sales were submitted at 20:52:10, and the sales gate **passed**.
+  - The checklist gate refused (422) because the required task **"Remove Expired Special Tickets"** was still pending. No retry followed.
+  - On 25 Nov the 08:00 kiosk tap became a new clock-in (forgotten clock-out flow fired correctly). Clock-out at 13:02 worked first time.
+- **Cause:** a user situation, made easy by UX. The kiosk and the CLOCK_OUT_BLOCKED notification show only "1 pending task", never its name.
+  - `validateClockOutChecklist` returns `pendingTasks` (`lib/checklist-engine.ts`), but `app/api/attendance/kiosk/route.ts`, `app/kiosk/page.tsx` and `app/api/attendance/me/route.ts` drop them.
+- **Data to fix:** 24 Nov CLOCK_IN for GPP0008 has no clock-out (add ~20:30–20:52). GPP0003 also never clocked out on 25 Nov (all tasks done, no attempt).
+- **Built (same day, owner's go-ahead):** a blocked clock-out now names the tasks still to do.
+  - `lib/checklist-engine.ts`: `pendingTaskList` ("A, B and 2 more") and `checklistBlockedMessage`. The message still starts with "Incomplete Checklist" (the kiosk looks for that).
+  - `notifyChecklistStatus` takes `pendingTasks`; the CLOCK_OUT_BLOCKED text reads "Clock-out blocked. Still to do: X. Finish it, then clock out again."
+  - Kiosk route and `/attendance/me` return `pending_tasks` and `details` (the array the API client keeps on the Error); the names are also in the message, so any toast in the app shows them.
+  - `app/kiosk/page.tsx`: the Checklist Incomplete dialog lists each task, says "finish or mark N/A in My Shifts", and stays up 30 s before the kiosk resets.
+  - Tests: `lib/__tests__/clock-out-task-names.test.ts` (3). 107 files, 2055 tests pass; tsc clean. **Not checked on the kiosk screen.**

@@ -251,6 +251,8 @@ export async function GET(
             corrected_at: s.corrected_at ?? null,
             corrected_from: s.corrected_from ?? null,
             can_edit: clerkOpen(s),
+            // For the owner's full edit: a save is refused if the row changed since.
+            updated_at: s.updated_at ?? null,
         }));
 
         // 30-minute links: a drawer stays open while the owner reads. Purged by the
@@ -300,6 +302,8 @@ export async function GET(
             // Only the owner decides, and only clerks still waiting.
             can_decide: canDecideSales(authUser) && allSales.some((r) => approvalStatusOf(r) === 'pending'),
             can_edit: ctx.canWrite,
+            // The owner or Sales Full access may open the full edit (…/sales/review).
+            can_review: canDecideSales(authUser) && allSales.length > 0,
             // After clock-out only the clerks sent back can change; none can be added.
             only_rejected: ctx.onlyRejected,
             default_clerks: defaultClerks,

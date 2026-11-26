@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { getBusinessTimezone } from '@/lib/auth';
+import { getAuthUser, getBusinessTimezone } from '@/lib/auth';
 import { requireAnyPermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { enforceRateLimitAsync, DOCKET_EXTRACT_RULE } from '@/lib/rate-limit';
@@ -11,7 +11,7 @@ import {
     MAX_DOCKET_PHOTOS,
     type DocketMediaType,
 } from '@/lib/receipt-extract';
-import { loadSalesTaskContext } from '@/lib/sales-entry-server';
+import { canDecideSales, loadSalesTaskContext } from '@/lib/sales-entry-server';
 
 /**
  * POST /api/shift/[id]/checklist/[itemId]/sales/extract
@@ -37,13 +37,17 @@ export async function POST(
     { params }: { params: Promise<{ id: string; itemId: string }> }
 ) {
     try {
-        const authUser = await requireAnyPermission(['checklists', 'shifts'], 'write', 'owner', 'manager', 'supervisor', 'employee');
+        // The person on the shift, or the owner / Sales Full access editing the
+        // entry (…/sales/review), who may have no checklist or shift access.
+        const signedIn = await getAuthUser();
+        const reviewer = !!signedIn && canDecideSales(signedIn);
+        const authUser = reviewer ? signedIn : await requireAnyPermission(['checklists', 'shifts'], 'write', 'owner', 'manager', 'supervisor', 'employee');
         if (!authUser) return errorResponse('Unauthorized', 401);
 
         const { id, itemId } = await params;
         const ctx = await loadSalesTaskContext(authUser, id, itemId);
         if (!ctx) return errorResponse('Task not found', 404);
-        if (!ctx.canWrite) return errorResponse(ctx.readOnlyReason || 'This sales entry cannot be changed.', 403);
+        if (!ctx.canWrite && !(reviewer && ctx.rows.length > 0)) return errorResponse(ctx.readOnlyReason || 'This sales entry cannot be changed.', 403);
 
         // This spends money: one budget per business, as the owner's docket upload has.
         const limited = await enforceRateLimitAsync(request, 'docket-extract', DOCKET_EXTRACT_RULE, authUser.business_id);
