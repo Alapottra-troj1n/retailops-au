@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { requirePermission } from '@/lib/permissions';
 import { errorResponse, successResponse } from '@/lib/api-helpers';
-import { notifyShiftPublished } from '@/lib/notifications';
+import { notifyShiftsPublished } from '@/lib/notifications';
 import { ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
 import { ROSTER_LOCKED_MESSAGE, screenForPublish, syncRosterStatus } from '@/lib/roster-guards';
 
@@ -15,7 +15,7 @@ type RouteParams = { params: Promise<{ id: string }> };
  * Only the shifts THIS action publishes are notified (4.5): it used to
  * re-notify everything created or touched since the first publish on every
  * click. Notifications go through the same in-app helper as every other
- * publish path (notifyShiftPublished), so a roster publish no longer emails
+ * publish path (notifyShiftsPublished: one per person), so a roster publish no longer emails
  * while a single or bulk publish does not.
  *
  * A draft whose employee is on approved leave that day, or no longer active,
@@ -76,13 +76,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
         // 5. Notify only the people whose shifts were published just now
         const assigned = toPublish.filter(s => s.employee_id);
-        await Promise.allSettled(
-            assigned.map(s =>
-                notifyShiftPublished(s.shift_id).catch((err: Error) =>
-                    console.error(`[Notify] roster publish notification failed for ${s.shift_id}:`, err)
-                )
-            )
-        );
+        const told = await notifyShiftsPublished(assigned.map(s => s.shift_id));
 
         const refused = screened.refused;
         return successResponse({
@@ -91,6 +85,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
                 : 'Roster and all shifts published successfully',
             publishedCount: toPublish.length,
             notifiedCount: assigned.length,
+            notifiedEmployeeCount: told.employeeCount,
+            noDevice: told.noDevice,
             refused,
         });
     } catch (error: any) {

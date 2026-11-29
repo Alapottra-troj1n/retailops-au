@@ -41,3 +41,48 @@ Reported: some actions sometimes sent no push; marking a shift task Done / Not D
 - **Not tested on real devices:** no push was sent to staff. To check, enable notifications on a phone, block a clock-out on the kiosk, and mark a task Not Done as an employee; the owner should get the push.
 - The `pushsubscriptionchange` handler cannot be triggered on demand; it relies on the browser.
 - Vercel must have the same `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` as the keys the devices subscribed with. If the keys ever change, devices now re-subscribe by themselves on next open.
+
+---
+
+# Roster publish: "some staff get no notification" (2026-11-29, Genesis Prime)
+
+## What was found (live data, read only)
+
+- The publish itself is fine. The 30 Nov – 6 Dec roster was published 29 Nov 20:50 AEDT: 19 shifts, 19 "New Shift Assigned" notifications saved, one per shift, for all 7 rostered people. No push was rejected as expired at that moment.
+- The people who got nothing on their phone have **no device registered**: Wenuka, Walid and Hayden (0 devices). Devendar and Zarif each have one iPhone registration first saved 25 Aug; the row's date is not refreshed on re-sync, so whether it is still alive cannot be told from the database.
+- Why no device: an employee's only way to turn notifications on was one toast after sign-in. "Later" hid it for good (`push_prompt_dismissed`), an iPhone opened in Safari rather than from the Home Screen never showed it (no push support there), and employees have no Settings page (the Enable card is on owner and manager Settings only).
+- The roster toast said "19 employees notified" for 19 shifts, and counted people with no device as notified.
+
+## What changed
+
+| File | Change |
+|---|---|
+| `components/push-enable-banner.tsx` (new) | Standing banner at the top of every app page while the device is not getting notifications: "Turn on notifications" button, a "blocked in settings" message, or the iPhone "Add to Home Screen" steps. "Not now" hides it for 7 days, never for good. Shown on phones, in the installed app, and to every non-owner/manager role. |
+| `components/layout/dashboard-layout.tsx` | Renders the banner above the page content. |
+| `components/push-notification-manager.tsx` | The sign-in toast is now only for owners/managers on a computer (the banner covers the rest). Fires `push-subscription-changed` so the banner hides once subscribed. |
+| `lib/push-notifications.ts` | `staffWithoutPushDevice(businessId, employeeIds)`: names of staff with no login or no device. |
+| `lib/shift-actions.ts` | `publishShifts` returns `notifiedEmployeeCount` and `noDevice` (also in the message the WhatsApp assistant reads back). |
+| `app/owner/roster/page.tsx`, `app/manager/roster/page.tsx` | Toast counts people, not shifts, and a warning names the staff who got no phone alert. |
+
+## Follow-up, same day: one alert per person
+
+| File | Change |
+|---|---|
+| `lib/notifications.ts` | New `notifyShiftsPublished(shiftIds, db?)`. **One notification per person per publish** ("You have 5 new shifts: Mon 30 Nov (07:45–14:00), … and 1 more"; a single shift keeps the old wording). Returns `{ employeeCount, noDevice }`; `noDevice` names people with no login or no device (not people who switched "new shift" notifications off). |
+| `lib/shift-actions.ts` (`publishShifts`), `app/api/rosters/[id]/publish/route.ts` | Use it. Reply adds `notifiedEmployeeCount` and `noDevice`. |
+| `lib/push-notifications.ts` | `staffWithoutPushDevice` removed again (folded into the function above). |
+| Owner + manager roster pages | Warning toast "No phone alert for …" naming them. |
+| `lib/__tests__/publish-grouped-notify.test.ts` (new, 3 tests) | Grouping and order, no-device names, opted-out people not reported. |
+
+Unchanged: publishing ONE shift from the shift dialog, and `/api/shift/[id]/notify`, still use `notifyShiftPublished`.
+
+**Email fallback: built, then removed the same day at the owner's request.** Resend has no verified domain (the key works, but `RESEND_FROM` on `vercel.app` is refused with 403, and no domain can be verified there). Staff with no device are not emailed. To bring it back, a domain the business owns must first be verified in Resend.
+
+## To check
+
+- Not tested on a real phone or in a browser.
+- Staff with no device should open the app once and tap "Turn on notifications" (iPhone: from the Home Screen icon).
+
+# Roster toolbar overlap on a laptop (2026-11-29)
+
+The search / role filter / hours block was `flex-1 min-w-0`, so on a laptop it was squeezed to almost nothing and its contents spilled under the "N drafts" badge and the Copy / Delete / Publish buttons. It is now `min-w-max` (never narrower than its contents), so the status group drops to its own right-aligned row when there is no room, and that group's buttons may wrap (`flex-wrap justify-end`, `max-w-full`). Both roster pages. Not checked in a browser.

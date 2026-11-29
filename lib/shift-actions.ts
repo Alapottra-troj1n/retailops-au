@@ -4,7 +4,7 @@ import { getBusinessTimezone } from '@/lib/auth';
 import { validateRequiredFields } from '@/lib/api-helpers';
 import { businessNow, hasShiftEnded, hasShiftStarted, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
 import { checkShiftConflictWithLeave, describeLeaveBlock, LeaveConflictCheckError, ROSTER_CHECK_FAILED_MESSAGE } from '@/lib/leave-logic';
-import { notifyShiftUpdated, notifyShiftDeleted, notifyShiftPublished } from '@/lib/notifications';
+import { notifyShiftUpdated, notifyShiftDeleted, notifyShiftPublished, notifyShiftsPublished } from '@/lib/notifications';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { checkPastShiftCorrection, isPastShiftChange } from '@/lib/past-shift-correction';
 import { finishPastShiftCorrection, type CorrectionFollowUp } from '@/lib/past-shift-correction-server';
@@ -761,18 +761,22 @@ export async function publishShifts(
     //    published_at is stamped on every publish (4.2 / 4.5).
     await syncRosterStatus(supabase, authUser.business_id, toPublish.map(s => s.roster_id), { publishedNow: true });
 
-    // 3. Notify assigned employees (non-blocking, in parallel)
+    // 3. One notification per person for everything published for them
+    //    just now; anyone with no phone registered is named back.
     const assigned = toPublish.filter(s => s.employee_id);
-    await Promise.allSettled(
-        assigned.map(s =>
-            notifyShiftPublished(s.shift_id, supabase).catch((err: Error) =>
-                console.error(`[Notify] bulk publish notification failed for ${s.shift_id}:`, err)
-            )
-        )
-    );
+    const told = await notifyShiftsPublished(assigned.map(s => s.shift_id), supabase);
+    const { noDevice } = told;
 
     const parts = [`${toPublish.length} shift(s) published`];
     if (skippedCount > 0) parts.push(`${skippedCount} already published`);
     if (refused.length > 0) parts.push(`${refused.length} not published`);
-    return actionOk({ publishedCount: toPublish.length, skippedCount, notifiedCount: assigned.length, refused }, parts.join(', '));
+    if (noDevice.length > 0) parts.push(`no phone notifications for ${noDevice.join(', ')} (not turned on)`);
+    return actionOk({
+        publishedCount: toPublish.length,
+        skippedCount,
+        notifiedCount: assigned.length,
+        notifiedEmployeeCount: told.employeeCount,
+        noDevice,
+        refused,
+    }, parts.join(', '));
 }

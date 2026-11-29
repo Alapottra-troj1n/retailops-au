@@ -537,6 +537,110 @@ export async function notifyShiftPublished(
     */
 }
 
+/** What a publish told people, for the roster's confirmation message. */
+export interface PublishNotifyResult {
+    /** People with at least one shift in this publish. */
+    employeeCount: number;
+    /** Names of people with no login or no device with notifications on: no push reached them. */
+    noDevice: string[];
+}
+
+/**
+ * Notify everyone whose shifts were just published — ONE notification per
+ * person, however many shifts they have (2026-11-29).
+ *
+ * Publishing a week used to call notifyShiftPublished once per shift, so
+ * someone with five shifts got five alerts in the same second. Now they get
+ * one: "You have 5 new shifts: Mon 30 Nov (07:45–14:00), …".
+ *
+ * A push needs a registered device. Someone with none (never turned
+ * notifications on, or has not signed in yet) still gets the notification
+ * inside the app, and is named in `noDevice` so the roster can tell the owner.
+ * They are NOT emailed: an email fallback was built and removed the same day
+ * (2026-11-29) because there is no verified sending domain in Resend.
+ *
+ * Never throws: the publish has already happened.
+ */
+export async function notifyShiftsPublished(shiftIds: string[], db?: SupabaseClient): Promise<PublishNotifyResult> {
+    const result: PublishNotifyResult = { employeeCount: 0, noDevice: [] };
+    const ids = [...new Set((shiftIds ?? []).filter(Boolean))];
+    if (ids.length === 0) return result;
+
+    try {
+        const supabase = db ?? await createClient();
+        const { data: rows } = await supabase
+            .from('Shift')
+            .select('shift_id, business_id, shift_date, start_time, end_time, Employee:employee_id(employee_id, email, first_name, last_name, user_id)')
+            .in('shift_id', ids);
+
+        type Person = { employee_id: string; email: string | null; first_name: string | null; last_name: string | null; user_id: string | null };
+        type Row = { shift_id: string; business_id: string; shift_date: string; start_time: string; end_time: string };
+        const groups = new Map<string, { person: Person; shifts: Row[] }>();
+        for (const raw of (rows ?? []) as any[]) {
+            const person: Person | null = Array.isArray(raw.Employee) ? raw.Employee[0] : raw.Employee;
+            if (!person?.employee_id) continue;
+            const group = groups.get(person.employee_id) ?? { person, shifts: [] };
+            group.shifts.push(raw as Row);
+            groups.set(person.employee_id, group);
+        }
+        result.employeeCount = groups.size;
+        if (groups.size === 0) return result;
+
+        // Who has a device, and who turned "new shift" notifications off —
+        // read once, before sending (a send may remove an expired device).
+        const admin = createAdminClient();
+        const userIds = [...groups.values()].map(g => g.person.user_id).filter(Boolean) as string[];
+        const withDevice = new Set<string>();
+        const optedOut = new Set<string>();
+        let deviceCheckOk = true;
+        if (userIds.length > 0) {
+            const [subs, prefs] = await Promise.all([
+                admin.from('push_subscriptions').select('user_id').in('user_id', userIds),
+                admin.from('UserNotificationPreference').select('user_id')
+                    .in('user_id', userIds).eq('type', 'SHIFT_PUBLISHED').eq('is_enabled', false),
+            ]);
+            if (subs.error) deviceCheckOk = false;
+            for (const r of subs.data ?? []) withDevice.add(r.user_id as string);
+            for (const r of prefs.data ?? []) optedOut.add(r.user_id as string);
+        }
+
+        await Promise.allSettled([...groups.values()].map(async ({ person, shifts }) => {
+            shifts.sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
+            const lines = shifts.map(s => `${formatShiftDay(s.shift_date)} (${formatShiftTimes(s.start_time, s.end_time)})`);
+            const single = shifts.length === 1;
+            const shown = lines.slice(0, 4).join(', ') + (lines.length > 4 ? ` and ${lines.length - 4} more` : '');
+            const title = single ? 'New Shift Assigned' : `${shifts.length} New Shifts Assigned`;
+            const message = single
+                ? `You have been assigned a new shift on ${lines[0]}`
+                : `You have ${shifts.length} new shifts: ${shown}`;
+
+            if (person.user_id) {
+                await createNotification({
+                    business_id: shifts[0].business_id,
+                    user_ids: [person.user_id],
+                    type: 'SHIFT_PUBLISHED',
+                    title,
+                    message,
+                    entity_id: shifts[0].shift_id,
+                    entity_type: 'shift',
+                    party_user_ids: [person.user_id],
+                }).catch(err => console.error('[Notify] Shift publish notification failed:', err));
+            }
+
+            const hasDevice = !!person.user_id && withDevice.has(person.user_id);
+            if (hasDevice || !deviceCheckOk) return;
+            if (person.user_id && optedOut.has(person.user_id)) return; // their choice, not a missing device
+
+            result.noDevice.push(`${person.first_name ?? ''} ${person.last_name ?? ''}`.trim() || person.employee_id);
+        }));
+
+        result.noDevice.sort();
+    } catch (err) {
+        console.error('[Notify] Publish notifications failed:', err);
+    }
+    return result;
+}
+
 /**
  * Notify a single employee that a published shift has been updated.
  *

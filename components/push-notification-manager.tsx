@@ -163,6 +163,8 @@ export function PushNotificationManager() {
       }
     } finally {
       inFlight.current = false;
+      // PushEnableBanner hides itself once this device is subscribed.
+      window.dispatchEvent(new CustomEvent('push-subscription-changed'));
     }
   };
 
@@ -212,8 +214,10 @@ export function PushNotificationManager() {
         const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
         const isPWA = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone;
 
-        // Prompt if on mobile, running as a PWA, or if the user is an owner or manager (who typically use desktop)
-        const shouldPrompt = isMobile || isPWA || user?.role === 'owner' || user?.role === 'manager';
+        // Only owners and managers at a desk. On a phone or in the installed
+        // app, PushEnableBanner asks instead: this toast's "Later" hid it for
+        // good, which left staff with no way to turn notifications on.
+        const shouldPrompt = !isMobile && !isPWA && (user?.role === 'owner' || user?.role === 'manager');
 
         // FIX: Instead of firing the native OS prompt directly (which was
         // happening before the user consciously chose to enable notifications),

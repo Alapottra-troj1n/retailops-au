@@ -1160,7 +1160,9 @@ export default function OwnerRosterPage() {
         },
         onSuccess: (res: any) => {
             const published = res?.publishedCount ?? 0;
-            const notified = res?.notifiedCount ?? 0;
+            // People, not shifts: it used to say "19 employees notified" for 19 shifts.
+            const notified = res?.notifiedEmployeeCount ?? 0;
+            const noDevice: string[] = Array.isArray(res?.noDevice) ? res.noDevice : [];
             // Shifts the API would not publish (on approved leave, inactive…) — say which and why.
             const refused = refusedShifts(res);
             if (published === 0 && refused.length > 0) {
@@ -1171,6 +1173,12 @@ export default function OwnerRosterPage() {
                     : `${published} shift${published === 1 ? "" : "s"} published${notified > 0 ? `, ${notified} employee${notified === 1 ? "" : "s"} notified` : ""}`);
                 if (refused.length > 0) {
                     toast.error(`${refused.length} not published: ${describeRefused(refused, shiftLabel)}`);
+                }
+if (noDevice.length > 0) {
+                    toast.warning(`No phone alert for ${noDevice.join(", ")}`, {
+                        description: "Notifications are not turned on on their phone, so they will only see the shift when they open the app. Ask them to open the app and tap \"Turn on notifications\".",
+                        duration: 15000,
+                    });
                 }
             }
             setBulkPublishOpen(false);
@@ -3759,7 +3767,7 @@ export default function OwnerRosterPage() {
         >
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-center justify-between mb-6 gap-x-4 gap-y-3 min-h-11">
                 {/* 1. Search & Filters (Top on Mobile, Middle on Desktop) */}
-                <div className="hidden sm:flex flex-wrap lg:flex-nowrap items-center gap-3 flex-1 min-w-0 w-full lg:max-w-xl order-1 sm:order-2">
+                <div className="hidden sm:flex flex-nowrap items-center gap-3 flex-1 min-w-max lg:max-w-xl order-1 sm:order-2">
                     {/* Desktop Search */}
                     <div className="relative group transition-all duration-300 flex-1 min-w-37.5">
                         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))] group-focus-within:text-[hsl(var(--brand))] transition-colors z-10" />
@@ -3919,7 +3927,7 @@ export default function OwnerRosterPage() {
                 </div>
 
                 {/* 3. Status/Sync (Right on both) */}
-                <div className="flex items-center gap-3 order-3 shrink-0 sm:ml-auto">
+                <div className="flex items-center gap-3 order-3 max-w-full sm:ml-auto">
                     {isFetching || isFetchingRosters ? (
                         <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))] animate-pulse">
                             <RefreshCcw size={14} className="animate-spin text-[hsl(var(--brand))]" />
@@ -3929,7 +3937,7 @@ export default function OwnerRosterPage() {
                         statusSummary.total > 0 ? (
                             <div className="flex items-center gap-3">
                                 <div className="flex flex-col items-end">
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center justify-end gap-2">
                                         <Badge
                                             variant={statusSummary.allPublished ? "default" : "outline"}
                                             className={statusSummary.allPublished
@@ -3949,7 +3957,7 @@ export default function OwnerRosterPage() {
                                                 </div>
                                             )}
                                         </Badge>
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex flex-wrap items-center justify-end gap-2">
                                             {/* Copies the shifts of the period on screen (a date range, not a roster). */}
                                             <Button
                                                 size="sm"
