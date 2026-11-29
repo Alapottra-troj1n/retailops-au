@@ -1,5 +1,6 @@
 "use client";
 
+import { PushEnableBanner } from "@/components/push-enable-banner";
 import React, { useState } from "react";
 import { Sidebar } from "./sidebar";
 import { TopNav } from "./topnav";
@@ -152,6 +153,8 @@ export function DashboardLayout({
                             )}
                         </div>
                     )}
+
+                    <PushEnableBanner role={user?.role ?? role} />
 
                     {children}
                 </motion.main>
