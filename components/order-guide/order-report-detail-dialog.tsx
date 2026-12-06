@@ -46,11 +46,75 @@ export interface OrderReportRow {
     totalQuantity: number;
     orderReference: string | null;
     progress: number;
+    /** Placed with "Manual order" — a category that was not a task on the shift. */
+    manual?: boolean;
     items: OrderReportItem[];
     confirmedAt: string;
     confirmedByUserName: string;
     confirmedByUserRole?: string;
     proofImageUrl?: string | null;
+}
+
+/** Collapse whitespace and case so "Order  Fruit & Veg " matches "fruit & veg". */
+const normName = (v: string | null | undefined): string =>
+    String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** The `[category_id:<uuid>]` tag order templates write into instructions. */
+const CATEGORY_TAG = /\[category_id:([0-9a-f-]{36})\]/i;
+
+export interface OrderTaskLike {
+    item_type?: string | null;
+    order_category_id?: string | null;
+    task_text?: string | null;
+    instructions?: string | null;
+}
+
+/**
+ * Is this shift task an ordering task? Same rules as the order screen's
+ * "Go to Orders" link (lib/orders/shift-link.ts isOrderTask): the category
+ * link, the template tag, or a task named "Order <category>". A plain task an
+ * admin typed as "Order fruit and veg" is an ordering task too: the order
+ * screen opens it and the order confirmation ticks it by that name.
+ */
+export function isOrderTaskItem(item: OrderTaskLike): boolean {
+    if (item.item_type === "order") return true;
+    if (item.item_type === "sales_entry" || item.item_type === "compliance_log") return false;
+    if (item.order_category_id) return true;
+    if (CATEGORY_TAG.test(String(item.instructions ?? ""))) return true;
+    const text = normName(item.task_text);
+    return text.startsWith("order ") || text.endsWith(" order");
+}
+
+/**
+ * The order an ordering task on a shift produced, from that shift's reports
+ * (GET /api/order-reports?shift_id=…).
+ *
+ * Matched by the category link, then the template tag, then the task's name
+ * ("Order fruit and veg" / "Fruit and veg order" ↔ category "fruit and veg").
+ *
+ * A manual order is never the task's order: it was placed as "not a task on
+ * this shift" and does not tick the task. It is listed on its own, under
+ * "Manually ordered". Newest first, so a re-placed order wins.
+ */
+export function findOrderReportForTask(
+    reports: OrderReportRow[],
+    item: OrderTaskLike,
+): OrderReportRow | null {
+    if (!isOrderTaskItem(item)) return null;
+    const tagged = CATEGORY_TAG.exec(String(item.instructions ?? ""))?.[1] ?? null;
+    const categoryId = item.order_category_id || tagged;
+    const text = normName(item.task_text);
+    const name = text.startsWith("order ") ? text.slice(6).trim()
+        : text.endsWith(" order") ? text.slice(0, -6).trim()
+        : text;
+
+    const matches = reports.filter(r => {
+        if (r.manual) return false;
+        if (categoryId) return r.categoryId === categoryId;
+        return !!name && normName(r.categoryName) === name;
+    });
+    if (matches.length === 0) return null;
+    return [...matches].sort((a, b) => Date.parse(b.confirmedAt) - Date.parse(a.confirmedAt))[0];
 }
 
 const WHEN = { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" } as const;
@@ -63,9 +127,12 @@ const FOLD_SKIPPED_FROM = 6;
 export function OrderReportDetailDialog({
     report,
     onClose,
+    kindLabel,
 }: {
     report: OrderReportRow | null;
     onClose: () => void;
+    /** What kind of order this is, shown beside the title: "Task order", "Manual order"… */
+    kindLabel?: string | null;
 }) {
     const [query, setQuery] = React.useState("");
     const [showSkipped, setShowSkipped] = React.useState(false);
@@ -97,7 +164,14 @@ export function OrderReportDetailDialog({
         <Dialog open onOpenChange={o => !o && onClose()}>
             <DialogContent variant="sheet" className="sm:max-w-170 sm:max-h-[92vh]">
                 <DialogHeader className={cn(sheetHeaderClass, "border-b border-[hsl(var(--border))]/40")}>
-                    <DialogTitle className="leading-tight">Order · {report.categoryName}</DialogTitle>
+                    <DialogTitle className="flex flex-wrap items-center gap-2 leading-tight">
+                        <span>Order · {report.categoryName}</span>
+                        {(kindLabel ?? (report.manual ? "Manual order" : null)) && (
+                            <span className="rounded bg-[hsl(var(--brand-light))] px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[hsl(var(--brand))]">
+                                {kindLabel ?? "Manual order"}
+                            </span>
+                        )}
+                    </DialogTitle>
                     <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <span className="inline-flex items-center gap-1">
                             <Calendar size={12} aria-hidden="true" className="text-slate-400" />

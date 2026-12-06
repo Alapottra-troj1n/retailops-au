@@ -354,9 +354,10 @@ export async function GET(request: NextRequest) {
         //    audit row would have shown "not finalized" for an order the gate
         //    already counted as done.
         //
-        //    Filtering is now done by the database rather than in memory, and the
-        //    unique index (business_id, category_id, order_date, shift_id) means
-        //    at most one row per category — no sort-and-take-latest needed.
+        //    Filtering is now done by the database rather than in memory. The
+        //    unique index (business_id, category_id, order_date, shift_id,
+        //    is_manual) — migration 067 — means at most one task order and one
+        //    manual order per category; the loop below keeps the kind asked for.
         //
         //    Shift semantics are unchanged: a report matches only the exact shift
         //    it was confirmed against, and an unscoped view matches only unscoped
@@ -376,8 +377,13 @@ export async function GET(request: NextRequest) {
 
         if (reportsError) return errorResponse(reportsError.message, 400);
 
+        // A manual order and a task order of the same category are separate
+        // records (migration 067). The manual screen shows the manual one; the
+        // shift's task screen shows the task one.
+        const wantManual = !!manualCategoryId;
         const reportsMap: Record<string, any> = {};
         for (const report of orderReports ?? []) {
+            if (((report.payload as any)?.manual === true) !== wantManual) continue;
             reportsMap[report.category_id] = {
                 logId: report.report_id,
                 confirmedAt: report.confirmed_at,

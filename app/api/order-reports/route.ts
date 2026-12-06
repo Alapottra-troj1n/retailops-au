@@ -370,23 +370,39 @@ export async function POST(request: NextRequest) {
         //
         //    Re-confirming the same category/date/shift updates the existing row
         //    rather than erroring on the unique index.
-        const { error: reportError } = await supabase
+        //
+        //    A manual order and a task order of the same category on one shift
+        //    are SEPARATE records (migration 067): the conflict target includes
+        //    is_manual, a column generated from payload.manual. Re-confirming the
+        //    same kind still updates its own row.
+        //
+        //    Fallback to the old one-per-category target when:
+        //      - 067 has not run (no is_manual column / no 5-column index), or
+        //      - 067 step A ran but step B has not (the old 4-column index still
+        //        forbids a second row: 23505). Then the old behaviour applies
+        //        (the newer order replaces the other) until step B runs.
+        const reportRow = {
+            business_id: authUser.business_id,
+            category_id: categoryId,
+            order_date: String(date).slice(0, 10),
+            shift_id: resolvedShiftId,
+            confirmed_by: authUser.user_id,
+            order_reference: normalizedOrderReference,
+            total_quantity: totalQuantity ?? null,
+            proof_image_url: proofImageUrl || null,
+            payload,
+            confirmed_at: new Date().toISOString()
+        };
+        let { error: reportError } = await supabase
             .from('OrderReport')
-            .upsert(
-                {
-                    business_id: authUser.business_id,
-                    category_id: categoryId,
-                    order_date: String(date).slice(0, 10),
-                    shift_id: resolvedShiftId,
-                    confirmed_by: authUser.user_id,
-                    order_reference: normalizedOrderReference,
-                    total_quantity: totalQuantity ?? null,
-                    proof_image_url: proofImageUrl || null,
-                    payload,
-                    confirmed_at: new Date().toISOString()
-                },
-                { onConflict: 'business_id,category_id,order_date,shift_id' }
-            );
+            .upsert(reportRow, { onConflict: 'business_id,category_id,order_date,shift_id,is_manual' });
+
+        if (reportError && ['42P10', '42703', 'PGRST204', '23505'].includes(String(reportError.code))) {
+            console.warn('[order-reports POST] Separate manual/task orders unavailable (migration 067 not fully run):', reportError.code);
+            ({ error: reportError } = await supabase
+                .from('OrderReport')
+                .upsert(reportRow, { onConflict: 'business_id,category_id,order_date,shift_id' }));
+        }
 
         if (reportError) {
             console.error('[order-reports POST] Failed to save order report:', reportError.message);
