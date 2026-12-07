@@ -44,7 +44,7 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 import { showErrorToast } from "@/components/ui/error-toast";
 import { FormRunner } from "@/components/compliance/form-runner";
-import { OrderReportDetailDialog, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
+import { OrderReportDetailDialog, findOrderReportForTask, isOrderTaskItem, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
 import { ShiftOrdersPanel } from "@/components/order-guide/shift-orders-panel";
 import { Plus, ChevronLeft, ChevronRight, Clock, Trash2, CheckCircle2, FileText, RefreshCcw, Copy, Bell, CalendarDays, Search, Filter, ChevronsLeft, ChevronsRight, GripVertical, MoreHorizontal, Users, ChevronDown, ArrowUpDown, Settings2, ChevronUp, Info, X, ClipboardList, Check, AlertTriangle, RefreshCw, Receipt } from "lucide-react";
 import { Reorder, AnimatePresence, motion } from "framer-motion";
@@ -690,13 +690,9 @@ export default function ManagerRosterPage() {
         enabled: !!editingShiftId && addShiftOpen,
     });
     const [viewingOrder, setViewingOrder] = useState<OrderReportRow | null>(null);
+    // Shared rule (also the attendance drawer): by category, never a manual order.
     const orderReportForTask = (item: { order_category_id?: string | null; task_text?: string }) =>
-        shiftOrderReports.find(r =>
-            (item.order_category_id && r.categoryId === item.order_category_id) ||
-            // Rows from before migration 002 carry no category id; the task was
-            // named "Order <category>" by the engine, so match on that.
-            (!item.order_category_id && item.task_text && item.task_text.trim().toLowerCase() === `order ${r.categoryName}`.toLowerCase())
-        ) ?? null;
+        findOrderReportForTask(shiftOrderReports, item);
 
     const displayChecklist = useMemo(() => {
         if (editingShiftId) {
@@ -2686,7 +2682,7 @@ if (noDevice.length > 0) {
                                                                                         <p className="mt-1 text-[10px] font-medium text-slate-400">Compliance log · not submitted yet</p>
                                                                                     )
                                                                                 )}
-                                                                                {item.item_type === 'order' && (() => {
+                                                                                {isOrderTaskItem(item) && (() => {
                                                                                     const placed = orderReportForTask(item);
                                                                                     return placed ? (
                                                                                         <button
@@ -3386,7 +3382,7 @@ if (noDevice.length > 0) {
                 />
             )}
             {viewingOrder && (
-                <OrderReportDetailDialog report={viewingOrder} onClose={() => setViewingOrder(null)} />
+                <OrderReportDetailDialog report={viewingOrder} kindLabel={viewingOrder.manual ? "Manual order" : "Task order"} onClose={() => setViewingOrder(null)} />
             )}
         </>
     );

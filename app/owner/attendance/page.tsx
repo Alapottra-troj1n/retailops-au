@@ -3,6 +3,10 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
 import { SalesEntryCompact } from "@/components/sales-entry/sales-entry-compact";
+import { OrderReportDetailDialog, findOrderReportForTask, isOrderTaskItem, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
+import { OrderTaskCompact } from "@/components/order-guide/order-task-compact";
+import { ComplianceLogCompact } from "@/components/compliance/compliance-log-compact";
+import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DashboardLayout } from "@/components/layout";
 import { DataTable, Column } from "@/components/ui/data-table";
@@ -25,6 +29,7 @@ import {
     Monitor,
     X,
     Layers,
+    PackageCheck,
     Timer,
     ChevronLeft,
     ChevronRight,
@@ -377,6 +382,80 @@ function OwnerAttendanceContent() {
         queryFn: () => apiGet<any[]>("/checklist-templates"),
         enabled: !!activeShift?.shift_id
     });
+
+    /**
+     * The orders placed from this shift, so an ordering task in the drawer can
+     * show what was sent and open the full order — as the roster's Edit Shift
+     * checklist does. Roles without Order Guide access get an error here; the
+     * task rows then simply show no order line.
+     */
+    const {
+        data: shiftOrderReports = [],
+        isLoading: isLoadingOrderReports,
+        isError: isOrderReportsError,
+    } = useQuery({
+        queryKey: ["order-reports", "shift", activeShift?.shift_id],
+        queryFn: () => apiGet<OrderReportRow[]>("/order-reports", { shift_id: activeShift!.shift_id }),
+        enabled: !!activeShift?.shift_id,
+        retry: false,
+    });
+    // The order open in the details window, with what kind of order it is
+    // ("Task order" / "Manual order") so the window says which one you opened.
+    const [viewingOrder, setViewingOrder] = useState<{ report: OrderReportRow; kind: string } | null>(null);
+
+    /**
+     * The compliance logs that belong to this shift (GET /compliance-reports
+     * ?for_shift): logs submitted against it, plus the rostered person's own
+     * manual / app logs from that business day. A compliance task row shows its
+     * log; the rest are listed under "Compliance logs without a task".
+     */
+    const {
+        data: shiftComplianceData,
+        isLoading: isLoadingComplianceLogs,
+        isError: isComplianceLogsError,
+    } = useQuery({
+        queryKey: ["compliance-reports", "for-shift", activeShift?.shift_id],
+        queryFn: () => apiGet<{ submissions: any[] }>("/compliance-reports", { for_shift: activeShift!.shift_id, limit: 200 }),
+        enabled: !!activeShift?.shift_id,
+        retry: false,
+    });
+    const shiftComplianceLogs = useMemo(() => shiftComplianceData?.submissions ?? [], [shiftComplianceData]);
+    const [viewingComplianceLog, setViewingComplianceLog] = useState<any | null>(null);
+
+    const complianceLogForTask = useCallback((item: any) => {
+        if (item.compliance_submission_id) {
+            return shiftComplianceLogs.find((l: any) => l.submission_id === item.compliance_submission_id) ?? null;
+        }
+        return null;
+    }, [shiftComplianceLogs]);
+
+    const unmatchedComplianceLogs = useMemo(() => {
+        const linked = new Set(
+            checklistItems
+                .map((item: any) => item.compliance_submission_id)
+                .filter(Boolean)
+        );
+        return shiftComplianceLogs.filter((l: any) => !linked.has(l.submission_id));
+    }, [checklistItems, shiftComplianceLogs]);
+
+    // The shift's orders, split the way the drawer shows them:
+    //  - task orders: shown on their task row; any whose task row cannot be
+    //    found are listed at the end of the Shift Checklist (still task orders);
+    //  - manual orders: their own "Manually ordered" section, shown only when
+    //    the employee actually placed one.
+    const manualOrderReports = useMemo(
+        () => shiftOrderReports.filter(r => r.manual),
+        [shiftOrderReports]
+    );
+    const unlinkedTaskOrders = useMemo(() => {
+        const linked = new Set(
+            checklistItems
+                .filter((item: any) => isOrderTaskItem(item))
+                .map((item: any) => findOrderReportForTask(shiftOrderReports, item)?.id)
+                .filter(Boolean)
+        );
+        return shiftOrderReports.filter(r => !r.manual && !linked.has(r.id));
+    }, [checklistItems, shiftOrderReports]);
 
     const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
@@ -1896,6 +1975,27 @@ function OwnerAttendanceContent() {
                                                                                 />
                                                                             )}
 
+                                                                            {/* Ordering task: what was sent, with View details */}
+                                                                            {isOrderTaskItem(item) && (!isNa || !!findOrderReportForTask(shiftOrderReports, item)) && (
+                                                                                <OrderTaskCompact
+                                                                                    report={findOrderReportForTask(shiftOrderReports, item)}
+                                                                                    isLoading={isLoadingOrderReports}
+                                                                                    isError={isOrderReportsError}
+                                                                                    onView={(r) => setViewingOrder({ report: r, kind: "Task order" })}
+                                                                                    badge="Task order"
+                                                                                />
+                                                                            )}
+
+                                                                            {/* Compliance task: the submitted log, with View details */}
+                                                                            {item.item_type === 'compliance_log' && (!isNa || !!complianceLogForTask(item)) && (
+                                                                                <ComplianceLogCompact
+                                                                                    report={complianceLogForTask(item)}
+                                                                                    isLoading={isLoadingComplianceLogs}
+                                                                                    isError={isComplianceLogsError}
+                                                                                    onView={setViewingComplianceLog}
+                                                                                />
+                                                                            )}
+
                                                                             {/* Audit Reason Callout */}
                                                                             {item.reason && (
                                                                                 <div className="flex items-start gap-1.5 p-2 rounded-lg bg-orange-500/5 border border-orange-500/10 text-[11px] text-orange-800 mt-1">
@@ -1914,6 +2014,80 @@ function OwnerAttendanceContent() {
                                                     </div>
                                                 );
                                             })}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Task orders that no task row could be linked to (e.g. the task was
+                                    removed after the order). Still shift-task orders, so they stay in
+                                    the Shift Checklist, never under "Manually ordered". */}
+                                {activeShift && unlinkedTaskOrders.length > 0 && (
+                                    <div className="mt-3 space-y-2">
+                                        {unlinkedTaskOrders.map((r) => (
+                                            <OrderTaskCompact
+                                                key={r.id}
+                                                report={r}
+                                                onView={(rep) => setViewingOrder({ report: rep, kind: "Task order" })}
+                                                title={`${r.categoryName} order`}
+                                                badge="Task order"
+                                                className="mt-0"
+                                            />
+                                        ))}
+                                    </div>
+                                )}
+
+                                {/* Manually ordered: only when the employee placed a manual order
+                                    (a category that was not a task on their shift). Hidden otherwise. */}
+                                {activeShift && manualOrderReports.length > 0 && (
+                                    <div className="mt-6 pt-6 border-t border-[hsl(var(--border))]">
+                                        <p className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider flex items-center gap-1.5">
+                                            <PackageCheck size={12} />
+                                            Manually ordered
+                                            <span className="bg-[hsl(var(--muted))]/50 text-[hsl(var(--muted-foreground))] text-[10px] font-bold px-1.5 py-0.5 rounded-full normal-case tracking-normal">
+                                                {manualOrderReports.length}
+                                            </span>
+                                        </p>
+                                        <p className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+                                            Orders the employee placed by hand, not from a shift checklist task.
+                                        </p>
+                                        <div className="mt-2 space-y-2">
+                                            {manualOrderReports.map((r) => (
+                                                <OrderTaskCompact
+                                                    key={r.id}
+                                                    report={r}
+                                                    onView={(rep) => setViewingOrder({ report: rep, kind: "Manual order" })}
+                                                    title={`${r.categoryName} order`}
+                                                    badge="Manual order"
+                                                    className="mt-0"
+                                                />
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Compliance logs on this shift that no task covers (entered by hand,
+                                    or filled in from the app). Hidden when there are none. Sales
+                                    entries are always made through a Sales Entry task. */}
+                                {activeShift && unmatchedComplianceLogs.length > 0 && (
+                                    <div className="mt-6 pt-6 border-t border-[hsl(var(--border))]">
+                                        <p className="text-[10px] uppercase font-bold text-[hsl(var(--muted-foreground))] tracking-wider flex items-center gap-1.5">
+                                            <Layers size={12} />
+                                            Compliance logs without a task
+                                            <span className="bg-[hsl(var(--muted))]/50 text-[hsl(var(--muted-foreground))] text-[10px] font-bold px-1.5 py-0.5 rounded-full normal-case tracking-normal">
+                                                {unmatchedComplianceLogs.length}
+                                            </span>
+                                        </p>
+                                        <div className="mt-2 space-y-2">
+                                            {unmatchedComplianceLogs.map((log: any) => (
+                                                <ComplianceLogCompact
+                                                    key={log.submission_id}
+                                                    report={log}
+                                                    onView={setViewingComplianceLog}
+                                                    title={log.template?.name || "Compliance log"}
+                                                    badge={log.is_manual ? "Manual entry" : "From the app"}
+                                                    className="mt-0"
+                                                />
+                                            ))}
                                         </div>
                                     </div>
                                 )}
@@ -1973,6 +2147,9 @@ function OwnerAttendanceContent() {
                     role="owner"
                 />
             )}
+
+            <OrderReportDetailDialog report={viewingOrder?.report ?? null} kindLabel={viewingOrder?.kind} onClose={() => setViewingOrder(null)} />
+            <ComplianceReportDetailDialog report={viewingComplianceLog} onClose={() => setViewingComplianceLog(null)} />
 
             {/* Lightbox Modal for Proof Images */}
             <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>

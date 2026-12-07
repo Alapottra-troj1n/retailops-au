@@ -230,9 +230,11 @@ export async function fetchOrderReports(
     date: string,
     categoryId?: string
 ): Promise<OrderReportRow[]> {
+    // `manual` read from the payload (not the is_manual column of migration
+    // 067) so this works whether or not that migration has run.
     let query = supabase
         .from('OrderReport')
-        .select('category_id, order_date, shift_id')
+        .select('category_id, order_date, shift_id, manual:payload->manual')
         .eq('business_id', businessId)
         .eq('order_date', String(date).slice(0, 10));
 
@@ -241,7 +243,14 @@ export async function fetchOrderReports(
     const { data, error } = await query;
     if (error) throw error;
 
-    return (data as OrderReportRow[]) ?? [];
+    // Every caller asks "is this shift's ORDERING TASK done?" (clock-out gate,
+    // task tick, task re-sync). A manual order is by definition not the task's
+    // order: since migration 067 a manual order and a task order of the same
+    // category can both exist on one shift, and the manual one must not clear
+    // the task an admin assigned afterwards.
+    return ((data ?? []) as Array<OrderReportRow & { manual?: unknown }>)
+        .filter(r => r.manual !== true)
+        .map(({ category_id, order_date, shift_id }) => ({ category_id, order_date, shift_id }));
 }
 
 // ─────────────────────────────────────────────────────────────

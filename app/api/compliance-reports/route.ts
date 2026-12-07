@@ -9,6 +9,9 @@ import { NextRequest } from 'next/server';
  * 
  * Fetch, filter and search compliance log reports
  * Access: Owner, Manager, Supervisor, Employee (Limited to own logs)
+ *
+ * Query params (optional): template_id, status, date_from, date_to, limit,
+ * offset, for_shift (one shift's logs, task-linked or not — see below).
  */
 export async function GET(request: NextRequest) {
     try {
@@ -20,6 +23,12 @@ export async function GET(request: NextRequest) {
         const status = searchParams.get('status');
         const dateFrom = searchParams.get('date_from');
         const dateTo = searchParams.get('date_to');
+        // ?for_shift=<shift_id> — the logs that belong to one shift, for the
+        // attendance shift view: every log submitted against the shift (task or
+        // not), plus the rostered person's own logs from the same business day
+        // that carry no shift at all (manual logs, logs from the app). Without
+        // the second half, a manual log simply did not exist on that screen.
+        const forShift = searchParams.get('for_shift');
 
         /*
          * Paging.
@@ -66,6 +75,46 @@ export async function GET(request: NextRequest) {
         // If regular employee, limit results to their own completed logs
         if (authUser.role === 'employee') {
             query = query.eq('user_id', authUser.user_id);
+        }
+
+        if (forShift) {
+            const { data: shift, error: shiftError } = await supabase
+                .from('Shift')
+                .select('shift_id, shift_date, employee_id')
+                .eq('business_id', authUser.business_id)
+                .eq('shift_id', forShift)
+                .maybeSingle();
+            if (shiftError) return errorResponse('Could not read the shift.', 400);
+            if (!shift) {
+                return successResponse({ submissions: [], total: 0, limit, offset, has_more: false }, 'Shift not found');
+            }
+
+            let shiftUserId: string | null = null;
+            if (shift.employee_id) {
+                const { data: emp } = await supabase
+                    .from('Employee')
+                    .select('user_id')
+                    .eq('business_id', authUser.business_id)
+                    .eq('employee_id', shift.employee_id)
+                    .maybeSingle();
+                shiftUserId = emp?.user_id ?? null;
+            }
+
+            const day = String(shift.shift_date || '').slice(0, 10);
+            if (shiftUserId && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+                const { getBusinessTimezone } = await import('@/lib/auth');
+                const { createBusinessTimestamp } = await import('@/lib/timezone-utils');
+                const tz = (await getBusinessTimezone(authUser.business_id)) || 'Australia/Sydney';
+                const next = new Date(`${day}T00:00:00Z`);
+                next.setUTCDate(next.getUTCDate() + 1);
+                const start = createBusinessTimestamp(day, '00:00', tz);
+                const end = createBusinessTimestamp(next.toISOString().slice(0, 10), '00:00', tz);
+                query = query.or(
+                    `shift_id.eq.${shift.shift_id},and(shift_id.is.null,user_id.eq.${shiftUserId},submitted_at.gte.${start},submitted_at.lt.${end})`
+                );
+            } else {
+                query = query.eq('shift_id', shift.shift_id);
+            }
         }
 
         // Apply filters
