@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, Camera, CheckCircle2, Keyboard, Pencil, PencilLine, Trash2, User } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, ChevronLeft, ChevronRight, Keyboard, Pencil, PencilLine, Trash2, User } from "lucide-react";
 import {
     Dialog,
     DialogBody,
@@ -57,6 +57,45 @@ function originalFigures(record: ShiftRecord): string | null {
 }
 
 /** How the figures got here, in the owner's words. */
+/** One photo of a sales entry, as the Sales page can show it. */
+export interface SalePhoto {
+    /** The storage path: the same photo on several clerks is shown once. */
+    path: string;
+    url: string;
+    clerk: string;
+}
+
+/**
+ * Every photo on a saved sale: image_paths (migration 052, up to 4 receipts on
+ * a staff entry), else the single image_path. Empty once purged after 30 days.
+ * Each is served by /api/sales/shifts/[id]/image?i=<n>.
+ */
+export function salePhotos(record: ShiftRecord): SalePhoto[] {
+    if (record.image_purged_at) return [];
+    const list = Array.isArray(record.image_paths) && record.image_paths.length > 0
+        ? (record.image_paths as unknown[]).filter((p): p is string => typeof p === "string" && p.length > 0)
+        : typeof record.image_path === "string" && record.image_path ? [record.image_path] : [];
+    return list.map((path, i) => ({
+        path,
+        url: `/api/sales/shifts/${record.shift_sale_id}/image?i=${i}`,
+        clerk: record.operator_label,
+    }));
+}
+
+/** The day's photos, each once, in clerk order. */
+export function dayPhotos(records: ShiftRecord[]): SalePhoto[] {
+    const seen = new Set<string>();
+    const out: SalePhoto[] = [];
+    for (const r of records) {
+        for (const p of salePhotos(r)) {
+            if (seen.has(p.path)) continue;
+            seen.add(p.path);
+            out.push(p);
+        }
+    }
+    return out;
+}
+
 function source(record: ShiftRecord): { label: string; icon: typeof Camera } {
     if (record.checklist_item_id || record.shift_id) return { label: "Staff sales entry", icon: User };
     if (record.source === "image") return { label: "From a docket photo", icon: Camera };
@@ -87,13 +126,17 @@ export function SalesDaySheet({
     onEdit?: () => void;
     onDelete?: () => void;
 }) {
-    const [photo, setPhoto] = React.useState<string | null>(null);
+    /** The open photo: its place in the day's photo list (Previous / Next walk it). */
+    const [photoIndex, setPhotoIndex] = React.useState<number | null>(null);
     /** Photos that failed to load (removed, or the link expired): shown as a quiet tile. */
     const [brokenPhotos, setBrokenPhotos] = React.useState<Set<string>>(() => new Set());
     const cash = records.reduce((s, r) => s + money(r.cash_sales), 0);
     const card = records.reduce((s, r) => s + money(r.eftpos_sales), 0);
-    // Several clerks from one staff entry share a photo: show it once.
+    // Every photo of the day, each once: several clerks from one staff entry
+    // share the same receipts, so each clerk shows only the ones not shown yet.
+    const allPhotos = dayPhotos(records);
     const shownPhotos = new Set<string>();
+    const openPhoto = photoIndex !== null ? allPhotos[photoIndex] ?? null : null;
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -128,10 +171,9 @@ export function SalesDaySheet({
                             const SrcIcon = src.icon;
                             const check = safeDrop(r);
                             const at = when(r);
-                            const path = typeof r.image_path === "string" ? r.image_path : null;
-                            const showPhoto = !!path && !r.image_purged_at && !shownPhotos.has(path);
-                            if (path) shownPhotos.add(path);
-                            const photoUrl = `/api/sales/shifts/${r.shift_sale_id}/image`;
+                            const hadPhotos = (Array.isArray(r.image_paths) && r.image_paths.length > 0) || typeof r.image_path === "string";
+                            const photos = salePhotos(r).filter((p) => !shownPhotos.has(p.path));
+                            photos.forEach((p) => shownPhotos.add(p.path));
 
                             return (
                                 <li key={r.shift_sale_id} className="space-y-2 px-4 py-3.5">
@@ -179,29 +221,42 @@ export function SalesDaySheet({
                                         <p className="rounded-lg bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))]">{r.notes}</p>
                                     )}
 
-                                    {showPhoto && !brokenPhotos.has(r.shift_sale_id) && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setPhoto(photoUrl)}
-                                            aria-label={`Open the docket photo for ${r.operator_label}`}
-                                            className="block h-24 w-[4.5rem] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]/30"
-                                        >
-                                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                                            <img
-                                                src={photoUrl}
-                                                alt=""
-                                                loading="lazy"
-                                                className="h-full w-full object-cover"
-                                                onError={() => setBrokenPhotos((b) => new Set(b).add(r.shift_sale_id))}
-                                            />
-                                        </button>
+                                    {photos.length > 0 && (
+                                        <div className="space-y-1.5">
+                                            <p className="flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--muted-foreground))]">
+                                                <Camera size={12} aria-hidden="true" />
+                                                {photos.length === 1 ? "1 photo" : `${photos.length} photos`} · tap to view
+                                            </p>
+                                            <div className="flex flex-wrap gap-2">
+                                                {photos.map((p, i) => {
+                                                    const at = allPhotos.findIndex((x) => x.path === p.path);
+                                                    return brokenPhotos.has(p.path) ? (
+                                                        <p key={p.path} className="flex h-24 w-[4.5rem] items-center justify-center rounded-lg border border-dashed border-[hsl(var(--border))] px-1.5 text-center text-[11px] leading-tight text-[hsl(var(--muted-foreground))]">
+                                                            Photo unavailable
+                                                        </p>
+                                                    ) : (
+                                                        <button
+                                                            key={p.path}
+                                                            type="button"
+                                                            onClick={() => setPhotoIndex(at)}
+                                                            aria-label={`Open photo ${i + 1} of ${photos.length} for ${r.operator_label}`}
+                                                            className="block h-24 w-[4.5rem] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] transition-transform hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]/30"
+                                                        >
+                                                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                            <img
+                                                                src={p.url}
+                                                                alt=""
+                                                                loading="lazy"
+                                                                className="h-full w-full object-cover"
+                                                                onError={() => setBrokenPhotos((b) => new Set(b).add(p.path))}
+                                                            />
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
                                     )}
-                                    {showPhoto && brokenPhotos.has(r.shift_sale_id) && (
-                                        <p className="flex h-24 w-[4.5rem] items-center justify-center rounded-lg border border-dashed border-[hsl(var(--border))] px-1.5 text-center text-[11px] leading-tight text-[hsl(var(--muted-foreground))]">
-                                            Photo unavailable
-                                        </p>
-                                    )}
-                                    {path && !!r.image_purged_at && (
+                                    {hadPhotos && !!r.image_purged_at && (
                                         <p className="text-xs text-[hsl(var(--muted-foreground))]">Photo removed after 30 days — the figures are kept.</p>
                                     )}
                                 </li>
@@ -230,13 +285,38 @@ export function SalesDaySheet({
                 )}
             </DialogContent>
 
-            {/* The docket, full size. */}
-            <Dialog open={!!photo} onOpenChange={(v) => { if (!v) setPhoto(null); }}>
+            {/* The photo, full size, with Previous / Next through the day's photos. */}
+            <Dialog open={!!openPhoto} onOpenChange={(v) => { if (!v) setPhotoIndex(null); }}>
                 <DialogContent className="max-w-[min(92vw,40rem)] p-2">
-                    <DialogTitle className="sr-only">Docket photo</DialogTitle>
-                    {photo && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={photo} alt="Docket photo" className="max-h-[80vh] w-full rounded-lg object-contain" />
+                    <DialogTitle className="sr-only">Receipt photo</DialogTitle>
+                    {openPhoto && (
+                        <div className="space-y-2">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={openPhoto.url} alt={`Receipt photo for ${openPhoto.clerk}`} className="max-h-[75vh] w-full rounded-lg object-contain" />
+                            <div className="flex items-center justify-between gap-2 px-1 pb-1">
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={photoIndex === 0}
+                                    onClick={() => setPhotoIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
+                                    aria-label="Previous photo"
+                                >
+                                    <ChevronLeft size={16} aria-hidden="true" /> Previous
+                                </Button>
+                                <p className="min-w-0 truncate text-center text-xs text-[hsl(var(--muted-foreground))]">
+                                    {openPhoto.clerk} · {(photoIndex ?? 0) + 1} of {allPhotos.length}
+                                </p>
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={photoIndex === allPhotos.length - 1}
+                                    onClick={() => setPhotoIndex((i) => (i !== null && i < allPhotos.length - 1 ? i + 1 : i))}
+                                    aria-label="Next photo"
+                                >
+                                    Next <ChevronRight size={16} aria-hidden="true" />
+                                </Button>
+                            </div>
+                        </div>
                     )}
                 </DialogContent>
             </Dialog>

@@ -13,7 +13,12 @@ interface RouteParams {
  * GET /api/sales/shifts/[id]/image
  *
  * Redirect to a short-lived signed URL for the shift's docket photograph
- * Access: Owner
+ * Access: Owner, and anyone with Sales read
+ *
+ * ?i=<n> picks the n-th photo of the entry (image_paths, migration 052; a
+ * staff entry can carry up to 4). Without it, the first photo, as before.
+ * Before, only image_path (the first photo) could ever be shown, so an
+ * approved entry's other receipts had no way to be seen on the Sales page.
  *
  * The `sales-dockets` bucket is private, so there is no durable URL to store —
  * a docket photo carries a store's full daily takings. The path lives on the
@@ -30,18 +35,25 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
         const { data, error } = await supabase
             .from('ShiftSale')
-            .select('image_bucket, image_path')
+            .select('image_bucket, image_path, image_paths')
             .eq('shift_sale_id', id)
             .eq('business_id', authUser.business_id)
             .maybeSingle();
 
         if (error) return errorResponse(error.message);
         if (!data) return errorResponse('Shift not found', 404);
-        if (!data.image_path) return errorResponse('This shift has no docket image', 404);
+        const paths: string[] = Array.isArray(data.image_paths) && data.image_paths.length > 0
+            ? data.image_paths.filter((p: unknown): p is string => typeof p === 'string' && p.length > 0)
+            : data.image_path ? [data.image_path] : [];
+        const raw = new URL(request.url).searchParams.get('i');
+        const index = raw === null ? 0 : Number(raw);
+        if (!Number.isInteger(index) || index < 0) return errorResponse('Invalid photo number', 400);
+        const path = paths[index];
+        if (!path) return errorResponse('This shift has no docket image', 404);
 
         const signed = await createSignedUrl(
             (data.image_bucket ?? 'sales-dockets') as StorageBucket,
-            data.image_path,
+            path,
             60,
         );
 

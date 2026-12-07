@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Clock, Pencil, Plus, Trash2 } from "lucide-react";
+import { Camera, Clock, Eye, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -20,6 +20,7 @@ import { money, recordTotal } from "./use-sales-records";
 import type { ShiftRecord } from "./shift-form-panel";
 import type { ApprovalEntry } from "./sales-approvals";
 import { WaitingEntry } from "./waiting-entry";
+import { SalesDaySheet, salePhotos } from "./sales-day-sheet";
 
 /**
  * Sales as a calendar — one cell per DAY, seven to a row, with a week total.
@@ -144,6 +145,10 @@ export function SalesCalendar({
 
     /** The date whose clerks are open, or null. */
     const [openDate, setOpenDate] = React.useState<string | null>(null);
+    /** The day whose full details (every clerk, every receipt photo) are open. */
+    const [detailsDate, setDetailsDate] = React.useState<string | null>(null);
+    const detailsRecords = detailsDate ? recordsByDate.get(detailsDate) ?? [] : [];
+    const showDetails = () => { if (openDate) { setDetailsDate(openDate); setOpenDate(null); } };
 
     const openRecords = openDate ? recordsByDate.get(openDate) ?? [] : [];
     const openWaiting = openDate ? waitingByDate?.get(openDate) ?? [] : [];
@@ -338,6 +343,19 @@ export function SalesCalendar({
                                     </span>
 
                                     <span className="flex shrink-0 items-center gap-0.5">
+                                        {/* Receipt photos of an approved entry: opens the day's
+                                            details, where every photo can be viewed full size. */}
+                                        {salePhotos(record).length > 0 && (
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                aria-label={`View receipt photos for ${record.operator_label}`}
+                                                title="View photos"
+                                                onClick={showDetails}
+                                            >
+                                                <Camera size={16} />
+                                            </Button>
+                                        )}
                                         {onEdit && (
                                             <Button
                                                 variant="ghost"
@@ -374,18 +392,25 @@ export function SalesCalendar({
                             of the footer when Delete day is absent; sm:justify-between
                             would otherwise pull it left and make the dialog look
                             like a different one. */}
-                        {onDelete ? (
-                            <Button
-                                variant="outline"
-                                className="h-11 text-rose-600 hover:text-rose-700 sm:h-10"
-                                disabled={openRecords.length === 0}
-                                onClick={() => onDelete(openRecords)}
-                            >
-                                <Trash2 size={16} /> Delete day
-                            </Button>
-                        ) : (
-                            <span />
-                        )}
+                        <span className="flex flex-wrap gap-2">
+                            {onDelete && (
+                                <Button
+                                    variant="outline"
+                                    className="h-11 text-rose-600 hover:text-rose-700 sm:h-10"
+                                    disabled={openRecords.length === 0}
+                                    onClick={() => onDelete(openRecords)}
+                                >
+                                    <Trash2 size={16} /> Delete day
+                                </Button>
+                            )}
+                            {/* Every clerk's details and receipt photos, read-only;
+                                offered to view-only users too. */}
+                            {openRecords.length > 0 && (
+                                <Button variant="outline" className="h-11 sm:h-10" onClick={showDetails}>
+                                    <Eye size={16} /> View details
+                                </Button>
+                            )}
+                        </span>
                         {onAdd && (
                             <Button
                                 className="h-11 sm:h-10"
@@ -397,6 +422,15 @@ export function SalesCalendar({
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+
+            {detailsDate && (
+                <SalesDaySheet
+                    tradingDate={detailsDate}
+                    records={detailsRecords}
+                    open={!!detailsDate}
+                    onOpenChange={(v) => { if (!v) setDetailsDate(null); }}
+                />
+            )}
         </>
     );
 }

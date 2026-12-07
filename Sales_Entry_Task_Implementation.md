@@ -587,3 +587,25 @@ Owner asked for suggestions 1 and 2 only (3, describing old → new figures in t
   - Kiosk route and `/attendance/me` return `pending_tasks` and `details` (the array the API client keeps on the Error); the names are also in the message, so any toast in the app shows them.
   - `app/kiosk/page.tsx`: the Checklist Incomplete dialog lists each task, says "finish or mark N/A in My Shifts", and stays up 30 s before the kiosk resets.
   - Tests: `lib/__tests__/clock-out-task-names.test.ts` (3). 107 files, 2055 tests pass; tsc clean. **Not checked on the kiosk screen.**
+
+---
+
+## 2026-12-07: view receipt photos of APPROVED sales on the Sales page
+
+**Report:** once a sales entry was approved, the Sales page offered no way to view its photos.
+
+**Cause:**
+- Laptop (calendar and table views, ≥ md): a day offered only Edit and Delete. The edit form shows no saved photos, so there was no view option at all.
+- Phone (agenda): the day sheet showed one photo per clerk, `image_path` (the first). A staff entry keeps up to 4 in `image_paths`, so the rest could not be reached.
+- `/api/sales/shifts/[id]/image` could only serve `image_path`.
+
+**Changed:**
+| File | Change |
+|---|---|
+| `app/api/sales/shifts/[id]/image/route.ts` | `?i=<n>` serves the n-th photo of `image_paths` (falls back to `image_path`); no `i` = first, as before. Invalid → 400; out of range → 404. Still `sales` read. |
+| `components/sales/sales-day-sheet.tsx` | New exports `salePhotos(record)` and `dayPhotos(records)` (all photos, each once across clerks, none after purge). Each clerk shows its photos as thumbnails ("N photos · tap to view"). The full-size viewer has **Previous / Next** through the day's photos and "Clerk · 2 of 5". A broken photo becomes "Photo unavailable" per photo. |
+| `components/sales/sales-calendar.tsx` | Day popup: a 📷 button on each clerk with photos, and a **View details** button in the footer. Both open the day sheet. Offered to view-only users too. |
+| `components/sales/sales-grid.tsx` | An 👁 **View** button on every day row (before Edit/Delete) opens the day sheet. Its tooltip gives the photo count. |
+| `lib/__tests__/sales-day-photos.test.ts` | 4 tests. |
+
+Full suite: 112 files, 2081 tests pass. Not checked in a browser.

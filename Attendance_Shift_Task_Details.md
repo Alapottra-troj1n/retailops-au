@@ -213,3 +213,10 @@ Full suite: 111 files, 2077 tests pass.
 The user tested manually on the test store: manual and task orders show separately in the attendance
 details and the shift details. Still uncommitted; the user commits and deploys. Until the deploy, the
 live app's order confirmations fail (067b already run).
+
+### Deployed (2026-12-07)
+- Between 067b being run (2026-12-06) and the merge, live order confirmations failed with "Could not save the
+  order confirmation" (old 4-column upsert, 42P10). Reported by a Genesis Prime employee.
+- Fixed by merging PR #203 (23ddbd4, contains b88451b). Vercel production deploy succeeded 2026-12-07 03:52 UTC.
+  Both 067 and 067b are run, so manual and task orders are separate in production.
+- Orders that failed in that window were not saved, so staff must place them again.

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Pencil, Plus, Trash2, AlertTriangle, Clock } from "lucide-react";
+import { Pencil, Plus, Trash2, AlertTriangle, Clock, Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, cn } from "@/lib/utils";
 import { formatTradingDate, weekdayShort, tradingDateSentence } from "@/lib/calendar-period";
@@ -9,6 +9,7 @@ import type { PeriodSales } from "@/lib/sales-engine";
 import type { ShiftRecord } from "./shift-form-panel";
 import type { ApprovalEntry } from "./sales-approvals";
 import { WaitingEntry } from "./waiting-entry";
+import { SalesDaySheet, dayPhotos } from "./sales-day-sheet";
 
 /**
  * The sales grid, for a week, a fortnight or a month.
@@ -102,7 +103,11 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete, 
     // Date + (cash, card) per clerk + total + actions.
     const spanAcross = 1 + columns.length * 2 + 2;
 
+    /** The day whose full details (every clerk, every receipt photo) are open. */
+    const [detailsDate, setDetailsDate] = React.useState<string | null>(null);
+
     return (
+        <>
         <div className="rounded-lg border border-border">
             {/* Scrolls in BOTH directions inside this box: vertically because a
                 month is long, horizontally because several clerks are wide. The
@@ -282,6 +287,17 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete, 
                                                 </td>
                                                 <td className="border-b border-l border-border px-2 py-2">
                                                     <div className="flex items-center justify-end gap-0.5">
+                                                        {/* View: the day's details and every receipt
+                                                            photo, read-only — for view-only users too. */}
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            aria-label={`View sales details and photos for ${tradingDateSentence(day.trading_date)}`}
+                                                            title={dayPhotos(records).length > 0 ? `View details · ${dayPhotos(records).length} photo${dayPhotos(records).length === 1 ? "" : "s"}` : "View details"}
+                                                            onClick={() => setDetailsDate(day.trading_date)}
+                                                        >
+                                                            <Eye size={16} />
+                                                        </Button>
                                                         {/* Edit opens the whole day — every clerk
                                                             as a row, plus "Add another clerk" —
                                                             so one button serves a day of any size.
@@ -399,6 +415,16 @@ export function SalesGrid({ summary, recordsByDate, onAdd, onEditDay, onDelete, 
                 </div>
             )}
         </div>
+
+        {detailsDate && (
+            <SalesDaySheet
+                tradingDate={detailsDate}
+                records={recordsByDate.get(detailsDate) ?? []}
+                open={!!detailsDate}
+                onOpenChange={(v) => { if (!v) setDetailsDate(null); }}
+            />
+        )}
+        </>
     );
 }
 
