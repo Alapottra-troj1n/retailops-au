@@ -10,7 +10,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
  * - "avatars"       (for profile photos)
  */
 
-export type StorageBucket = 'certificates' | 'documents' | 'avatars' | 'checklist_proofs' | 'compliance-signature' | 'sales-dockets' | 'announcement-photos';
+export type StorageBucket = 'certificates' | 'documents' | 'avatars' | 'checklist_proofs' | 'compliance-signature' | 'sales-dockets' | 'announcement-photos' | 'visitor-attachments';
 
 interface UploadResult {
     url: string;

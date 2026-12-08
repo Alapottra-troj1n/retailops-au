@@ -233,7 +233,10 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
         description: 'Sign-in register for contractors and visitors.',
         icon: 'UserCheck',
         paths: ['/manager/visitor-log', '/owner/visitor-log'],
-        api: ['/api/visitor-logs'],
+        // The photo upload for a visitor record (migration 068) lives under
+        // /api/upload like the other uploads; mapped here so a custom role with
+        // Visitor Log access may attach photos.
+        api: ['/api/visitor-logs', '/api/upload/visitor-attachment'],
         aliases: ['visitor', 'contractor', 'sign in book', 'guest'],
     },
     order_guide: {

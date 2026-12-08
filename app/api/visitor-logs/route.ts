@@ -14,6 +14,7 @@ import {
     isValidDateString,
     normaliseText,
     validateVisitorInput,
+    validateAttachmentPaths,
     MAX_LENGTHS,
     VISITOR_TYPES,
 } from '@/lib/visitor-utils';
@@ -133,6 +134,10 @@ export async function POST(request: NextRequest) {
         const inputError = validateVisitorInput(body);
         if (inputError) return errorResponse(inputError, 400);
 
+        // Photos attached in the form (migration 068): only this business's uploads.
+        const attachments = validateAttachmentPaths(body.attachment_paths, authUser.business_id);
+        if ('error' in attachments) return errorResponse(attachments.error, 400);
+
         const supabase = createAdminClient();
         const timezone = await getBusinessTimezone(authUser.business_id);
 
@@ -150,6 +155,7 @@ export async function POST(request: NextRequest) {
             visitor_signature_url: body.visitor_signature_url || null,
             visitor_signature_path: body.visitor_signature_path || null,
             notes: normaliseText(body.notes, MAX_LENGTHS.notes),
+            attachment_paths: attachments.paths,
         }, timezone, supabase);
 
         // Best-effort by design: the register itself is already saved above, and
