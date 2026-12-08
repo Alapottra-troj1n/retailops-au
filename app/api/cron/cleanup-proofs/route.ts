@@ -80,6 +80,36 @@ async function handleCleanup(request: NextRequest) {
             console.warn('[Cron] Sales docket purge skipped:', salesErr instanceof Error ? salesErr.message : salesErr);
         }
 
+        // 0b. Visitor record photos (migration 068) — same 30-day cycle. The
+        //     visitor's details stay; only the photos go.
+        let visitorPhotosPurged = 0;
+        try {
+            const { data: oldVisits, error: visitError } = await supabase
+                .from('VisitorLog')
+                .select('visit_id, attachment_paths')
+                .neq('attachment_paths', '{}')
+                .lt('created_at', cutoffIso)
+                .limit(MAX_ITEMS_PER_RUN);
+            if (visitError) throw new Error(visitError.message);
+            const visitRows = (oldVisits ?? []) as Array<{ visit_id: string; attachment_paths: string[] | null }>;
+            const visitPaths = [...new Set(visitRows.flatMap((r) => r.attachment_paths ?? []))].filter(Boolean);
+            if (visitPaths.length > 0) {
+                const { error: removeErr } = await supabase.storage.from('visitor-attachments').remove(visitPaths);
+                if (removeErr) console.warn('[Cron] Visitor photo deletion warning:', removeErr.message);
+            }
+            if (visitRows.length > 0) {
+                const { error: clearErr } = await supabase
+                    .from('VisitorLog')
+                    .update({ attachment_paths: [], attachments_purged_at: new Date().toISOString() })
+                    .in('visit_id', visitRows.map((r) => r.visit_id));
+                if (clearErr) console.error('[Cron] Visitor photo path reset failed:', clearErr.message);
+                else visitorPhotosPurged = visitPaths.length;
+            }
+        } catch (visitErr) {
+            // Before migration 068 the columns do not exist; the rest must still run.
+            console.warn('[Cron] Visitor photo purge skipped:', visitErr instanceof Error ? visitErr.message : visitErr);
+        }
+
         // 1. Fetch old checklist items that have proof images
         const { data: oldItems, error: fetchError } = await supabase
             .from('ShiftChecklistItem')
@@ -95,7 +125,7 @@ async function handleCleanup(request: NextRequest) {
         }
 
         if (!oldItems || oldItems.length === 0) {
-            return successResponse({ purged_count: 0, sales_dockets_purged: salesPurged }, 'No old proof images found to purge.');
+            return successResponse({ purged_count: 0, sales_dockets_purged: salesPurged, visitor_photos_purged: visitorPhotosPurged }, 'No old proof images found to purge.');
         }
 
         console.log(`[Cron] Found ${oldItems.length} items to purge.`);
@@ -153,7 +183,8 @@ async function handleCleanup(request: NextRequest) {
         return successResponse({
             purged_count: itemIds.length,
             purged_files: filePaths,
-            sales_dockets_purged: salesPurged
+            sales_dockets_purged: salesPurged,
+            visitor_photos_purged: visitorPhotosPurged
         }, `Successfully purged ${itemIds.length} old proof images.`, 200);
 
     } catch (err: any) {

@@ -37,6 +37,8 @@ export interface RecordVisitInput {
     visitor_signature_url?: string | null;
     visitor_signature_path?: string | null;
     notes?: string | null;
+    /** Checked by validateAttachmentPaths in the route. */
+    attachment_paths?: string[];
 }
 
 /**
@@ -82,6 +84,11 @@ export async function recordVisit(
         recorded_by: input.recorded_by,
         notes: input.notes || null,
         record_status: 'active' as VisitorRecordStatus,
+        // Only sent when there are photos, so recording without photos keeps
+        // working on a database where migration 068 has not run.
+        ...(input.attachment_paths && input.attachment_paths.length > 0
+            ? { attachment_paths: input.attachment_paths }
+            : {}),
     };
 
     const { data, error } = await supabase
@@ -99,6 +106,9 @@ export async function recordVisit(
             `[VisitorEngine] Failed to record visit — code=${error.code ?? 'n/a'} ` +
             `message=${error.message} details=${error.details ?? 'n/a'} hint=${error.hint ?? 'n/a'}`
         );
+        if (row.attachment_paths && (error.code === '42703' || error.code === 'PGRST204')) {
+            throw new Error('Photos on visitor records need database migration 068. Remove the photos to save, or ask the owner to run it.');
+        }
         throw new Error('Could not save the visitor record. Nothing has been recorded.');
     }
 

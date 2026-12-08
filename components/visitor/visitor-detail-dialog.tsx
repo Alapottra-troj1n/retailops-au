@@ -2,11 +2,11 @@
 
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { PenLine } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, PenLine } from "lucide-react";
 
 import {
     Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription,
-    StatusBadge, sheetHeaderClass,
+    StatusBadge, sheetHeaderClass, Button,
 } from "@/components/ui";
 import { apiGet } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
@@ -116,6 +116,9 @@ export function VisitorDetailDialog({
                             <Field label="Notes">{visit.notes}</Field>
                         </div>
 
+                        {/* ── Attached photos (migration 068) ── */}
+                        <VisitorPhotos visit={visit} />
+
                         {/* ── Signature ── */}
                         <div className="rounded-xl border border-[hsl(var(--border))] overflow-hidden">
                             <div className="flex items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2">
@@ -152,5 +155,82 @@ export function VisitorDetailDialog({
                 )}
             </DialogContent>
         </Dialog>
+    );
+}
+
+/**
+ * The photos attached when the visitor was recorded: docket, card, ID, visitor
+ * book page. Each opens full size with Previous / Next. Removed after 30 days by
+ * the nightly clean-up; the details stay.
+ */
+function VisitorPhotos({ visit }: { visit: VisitorRow }) {
+    const [open, setOpen] = React.useState<number | null>(null);
+    const [broken, setBroken] = React.useState<Set<number>>(() => new Set());
+    const count = Array.isArray(visit.attachment_paths) ? visit.attachment_paths.length : 0;
+
+    if (count === 0) {
+        return visit.attachments_purged_at ? (
+            <p className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                <Camera size={13} aria-hidden="true" /> Photos removed after 30 days. The details are kept.
+            </p>
+        ) : null;
+    }
+
+    const url = (i: number) => `/api/visitor-logs/${visit.visit_id}/attachment?i=${i}`;
+
+    return (
+        <div className="space-y-2">
+            <p className="flex items-center gap-1.5 text-sm font-semibold">
+                <Camera size={16} className="text-[hsl(var(--brand))]" aria-hidden="true" />
+                Photos <span className="font-normal text-[hsl(var(--muted-foreground))]">({count})</span>
+            </p>
+            <div className="flex flex-wrap gap-2">
+                {Array.from({ length: count }, (_, i) => broken.has(i) ? (
+                    <p key={i} className="flex h-24 w-[4.5rem] items-center justify-center rounded-lg border border-dashed border-[hsl(var(--border))] px-1.5 text-center text-[11px] leading-tight text-[hsl(var(--muted-foreground))]">
+                        Photo unavailable
+                    </p>
+                ) : (
+                    <button
+                        key={i}
+                        type="button"
+                        onClick={() => setOpen(i)}
+                        aria-label={`Open photo ${i + 1} of ${count}`}
+                        className="block h-24 w-[4.5rem] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] transition-transform hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]/30"
+                    >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                            src={url(i)}
+                            alt=""
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                            onError={() => setBroken(b => new Set(b).add(i))}
+                        />
+                    </button>
+                ))}
+            </div>
+
+            <Dialog open={open !== null} onOpenChange={(v) => { if (!v) setOpen(null); }}>
+                <DialogContent className="max-w-[min(92vw,40rem)] p-2">
+                    <DialogTitle className="sr-only">Visitor photo</DialogTitle>
+                    {open !== null && (
+                        <div className="space-y-2">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={url(open)} alt={`Photo ${open + 1} for ${visit.visitor_name}`} className="max-h-[75vh] w-full rounded-lg object-contain" />
+                            {count > 1 && (
+                                <div className="flex items-center justify-between gap-2 px-1 pb-1">
+                                    <Button variant="ghost" size="sm" disabled={open === 0} onClick={() => setOpen(i => (i !== null && i > 0 ? i - 1 : i))}>
+                                        <ChevronLeft size={16} aria-hidden="true" /> Previous
+                                    </Button>
+                                    <p className="text-xs text-[hsl(var(--muted-foreground))]">{open + 1} of {count}</p>
+                                    <Button variant="ghost" size="sm" disabled={open === count - 1} onClick={() => setOpen(i => (i !== null && i < count - 1 ? i + 1 : i))}>
+                                        Next <ChevronRight size={16} aria-hidden="true" />
+                                    </Button>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </DialogContent>
+            </Dialog>
+        </div>
     );
 }

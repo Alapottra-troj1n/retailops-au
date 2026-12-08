@@ -224,3 +224,35 @@ export function validateVisitorInput(
 
     return null;
 }
+
+
+// ───── Attachments (migration 068) ─────
+
+/** Photos one visitor record may carry. Same cap as the database CHECK. */
+export const MAX_VISITOR_ATTACHMENTS = 4;
+
+/**
+ * The attachment paths a request may save on a visitor record, or an error.
+ *
+ * Paths come from POST /api/upload/visitor-attachment, which stores every file
+ * under `<business_id>/…` in the private visitor-attachments bucket. Anything
+ * else (another business's folder, a URL, `..`) is refused, so a record can
+ * never point at a file the caller's business does not own.
+ */
+export function validateAttachmentPaths(
+    raw: unknown,
+    businessId: string,
+): { paths: string[] } | { error: string } {
+    if (raw === undefined || raw === null) return { paths: [] };
+    if (!Array.isArray(raw)) return { error: 'Attachments must be a list.' };
+    const paths = [...new Set(raw)];
+    if (paths.length > MAX_VISITOR_ATTACHMENTS) {
+        return { error: `Attach up to ${MAX_VISITOR_ATTACHMENTS} photos.` };
+    }
+    for (const p of paths) {
+        if (typeof p !== 'string' || !p.startsWith(`${businessId}/`) || p.includes('..') || p.length > 300) {
+            return { error: 'An attached photo could not be verified. Remove it and add it again.' };
+        }
+    }
+    return { paths: paths as string[] };
+}

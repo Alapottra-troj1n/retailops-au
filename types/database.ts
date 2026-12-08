@@ -1139,6 +1139,11 @@ export interface VisitorLog {
   visitor_signature_path: string | null;
   visitor_signed_at: string | null;
 
+  /** Photos attached when recording (migration 068): paths in visitor-attachments. Empty after the 30-day clean-up. */
+  attachment_paths?: string[];
+  /** Set when the 30-day clean-up removed the photos. */
+  attachments_purged_at?: string | null;
+
   recorded_by: string | null;
   notes: string | null;
 
