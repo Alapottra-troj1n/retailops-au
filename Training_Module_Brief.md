@@ -1,6 +1,6 @@
 # Training Module — Feature Brief
 
-**AU Payroll · Feature brief for product / owner review**
+**RetailOps AU · Feature brief for product / owner review**
 
 ---
 
@@ -10,7 +10,7 @@ Every venue has training it must prove happened: the food-safety induction for a
 
 When the council inspector or a WorkSafe visit asks "show me that this person was trained on allergen handling", the manager has nothing to show but a text message. And nobody notices when an RSA lapses until it matters.
 
-> AU Payroll already replaces the paper compliance logs and the paper checklists. Training is the last paper folder in the back office.
+> RetailOps AU already replaces the paper compliance logs and the paper checklists. Training is the last paper folder in the back office.
 
 ## What it does
 
@@ -181,4 +181,4 @@ First release auto-assigns to new starters only. Should a casual promoted to sup
 
 ---
 
-Product name as shipped: AU Payroll. Companion technical specification for the engineering team: `Training_Module_Requirements.md`.
+Product name as shipped: RetailOps AU. Companion technical specification for the engineering team: `Training_Module_Requirements.md`.

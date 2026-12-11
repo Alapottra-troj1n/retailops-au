@@ -240,7 +240,7 @@ class OpenRouterVisitorExtractor implements VisitorExtractor {
                     Authorization: `Bearer ${openRouterApiKey()}`,
                     'Content-Type': 'application/json',
                     // ASCII only (fetch rejects header bytes above 255).
-                    'X-Title': 'AU Payroll - visitor reader',
+                    'X-Title': 'RetailOps AU - visitor reader',
                     ...(process.env.NEXT_PUBLIC_APP_URL ? { 'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL } : {}),
                 },
                 body: JSON.stringify({

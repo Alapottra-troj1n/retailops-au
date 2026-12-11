@@ -6,9 +6,9 @@ import { cn } from "@/lib/utils";
 /* ============================================
    The Sales Entry task's look (migration 051)
 
-   Theme tokens only (DESIGN.md: "The One Blue Rule", "The Token Rule").
+   Theme tokens only (DESIGN.md: "The One Accent Rule", "The Token Rule").
    A sales task is marked the way the app marks anything that wants
-   attention but is not a status: Roster Blue at a low wash with a 30%
+   attention but is not a status: Ops Indigo at a low wash with a 30%
    border — the same treatment as the "next shift" card. Status hues stay
    for status: the mismatch badge is the rejected chip, nothing else is red.
    ============================================ */
@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 export const SALES_ENTRY_ROW_CLASS =
     "border-[hsl(var(--brand))]/30 bg-[hsl(var(--brand))]/[0.04]";
 
-/** "Sales Entry" — the default chip (Roster Blue Wash + Roster Blue). */
+/** "Sales Entry" — the default chip (Ops Indigo Wash + Ops Indigo). */
 export function SalesEntryChip({ className }: { className?: string }) {
     return (
         <span
@@ -32,7 +32,7 @@ export function SalesEntryChip({ className }: { className?: string }) {
     );
 }
 
-/** "New" — a solid Roster Blue pill, like the count badge on a selected tab. */
+/** "New" — a solid Ops Indigo pill, like the count badge on a selected tab. */
 export function NewFeatureBadge({ className }: { className?: string }) {
     return (
         <span

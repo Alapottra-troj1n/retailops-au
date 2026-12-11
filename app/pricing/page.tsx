@@ -119,7 +119,7 @@ export default function PricingPage() {
                             </p>
                             <div className="mt-8">
                                 <div className="flex items-center">
-                                    <h4 className="flex-shrink-0 pr-4 bg-white text-sm tracking-wider font-semibold uppercase text-indigo-600">
+                                    <h4 className="flex-shrink-0 pr-4 bg-white text-sm tracking-wider font-semibold uppercase text-[hsl(var(--brand))]">
                                         What's included
                                     </h4>
                                     <div className="flex-1 border-t-2 border-gray-200" />
@@ -156,7 +156,7 @@ export default function PricingPage() {
                                 <button
                                     onClick={() => handleSubscribe(process.env.NEXT_PUBLIC_STRIPE_BASIC_PRICE_ID || 'price_1TfAJoE7vS1S5s2nDRn6XEDq')}
                                     disabled={loadingPriceId !== null}
-                                    className="w-full flex items-center justify-center px-5 py-3 border border-transparent text-base font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+                                    className="w-full flex items-center justify-center px-5 py-3 border border-transparent text-base font-medium rounded-md text-white bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] disabled:opacity-50 transition-colors"
                                 >
                                     {loadingPriceId === (process.env.NEXT_PUBLIC_STRIPE_BASIC_PRICE_ID || 'price_1TfAJoE7vS1S5s2nDRn6XEDq') ? 'Redirecting...' : 'Subscribe Basic'}
                                 </button>
@@ -165,8 +165,8 @@ export default function PricingPage() {
                     </div>
 
                     {/* Pro Plan */}
-                    <div className="bg-white rounded-lg shadow-lg overflow-hidden flex flex-col border-2 border-indigo-500 relative">
-                        <div className="absolute top-0 right-0 bg-indigo-500 text-white px-3 py-1 rounded-bl-lg text-sm font-medium">
+                    <div className="bg-white rounded-lg shadow-lg overflow-hidden flex flex-col border-2 border-[hsl(var(--brand))] relative">
+                        <div className="absolute top-0 right-0 bg-[hsl(var(--brand))] text-white px-3 py-1 rounded-bl-lg text-sm font-medium">
                             Recommended
                         </div>
                         <div className="px-6 py-8 flex-1">
@@ -176,7 +176,7 @@ export default function PricingPage() {
                             </p>
                             <div className="mt-8">
                                 <div className="flex items-center">
-                                    <h4 className="flex-shrink-0 pr-4 bg-white text-sm tracking-wider font-semibold uppercase text-indigo-600">
+                                    <h4 className="flex-shrink-0 pr-4 bg-white text-sm tracking-wider font-semibold uppercase text-[hsl(var(--brand))]">
                                         What's included
                                     </h4>
                                     <div className="flex-1 border-t-2 border-gray-200" />
@@ -215,7 +215,7 @@ export default function PricingPage() {
                                 <button
                                     onClick={() => handleSubscribe(process.env.NEXT_PUBLIC_STRIPE_PRO_PRICE_ID || 'price_1TfAKIE7vS1S5s2nCbzmkX8E')}
                                     disabled={loadingPriceId !== null}
-                                    className="w-full flex items-center justify-center px-5 py-3 border border-transparent text-base font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 transition-colors shadow-md"
+                                    className="w-full flex items-center justify-center px-5 py-3 border border-transparent text-base font-medium rounded-md text-white bg-[hsl(var(--brand))] hover:bg-[hsl(var(--brand-hover))] disabled:opacity-50 transition-colors shadow-md"
                                 >
                                     {loadingPriceId === (process.env.NEXT_PUBLIC_STRIPE_PRO_PRICE_ID || 'price_1TfAKIE7vS1S5s2nCbzmkX8E') ? 'Redirecting...' : 'Subscribe Pro'}
                                 </button>

@@ -6,6 +6,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { loadClient, validateAuthorizeRequest, withParams } from "@/lib/mcp/oauth";
 import { OWNER_ONLY_REASON } from "@/lib/mcp/server";
 import { ASSISTANT_MODULES, levelAllows, normaliseWhatsAppSettings } from "@/lib/whatsapp/access";
+import { BrandLockup } from "@/components/brand/logo";
+import { APP_NAME } from "@/lib/brand";
 
 /**
  * /oauth/authorize: where ChatGPT sends the owner to approve a connection.
@@ -19,7 +21,7 @@ import { ASSISTANT_MODULES, levelAllows, normaliseWhatsAppSettings } from "@/lib
  */
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Connect ChatGPT · AU Payroll" };
+export const metadata = { title: `Connect ChatGPT · ${APP_NAME}` };
 
 type Search = Record<string, string | string[] | undefined>;
 
@@ -33,10 +35,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     return (
         <main className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-4 py-10">
             <div className="w-full max-w-md rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm sm:p-8">
-                <div className="mb-6 flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--brand))] text-sm font-bold text-white">AP</div>
-                    <span className="text-lg font-bold">AU Payroll</span>
-                </div>
+                <BrandLockup className="mb-6" wordClassName="text-lg" />
                 {children}
             </div>
         </main>

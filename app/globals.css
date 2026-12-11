@@ -1,16 +1,20 @@
 @import "tailwindcss";
 
 /* ============================================
-   AU Payroll — Global Design System
+   RetailOps AU — Global Design System
    ============================================ */
 
 :root {
-  /* Brand (Deep Blue) */
-
-  --brand: 221 83% 45%; 
-  /* #134E9A Deep Navy Blue */
-  --brand-hover: 221 83% 40%;
-  --brand-light: 221 83% 96%;
+  /* Brand (Ops Indigo)
+     One accent for actions and location. White on --brand measures 7.9:1 and
+     --brand on --brand-light 7.0:1, so it is safe as a fill and as text.
+     --brand-deep is a surface, not an action colour: the full-bleed panel on
+     the sign-in and onboarding screens, where white text sits on it. */
+  --brand: 246 68% 52%;
+  /* #4231D8 */
+  --brand-hover: 246 68% 45%;
+  --brand-deep: 247 60% 30%;
+  --brand-light: 243 100% 97%;
 
   /* Surfaces */
   --background: 210 20% 98%;
@@ -25,13 +29,13 @@
   /* Borders */
   --border: 214 32% 91%;
   --input: 214 32% 91%;
-  --ring: 221 83% 45%;
+  --ring: 246 68% 52%;
 
   /* Sidebar (Light Gray Style) */
   --sidebar: 210 20% 98%; /* Match background but slightly distinct */
   --sidebar-foreground: 222 47% 11%;
   --sidebar-muted: 210 20% 94%;
-  --sidebar-accent: 221 83% 45%;
+  --sidebar-accent: 246 68% 52%;
 
 
   /* Semantic — Status colors */
@@ -116,7 +120,7 @@
   }
 
   /*
-    The insertion caret in Roster Blue, everywhere text is typed.
+    The insertion caret in Ops Indigo, everywhere text is typed.
 
     The default caret is the text colour, a thin near-black line that reads as
     "gone" on a white field the moment the eye is elsewhere — and on Windows
@@ -139,11 +143,21 @@
 }
 
 body {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  /* --font-inter is the self-hosted face from app/layout.tsx. Going through
+     the variable (rather than the bare name) also brings next/font's
+     metric-adjusted fallback into the stack, so text does not shift when the
+     webfont swaps in. */
+  font-family: var(--font-inter), 'Inter', system-ui, -apple-system, sans-serif;
   background: hsl(var(--background));
   color: hsl(var(--foreground));
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  background: hsl(var(--brand) / 0.16);
 }
 
 /* ==================== Scrollbar ==================== */
@@ -279,7 +293,7 @@ body {
 }
 
 /*
- * A receipt photo being read by the AI: one thin Roster Blue line sweeps down
+ * A receipt photo being read by the AI: one thin Ops Indigo line sweeps down
  * the tile, the way a scanner reads a page. Sales Entry dialog only.
  * Reduced motion: no sweep; the "Reading" label and spinner carry the state.
  */

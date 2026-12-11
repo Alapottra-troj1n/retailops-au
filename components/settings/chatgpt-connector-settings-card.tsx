@@ -183,7 +183,7 @@ export function ChatGPTConnectorSettingsCard() {
                                 <h3 id="chatgpt-connect-heading" className="text-sm font-semibold">Connect ChatGPT</h3>
                                 <ol className="list-decimal space-y-1 pl-5 text-xs text-[hsl(var(--muted-foreground))]">
                                     <li>In ChatGPT, open Settings → Apps &amp; Connectors and turn on Developer mode (under Advanced).</li>
-                                    <li>Choose Create, name it &ldquo;AU Payroll&rdquo;, paste the link below, and pick OAuth.</li>
+                                    <li>Choose Create, name it &ldquo;RetailOps AU&rdquo;, paste the link below, and pick OAuth.</li>
                                     <li>Sign in here when asked and press Allow.</li>
                                 </ol>
                                 <div className="flex items-center gap-2">

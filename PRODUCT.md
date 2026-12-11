@@ -60,7 +60,7 @@ Undecided / open: whether owners should be redirected from `/manager/*` twins to
 
 ## Brand Commitments
 
-- Product name as shipped: **AU Payroll** (long form "AU Payroll Workforce" / "AU Payroll System"); the built-in "AP" monogram mark. The building company is Bevarlabs (repo path); the product is not branded Bevarlabs in the UI.
+- Product name as shipped: **RetailOps AU** (renamed from "AU Payroll" on 2026-12-11; one form everywhere, no long form); the mark is a shop awning over a tick (`components/brand/logo.tsx`). The building company is Bevarlabs (repo path); the product is not branded Bevarlabs in the UI.
 - Voice in the shipped UI: plain, direct, second person, Australian English (rostered, casual, takings, docket). Copy explains consequences ("Approving will reassign this shift…").
 - Existing assets: PWA icons at `public/icons/icon-192x192.png` and `icon-512x512.png`; Inter served locally. No logo file beyond the icons.
 - No binding aesthetic direction was given during init.

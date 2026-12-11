@@ -685,7 +685,7 @@ export default function ManagerTeamPage() {
                                                         setBulkData(newBulk);
                                                     }}
                                                     placeholder="First Name"
-                                                    className="w-1/2 h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                    className="w-1/2 h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                 />
                                                 <input
                                                     value={row.last_name}
@@ -695,7 +695,7 @@ export default function ManagerTeamPage() {
                                                         setBulkData(newBulk);
                                                     }}
                                                     placeholder="Last Name"
-                                                    className="w-1/2 h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                    className="w-1/2 h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                 />
                                             </div>
                                         </td>
@@ -710,7 +710,7 @@ export default function ManagerTeamPage() {
                                                         setBulkData(newBulk);
                                                     }}
                                                     placeholder="email@example.com"
-                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                 />
                                                 <input
                                                     type="tel"
@@ -721,7 +721,7 @@ export default function ManagerTeamPage() {
                                                         setBulkData(newBulk);
                                                     }}
                                                     placeholder="Phone (optional)"
-                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                 />
                                             </div>
                                         </td>
@@ -735,7 +735,7 @@ export default function ManagerTeamPage() {
                                                         setBulkData(newBulk);
                                                     }}
                                                     placeholder="Job Title (e.g. Barista)"
-                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none font-medium"
+                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none font-medium"
                                                 />
                                                 <select
                                                     value={row.invite_as || 'employee'}
@@ -744,7 +744,7 @@ export default function ManagerTeamPage() {
                                                         newBulk[idx].invite_as = e.target.value as any;
                                                         setBulkData(newBulk);
                                                     }}
-                                                    className="w-full h-8 bg-transparent border-0 text-[10px] uppercase font-bold text-slate-400 outline-none cursor-pointer hover:text-[#3724B3]"
+                                                    className="w-full h-8 bg-transparent border-0 text-[10px] uppercase font-bold text-slate-400 outline-none cursor-pointer hover:text-[hsl(var(--brand))]"
                                                 >
                                                     <option value="employee">Standard Employee</option>
                                                     <option value="manager">Business Manager</option>
@@ -771,7 +771,7 @@ export default function ManagerTeamPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => setBulkData([...bulkData, { first_name: '', last_name: '', email: '', role_title: '', phone: '', invite_as: 'employee' }])}
-                                className="h-9 border-dashed border-slate-300 text-slate-600 hover:border-[#3724B3] hover:text-[#3724B3] bg-white"
+                                className="h-9 border-dashed border-slate-300 text-slate-600 hover:border-[hsl(var(--brand))] hover:text-[hsl(var(--brand))] bg-white"
                             >
                                 <UserPlus size={14} className="mr-2" /> Add Another Team Member
                             </Button>

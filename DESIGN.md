@@ -1,11 +1,12 @@
 ---
-name: AU Payroll
+name: RetailOps AU
 description: Rostering and daily operations for small Australian venues, on a phone mid-shift.
 colors:
   # Canonical values are the hsl() triplets in app/globals.css; consumers write hsl(var(--token)).
-  roster-blue: "hsl(221 83% 45%)"
-  roster-blue-pressed: "hsl(221 83% 40%)"
-  roster-blue-wash: "hsl(221 83% 96%)"
+  ops-indigo: "hsl(246 68% 52%)"
+  ops-indigo-pressed: "hsl(246 68% 45%)"
+  ops-indigo-deep: "hsl(247 60% 30%)"
+  ops-indigo-wash: "hsl(243 100% 97%)"
   paper: "hsl(210 20% 98%)"
   card-white: "hsl(0 0% 100%)"
   ink: "hsl(222 47% 11%)"
@@ -79,14 +80,14 @@ spacing:
   bar-clearance: "112px"
 components:
   button-primary:
-    backgroundColor: "{colors.roster-blue}"
+    backgroundColor: "{colors.ops-indigo}"
     textColor: "{colors.card-white}"
     typography: "{typography.body}"
     rounded: "{rounded.md}"
     padding: "8px 16px"
     height: "40px"
   button-primary-hover:
-    backgroundColor: "{colors.roster-blue-pressed}"
+    backgroundColor: "{colors.ops-indigo-pressed}"
     textColor: "{colors.card-white}"
   button-secondary:
     backgroundColor: "{colors.mist}"
@@ -143,8 +144,8 @@ components:
     rounded: "{rounded.lg}"
     padding: "14px"
   chip-default:
-    backgroundColor: "{colors.roster-blue-wash}"
-    textColor: "{colors.roster-blue}"
+    backgroundColor: "{colors.ops-indigo-wash}"
+    textColor: "{colors.ops-indigo}"
     rounded: "{rounded.full}"
     padding: "2px 10px"
   chip-approved:
@@ -168,13 +169,13 @@ components:
     rounded: "{rounded.full}"
     padding: "2px 10px"
   nav-item-active:
-    backgroundColor: "{colors.roster-blue}"
+    backgroundColor: "{colors.ops-indigo}"
     textColor: "{colors.card-white}"
     rounded: "{rounded.md}"
     padding: "10px 12px"
   tab-active:
-    backgroundColor: "{colors.roster-blue-wash}"
-    textColor: "{colors.roster-blue}"
+    backgroundColor: "{colors.ops-indigo-wash}"
+    textColor: "{colors.ops-indigo}"
     rounded: "{rounded.md}"
     padding: "8px 12px"
   sheet-dialog:
@@ -183,20 +184,20 @@ components:
     padding: "0"
 ---
 
-# Design System: AU Payroll
+# Design System: RetailOps AU
 
 ## Overview
 
 **Creative North Star: "The Shift Clipboard"**
 
-The manager's clipboard made digital: one sheet at a time, ticks and stamps, big legible figures, nothing decorative. Every screen is a task someone is doing mid-shift, usually one-handed on a phone, so the system optimises for reading a status at arm's length and pressing the one thing that matters. The ground is near-white paper, content sits on flat white cards with a hairline border, and a single saturated blue — Roster Blue — marks the action to take and the place you are in the navigation. Status is stamped, not painted: approved, pending and rejected each have a tinted chip with a darker text tone, and those hues are never borrowed for decoration.
+The manager's clipboard made digital: one sheet at a time, ticks and stamps, big legible figures, nothing decorative. Every screen is a task someone is doing mid-shift, usually one-handed on a phone, so the system optimises for reading a status at arm's length and pressing the one thing that matters. The ground is near-white paper, content sits on flat white cards with a hairline border, and a single saturated indigo — Ops Indigo — marks the action to take and the place you are in the navigation. Status is stamped, not painted: approved, pending and rejected each have a tinted chip with a darker text tone, and those hues are never borrowed for decoration.
 
 Density is comfortable on desktop and deliberately generous on the phone: 40px controls, 44–48px tap targets in the bottom bar, bottom-sheet dialogs that rise from the thumb. Type is Inter throughout at a single voice — bold, tight-tracked headings; 14px body; tiny black-weight uppercase eyebrows for section labels — with a monospace exception reserved for the live clock. Motion is short and functional (150–300ms, one easing), and every animation collapses to a fade under reduced-motion.
 
-The system is calm and precise. Emphasis is earned by the blue and by weight, not by shadow, gradient or illustration. Where the incumbent code strays from this (the violet auth screens, hard-coded hexes), that is drift to migrate, not a second voice.
+The system is calm and precise. Emphasis is earned by the indigo and by weight, not by shadow, gradient or illustration. The auth, onboarding and pricing screens once carried their own violet and coral hexes; those were retargeted to the tokens in the RetailOps AU rebrand (2026-12-11), so there is one voice throughout.
 
 **Key Characteristics:**
-- One chromatic accent (Roster Blue) for actions and location; status hues reserved for status.
+- One chromatic accent (Ops Indigo) for actions and location; status hues reserved for status.
 - Flat white cards with a hairline border on a near-white ground; shadow only on state.
 - Inter only; hierarchy by weight and size, tightened tracking on headings, black-weight uppercase micro-labels.
 - Phone-first ergonomics: bottom app bar, bottom-sheet dialogs, 40px inputs at 16px on phones.
@@ -204,12 +205,13 @@ The system is calm and precise. Emphasis is earned by the blue and by weight, no
 
 ## Colors
 
-A near-white ground, one saturated blue, and a fixed set of status hues, each with a wash, a text tone and (for green) a fill.
+A near-white ground, one saturated indigo, and a fixed set of status hues, each with a wash, a text tone and (for green) a fill.
 
 ### Primary
-- **Roster Blue** (hsl(221 83% 45%), renders ≈ #1450D2): the only action colour. Primary buttons, links, the active nav item on desktop (as a filled row) and phone (as tinted icon + bold label), the selected status tab (10% wash + blue text), focus rings (at 20% alpha), the join-code and "Document" markers.
-- **Roster Blue, pressed** (hsl(221 83% 40%)): hover/pressed fill for the primary button.
-- **Roster Blue Wash** (hsl(221 83% 96%)): the default chip background, the selected tab, avatar circles, "next shift" highlight cards (used at 5–15% alpha over white).
+- **Ops Indigo** (hsl(246 68% 52%), renders #4231D8): the only action colour. White on it measures 7.9:1; as text on its own wash, 7.0:1. Primary buttons, links, the active nav item on desktop (as a filled row) and phone (as tinted icon + bold label), the selected status tab (10% wash + indigo text), focus rings (at 20% alpha), the join-code and "Document" markers.
+- **Ops Indigo, pressed** (hsl(246 68% 45%)): hover/pressed fill for the primary button.
+- **Ops Indigo, deep** (hsl(247 60% 30%), `--brand-deep`): a surface, never an action — the full-bleed brand panel on the sign-in, password and onboarding screens, carrying white text at 13:1.
+- **Ops Indigo Wash** (hsl(243 100% 97%)): the default chip background, the selected tab, avatar circles, "next shift" highlight cards (used at 5–15% alpha over white).
 
 ### Neutral
 - **Paper** (hsl(210 20% 98%), ≈ #F9FAFB): the page and sidebar ground.
@@ -226,14 +228,14 @@ Each status has three jobs and three tokens. The **accent** (`--success`, `--war
 - **Approved Green** (hsl(152 76% 36%)) · wash hsl(149 80% 95%) · text hsl(153 76% 26%) · **fill** hsl(152 78% 29%) behind white on the Approve button.
 - **Pending Amber** (hsl(38 92% 50%)) · wash hsl(48 96% 95%) · text hsl(26 90% 31%). Also the warning edge on pending approval rows (at 50% alpha).
 - **Rejected Rose** (hsl(0 84% 60%)) · wash hsl(0 86% 97%) · text hsl(0 74% 36%). Danger button fill, destructive ghost buttons, error text under inputs.
-- **Notice Blue** (hsl(220 90% 56%)) · wash hsl(220 90% 96%) · text hsl(220 80% 36%): informational notes. Visually close to Roster Blue; use it only for info banners, never for actions.
+- **Notice Blue** (hsl(220 90% 56%)) · wash hsl(220 90% 96%) · text hsl(220 80% 36%): informational notes. A true blue, a clear step away from Ops Indigo; use it only for info banners, never for actions.
 
 ### Named Rules
-**The One Blue Rule.** Roster Blue is the only colour that says "press this" or "you are here". Status hues never mark actions; the Approve button is the single exception and uses the green *fill* token, not the accent.
+**The One Accent Rule.** Ops Indigo is the only colour that says "press this" or "you are here". Status hues never mark actions; the Approve button is the single exception and uses the green *fill* token, not the accent.
 
 **The Text-Tone Rule.** Status text on a status wash always uses the `-fg` token. The raw accent is for icons, dots and borders only; it measures ~2:1 as text on its own wash.
 
-**The Token Rule.** Colours are written as `hsl(var(--token))` or `hsl(var(--token) / alpha)`. The violet `#3724B3` / `#261C7F` and coral `#FF4A4A` on the login, register, onboarding and join-code screens, and the PWA `theme_color`, are legacy drift: migrate them to Roster Blue rather than extend them.
+**The Token Rule.** Colours are written as `hsl(var(--token))` or `hsl(var(--token) / alpha)`. The legacy violet `#3724B3` / `#261C7F` and coral `#FF4A4A` have been removed from the app; do not reintroduce them. Two places cannot read a CSS variable and carry the brand as the hex `#4231D8` instead — the PWA `theme_color` (`public/manifest.json`, `BRAND_HEX` in `lib/brand.ts`) and the HTML e-mails in `lib/notifications.ts`. Change them together with `--brand`.
 
 ## Typography
 
@@ -248,7 +250,7 @@ Each status has three jobs and three tokens. The **accent** (`--success`, `--war
 - **Headline** (700, 24px, 1.2, -0.025em): the page title in the desktop header (`h1`). Hidden on phones, where the top bar carries the business name instead.
 - **Title** (600, 18px, 1.25): card and dialog titles; the metric value steps this up to 20–30px bold with `tracking-tight`.
 - **Body** (400, 14px, 1.5): the working size for everything in the app — table cells, list rows, form values, dialog copy. 16px is the document default and the landing page; phone inputs are forced to 16px to stop iOS zooming.
-- **Label** (900, 10–11px, 0.1em, UPPERCASE): section eyebrows ("Details", "Supporting document", "Offered By"), day-of-week markers, status column headers. Set in Ink Muted; in Roster Blue when it labels the selected thing.
+- **Label** (900, 10–11px, 0.1em, UPPERCASE): section eyebrows ("Details", "Supporting document", "Offered By"), day-of-week markers, status column headers. Set in Ink Muted; in Ops Indigo when it labels the selected thing.
 - **Small** (500–600, 12–13px): metadata lines, chip text (12px/500), helper and error text (12px), nav labels in the bottom bar (10px, 500 → 700 when active).
 
 ### Named Rules
@@ -272,7 +274,7 @@ Flat by default. Surfaces are separated by the Hairline border and by Paper-vs-w
 
 ### Shadow Vocabulary
 - **Rest, primary** (`box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)`): primary and danger buttons at rest.
-- **Hover, primary** (`0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)`): primary button hover; sidebar active row, tinted Roster Blue at 20%.
+- **Hover, primary** (`0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)`): primary button hover; sidebar active row, tinted Ops Indigo at 20%.
 - **Hairline lift** (`0 1px 2px 0 rgb(0 0 0 / 0.05)`): the clock pill, pending approval rows, segmented controls.
 - **Floating** (`0 25px 50px -12px rgb(0 0 0 / 0.25)`): dialogs, sheets and the More drawer.
 
@@ -285,36 +287,41 @@ Gently rounded throughout, with the radius tracking the size of the thing: 6px o
 
 ## Components
 
-Calm and precise: quiet surfaces, exact alignment, restrained motion; the only emphasis is the blue on the primary action.
+Calm and precise: quiet surfaces, exact alignment, restrained motion; the only emphasis is the indigo on the primary action.
+
+### Brand mark
+- **Mark:** a shop awning over a tick on a 15/64-radius tile (`BrandMark` in `components/brand/logo.tsx`). `tone="brand"` is an Ops Indigo tile with a white glyph; `tone="inverse"` is a white tile with an indigo glyph, for the deep-indigo panel. Never recolour it, and never rebuild it from letters.
+- **Wordmark:** "RetailOps" in Ink, "AU" in Ops Indigo (white at 70% on the deep panel), 700 weight, tight tracking. `BrandLockup` sets mark and wordmark together at `sm` / `md` / `lg`.
+- **Rasters:** `public/icons/icon-192x192.png` and `icon-512x512.png` are full-bleed squares with the glyph inside the maskable safe zone; `app/favicon.ico` is the rounded tile at 16/32/48. Regenerate all three from the same drawing if the mark changes, and bump `CACHE_NAME` in `public/sw.js` so installed apps drop the old artwork.
 
 ### Buttons
 - **Shape:** rounded (8px); 40px tall, 16px horizontal padding, 14px/500 label with a 16px icon at 8px gap. Small: 32px, 6px radius, 12px label. Large: 48px, 12px radius, 16px label. Icon-only: 40×40.
-- **Primary:** Roster Blue fill, white label, resting shadow; hover to the pressed blue with a deeper shadow. Press scales to 98%.
+- **Primary:** Ops Indigo fill, white label, resting shadow; hover to the pressed indigo with a deeper shadow. Press scales to 98%.
 - **Success:** Approved Green *fill* with white label — used for Approve and other confirmations. **Danger:** Rejected Rose fill, white label.
-- **Secondary:** Mist fill, Ink label. **Outline:** transparent, Hairline border, Ink label, Mist on hover. **Ghost:** transparent, Ink Muted label, Mist on hover; destructive ghosts use Rejected Rose text. **Link:** Roster Blue text, underline on hover.
-- **Focus:** 2px ring in Roster Blue at 20% with a 2px offset. **Disabled:** 50% opacity, no pointer events.
+- **Secondary:** Mist fill, Ink label. **Outline:** transparent, Hairline border, Ink label, Mist on hover. **Ghost:** transparent, Ink Muted label, Mist on hover; destructive ghosts use Rejected Rose text. **Link:** Ops Indigo text, underline on hover.
+- **Focus:** 2px ring in Ops Indigo at 20% with a 2px offset. **Disabled:** 50% opacity, no pointer events.
 - **Phone rule:** dialog footers stack buttons full-width at 44px (`h-11`).
 
 ### Chips (status badges)
 - **Style:** full pill, 2px × 10px padding, 12px/500 text, no border.
-- **Roles:** default = Roster Blue Wash + Roster Blue (Invited); approved/active/paid/published = green wash + green text; pending = amber wash + amber text; rejected/failed = rose wash + rose text; inactive/draft = Mist + Ink Chip; outline = Hairline border + Ink; ghost = text only.
+- **Roles:** default = Ops Indigo Wash + Ops Indigo (Invited); approved/active/paid/published = green wash + green text; pending = amber wash + amber text; rejected/failed = rose wash + rose text; inactive/draft = Mist + Ink Chip; outline = Hairline border + Ink; ghost = text only.
 
 ### Cards / Containers
 - **Corner Style:** 12px.
 - **Background:** Card White on Paper.
 - **Shadow Strategy:** none at rest (see Elevation); `animate-slide-up` on mount.
-- **Border:** 1px Hairline. Pending approval rows swap it for Pending Amber at 50%; "today" and "next shift" cards use Roster Blue at 20–35% with a 5–10% wash.
-- **Internal Padding:** 24px (header/content/footer); 14–16px on phones. Metric cards: title in 12–14px Ink Muted, value 20–30px bold, icon in a Roster Blue Wash circle.
+- **Border:** 1px Hairline. Pending approval rows swap it for Pending Amber at 50%; "today" and "next shift" cards use Ops Indigo at 20–35% with a 5–10% wash.
+- **Internal Padding:** 24px (header/content/footer); 14–16px on phones. Metric cards: title in 12–14px Ink Muted, value 20–30px bold, icon in a Ops Indigo Wash circle.
 
 ### Inputs / Fields
 - **Style:** 40px, 8px radius, Card White fill, 1px Hairline stroke, 12px horizontal padding, 14px text; label above at 14px/500 with a rose asterisk when required; hint at 12px Ink Muted below.
-- **Focus:** ring in Roster Blue at 20% and border to Roster Blue. **Error:** rose border and 12px rose message. **Phone:** 16px text to prevent zoom. Password fields hide the browser's reveal control and use the app's own eye toggle.
+- **Focus:** ring in Ops Indigo at 20% and border to Ops Indigo. **Error:** rose border and 12px rose message. **Phone:** 16px text to prevent zoom. Password fields hide the browser's reveal control and use the app's own eye toggle.
 
 ### Navigation
-- **Desktop sidebar:** Paper ground; rows 8px-rounded with a 20px icon and 14px label; active row is a Roster Blue fill with white bold text and a blue-tinted shadow; hover is Mist Deep. Groups expand in place with children indented; a search box sits at the top.
-- **Phone bottom bar:** fixed, translucent white with backdrop blur, Hairline top border, 12px top padding, four 48px-tall tabs (20px icon over a 10px label) plus More; active tab is Roster Blue, icon scaled 110%, label bold. The More drawer is a 24px-radius sheet with a drag handle, an uppercase header, search, grouped module list and a red Sign Out row.
+- **Desktop sidebar:** Paper ground; rows 8px-rounded with a 20px icon and 14px label; active row is a Ops Indigo fill with white bold text and a indigo-tinted shadow; hover is Mist Deep. Groups expand in place with children indented; a search box sits at the top.
+- **Phone bottom bar:** fixed, translucent white with backdrop blur, Hairline top border, 12px top padding, four 48px-tall tabs (20px icon over a 10px label) plus More; active tab is Ops Indigo, icon scaled 110%, label bold. The More drawer is a 24px-radius sheet with a drag handle, an uppercase header, search, grouped module list and a red Sign Out row.
 - **Top bar:** business name at left; a pill with a pulsing green dot and the monospace live clock (hidden on phones); avatar button at right.
-- **Status tabs:** segmented pills; selected = Roster Blue Wash + blue bold text with a solid-blue count badge; others Ink Muted with a Mist count.
+- **Status tabs:** segmented pills; selected = Ops Indigo Wash + indigo bold text with a solid-indigo count badge; others Ink Muted with a Mist count.
 
 ### Bottom-Sheet Dialog (signature)
 Any dialog holding a form or a long read uses `variant="sheet"`: below 640px it docks to the bottom edge, full width, 16px top radius, a Mist drag handle, and rises with a decelerating 300ms motion; at ≥640px it becomes a centred 16px-radius panel that scales in. Shared header (title + one-line description), scrolling body (16–24px side padding), and a footer whose buttons stack full-width at 44px on phones. Overlay is 40% black with a small blur; scrollbars are hidden inside dialogs.
@@ -334,8 +341,8 @@ A card whose value is the largest type on the page: 12–14px muted title, 20–
 
 ### Don't:
 - **Don't** add a resting shadow to a card or list row; the border is the edge. Shadow means hover, floating, or the one selected nav row.
-- **Don't** introduce a second accent. Notice Blue is for information banners only; violet, coral and any other hue on the auth screens are drift, not palette.
-- **Don't** hard-code `#3724B3`, `#261C7F`, `#FF4A4A` or `#FBA8BA`; retarget those screens to Roster Blue.
+- **Don't** introduce a second accent. Notice Blue is for information banners only.
+- **Don't** hard-code brand or status hexes (the retired `#3724B3`, `#261C7F`, `#FF4A4A`, `#FBA8BA` included); use the tokens.
 - **Don't** use the raw `--warning`, `--success` or `--danger` accent as text on a light surface.
 - **Don't** design against the `.dark` token set: it is declared in `globals.css` but not wired to any setting or toggle, so nothing has been verified on it.
 - **Don't** put a page title on phone screens; the top bar's business name is the only heading there, and the card content leads.

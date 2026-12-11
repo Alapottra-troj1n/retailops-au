@@ -9,6 +9,8 @@ import { isValidPassword, PASSWORD_TOO_SHORT, PASSWORD_RULE_TEXT } from "@/lib/u
 import { toast } from "sonner";
 import { CheckCircle2, Loader2, AlertTriangle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { AuthBrandPanel } from "@/components/brand/auth-panel";
+import { BrandLockup } from "@/components/brand/logo";
 
 type Status = "verifying" | "ready" | "invalid";
 
@@ -244,34 +246,10 @@ export default function ResetPasswordPage() {
     return (
         <div className="flex min-h-screen">
             {/* Left Panel — Branding */}
-            <motion.div
-                initial={{ opacity: 0, x: -30 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.5 }}
-                className="hidden lg:flex lg:w-1/2 flex-col justify-between bg-[hsl(var(--sidebar))] text-white p-12"
-            >
-                <div>
-                    <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--sidebar-accent))] font-bold text-lg">
-                            AP
-                        </div>
-                        <span className="text-xl font-bold">AU Payroll</span>
-                    </div>
-                </div>
-
-                <div className="space-y-6">
-                    <h2 className="text-4xl font-bold leading-tight">
-                        Secure your account
-                    </h2>
-                    <p className="text-lg text-white/60 max-w-md">
-                        Please choose a strong password that you haven&apos;t used before.
-                    </p>
-                </div>
-
-                <p className="text-sm text-white/40">
-                    © {new Date().getFullYear()} AU Payroll. All rights reserved.
-                </p>
-            </motion.div>
+            <AuthBrandPanel
+                title="Secure your account"
+                description={<>Please choose a strong password that you haven&apos;t used before.</>}
+            />
 
             {/* Right Panel — Form */}
             <motion.div
@@ -282,12 +260,7 @@ export default function ResetPasswordPage() {
             >
                 <div className="w-full max-w-md space-y-8">
                     {/* Mobile Logo */}
-                    <div className="flex lg:hidden items-center gap-3 mb-8">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--brand))] text-white font-bold text-lg">
-                            AP
-                        </div>
-                        <span className="text-xl font-bold">AU Payroll</span>
-                    </div>
+                    <BrandLockup className="mb-8 lg:hidden" />
 
                     {status === "verifying" && (
                         <div className="flex flex-col items-center justify-center gap-4 py-16 text-center">

@@ -182,7 +182,7 @@ export async function GET(request: NextRequest) {
             // 15. Daily orders for today
             supabase
                 .from('DailyOrderTask')
-                .select('task_id, order_status, comment_reason')
+                .select('order_task_id, order_status, comment_reason')
                 .eq('business_id', authUser.business_id)
                 .eq('order_date', today),
         ] as const : [];

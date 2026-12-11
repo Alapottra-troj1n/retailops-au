@@ -169,7 +169,7 @@ export function TopNav() {
             {/* Left — Business Brand (mobile only) */}
             <div className="flex items-center lg:hidden">
                 <span className="text-sm font-bold tracking-tight text-[hsl(var(--foreground))]">
-                    {user?.business?.business_name || "AU Payroll"}
+                    {user?.business?.business_name || "RetailOps AU"}
                 </span>
             </div>
 

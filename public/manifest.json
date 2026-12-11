@@ -1,12 +1,12 @@
 {
-  "name": "AU Payroll Workforce",
-  "short_name": "AU Payroll",
-  "description": "Modern Australian payroll & workforce management portal.",
+  "name": "RetailOps AU",
+  "short_name": "RetailOps AU",
+  "description": "Rostering and daily operations for Australian retail and hospitality.",
   "start_url": "/app",
   "scope": "/",
   "display": "standalone",
   "background_color": "#F9FAFB",
-  "theme_color": "#3724B3",
+  "theme_color": "#4231D8",
   "icons": [
     {
       "src": "/icons/icon-192x192.png",

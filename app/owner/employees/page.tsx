@@ -805,7 +805,7 @@ export default function OwnerEmployeesPage() {
                                         <label className="text-sm font-medium">
                                             Employment Type <span className={cn(
                                                 "ml-0.5 transition-colors duration-200",
-                                                invEmploymentType ? "text-[hsl(var(--foreground))]" : "text-[#FF4A4A]"
+                                                invEmploymentType ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--danger))]"
                                             )}>*</span>
                                         </label>
                                         <select
@@ -910,11 +910,11 @@ export default function OwnerEmployeesPage() {
                                                             setBulkData(newBulk);
                                                         }}
                                                         placeholder="First Name"
-                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                     />
                                                     <span className={cn(
                                                         "absolute right-2 top-2.5 text-[10px] transition-colors duration-200",
-                                                        row.first_name ? "text-slate-400" : "text-[#FF4A4A]"
+                                                        row.first_name ? "text-slate-400" : "text-[hsl(var(--danger))]"
                                                     )}>*</span>
                                                 </div>
                                                 <div className="relative w-1/2">
@@ -926,11 +926,11 @@ export default function OwnerEmployeesPage() {
                                                             setBulkData(newBulk);
                                                         }}
                                                         placeholder="Last Name"
-                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                     />
                                                     <span className={cn(
                                                         "absolute right-2 top-2.5 text-[10px] transition-colors duration-200",
-                                                        row.last_name ? "text-slate-400" : "text-[#FF4A4A]"
+                                                        row.last_name ? "text-slate-400" : "text-[hsl(var(--danger))]"
                                                     )}>*</span>
                                                 </div>
                                             </div>
@@ -947,11 +947,11 @@ export default function OwnerEmployeesPage() {
                                                             setBulkData(newBulk);
                                                         }}
                                                         placeholder="email@example.com"
-                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                     />
                                                     <span className={cn(
                                                         "absolute right-2 top-2.5 text-[10px] transition-colors duration-200",
-                                                        row.email ? "text-slate-400" : "text-[#FF4A4A]"
+                                                        row.email ? "text-slate-400" : "text-[hsl(var(--danger))]"
                                                     )}>*</span>
                                                 </div>
                                                 <input
@@ -963,7 +963,7 @@ export default function OwnerEmployeesPage() {
                                                         setBulkData(newBulk);
                                                     }}
                                                     placeholder="Phone (optional)"
-                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none"
+                                                    className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none"
                                                 />
                                             </div>
                                         </td>
@@ -978,7 +978,7 @@ export default function OwnerEmployeesPage() {
                                                             setBulkData(newBulk);
                                                         }}
                                                         placeholder="Job Title (e.g. Barista)"
-                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[#3724B3] focus:border-[#3724B3] outline-none font-medium"
+                                                        className="w-full h-9 bg-slate-50/50 border border-slate-200 rounded-lg px-3 text-xs focus:ring-1 focus:ring-[hsl(var(--brand))] focus:border-[hsl(var(--brand))] outline-none font-medium"
                                                     />
                                                 </div>
                                                 <div className="pt-1">
@@ -990,7 +990,7 @@ export default function OwnerEmployeesPage() {
                                                             newBulk[idx].employment_type = e.target.value;
                                                             setBulkData(newBulk);
                                                         }}
-                                                        className="w-full h-7 bg-transparent border-0 text-[10px] font-medium text-slate-600 outline-none cursor-pointer hover:text-[#3724B3] -ml-0.5"
+                                                        className="w-full h-7 bg-transparent border-0 text-[10px] font-medium text-slate-600 outline-none cursor-pointer hover:text-[hsl(var(--brand))] -ml-0.5"
                                                     >
                                                         <option value="" disabled>Select</option>
                                                         <option value="full_time">Full Time</option>
@@ -1008,7 +1008,7 @@ export default function OwnerEmployeesPage() {
                                                             newBulk[idx].invite_as = e.target.value as any;
                                                             setBulkData(newBulk);
                                                         }}
-                                                        className="w-full h-7 bg-transparent border-0 text-[10px] font-medium text-slate-600 outline-none cursor-pointer hover:text-[#3724B3] -ml-0.5 opacity-80"
+                                                        className="w-full h-7 bg-transparent border-0 text-[10px] font-medium text-slate-600 outline-none cursor-pointer hover:text-[hsl(var(--brand))] -ml-0.5 opacity-80"
                                                     >
                                                         <option value="employee">Standard Employee</option>
                                                         <option value="manager">Business Manager</option>
@@ -1036,7 +1036,7 @@ export default function OwnerEmployeesPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => setBulkData([...bulkData, { first_name: '', last_name: '', email: '', role_title: '', phone: '', employment_type: '', role: 'employee' }])}
-                                className="h-9 border-dashed border-slate-300 text-slate-600 hover:border-[#3724B3] hover:text-[#3724B3] bg-white"
+                                className="h-9 border-dashed border-slate-300 text-slate-600 hover:border-[hsl(var(--brand))] hover:text-[hsl(var(--brand))] bg-white"
                             >
                                 <UserPlus size={14} className="mr-2" /> Add Another Team Member
                             </Button>

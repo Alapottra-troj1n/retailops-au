@@ -1,11 +1,14 @@
-# Australia Payroll System Backend API Documentation
+# RetailOps AU Backend API Documentation
 
-This document covers all currently implemented REST API endpoints for the Australia Payroll System platform, extracted directly from the codebase.
+This document covers all currently implemented REST API endpoints for the RetailOps AU platform, extracted directly from the codebase.
 
 ## `GET` /api/analytics/labour-vs-revenue
 
 ```text
-Calculate labour cost % against total salesAccess: OwnerQuery params: from, to (YYYY-MM-DD)
+Calculate labour cost % against total sales
+Access: Owner
+
+Query params: from, to (YYYY-MM-DD)
 ```
 
 ---
@@ -13,7 +16,8 @@ Calculate labour cost % against total salesAccess: OwnerQuery params: from, t
 ## `GET` /api/analytics/summary
 
 ```text
-Get dashboard summary statsAccess: Owner, Manager
+Get dashboard summary stats
+Access: Owner, Manager
 ```
 
 ---
@@ -21,7 +25,8 @@ Get dashboard summary statsAccess: Owner, Manager
 ## `GET` /api/attendance
 
 ```text
-List attendance logs for the businessAccess: Owner, Manager
+List attendance logs for the business
+Access: Owner, Manager
 ```
 
 ---
@@ -29,7 +34,16 @@ List attendance logs for the businessAccess: Owner, Manager
 ## `POST` /api/attendance
 
 ```text
-Manual entry/Correction by ManagerAccess: Owner, ManagerBody:{  "employee_id": "uuid",  "event_type": "CLOCK_IN" | "CLOCK_OUT" | "BREAK_START" | "BREAK_END",  "timestamp": "ISO_STRING",  "coordinates": { "lat": 0, "lng": 0 } (optional)}
+Manual entry/Correction by Manager
+Access: Owner, Manager
+
+Body:
+{
+  "employee_id": "uuid",
+  "event_type": "CLOCK_IN" | "CLOCK_OUT" | "BREAK_START" | "BREAK_END",
+  "timestamp": "ISO_STRING",
+  "coordinates": { "lat": 0, "lng": 0 } (optional)
+}
 ```
 
 ---
@@ -317,7 +331,16 @@ Complete the self-onboarding process after accepting an invitation.The user must
 ## `GET` /api/onboarding/status
 
 ```text
-Check the onboarding status of the currently authenticated user.Used by the frontend to determine if the user needs to complete onboarding.Access: Authenticated userReturns:{  "needs_onboarding": true/false,  "employee": { employee details },  "business_name": "Acme Corp"}
+Check the onboarding status of the currently authenticated user.
+Used by the frontend to determine if the user needs to complete onboarding.
+Access: Authenticated user
+
+Returns:
+{
+  "needs_onboarding": true/false,
+  "employee": { employee details },
+  "business_name": "Acme Corp"
+}
 ```
 
 ---
@@ -325,7 +348,8 @@ Check the onboarding status of the currently authenticated user.Used by the fro
 ## `GET` /api/payroll
 
 ```text
-List payroll cyclesAccess: Owner, Manager
+List payroll cycles
+Access: Owner, Manager
 ```
 
 ---
@@ -333,7 +357,14 @@ List payroll cyclesAccess: Owner, Manager
 ## `POST` /api/payroll
 
 ```text
-Manually trigger payroll generationAccess: OwnerBody:{  "period_start": "2026-03-01",  "period_end": "2026-03-14"}
+Manually trigger payroll generation
+Access: Owner
+
+Body:
+{
+  "period_start": "2026-03-01",
+  "period_end": "2026-03-14"
+}
 ```
 
 ---
@@ -341,7 +372,8 @@ Manually trigger payroll generationAccess: OwnerBody:{  "period_start": "20
 ## `GET` /api/payroll/[id]
 
 ```text
-Get payroll details and linesAccess: Owner, Manager
+Get payroll details and lines
+Access: Owner, Manager
 ```
 
 ---
@@ -349,7 +381,13 @@ Get payroll details and linesAccess: Owner, Manager
 ## `PUT` /api/payroll/[id]
 
 ```text
-Approve or mark payroll as paidAccess: OwnerBody:{  "status": "approved" | "paid"}
+Approve or mark payroll as paid
+Access: Owner
+
+Body:
+{
+  "status": "approved" | "paid"
+}
 ```
 
 ---
@@ -357,7 +395,8 @@ Approve or mark payroll as paidAccess: OwnerBody:{  "status": "approved" | 
 ## `DELETE` /api/payroll/[id]
 
 ```text
-Rollback/Delete a payroll draftAccess: Owner
+Rollback/Delete a payroll draft
+Access: Owner
 ```
 
 ---
@@ -365,7 +404,13 @@ Rollback/Delete a payroll draftAccess: Owner
 ## `GET` /api/payroll/lines
 
 ```text
-Get payroll lines filtered by employee_id and/or payroll_idAccess: Owner, ManagerQuery Params:  ?employee_id=uuid (required or optional depending on use)  ?payroll_id=uuid (optional, narrow to a specific payroll)  ?payment_status=pending|paid|failed (optional)
+Get payroll lines filtered by employee_id and/or payroll_id
+Access: Owner, Manager
+
+Query Params:
+  ?employee_id=uuid (required or optional depending on use)
+  ?payroll_id=uuid (optional, narrow to a specific payroll)
+  ?payment_status=pending|paid|failed (optional)
 ```
 
 ---
@@ -373,7 +418,13 @@ Get payroll lines filtered by employee_id and/or payroll_idAccess: Owner, Manag
 ## `GET` /api/rosters
 
 ```text
-List all rosters for the businessAccess: Owner, ManagerQuery params:  ?status=draft|published (optional)  ?from=YYYY-MM-DD (optional)  ?to=YYYY-MM-DD (optional)
+List all rosters for the business
+Access: Owner, Manager
+
+Query params:
+  ?status=draft|published (optional)
+  ?from=YYYY-MM-DD (optional)
+  ?to=YYYY-MM-DD (optional)
 ```
 
 ---
@@ -381,7 +432,14 @@ List all rosters for the businessAccess: Owner, ManagerQuery params:  ?statu
 ## `POST` /api/rosters
 
 ```text
-Create a new roster (week block)Access: Owner, ManagerBody:{  "start_date": "2026-03-03",  "end_date": "2026-03-09"}
+Create a new roster (week block)
+Access: Owner, Manager
+
+Body:
+{
+  "start_date": "2026-03-03",
+  "end_date": "2026-03-09"
+}
 ```
 
 ---
@@ -389,7 +447,8 @@ Create a new roster (week block)Access: Owner, ManagerBody:{  "start_date":
 ## `GET` /api/rosters/[id]
 
 ```text
-Get a specific roster with shiftsAccess: Owner, Manager
+Get a specific roster with shifts
+Access: Owner, Manager
 ```
 
 ---
@@ -397,7 +456,15 @@ Get a specific roster with shiftsAccess: Owner, Manager
 ## `PUT` /api/rosters/[id]
 
 ```text
-Update roster dates or publish itAccess: Owner, ManagerBody:{  "start_date": "2026-03-03",  "end_date": "2026-03-09",  "status": "published"}
+Update roster dates or publish it
+Access: Owner, Manager
+
+Body:
+{
+  "start_date": "2026-03-03",
+  "end_date": "2026-03-09",
+  "status": "published"
+}
 ```
 
 ---
@@ -405,7 +472,8 @@ Update roster dates or publish itAccess: Owner, ManagerBody:{  "start_date"
 ## `DELETE` /api/rosters/[id]
 
 ```text
-Delete a roster (draft only)Access: Owner, Manager
+Delete a roster (draft only)
+Access: Owner, Manager
 ```
 
 ---
@@ -413,7 +481,10 @@ Delete a roster (draft only)Access: Owner, Manager
 ## `GET` /api/sales
 
 ```text
-List sales dataAccess: OwnerQuery params: from, to (YYYY-MM-DD)
+List sales data
+Access: Owner
+
+Query params: from, to (YYYY-MM-DD)
 ```
 
 ---
@@ -421,7 +492,16 @@ List sales dataAccess: OwnerQuery params: from, to (YYYY-MM-DD)
 ## `POST` /api/sales
 
 ```text
-Record daily sales dataAccess: OwnerBody:{  "sales_date": "2026-03-04",  "total_sales": 1500.50,  "cogs": 450.00,  "top_skus": { "item1": 10, "item2": 5 }}
+Record daily sales data
+Access: Owner
+
+Body:
+{
+  "sales_date": "2026-03-04",
+  "total_sales": 1500.50,
+  "cogs": 450.00,
+  "top_skus": { "item1": 10, "item2": 5 }
+}
 ```
 
 ---
@@ -429,7 +509,8 @@ Record daily sales dataAccess: OwnerBody:{  "sales_date": "2026-03-04",  "
 ## `GET` /api/sales/[id]
 
 ```text
-Get single sales recordAccess: Owner
+Get single sales record
+Access: Owner
 ```
 
 ---
@@ -437,7 +518,8 @@ Get single sales recordAccess: Owner
 ## `PUT` /api/sales/[id]
 
 ```text
-Update sales recordAccess: Owner
+Update sales record
+Access: Owner
 ```
 
 ---
@@ -445,7 +527,8 @@ Update sales recordAccess: Owner
 ## `DELETE` /api/sales/[id]
 
 ```text
-Delete sales recordAccess: Owner
+Delete sales record
+Access: Owner
 ```
 
 ---
@@ -453,7 +536,8 @@ Delete sales recordAccess: Owner
 ## `GET` /api/shift
 
 ```text
-List shifts based on filtersAccess: Owner, Manager
+List shifts based on filters
+Access: Owner, Manager
 ```
 
 ---
@@ -461,7 +545,18 @@ List shifts based on filtersAccess: Owner, Manager
 ## `POST` /api/shift
 
 ```text
-Create a new shiftAccess: Owner, ManagerBody:{  "employee_id": "uuid" (optional),  "roster_id": "uuid" (optional),  "shift_date": "2026-03-10",  "start_time": "ISO_TIMESTAMP",  "end_time": "ISO_TIMESTAMP",  "shift_type": "morning" | "afternoon" | etc}
+Create a new shift
+Access: Owner, Manager
+
+Body:
+{
+  "employee_id": "uuid" (optional),
+  "roster_id": "uuid" (optional),
+  "shift_date": "2026-03-10",
+  "start_time": "ISO_TIMESTAMP",
+  "end_time": "ISO_TIMESTAMP",
+  "shift_type": "morning" | "afternoon" | etc
+}
 ```
 
 ---
@@ -469,7 +564,8 @@ Create a new shiftAccess: Owner, ManagerBody:{  "employee_id": "uuid" (opti
 ## `GET` /api/shift/[id]
 
 ```text
-Get a specific shiftAccess: Owner, Manager
+Get a specific shift
+Access: Owner, Manager
 ```
 
 ---
@@ -477,7 +573,16 @@ Get a specific shiftAccess: Owner, Manager
 ## `PUT` /api/shift/[id]
 
 ```text
-Update a shiftAccess: Owner, ManagerBody:{  "employee_id": "uuid",  "start_time": "ISO_TIMESTAMP",  "end_time": "ISO_TIMESTAMP",  "shift_type": "morning"}
+Update a shift
+Access: Owner, Manager
+
+Body:
+{
+  "employee_id": "uuid",
+  "start_time": "ISO_TIMESTAMP",
+  "end_time": "ISO_TIMESTAMP",
+  "shift_type": "morning"
+}
 ```
 
 ---
@@ -485,7 +590,8 @@ Update a shiftAccess: Owner, ManagerBody:{  "employee_id": "uuid",  "start
 ## `DELETE` /api/shift/[id]
 
 ```text
-Delete a shiftAccess: Owner, Manager
+Delete a shift
+Access: Owner, Manager
 ```
 
 ---
@@ -493,7 +599,10 @@ Delete a shiftAccess: Owner, Manager
 ## `GET` /api/shifts/me
 
 ```text
-Get assigned shifts for the authenticated employeeAccess: Employee, Manager, OwnerNote: Only returns shifts from PUBLISHED rosters.
+Get assigned shifts for the authenticated employee
+Access: Employee, Manager, Owner
+
+Note: Only returns shifts from PUBLISHED rosters.
 ```
 
 ---
@@ -501,7 +610,8 @@ Get assigned shifts for the authenticated employeeAccess: Employee, Manager, Ow
 ## `GET` /api/shifts/swaps
 
 ```text
-List swap requestsAccess: Owner, Manager, Employee (own)
+List swap requests
+Access: Owner, Manager, Employee (own)
 ```
 
 ---
@@ -509,7 +619,15 @@ List swap requestsAccess: Owner, Manager, Employee (own)
 ## `POST` /api/shifts/swaps
 
 ```text
-Initiate a shift swap or dropAccess: Employee, Manager, OwnerBody:{  "shift_id": "uuid",  "target_employee_id": "uuid" (optional, for direct swap/invite),  "target_shift_id": "uuid" (optional, for 1-for-1 swap)}
+Initiate a shift swap or drop
+Access: Employee, Manager, Owner
+
+Body:
+{
+  "shift_id": "uuid",
+  "target_employee_id": "uuid" (optional, for direct swap/invite),
+  "target_shift_id": "uuid" (optional, for 1-for-1 swap)
+}
 ```
 
 ---
@@ -517,7 +635,14 @@ Initiate a shift swap or dropAccess: Employee, Manager, OwnerBody:{  "shift
 ## `PUT` /api/shifts/swaps/[id]
 
 ```text
-Handle multi-stage swap actionsAccess: Owner, Manager, Employee (involved)Body:{  "action": "accept" | "decline" | "approve" | "reject" | "cancel",  "manager_note": "string" (optional)}
+Handle multi-stage swap actions
+Access: Owner, Manager, Employee (involved)
+
+Body:
+{
+  "action": "accept" | "decline" | "approve" | "reject" | "cancel",
+  "manager_note": "string" (optional)
+}
 ```
 
 ---
@@ -525,7 +650,14 @@ Handle multi-stage swap actionsAccess: Owner, Manager, Employee (involved)Bod
 ## `GET` /api/timesheets
 
 ```text
-List timesheets for the businessAccess: Owner, Manager (all timesheets), Employee (own only)Query Params:  ?status=pending|approved|rejected  ?employee_id=uuid (Owner/Manager only)  ?from=YYYY-MM-DD  ?to=YYYY-MM-DD
+List timesheets for the business
+Access: Owner, Manager (all timesheets), Employee (own only)
+
+Query Params:
+  ?status=pending|approved|rejected
+  ?employee_id=uuid (Owner/Manager only)
+  ?from=YYYY-MM-DD
+  ?to=YYYY-MM-DD
 ```
 
 ---
@@ -533,7 +665,8 @@ List timesheets for the businessAccess: Owner, Manager (all timesheets), Employ
 ## `GET` /api/timesheets/[id]
 
 ```text
-Get a single timesheet by IDAccess: Owner, Manager
+Get a single timesheet by ID
+Access: Owner, Manager
 ```
 
 ---
@@ -541,7 +674,17 @@ Get a single timesheet by IDAccess: Owner, Manager
 ## `PUT` /api/timesheets/[id]
 
 ```text
-Approve, reject, or manually adjust a timesheetAccess: Owner, ManagerBody:{  "status": "approved" | "rejected" | "pending",  "actual_hours": number,  "gross_pay": number,  "notes": "string",  "flags": "string"}
+Approve, reject, or manually adjust a timesheet
+Access: Owner, Manager
+
+Body:
+{
+  "status": "approved" | "rejected" | "pending",
+  "actual_hours": number,
+  "gross_pay": number,
+  "notes": "string",
+  "flags": "string"
+}
 ```
 
 ---
@@ -549,7 +692,8 @@ Approve, reject, or manually adjust a timesheetAccess: Owner, ManagerBody:{
 ## `GET` /api/timesheets/employee/[id]
 
 ```text
-Get all timesheets for a specific employeeAccess: Owner, Manager, or the Employee themselves
+Get all timesheets for a specific employee
+Access: Owner, Manager, or the Employee themselves
 ```
 
 ---
@@ -557,7 +701,15 @@ Get all timesheets for a specific employeeAccess: Owner, Manager, or the Employ
 ## `POST` /api/timesheets/generate
 
 ```text
-Manually trigger timesheet generationAccess: Owner, ManagerBody:{  "start_date": "2026-03-01",  "end_date": "2026-03-07",  "employee_id": "uuid" (optional)}
+Manually trigger timesheet generation
+Access: Owner, Manager
+
+Body:
+{
+  "start_date": "2026-03-01",
+  "end_date": "2026-03-07",
+  "employee_id": "uuid" (optional)
+}
 ```
 
 ---
@@ -565,7 +717,11 @@ Manually trigger timesheet generationAccess: Owner, ManagerBody:{  "start_d
 ## `POST` /api/upload/avatar
 
 ```text
-Upload a profile photoAccess: Any authenticated user (uploads for themselves)Form Data:  file: File (image only)
+Upload a profile photo
+Access: Any authenticated user (uploads for themselves)
+
+Form Data:
+  file: File (image only)
 ```
 
 ---
@@ -573,7 +729,15 @@ Upload a profile photoAccess: Any authenticated user (uploads for themselves)
 ## `POST` /api/upload/certificate
 
 ```text
-Upload a certificate file (RSA, Food Safety, First Aid, etc.)Access: Owner, Manager (for their employees), Employee (for themselves)Form Data:  file: File  employee_id: string  certificate_type: "RSA" | "food_safety" | "first_aid" | "other"  issue_date: "YYYY-MM-DD"  expiry_date: "YYYY-MM-DD" (optional)
+Upload a certificate file (RSA, Food Safety, First Aid, etc.)
+Access: Owner, Manager (for their employees), Employee (for themselves)
+
+Form Data:
+  file: File
+  employee_id: string
+  certificate_type: "RSA" | "food_safety" | "first_aid" | "other"
+  issue_date: "YYYY-MM-DD"
+  expiry_date: "YYYY-MM-DD" (optional)
 ```
 
 ---
@@ -581,7 +745,14 @@ Upload a certificate file (RSA, Food Safety, First Aid, etc.)Access: Owner, Man
 ## `POST` /api/upload/document
 
 ```text
-Upload a leave request supporting document (medical certificate, etc.)Access: Any authenticated userForm Data:  file: File  leave_request_id: string (optional — can attach later)Returns: { url, path }
+Upload a leave request supporting document (medical certificate, etc.)
+Access: Any authenticated user
+
+Form Data:
+  file: File
+  leave_request_id: string (optional — can attach later)
+
+Returns: { url, path }
 ```
 
 ---
@@ -637,7 +808,8 @@ Void a visitor record (SOFT — the row is marked, never deleted)Access: OwnerQu
 ## `GET` /api/xero/auth
 
 ```text
-Initiate Xero OAuth2 flowAccess: Owner
+Initiate Xero OAuth2 flow
+Access: Owner
 ```
 
 ---
@@ -653,7 +825,8 @@ Handle Xero OAuth2 callback and store tokens
 ## `GET` /api/xero/status
 
 ```text
-Check if the business has a connected Xero accountAccess: Owner, Manager
+Check if the business has a connected Xero account
+Access: Owner, Manager
 ```
 
 ---
@@ -661,7 +834,10 @@ Check if the business has a connected Xero accountAccess: Owner, Manager
 ## `POST` /api/xero/status
 
 ```text
-POST /api/xero/disconnectDisconnect Xero for the businessAccess: Owner
+POST /api/xero/disconnect
+
+Disconnect Xero for the business
+Access: Owner
 ```
 
 ---
@@ -669,7 +845,8 @@ POST /api/xero/disconnectDisconnect Xero for the businessAccess: Owner
 ## `POST` /api/xero/sync-employees
 
 ```text
-Create/Update Xero contacts for all active employeesAccess: Owner
+Create/Update Xero contacts for all active employees
+Access: Owner
 ```
 
 ---
@@ -677,7 +854,13 @@ Create/Update Xero contacts for all active employeesAccess: Owner
 ## `POST` /api/xero/sync-payroll
 
 ```text
-Sync an approved payroll to Xero as invoices/billsAccess: OwnerBody:{  "payroll_id": "uuid-of-payroll"}
+Sync an approved payroll to Xero as invoices/bills
+Access: Owner
+
+Body:
+{
+  "payroll_id": "uuid-of-payroll"
+}
 ```
 
 ---

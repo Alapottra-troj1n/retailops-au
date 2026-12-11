@@ -9,6 +9,8 @@ import { Input, PasswordInput } from "@/components/ui";
 import { isValidPassword, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
 import { toast } from "sonner";
 import { ArrowRight, ArrowLeft, Building2, User, CheckCircle } from "lucide-react";
+import { BrandMark } from "@/components/brand/logo";
+import { APP_NAME } from "@/lib/brand";
 
 const steps = ["Business Details", "Owner Account", "Confirmation"];
 
@@ -74,9 +76,7 @@ export default function RegisterPage() {
                 {/* Header */}
                 <div className="text-center space-y-2">
                     <div className="flex justify-center mb-4">
-                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[hsl(var(--brand))] text-white font-bold text-sm">
-                            AP
-                        </div>
+                        <BrandMark className="h-12 w-12" title={APP_NAME} />
                     </div>
                     <h1 className="text-3xl font-bold tracking-tight">Create your business</h1>
                     <p className="text-[hsl(var(--muted-foreground))]">
@@ -141,7 +141,7 @@ export default function RegisterPage() {
                                 showAsterisk
                             />
                             <div className="space-y-1.5">
-                                <label className="text-sm font-medium">State <span className="text-[#FF4A4A]">*</span></label>
+                                <label className="text-sm font-medium">State <span className="text-[hsl(var(--danger))]">*</span></label>
                                 <select
                                     value={state}
                                     onChange={(e) => setState(e.target.value)}

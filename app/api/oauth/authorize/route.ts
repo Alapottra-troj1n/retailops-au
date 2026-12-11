@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
     const sentFrom = request.headers.get('origin');
     const fetchSite = request.headers.get('sec-fetch-site');
     if ((sentFrom && sentFrom !== origin) || (fetchSite && fetchSite !== 'same-origin')) {
-        return page('This request did not come from the AU Payroll consent page.', 403);
+        return page('This request did not come from the RetailOps AU consent page.', 403);
     }
 
     const form = new URLSearchParams(await request.text());

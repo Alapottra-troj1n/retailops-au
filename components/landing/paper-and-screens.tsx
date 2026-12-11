@@ -363,7 +363,7 @@ export function ScreenChecklist() {
 
 export function ScreenInstall({ icon }: { icon: React.ReactNode }) {
     return (
-        <Phone title="Install AU Payroll" bar={false}>
+        <Phone title="Install RetailOps AU" bar={false}>
             <Card label="iPhone · Safari">
                 <Row strong left="Share, then Add to Home Screen" />
             </Card>
@@ -374,7 +374,7 @@ export function ScreenInstall({ icon }: { icon: React.ReactNode }) {
                 <div className="mt-1 flex items-center gap-3">
                     <span className="h-12 w-12 shrink-0 overflow-hidden rounded-[22%]">{icon}</span>
                     <div className="min-w-0">
-                        <p className="text-[13px] font-semibold">AU Payroll</p>
+                        <p className="text-[13px] font-semibold">RetailOps AU</p>
                         <p className="text-[12px] text-[hsl(var(--muted-foreground))]">Opens straight to your shifts</p>
                     </div>
                 </div>

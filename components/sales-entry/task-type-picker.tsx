@@ -9,7 +9,7 @@ import { NewFeatureBadge } from "./sales-entry-badges";
 
    A radio list rather than a <select>, so each type can say what it does
    and Sales Entry can carry its New badge. Theme tokens only: the selected
-   row is the selected-tab treatment (Roster Blue Wash, a Roster Blue edge,
+   row is the selected-tab treatment (Ops Indigo Wash, a Ops Indigo edge,
    a filled blue check); unselected rows are plain cards with a hairline.
    Stacked rows, not columns: the dialog is 512px at most, and three columns
    left the descriptions wrapping one word per line.

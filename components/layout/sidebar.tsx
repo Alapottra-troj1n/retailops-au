@@ -561,7 +561,7 @@ function NavRow({
     );
 }
 
-export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false, onToggleCollapse }: SidebarProps) {
+export function Sidebar({ role, businessName = "RetailOps AU", isCollapsed = false, onToggleCollapse }: SidebarProps) {
     const pathname = usePathname();
     const router = useRouter();
 
@@ -723,7 +723,7 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
                 in one fixed place whether the sidebar is open or shut. */}
             <div className="flex h-16 items-center gap-3 border-b border-[hsl(var(--sidebar-muted))] px-4">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--sidebar-accent))] text-sm font-bold text-white">
-                    {(businessName || "A").charAt(0).toUpperCase()}
+                    {(businessName || "R").charAt(0).toUpperCase()}
                 </div>
                 <AnimatePresence>
                     {!isCollapsed && (
@@ -733,7 +733,7 @@ export function Sidebar({ role, businessName = "AU Payroll", isCollapsed = false
                             exit={{ opacity: 0, width: 0 }}
                             className="truncate overflow-hidden whitespace-nowrap text-sm font-semibold"
                         >
-                            {businessName || "AU Payroll"}
+                            {businessName || "RetailOps AU"}
                         </motion.span>
                     )}
                 </AnimatePresence>

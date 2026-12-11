@@ -34,7 +34,7 @@ import type { PendingStore } from './pending';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
-export const SERVER_INFO = { name: 'au-payroll', title: 'AU Payroll', version: '2.1.0' };
+export const SERVER_INFO = { name: 'retailops-au', title: 'RetailOps AU', version: '2.1.0' };
 
 export const OWNER_ONLY_REASON = 'The ChatGPT connector is only available to the business owner.';
 export const TURNED_OFF_REASON = 'ChatGPT access is turned off. The owner can turn it on in Settings → ChatGPT.';
@@ -148,7 +148,7 @@ function instructions(session: McpSession): string {
     const ctx = session.toolContext();
     const canChange = allowedActions(session).length > 0;
     return [
-        `You are connected to AU Payroll for ${session.businessName}, as its owner (${session.actor.first_name || 'owner'}).`,
+        `You are connected to RetailOps AU for ${session.businessName}, as its owner (${session.actor.first_name || 'owner'}).`,
         `Business timezone: ${ctx.timezone}. Today is ${ctx.today}. Dates are YYYY-MM-DD in that timezone.`,
         `Access the owner allows, per area: ${describeModuleLevels(session.modules)}.`,
         canChange

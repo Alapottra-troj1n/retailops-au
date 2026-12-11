@@ -475,7 +475,7 @@ export default function ManagerEmployeeDetailPage() {
                                                 <Input label="Position / Role (Job Title)" value={data.role_title || ""} onChange={(e) => updateField("role_title", e.target.value)} />
                                                 <div className="space-y-1.5 focus-within:text-[hsl(var(--brand))] transition-colors group">
                                                     <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5 group-focus-within:text-[hsl(var(--brand))]">
-                                                        System Access Level <span className="text-[#FF4A4A]">*</span>
+                                                        System Access Level <span className="text-[hsl(var(--danger))]">*</span>
                                                     </label>
                                                     <div className="relative">
                                                         <select
@@ -506,7 +506,7 @@ export default function ManagerEmployeeDetailPage() {
                                                     <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5">
                                                         Employment Basis <span className={cn(
                                                             "ml-0.5 transition-colors duration-200",
-                                                            data.employment_type ? "text-[hsl(var(--foreground))]" : "text-[#FF4A4A]"
+                                                            data.employment_type ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--danger))]"
                                                         )}>*</span>
                                                     </label>
                                                     <select
@@ -524,7 +524,7 @@ export default function ManagerEmployeeDetailPage() {
                                                     <label className="text-xs font-semibold text-[hsl(var(--muted-foreground))] ml-0.5">
                                                         Pay Cycle <span className={cn(
                                                             "ml-0.5 transition-colors duration-200",
-                                                            data.pay_cycle ? "text-[hsl(var(--foreground))]" : "text-[#FF4A4A]"
+                                                            data.pay_cycle ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--danger))]"
                                                         )}>*</span>
                                                     </label>
                                                     <select

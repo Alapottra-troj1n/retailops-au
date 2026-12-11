@@ -86,7 +86,7 @@ async function callModel(apiKey: string, model: string, messages: any[], tools: 
             Authorization: `Bearer ${apiKey}`,
             'Content-Type': 'application/json',
             // ASCII only: a non-ASCII header value makes fetch throw.
-            'X-Title': 'AU Payroll - WhatsApp assistant',
+            'X-Title': 'RetailOps AU - WhatsApp assistant',
             ...(process.env.NEXT_PUBLIC_APP_URL ? { 'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL } : {}),
         },
         body: JSON.stringify({

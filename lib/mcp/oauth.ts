@@ -118,7 +118,7 @@ export function protectedResourceMetadata(origin: string) {
         authorization_servers: [origin],
         scopes_supported: [MCP_SCOPE],
         bearer_methods_supported: ['header'],
-        resource_name: 'AU Payroll',
+        resource_name: 'RetailOps AU',
     };
 }
 
