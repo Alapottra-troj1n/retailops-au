@@ -29,6 +29,7 @@ import { CustomRolesPicker } from "@/components/employees/custom-roles-picker";
 import { createClient } from "@/lib/supabase/client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone } from "@/lib/timezone-utils";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 type StatusFilter = "all" | "active" | "invited" | "inactive";
 // "custom" covers every owner-defined role at once. Filtering to one
@@ -83,6 +84,22 @@ function accessChipClass(role?: string | null): string {
 }
 
 export default function OwnerEmployeesPage() {
+    const [confirm, confirmDialog] = useConfirm();
+    /** A bulk-invite row with anything typed in it asks before it goes; an empty one just goes. */
+    const removeBulkRow = async (idx: number) => {
+        const row = bulkData[idx] ?? {};
+        const typed = ["first_name", "last_name", "email", "phone", "role_title"].some((k) => String(row[k] ?? "").trim() !== "");
+        if (typed) {
+            const name = [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || row.email || `row ${idx + 1}`;
+            const ok = await confirm({
+                title: `Remove ${name} from this invite list?`,
+                description: "What you typed for this person is cleared. Nobody has been invited yet.",
+                confirmLabel: "Remove row",
+            });
+            if (!ok) return;
+        }
+        setBulkData((prev) => prev.filter((_, i) => i !== idx));
+    };
     const { businessTimezone } = useBusinessTimezone();
     const router = useRouter();
     const queryClient = useQueryClient();
@@ -1020,7 +1037,7 @@ export default function OwnerEmployeesPage() {
                                         <td className="py-3 px-2 text-center">
                                             {bulkData.length > 1 && (
                                                 <button
-                                                    onClick={() => setBulkData(bulkData.filter((_, i) => i !== idx))}
+                                                    onClick={() => void removeBulkRow(idx)}
                                                     className="p-2 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-full transition-all"
                                                 >
                                                     <Trash2 size={16} />
@@ -1407,6 +1424,7 @@ export default function OwnerEmployeesPage() {
                 </DialogContent>
             </Dialog>
 
+            {confirmDialog}
         </DashboardLayout>
     );
 }
