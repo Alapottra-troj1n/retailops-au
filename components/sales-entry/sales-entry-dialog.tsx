@@ -19,6 +19,8 @@ import { Label } from "@/components/ui/label";
 import { RequiredMark } from "@/components/ui/required-mark";
 import { PhotoCapture } from "@/components/ui/photo-capture";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { downscale } from "@/components/sales/docket-upload";
 import { apiPut } from "@/lib/api-client";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -225,6 +227,10 @@ export function SalesEntryDialog({
 
     const [rows, setRows] = React.useState<ClerkRow[]>([emptyRow(0)]);
     const [photos, setPhotos] = React.useState<Photo[]>([]);
+    /** The photo whose ✕ was tapped, waiting for the user to confirm. */
+    const [photoToRemove, setPhotoToRemove] = React.useState<{ key: string; index: number; saved: boolean } | null>(null);
+    /** The photo open in the viewer, by key; Previous / Next walk the others. */
+    const [viewingKey, setViewingKey] = React.useState<string | null>(null);
     const [warnings, setWarnings] = React.useState<string[]>([]);
     const [preparing, setPreparing] = React.useState(false);
     const [reading, setReading] = React.useState(false);
@@ -347,6 +353,22 @@ export function SalesEntryDialog({
         setRows((prev) => [...prev, emptyRow(prev.length, `clerk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)]);
     };
 
+    const [confirm, confirmDialog] = useConfirm();
+    /** Asks first when the clerk has figures or is already saved; a blank row just goes. */
+    const askRemoveRow = async (row: ClerkRow) => {
+        if (!isBlankRow(row)) {
+            const name = row.operator_label.trim() || "this clerk";
+            const ok = await confirm({
+                title: `Remove ${name}?`,
+                description: row.shift_sale_id
+                    ? "Their saved sales are deleted when you save or submit."
+                    : "The figures typed for them are cleared.",
+                confirmLabel: "Remove clerk",
+            });
+            if (!ok) return;
+        }
+        removeRow(row.key);
+    };
     const removeRow = (key: string) => {
         setRows((prev) => {
             if (prev.find((r) => r.key === key)?.locked) return prev;
@@ -656,10 +678,15 @@ export function SalesEntryDialog({
                                                 <li key={p.key} className="relative shrink-0 snap-start">
                                                     <div className={cn(TILE, "relative overflow-hidden border bg-[hsl(var(--muted))]", unread ? "border-[hsl(var(--warning))]/60" : "border-[hsl(var(--border))]")}>
                                                         {p.url ? (
-                                                            <a href={p.url} target="_blank" rel="noreferrer" className="block h-full w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[hsl(var(--ring))]/40">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setViewingKey(p.key)}
+                                                                aria-label={`View receipt photo ${i + 1}`}
+                                                                className="block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[hsl(var(--ring))]/40"
+                                                            >
                                                                 {/* eslint-disable-next-line @next/next/no-img-element */}
                                                                 <img src={p.url} alt={`Receipt photo ${i + 1}`} className="h-full w-full object-cover" />
-                                                            </a>
+                                                            </button>
                                                         ) : (
                                                             <span className="flex h-full w-full items-center justify-center px-1.5 text-center text-[10px] leading-tight text-[hsl(var(--muted-foreground))]">
                                                                 Removed after 30 days
@@ -694,7 +721,7 @@ export function SalesEntryDialog({
                                                     {canEdit && !(p.kind === "saved" && p.locked) && (
                                                         <button
                                                             type="button"
-                                                            onClick={() => removePhoto(p.key)}
+                                                            onClick={() => setPhotoToRemove({ key: p.key, index: i + 1, saved: p.kind === "saved" })}
                                                             disabled={busy}
                                                             aria-label={`Remove photo ${i + 1}`}
                                                             // A 44px hit area in the tile's corner around a 24px disc on the photo.
@@ -805,7 +832,7 @@ export function SalesEntryDialog({
                                                 size="icon"
                                                 className="h-11 w-11 shrink-0 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--danger-light))] hover:text-[hsl(var(--danger-fg))] sm:h-10 sm:w-10"
                                                 aria-label={`Remove ${row.operator_label || "clerk"}`}
-                                                onClick={() => removeRow(row.key)}
+                                                onClick={() => void askRemoveRow(row)}
                                                 disabled={!canEdit || row.locked || (rows.length === 1 && blank)}
                                             >
                                                 <X size={16} aria-hidden="true" />
@@ -995,6 +1022,36 @@ export function SalesEntryDialog({
                 title="Discard your changes?"
                 description="You have changes that are not saved. Use Save draft to keep them without approving."
                 confirmLabel="Discard"
+            />
+            {(() => {
+                // Every photo that can still be shown (purged ones have no link).
+                const viewable = photos.flatMap((p, i) => (p.url ? [{ key: p.key, src: p.url, label: `Receipt photo ${i + 1}` }] : []));
+                const at = viewingKey ? viewable.findIndex((v) => v.key === viewingKey) : -1;
+                return (
+                    <PhotoViewer
+                        photos={viewable}
+                        openAt={at >= 0 ? at : null}
+                        onClose={() => setViewingKey(null)}
+                        title="Receipt photo"
+                    />
+                );
+            })()}
+            {confirmDialog}
+            <ConfirmationModal
+                isOpen={photoToRemove !== null}
+                onClose={() => setPhotoToRemove(null)}
+                onConfirm={() => {
+                    if (photoToRemove) removePhoto(photoToRemove.key);
+                    setPhotoToRemove(null);
+                }}
+                variant="danger"
+                title={`Remove receipt photo ${photoToRemove?.index ?? ""}?`}
+                description={
+                    photoToRemove?.saved
+                        ? "The photo is taken off this sales entry when you save. Figures already filled in stay as they are."
+                        : "This photo has not been saved yet. Figures already filled in stay as they are."
+                }
+                confirmLabel="Remove photo"
             />
         </Dialog>
     );

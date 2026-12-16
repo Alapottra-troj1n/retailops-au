@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody, DialogFooter } from "@/components/ui/dialog";
+import { ConfirmationModal } from "@/components/ui/confirmation-modal";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { businessToday } from "@/lib/business-time";
 import { getDateInTimezone, getTimeInTimezone } from "@/lib/timezone-utils";
@@ -56,6 +58,9 @@ export function AnnouncementComposer({
     // it sent on an edit, so photos not loaded yet are never wiped by a save.
     const [photos, setPhotos] = useState<AnnouncementPhoto[]>([]);
     const [photosTouched, setPhotosTouched] = useState(false);
+    /** The photo open full size, and the one waiting for its remove to be confirmed. */
+    const [viewAt, setViewAt] = useState<number | null>(null);
+    const [photoToRemove, setPhotoToRemove] = useState<{ path: string; index: number } | null>(null);
     const [uploading, setUploading] = useState(0);
     const fileInput = useRef<HTMLInputElement>(null);
 
@@ -249,12 +254,14 @@ export function AnnouncementComposer({
                                 {photos.map((p, i) => (
                                     <li key={p.path} className="relative aspect-square overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]">
                                         {p.url && (
-                                            // eslint-disable-next-line @next/next/no-img-element -- signed storage URL
-                                            <img src={p.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
+                                            <button type="button" onClick={() => setViewAt(i)} aria-label={`View photo ${i + 1}`} className="block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[hsl(var(--ring))]">
+                                                {/* eslint-disable-next-line @next/next/no-img-element -- signed storage URL */}
+                                                <img src={p.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
+                                            </button>
                                         )}
                                         <button
                                             type="button"
-                                            onClick={() => removePhoto(p.path)}
+                                            onClick={() => setPhotoToRemove({ path: p.path, index: i + 1 })}
                                             aria-label={`Remove photo ${i + 1}`}
                                             className="absolute right-1 top-1 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                                         >
@@ -403,6 +410,25 @@ export function AnnouncementComposer({
                     </Button>
                 </DialogFooter>
             </DialogContent>
+
+            <PhotoViewer
+                photos={photos.flatMap((p, i) => (p.url ? [{ src: p.url, label: `Photo ${i + 1}` }] : []))}
+                openAt={viewAt !== null && photos[viewAt]?.url ? photos.slice(0, viewAt).filter((p) => p.url).length : null}
+                onClose={() => setViewAt(null)}
+                title="Announcement photo"
+            />
+            <ConfirmationModal
+                isOpen={photoToRemove !== null}
+                onClose={() => setPhotoToRemove(null)}
+                onConfirm={() => {
+                    if (photoToRemove) removePhoto(photoToRemove.path);
+                    setPhotoToRemove(null);
+                }}
+                variant="danger"
+                title={`Remove photo ${photoToRemove?.index ?? ""}?`}
+                description={editing ? "It comes off this announcement when you save." : "It will not be sent with this announcement."}
+                confirmLabel="Remove photo"
+            />
         </Dialog>
     );
 }

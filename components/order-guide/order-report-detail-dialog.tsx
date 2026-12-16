@@ -198,14 +198,21 @@ export function OrderReportDetailDialog({
                         <Stat label="Stock counted" value={`${report.progress ?? 0}%`} sub="of the guide" />
                     </div>
 
-                    {report.proofImageUrl && (
-                        <section className="flex items-center gap-3">
-                            <CompliancePhotoThumb src={report.proofImageUrl} label={`Order proof · ${report.categoryName}`} />
-                            <p className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-slate-400">
-                                <Camera size={12} aria-hidden="true" /> Proof photo
-                            </p>
-                        </section>
-                    )}
+                    {report.proofImageUrl && (() => {
+                        // Several proof photos are stored as one comma-separated value.
+                        const proofs = report.proofImageUrl.split(",").map((u) => u.trim()).filter(Boolean)
+                            .map((src, i, all) => ({ src, label: `Order proof · ${report.categoryName}${all.length > 1 ? ` · ${i + 1}` : ""}` }));
+                        return (
+                            <section className="flex flex-wrap items-center gap-3">
+                                {proofs.map((p) => (
+                                    <CompliancePhotoThumb key={p.src} src={p.src} label={p.label} gallery={proofs} />
+                                ))}
+                                <p className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                                    <Camera size={12} aria-hidden="true" /> {proofs.length > 1 ? `${proofs.length} proof photos` : "Proof photo"}
+                                </p>
+                            </section>
+                        );
+                    })()}
 
                     {searchable && (
                         <div className="relative">

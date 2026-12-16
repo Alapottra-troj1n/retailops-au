@@ -13,6 +13,7 @@ import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from "@/components/ui/dialog";
 import Link from "next/link";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 export default function PublicHolidaysPage() {
     const queryClient = useQueryClient();
@@ -20,6 +21,7 @@ export default function PublicHolidaysPage() {
     const [newName, setNewName] = useState("");
     const [newDate, setNewDate] = useState("");
     const [newState, setNewState] = useState("");
+    const [confirm, confirmDialog] = useConfirm();
 
     // Reset form when dialog closes
     React.useEffect(() => {
@@ -135,10 +137,14 @@ export default function PublicHolidaysPage() {
                                                 variant="ghost"
                                                 size="icon"
                                                 className="text-[hsl(var(--danger))] hover:bg-[hsl(var(--danger-light))]"
-                                                onClick={() => {
-                                                    if (confirm(`Remove "${holiday.name}" from your calendar?`)) {
-                                                        deleteMutation.mutate(holiday.holiday_id);
-                                                    }
+                                                onClick={async () => {
+                                                    if (!(await confirm({
+                                                        title: `Delete ${holiday.name}?`,
+                                                        description: "It comes off your holiday calendar, so shifts on that day are no longer paid at public holiday rates. You can add it back later.",
+                                                        confirmLabel: "Delete holiday",
+                                                        variant: "danger",
+                                                    }))) return;
+                                                    deleteMutation.mutate(holiday.holiday_id);
                                                 }}
                                             >
                                                 <Trash2 size={16} />
@@ -200,6 +206,7 @@ export default function PublicHolidaysPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {confirmDialog}
         </DashboardLayout>
     );
 }

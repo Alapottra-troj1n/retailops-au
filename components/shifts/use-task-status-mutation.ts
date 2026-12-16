@@ -43,6 +43,10 @@ function patchOf(change: TaskStatusChange): Row {
     const patch: Row = { status: change.status };
     if (change.reason !== undefined) patch.reason = change.reason;
     if (change.proof_image_url !== undefined) patch.proof_image_url = change.proof_image_url;
+    // The tick's time shows at once ("Done · 2:15 pm"); the refetch swaps in the
+    // server's own time and the name. Pending clears it, as the server does.
+    if (change.status === "done") patch.completed_at = new Date().toISOString();
+    else if (change.status === "pending") { patch.completed_at = null; patch.completed_by_name = null; }
     return patch;
 }
 

@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { apiDelete, apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { Bot, ChevronDown, ChevronUp, Copy, ShieldCheck, Unplug } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { whenLabel } from "@/lib/relative-when";
@@ -69,6 +70,7 @@ function summaryFor(data: Status | undefined, modules: WhatsAppSettings["whatsap
 export function ChatGPTConnectorSettingsCard() {
     const queryClient = useQueryClient();
     const [expanded, setExpanded] = React.useState(false);
+    const [confirm, confirmDialog] = useConfirm();
 
     React.useEffect(() => {
         if (window.location.hash === `#${CHATGPT_SETTINGS_ANCHOR}`) setExpanded(true);
@@ -211,7 +213,15 @@ export function ChatGPTConnectorSettingsCard() {
                                                     variant="outline"
                                                     size="sm"
                                                     disabled={disconnect.isPending}
-                                                    onClick={() => disconnect.mutate(c.connection_id)}
+                                                    onClick={async () => {
+                                                        if (!(await confirm({
+                                                            title: `Disconnect ${c.client_name}?`,
+                                                            description: "Its access to your business is revoked straight away. To use it again you'll need to reconnect it in ChatGPT.",
+                                                            confirmLabel: "Disconnect ChatGPT",
+                                                            variant: "danger",
+                                                        }))) return;
+                                                        disconnect.mutate(c.connection_id);
+                                                    }}
                                                 >
                                                     <Unplug size={14} aria-hidden="true" /> Disconnect
                                                 </Button>
@@ -264,6 +274,7 @@ export function ChatGPTConnectorSettingsCard() {
                     )}
                 </CardContent>
             )}
+            {confirmDialog}
         </Card>
     );
 }

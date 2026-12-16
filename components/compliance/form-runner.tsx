@@ -16,6 +16,7 @@ import { parseChecklistValue, serialiseChecklistValue, validateValue } from "@/l
 import { allowsNegative, isNumericFieldType, unitFor } from "@/lib/compliance-units";
 import { SignedNumberInput } from "@/components/compliance/signed-number-input";
 import { PhotoCapture } from "@/components/ui/photo-capture";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
 import { AlertCircle, FileWarning, Pen, Trash2, Check, Sparkles, Plus, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -134,6 +135,7 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
     const isMobile = useIsMobile();
     const [uploadingFieldId, setUploadingFieldId] = useState<string | null>(null);
     const [removingFieldId, setRemovingFieldId] = useState<string | null>(null);
+    const [confirm, confirmDialog] = useConfirm();
 
     /* Viewing a submitted log and previewing an unsaved template are both
        look-don't-touch, and every input asks the same question. Correcting a
@@ -290,7 +292,18 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
         }));
     };
 
-    const removeGridRow = (fieldId: string, rowIndex: number) => {
+    const removeGridRow = async (fieldId: string, rowIndex: number) => {
+        // An empty row goes straight away; one with something typed in asks first.
+        const row = (gridValues[fieldId] || [])[rowIndex] || {};
+        const hasValue = Object.values(row).some(
+            (v) => v !== undefined && v !== null && String(v).trim() !== "" && String(v) !== "false"
+        );
+        if (hasValue && !(await confirm({
+            title: `Remove item ${rowIndex + 1}?`,
+            description: "What you entered in this row will be cleared from the form.",
+            confirmLabel: "Remove row",
+            variant: "danger",
+        }))) return;
         setGridValues(prev => ({
             ...prev,
             [fieldId]: (prev[fieldId] || []).filter((_, idx) => idx !== rowIndex)
@@ -334,6 +347,16 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
         if (isReadOnly) return;
         const currentUrl = values[fieldId];
         if (!currentUrl) return;
+
+        const fieldLabel = template?.fields?.find((f: any) => f.field_id === fieldId)?.label;
+        if (!(await confirm({
+            title: fieldLabel ? `Remove the photo for "${fieldLabel}"?` : "Remove this photo?",
+            description: editSubmissionId
+                ? "The photo will be taken off this correction. You can add a new one before saving."
+                : "The photo will be deleted straight away. This cannot be undone.",
+            confirmLabel: "Remove photo",
+            variant: "danger",
+        }))) return;
 
         // While correcting a saved log the photo is still part of that record
         // (and of its audit trail) until the correction is saved, so it is only
@@ -986,6 +1009,7 @@ export function FormRunner({ template, shiftId, checklistItemId, submissionId, o
                 </div>
             );
         })}
+        {confirmDialog}
         </>
     );
 

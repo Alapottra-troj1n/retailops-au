@@ -23,6 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmployeeShifts } from "./components/employee-shifts";
 import { EmployeeTimesheets } from "./components/employee-timesheets";
 import { EmployeeLeave } from "./components/employee-leave";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 export default function ManagerEmployeeDetailPage() {
     const params = useParams();
@@ -38,6 +39,7 @@ export default function ManagerEmployeeDetailPage() {
     const [editing, setEditing] = useState(false);
     const [formData, setFormData] = useState<any>(null);
     const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+    const [confirm, confirmDialog] = useConfirm();
 
     // Rate update state
     const [rateOpen, setRateOpen] = useState(false);
@@ -177,8 +179,9 @@ export default function ManagerEmployeeDetailPage() {
         onError: (err: Error) => toast.error(err.message),
     });
 
-    const handleSave = () => {
-        if (!formData || !employee) return;
+    /** The edited fields that differ from the saved record: what Save sends, and what Cancel would lose. */
+    const changedFields = (): any => {
+        if (!formData || !employee) return {};
 
         // Only send fields that have changed
         const dataToSend: any = {};
@@ -206,6 +209,14 @@ export default function ManagerEmployeeDetailPage() {
                 dataToSend[field] = newValue;
             }
         });
+
+        return dataToSend;
+    };
+
+    const handleSave = () => {
+        if (!formData || !employee) return;
+
+        const dataToSend = changedFields();
 
         if (Object.keys(dataToSend).length === 0) {
             setEditing(false);
@@ -323,7 +334,13 @@ export default function ManagerEmployeeDetailPage() {
                                         <Button
                                             variant="outline"
                                             className="flex-1 lg:flex-none rounded-lg px-4 h-9 text-xs"
-                                            onClick={() => {
+                                            onClick={async () => {
+                                                if (Object.keys(changedFields()).length > 0 && !(await confirm({
+                                                    title: "Discard your changes?",
+                                                    description: "The edits you made to this employee are thrown away and nothing is saved.",
+                                                    confirmLabel: "Discard changes",
+                                                    variant: "warning",
+                                                }))) return;
                                                 setEditing(false);
                                                 const normalizedData = {
                                                     ...employee,
@@ -858,6 +875,7 @@ export default function ManagerEmployeeDetailPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {confirmDialog}
         </DashboardLayout>
     );
 }

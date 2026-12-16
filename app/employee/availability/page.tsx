@@ -13,6 +13,7 @@ import {
 import { TIME_OPTIONS } from "@/components/ui/time-field";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { ChevronLeft, ChevronRight, Check, X, Plus, Repeat, Clock, CalendarDays, Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useClientNow } from "@/hooks/use-client-now";
@@ -478,6 +479,7 @@ function AvailabilityForm({
     const [reason, setReason] = useState(record?.reason ?? "");
     const [repeat, setRepeat] = useState(false);
     const [repeatWeeks, setRepeatWeeks] = useState<number>(4);
+    const [confirm, confirmDialog] = useConfirm();
 
     const dates = useMemo(
         () => expandDates({ date, multiDay, endDate, repeat, repeatWeeks }),
@@ -511,7 +513,16 @@ function AvailabilityForm({
         });
     };
 
-    const resetToDefault = () => onSubmit({ dates: [date], is_available: true, reason: null, available_from: null, available_to: null });
+    const resetToDefault = async () => {
+        const dayLabel = date ? fromKey(date).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }) : "this day";
+        if (!(await confirm({
+            title: `Reset ${dayLabel} to default?`,
+            description: "This day goes back to available all day, and any hours or reason you set are cleared. It saves straight away.",
+            confirmLabel: "Reset day",
+            variant: "warning",
+        }))) return;
+        onSubmit({ dates: [date], is_available: true, reason: null, available_from: null, available_to: null });
+    };
 
     const summary = (() => {
         const what = status === "unavailable"
@@ -697,6 +708,7 @@ function AvailabilityForm({
                         </Button>
                     </DialogFooter>
                 </form>
+                {confirmDialog}
             </DialogContent>
         </Dialog>
     );

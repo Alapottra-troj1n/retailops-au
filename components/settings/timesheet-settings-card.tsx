@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { Clock, ChevronDown, ChevronUp, CheckCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { WEEKDAY_NAMES, toDateKey, tradingDateSentence } from "@/lib/calendar-period";
@@ -63,6 +64,7 @@ const QUERY_KEY = ["timesheet-settings"];
 export function TimesheetSettingsCard() {
     const queryClient = useQueryClient();
     const [expanded, setExpanded] = React.useState(false);
+    const [confirm, confirmDialog] = useConfirm();
 
     const { data: saved, isLoading } = useQuery({
         queryKey: QUERY_KEY,
@@ -477,7 +479,16 @@ export function TimesheetSettingsCard() {
                                 {dirty && (
                                     <Button
                                         variant="ghost"
-                                        onClick={() => saved && setDraft(normaliseTimesheetSettings(saved))}
+                                        onClick={async () => {
+                                            if (!saved) return;
+                                            if (!(await confirm({
+                                                title: "Discard changes to timesheet rules?",
+                                                description: "Your unsaved edits are thrown away and the saved rules stay as they are. This cannot be undone.",
+                                                confirmLabel: "Discard changes",
+                                                variant: "warning",
+                                            }))) return;
+                                            setDraft(normaliseTimesheetSettings(saved));
+                                        }}
                                         disabled={mutation.isPending}
                                         className="w-full sm:w-auto"
                                     >
@@ -497,6 +508,7 @@ export function TimesheetSettingsCard() {
                     )}
                 </CardContent>
             )}
+            {confirmDialog}
         </Card>
     );
 }
