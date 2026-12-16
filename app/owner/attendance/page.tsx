@@ -57,11 +57,6 @@ import { EditAttendanceModal } from "@/components/attendance/edit-attendance-mod
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { getDateInTimezone, createBusinessTimestamp } from "@/lib/timezone-utils";
 import { identifyAbsentShifts, mergeAttendanceWithAbsences } from "@/lib/attendance-absent";
-import {
-    Dialog,
-    DialogContent,
-    DialogTitle
-} from "@/components/ui/dialog";
 
 /* ===== Types ===== */
 
@@ -140,6 +135,8 @@ function formatTime(iso: string | null, timezone: string) {
 
 import { useAuth } from "@/hooks/use-auth";
 import { useSearchParams } from "next/navigation";
+import { PhotoViewerAt, taskProofPhotos } from "@/components/ui/photo-viewer";
+import { TaskCompletedBy } from "@/components/shifts/task-completed-by";
 
 /* ===== Component ===== */
 
@@ -1894,6 +1891,8 @@ function OwnerAttendanceContent() {
                                                                                         ) : null;
                                                                                     })()}
 
+                                                                                    <TaskCompletedBy task={item} />
+
                                                                                     {/* Proof Image in Attendance Drawer */}
                                                                                     {item.proof_image_url && (
                                                                                         <div className="mt-2.5">
@@ -1971,7 +1970,6 @@ function OwnerAttendanceContent() {
                                                                                 <SalesEntryCompact
                                                                                     shiftId={item.shift_id}
                                                                                     itemId={item.checklist_item_id}
-                                                                                    onOpenImage={setActiveImageUrl}
                                                                                 />
                                                                             )}
 
@@ -2151,21 +2149,13 @@ function OwnerAttendanceContent() {
             <OrderReportDetailDialog report={viewingOrder?.report ?? null} kindLabel={viewingOrder?.kind} onClose={() => setViewingOrder(null)} />
             <ComplianceReportDetailDialog report={viewingComplianceLog} onClose={() => setViewingComplianceLog(null)} />
 
-            {/* Lightbox Modal for Proof Images */}
-            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
-                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
-                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
-                    {activeImageUrl && (
-                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
-                            <img
-                                src={activeImageUrl}
-                                alt="Verification Proof"
-                                className="w-full h-full object-contain rounded-lg"
-                            />
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            {/* Proof photos: Previous / Next walk every photo on this page. */}
+            <PhotoViewerAt
+                photos={taskProofPhotos(groupedChecklist.flatMap((g) => g.items))}
+                src={activeImageUrl}
+                onClose={() => setActiveImageUrl(null)}
+                title="Proof photo"
+            />
         </DashboardLayout>
     );
 }

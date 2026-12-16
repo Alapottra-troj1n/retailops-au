@@ -9,6 +9,7 @@ import type { SalesVariance } from "@/lib/sales-entry";
 import { SalesMismatchBadge } from "./sales-entry-badges";
 import { SalesApprovalActions, SalesApprovalBadge, SalesApprovalNote } from "./sales-approval-actions";
 import { ReviewEditButton } from "./review-edit-button";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
 
 /* ============================================
    Who entered the sales, when, and what — the read-only view of a Sales
@@ -126,7 +127,6 @@ function money(v: unknown): string {
 export function SalesEntrySummary({
     shiftId,
     itemId,
-    onOpenImage,
     className,
     hideActions = false,
     onDecided,
@@ -140,11 +140,11 @@ export function SalesEntrySummary({
     /** Leave out Approve / Reject (the caller shows its own). */
     hideActions?: boolean;
     onDecided?: (status: "approved" | "rejected") => void;
-    /** Open a receipt in the page's own image viewer. Without it, a photo opens in a new tab. */
-    onOpenImage?: (url: string) => void;
     className?: string;
 }) {
     const { data, isLoading, isError, refetch } = useSalesTask(shiftId, itemId);
+    /** The receipt open in the viewer (Previous / Next walk the rest). */
+    const [viewing, setViewing] = React.useState<number | null>(null);
     // Signed photo links expire; a broken one fetches fresh links once.
     const retried = React.useRef(false);
 
@@ -275,9 +275,10 @@ export function SalesEntrySummary({
                                             target="_blank"
                                             rel="noreferrer"
                                             onClick={(e) => {
-                                                if (!onOpenImage) return;
+                                                // A plain click opens the viewer; Ctrl/Cmd-click still opens a tab.
+                                                if (e.metaKey || e.ctrlKey || e.shiftKey) return;
                                                 e.preventDefault();
-                                                onOpenImage(url);
+                                                setViewing(i);
                                             }}
                                             className="block h-20 w-16 overflow-hidden rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))] transition-colors hover:border-[hsl(var(--brand))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand))]/20"
                                             aria-label={`View receipt photo ${i + 1}`}
@@ -305,6 +306,12 @@ export function SalesEntrySummary({
                             </p>
                         )}
                     </div>
+                    <PhotoViewer
+                        photos={photos.map((src, i) => ({ src, label: `Receipt photo ${i + 1}` }))}
+                        openAt={viewing}
+                        onClose={() => setViewing(null)}
+                        title="Receipt photo"
+                    />
 
                     {data.variance?.reasons?.length ? (
                         <ul className="space-y-0.5 border-t border-[hsl(var(--danger))]/20 bg-[hsl(var(--danger-light))] px-3 py-2.5 text-[11px] font-medium text-[hsl(var(--danger-fg))]">

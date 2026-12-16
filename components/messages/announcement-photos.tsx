@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, ImageOff } from "lucide-react";
+import { ImageOff } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
 import type { AnnouncementPhoto } from "@/components/messages/types";
 
 /* ============================================
@@ -23,8 +23,9 @@ export function AnnouncementPhotos({ photos, className }: { photos?: Announcemen
 
     const markFailed = (path: string) => setFailed(prev => new Set(prev).add(path));
     const showable = (p: AnnouncementPhoto) => !!p.url && !failed.has(p.path);
-    const current = open !== null ? photos[open] : null;
-    const step = (by: number) => setOpen(i => (i === null ? i : (i + by + photos.length) % photos.length));
+    // The viewer walks the photos that can be shown; `open` is the tapped one's place among all.
+    const viewable = photos.filter(showable);
+    const openAt = open !== null ? viewable.indexOf(photos[open]) : -1;
 
     return (
         <section aria-label="Photos" className={className}>
@@ -60,44 +61,12 @@ export function AnnouncementPhotos({ photos, className }: { photos?: Announcemen
                 ))}
             </ul>
 
-            <Dialog open={current !== null} onOpenChange={v => { if (!v) setOpen(null); }}>
-                <DialogContent className="sm:max-w-3xl">
-                    <DialogHeader className="sr-only">
-                        <DialogTitle>Photo {open !== null ? open + 1 : ""} of {photos.length}</DialogTitle>
-                        <DialogDescription>A photo attached to this announcement.</DialogDescription>
-                    </DialogHeader>
-                    {current && (
-                        <div className="relative flex items-center justify-center p-2">
-                            {showable(current) ? (
-                                // eslint-disable-next-line @next/next/no-img-element -- signed storage URL
-                                <img
-                                    src={current.url!}
-                                    alt={`Photo ${(open ?? 0) + 1} of ${photos.length}`}
-                                    onError={() => markFailed(current.path)}
-                                    className="max-h-[75vh] w-auto max-w-full rounded-md object-contain"
-                                />
-                            ) : (
-                                <p className="py-16 text-sm text-[hsl(var(--muted-foreground))]">Photo unavailable. Close and open the announcement again.</p>
-                            )}
-                            {photos.length > 1 && (
-                                <>
-                                    <button type="button" onClick={() => step(-1)} aria-label="Previous photo"
-                                        className="absolute left-3 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
-                                        <ChevronLeft size={20} aria-hidden="true" />
-                                    </button>
-                                    <button type="button" onClick={() => step(1)} aria-label="Next photo"
-                                        className="absolute right-3 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
-                                        <ChevronRight size={20} aria-hidden="true" />
-                                    </button>
-                                    <span className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-2.5 py-0.5 text-xs font-medium tabular-nums text-white">
-                                        {(open ?? 0) + 1} / {photos.length}
-                                    </span>
-                                </>
-                            )}
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            <PhotoViewer
+                photos={viewable.map((p) => ({ src: p.url!, label: `Photo ${photos.indexOf(p) + 1} of ${photos.length}` }))}
+                openAt={openAt >= 0 ? openAt : null}
+                onClose={() => setOpen(null)}
+                title="Announcement photo"
+            />
         </section>
     );
 }

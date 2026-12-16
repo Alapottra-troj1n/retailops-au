@@ -43,6 +43,7 @@ import { describeSkipReasons } from "@/lib/roster-rules";
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { showErrorToast } from "@/components/ui/error-toast";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { FormRunner } from "@/components/compliance/form-runner";
 import { OrderReportDetailDialog, findOrderReportForTask, isOrderTaskItem, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
 import { ShiftOrdersPanel } from "@/components/order-guide/shift-orders-panel";
@@ -136,6 +137,7 @@ function formatDate(d: Date | string) {
    shared with the manager roster and the employee picker. */
 
 export default function OwnerRosterPage() {
+    const [confirm, confirmDialog] = useConfirm();
     const queryClient = useQueryClient();
     const searchParams = useSearchParams();
     const [activeDialogTab, setActiveDialogTab] = useState("details");
@@ -1780,6 +1782,7 @@ if (noDevice.length > 0) {
                 onConfirm={(ids) => bulkDeleteMutation.mutate(ids)}
             />
             <RosterConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+            {confirmDialog}
             <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-xl">
                     <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="flex flex-col flex-1 min-h-0 w-full">
@@ -2055,7 +2058,15 @@ if (noDevice.length > 0) {
                                                     <Button
                                                         variant="outline"
                                                         className="h-11 sm:h-10 w-full sm:w-auto rounded-xl border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                        onClick={() => handleAddShift(false, 'draft')}
+                                                        onClick={async () => {
+                                                            if (currentEditingShift?.shift_status === 'published' && !(await confirm({
+                                                                title: "Move this shift back to draft?",
+                                                                description: "Staff will no longer see this shift until you publish it again.",
+                                                                confirmLabel: "Save as draft",
+                                                                variant: "warning",
+                                                            }))) return;
+                                                            handleAddShift(false, 'draft');
+                                                        }}
                                                         loading={isSavingDraft}
                                                         disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
                                                     >
@@ -2269,8 +2280,14 @@ if (noDevice.length > 0) {
                                                                             variant="ghost"
                                                                             size="icon"
                                                                             className="h-7 w-7 text-red-500 md:text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                                                            onClick={(e) => {
+                                                                            onClick={async (e) => {
                                                                                 e.stopPropagation();
+                                                                                if (!(await confirm({
+                                                                                    title: `Remove "${group.name}" tasks from this shift?`,
+                                                                                    description: "Every task from this template will be taken off the shift's checklist. You can attach the template again later.",
+                                                                                    confirmLabel: "Remove tasks",
+                                                                                    variant: "danger",
+                                                                                }))) return;
                                                                                 removeTemplateTasksMutation.mutate(group.id);
                                                                             }}
                                                                             disabled={isEditingShiftLocked}
@@ -2398,7 +2415,15 @@ if (noDevice.length > 0) {
                                                                                     variant="ghost"
                                                                                     size="icon"
                                                                                     className="h-7 w-7 rounded-full text-red-500 md:text-slate-300 hover:text-red-600 hover:bg-red-50 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all shrink-0"
-                                                                                    onClick={() => deleteTaskMutation.mutate(item.checklist_item_id)}
+                                                                                    onClick={async () => {
+                                                                                        if (!(await confirm({
+                                                                                            title: item.task_text ? `Delete "${item.task_text}"?` : "Delete this task?",
+                                                                                            description: "This task will be removed from the shift's checklist. This cannot be undone.",
+                                                                                            confirmLabel: "Delete task",
+                                                                                            variant: "danger",
+                                                                                        }))) return;
+                                                                                        deleteTaskMutation.mutate(item.checklist_item_id);
+                                                                                    }}
                                                                                     title="Delete task"
                                                                                     aria-label="Delete task"
                                                                                 >

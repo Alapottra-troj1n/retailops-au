@@ -24,11 +24,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
-import {
-    Dialog,
-    DialogContent,
-    DialogTitle
-} from "@/components/ui/dialog";
+import { PhotoViewerAt, taskProofPhotos } from "@/components/ui/photo-viewer";
 
 export default function ChecklistAuditPage() {
     const router = useRouter();
@@ -340,21 +336,13 @@ export default function ChecklistAuditPage() {
                 </Card>
             </div>
 
-            {/* Lightbox Modal for Proof Images */}
-            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
-                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-100">
-                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
-                    {activeImageUrl && (
-                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
-                            <img
-                                src={activeImageUrl}
-                                alt="Verification Proof"
-                                className="w-full h-full object-contain rounded-lg"
-                            />
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            {/* Proof photos: Previous / Next walk every photo on this page. */}
+            <PhotoViewerAt
+                photos={taskProofPhotos(filteredRecords)}
+                src={activeImageUrl}
+                onClose={() => setActiveImageUrl(null)}
+                title="Proof photo"
+            />
         </DashboardLayout>
     );
 }

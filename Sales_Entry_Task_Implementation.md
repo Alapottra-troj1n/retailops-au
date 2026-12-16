@@ -609,3 +609,14 @@ Owner asked for suggestions 1 and 2 only (3, describing old → new figures in t
 | `lib/__tests__/sales-day-photos.test.ts` | 4 tests. |
 
 Full suite: 112 files, 2081 tests pass. Not checked in a browser.
+
+## 2026-12-16 — Confirm before removing a receipt photo
+
+**Problem:** in the Sales Entry dialog (staff entry, and the owner's Edit/review mode), tapping the ✕ on a receipt photo removed it at once, with no warning.
+
+**Changed:**
+| File | Change |
+|---|---|
+| `components/sales-entry/sales-entry-dialog.tsx` | The ✕ now sets `photoToRemove` instead of calling `removePhoto`. A `ConfirmationModal` (danger) asks "Remove receipt photo N?" with a **Remove photo** / Cancel choice. Saved photo: "taken off this sales entry when you save"; new photo: "not saved yet". Both say the figures already filled in stay as they are (removing a photo never clears figures). Locked photos (approved clerk) still have no ✕. |
+
+Type check and lint are clean. Not checked in a browser.

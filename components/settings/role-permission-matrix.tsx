@@ -2,6 +2,7 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { Eye, Pencil, Minus, Lock, Search, X, ShieldCheck } from "lucide-react";
 import {
     ACCESS_LEVEL_HINTS,
@@ -172,6 +173,7 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
 
     const [query, setQuery] = React.useState("");
     const searchRef = React.useRef<HTMLInputElement>(null);
+    const [confirm, confirmDialog] = useConfirm();
 
     /**
      * Which modules the filter leaves visible.
@@ -254,7 +256,19 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
                     <button
                         type="button"
                         disabled={disabled}
-                        onClick={() => setLevels(visibleFor(GRANTABLE_MODULES), "none")}
+                        onClick={async () => {
+                            if (!(await confirm({
+                                title: matches
+                                    ? `Clear access to these ${clearableCount} modules?`
+                                    : "Clear access to all modules?",
+                                description: matches
+                                    ? `The ${clearableCount} granted modules shown go back to None for this role. Nothing changes for staff until you save the role.`
+                                    : "Every module goes back to None for this role. Nothing changes for staff until you save the role.",
+                                confirmLabel: "Clear access",
+                                variant: "warning",
+                            }))) return;
+                            setLevels(visibleFor(GRANTABLE_MODULES), "none");
+                        }}
                         className={cn(
                             "shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
                             "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]",
@@ -511,6 +525,7 @@ export function RolePermissionMatrix({ value, onChange, disabled }: RolePermissi
                     </div>
                 ))}
             </dl>
+            {confirmDialog}
         </div>
     );
 }

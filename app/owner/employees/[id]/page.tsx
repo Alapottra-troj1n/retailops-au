@@ -31,6 +31,7 @@ import { PayrollDetailsFields, type SectionShellProps } from "@/components/payro
 import { PAYROLL_DETAIL_FIELDS } from "@/lib/employee-columns";
 import { isValidPassword, PASSWORD_TOO_SHORT, PASSWORD_RULE_TEXT } from "@/lib/utils/password";
 import { BaseLevelPicker, CustomRolesPicker, type CustomRoleOption } from "@/components/employees/custom-roles-picker";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 /** Role ids held, primary first, from an employee record. */
 const heldRoleIds = (emp: any): string[] =>
@@ -212,6 +213,7 @@ export default function OwnerEmployeeDetailPage() {
 
     const [editing, setEditing] = useState(false);
     const [formData, setFormData] = useState<any>(null);
+    const [confirm, confirmDialog] = useConfirm();
     const [deleteModalOpen, setDeleteModalOpen] = useState(false);
 
     // Rate update state
@@ -1212,7 +1214,20 @@ export default function OwnerEmployeeDetailPage() {
                 >
                     <div className="mx-auto flex max-w-md items-center gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2.5 pl-4 pr-2.5 shadow-[0_25px_50px_-12px_rgb(0_0_0/0.25)]">
                         <p className="flex-1 text-sm font-medium text-[hsl(var(--foreground))]">Unsaved changes</p>
-                        <Button variant="ghost" size="sm" onClick={discardChanges} disabled={updateMutation.isPending}>
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={async () => {
+                                if (!(await confirm({
+                                    title: "Discard unsaved changes?",
+                                    description: "Every edit you haven't saved, on every tab, is thrown away. This cannot be undone.",
+                                    confirmLabel: "Discard changes",
+                                    variant: "warning",
+                                }))) return;
+                                discardChanges();
+                            }}
+                            disabled={updateMutation.isPending}
+                        >
                             Discard
                         </Button>
                         <Button size="sm" onClick={handleSave} loading={updateMutation.isPending}>
@@ -1356,6 +1371,7 @@ export default function OwnerEmployeeDetailPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {confirmDialog}
         </DashboardLayout>
     );
 }

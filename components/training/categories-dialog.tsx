@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { apiDelete, apiPatch, apiPost } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { CATEGORY_NAME_MAX, type TrainingCategory } from "@/lib/training-rules";
 import { TRAINING_HUB_KEY } from "@/components/training/types";
 
@@ -26,6 +27,7 @@ export function CategoriesDialog({
     const [newName, setNewName] = useState("");
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editName, setEditName] = useState("");
+    const [confirm, confirmDialog] = useConfirm();
     const refresh = () => queryClient.invalidateQueries({ queryKey: TRAINING_HUB_KEY });
 
     const add = useMutation({
@@ -76,7 +78,18 @@ export function CategoriesDialog({
                                         <span className="text-xs tabular-nums text-[hsl(var(--muted-foreground))]">{itemCounts[c.category_id] ?? 0}</span>
                                         <Button size="icon" variant="ghost" aria-label={`Rename ${c.name}`} onClick={() => { setEditingId(c.category_id); setEditName(c.name); }}><Pencil size={15} /></Button>
                                         {canDelete && (
-                                            <Button size="icon" variant="ghost" aria-label={`Remove ${c.name}`} disabled={remove.isPending} onClick={() => remove.mutate(c.category_id)}>
+                                            <Button size="icon" variant="ghost" aria-label={`Remove ${c.name}`} disabled={remove.isPending} onClick={async () => {
+                                                const count = itemCounts[c.category_id] ?? 0;
+                                                if (!(await confirm({
+                                                    title: `Delete the "${c.name}" category?`,
+                                                    description: count > 0
+                                                        ? `Its ${count} ${count === 1 ? "item stays" : "items stay"} in the library without a category. This cannot be undone.`
+                                                        : "This cannot be undone.",
+                                                    confirmLabel: "Delete category",
+                                                    variant: "danger",
+                                                }))) return;
+                                                remove.mutate(c.category_id);
+                                            }}>
                                                 <Trash2 size={15} />
                                             </Button>
                                         )}
@@ -89,6 +102,7 @@ export function CategoriesDialog({
                 <DialogFooter>
                     <Button variant="outline" className="h-11 w-full sm:h-10 sm:w-auto" onClick={onClose}>Done</Button>
                 </DialogFooter>
+                {confirmDialog}
             </DialogContent>
         </Dialog>
     );

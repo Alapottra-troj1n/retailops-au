@@ -60,6 +60,7 @@ import {
 import Link from "next/link";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { useApplyToOngoingPrompt } from "@/components/shifts/apply-to-ongoing-prompt";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 
@@ -158,6 +159,7 @@ const getCategoryColor = (category?: string) => {
 const SHIFT_TYPES = ['morning', 'afternoon', 'evening', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
 
 export default function ChecklistsPage() {
+    const [confirm, confirmDialog] = useConfirm();
     const getCleanCategoryId = (idOrJson: string) => {
         try {
             if (idOrJson.startsWith('{')) {
@@ -1387,7 +1389,13 @@ export default function ChecklistsPage() {
                                                                                         variant="ghost"
                                                                                         size="icon"
                                                                                         className="h-6.5 w-6.5 sm:h-7 sm:w-7 rounded-lg text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 transition-colors"
-                                                                                        onClick={() => {
+                                                                                        onClick={async () => {
+                                                                                            if (!(await confirm({
+                                                                                                title: item.task_text ? `Remove "${item.task_text}" from this template?` : "Remove this category from this template?",
+                                                                                                description: "Its order task will be deleted from this template. You can add the category back later from Manage Categories.",
+                                                                                                confirmLabel: "Remove category",
+                                                                                                variant: "danger",
+                                                                                            }))) return;
                                                                                             const updatedSelected = (selectedTemplate.selected_categories || []).filter(
                                                                                                 (id: string) => id !== catId
                                                                                             );
@@ -1676,7 +1684,14 @@ export default function ChecklistsPage() {
                                                                                                 type="button"
                                                                                                 variant="ghost"
                                                                                                 size="icon"
-                                                                                                onClick={() => {
+                                                                                                onClick={async () => {
+                                                                                                    const formName = complianceTemplates.find((ct) => ct.template_id === item.compliance_template_id)?.name;
+                                                                                                    if (!(await confirm({
+                                                                                                        title: formName ? `Remove "${formName}" from this task?` : "Remove the compliance form from this task?",
+                                                                                                        description: "The task will no longer ask staff to fill in this form. You can link a form again at any time.",
+                                                                                                        confirmLabel: "Remove form",
+                                                                                                        variant: "danger",
+                                                                                                    }))) return;
                                                                                                     updateItemMutation.mutate({
                                                                                                         id: selectedTemplate.template_id,
                                                                                                         itemId: item.item_id,
@@ -1803,12 +1818,18 @@ export default function ChecklistsPage() {
                                                                             variant="ghost"
                                                                             size="icon"
                                                                             className="h-6 w-6 text-[hsl(var(--muted-foreground))] hover:text-red-600 hover:bg-red-500/10 rounded-full shrink-0 transition-colors"
-                                                                            onClick={(e) => {
+                                                                            onClick={async (e) => {
                                                                                 e.stopPropagation();
                                                                                 if (typeMappings.length > 0) {
                                                                                     toast.error("Please unassign all templates first before deleting this shift type.");
                                                                                     return;
                                                                                 }
+                                                                                if (!(await confirm({
+                                                                                    title: `Delete the "${shiftType}" shift type?`,
+                                                                                    description: "It will be removed from your list of shift types.",
+                                                                                    confirmLabel: "Delete shift type",
+                                                                                    variant: "danger",
+                                                                                }))) return;
                                                                                 setCustomShiftTypes(prev => prev.filter(t => t !== shiftType));
                                                                                 toast.success(`Shift type "${shiftType}" deleted.`);
                                                                             }}
@@ -1826,7 +1847,13 @@ export default function ChecklistsPage() {
                                                                         return (
                                                                             <button
                                                                                 key={t.template_id}
-                                                                                onClick={() => {
+                                                                                onClick={async () => {
+                                                                                    if (isAssigned && !(await confirm({
+                                                                                        title: `Unassign "${t.name}" from ${shiftType} shifts?`,
+                                                                                        description: `New ${shiftType} shifts will no longer get this template's tasks automatically. You can assign it again at any time.`,
+                                                                                        confirmLabel: "Unassign template",
+                                                                                        variant: "warning",
+                                                                                    }))) return;
                                                                                     updateMappingMutation.mutate({
                                                                                         shiftType,
                                                                                         templateId: t.template_id,
@@ -2191,12 +2218,25 @@ export default function ChecklistsPage() {
                     <DialogFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end sm:gap-3">
                         <Button variant="outline" onClick={() => setIsManageCategoriesDialogOpen(false)} className="w-full sm:w-auto h-11 sm:h-10 rounded-xl font-bold">Cancel</Button>
                         <Button
-                            onClick={() => {
+                            onClick={async () => {
                                 if (!selectedTemplateId || !selectedTemplate) return;
                                 const prevSelected = selectedTemplate.selected_categories || [];
                                 const nextSelected = dialogSelectedCategories;
                                 const addedCats = nextSelected.filter(id => !prevSelected.includes(id));
                                 const removedCats = prevSelected.filter(id => !nextSelected.includes(id));
+                                if (removedCats.length > 0) {
+                                    const removedNames = removedCats.map(id => orderCategories.find((c) => c.category_id === id)?.category_name || "Unnamed category");
+                                    if (!(await confirm({
+                                        title: removedCats.length === 1
+                                            ? `Remove "${removedNames[0]}" from this template?`
+                                            : `Remove ${removedCats.length} categories from this template?`,
+                                        description: removedCats.length === 1
+                                            ? "Its order task will be deleted from this template. You can add the category back later."
+                                            : `${removedNames.join(", ")} and their order tasks will be deleted from this template. You can add them back later.`,
+                                        confirmLabel: removedCats.length === 1 ? "Remove category" : "Remove categories",
+                                        variant: "danger",
+                                    }))) return;
+                                }
 
                                 updateTemplateMutation.mutate({
                                     id: selectedTemplateId,
@@ -2401,6 +2441,7 @@ export default function ChecklistsPage() {
                 </DialogContent>
             </Dialog>
             {applyOngoingPrompt}
+            {confirmDialog}
         </DashboardLayout>
     );
 }

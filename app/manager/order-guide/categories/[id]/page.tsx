@@ -3,6 +3,7 @@
 import React, { useState, use } from "react";
 import { DashboardLayout } from "@/components/layout";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -619,6 +620,7 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
     const [searchQuery, setSearchQuery] = useState("");
     const [sortBy, setSortBy] = useState("default");
     const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
+    const [confirm, confirmDialog] = useConfirm();
 
     // Fetch category with items
     const { data: categoryData, isLoading: catLoading } = useQuery<any>({
@@ -1009,7 +1011,16 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                         size="sm"
                                         variant="ghost"
                                         className="text-muted-foreground hover:bg-muted/10 font-bold h-7 text-[11px]"
-                                        onClick={() => setInlineChanges({})}
+                                        onClick={async () => {
+                                            const count = Object.keys(inlineChanges).length;
+                                            if (!(await confirm({
+                                                title: count === 1 ? "Discard unsaved stock limits?" : `Discard unsaved stock limits on ${count} products?`,
+                                                description: "The min and max you typed are thrown away and the saved limits stay. This cannot be undone.",
+                                                confirmLabel: "Discard changes",
+                                                variant: "warning",
+                                            }))) return;
+                                            setInlineChanges({});
+                                        }}
                                     >
                                         Discard
                                     </Button>
@@ -1078,7 +1089,16 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                             size="sm"
                                             variant="outline"
                                             className="font-bold h-8 text-[11px]"
-                                            onClick={() => {
+                                            onClick={async () => {
+                                                const count = selectedItemIds.size;
+                                                if (!(await confirm({
+                                                    title: count === 1 ? "Deactivate 1 product?" : `Deactivate ${count} products?`,
+                                                    description: count === 1
+                                                        ? "It stops being used for ordering until you activate it again."
+                                                        : "They stop being used for ordering until you activate them again.",
+                                                    confirmLabel: count === 1 ? "Deactivate product" : "Deactivate products",
+                                                    variant: "warning",
+                                                }))) return;
                                                 const itemsToUpdate = Array.from(selectedItemIds).map(id => ({
                                                     item_id: id,
                                                     updates: { is_active: false }
@@ -1093,10 +1113,15 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                             size="sm"
                                             variant="outline"
                                             className="text-red-500 dark:text-red-400 border-red-200 dark:border-red-900/30 hover:bg-red-50 hover:text-red-600 font-bold h-8 text-[11px]"
-                                            onClick={() => {
-                                                if (confirm(`Are you sure you want to delete these ${selectedItemIds.size} products?`)) {
-                                                    bulkDeleteMutation.mutate(Array.from(selectedItemIds));
-                                                }
+                                            onClick={async () => {
+                                                const count = selectedItemIds.size;
+                                                if (!(await confirm({
+                                                    title: count === 1 ? "Delete 1 product?" : `Delete ${count} products?`,
+                                                    description: "Past orders are kept, but future shifts won't create order tasks for them. This cannot be undone.",
+                                                    confirmLabel: count === 1 ? "Delete product" : "Delete products",
+                                                    variant: "danger",
+                                                }))) return;
+                                                bulkDeleteMutation.mutate(Array.from(selectedItemIds));
                                             }}
                                             loading={bulkDeleteMutation.isPending}
                                         >
@@ -1251,7 +1276,18 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                                                                             <Button
                                                                                 size="icon"
                                                                                 variant="ghost"
-                                                                                onClick={() => {
+                                                                                onClick={async () => {
+                                                                                    // Typing a limit and then typing it back still leaves
+                                                                                    // an entry; only ask when the row really differs.
+                                                                                    const rowChanged = !!changes && (
+                                                                                        changes.min !== item.min_stock_qty.toString() ||
+                                                                                        changes.max !== item.max_stock_qty.toString());
+                                                                                    if (rowChanged && !(await confirm({
+                                                                                        title: `Discard changes to ${item.product_name}?`,
+                                                                                        description: "The min and max you typed are thrown away and the saved limits stay.",
+                                                                                        confirmLabel: "Discard changes",
+                                                                                        variant: "warning",
+                                                                                    }))) return;
                                                                                     setInlineChanges((prev) => {
                                                                                         const copy = { ...prev };
                                                                                         delete copy[item.item_id];
@@ -1355,6 +1391,7 @@ export default function CategoryDetail({ params }: { params: Promise<{ id: strin
                     variant="danger"
                     isLoading={deleteProductMutation.isPending}
                 />
+                {confirmDialog}
             </div>
         </DashboardLayout>
     );

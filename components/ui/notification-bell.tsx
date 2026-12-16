@@ -12,6 +12,7 @@ import { KIND_META, kindFromEntityType } from "@/components/messages/kind-meta";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody } from "@/components/ui/dialog";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -82,6 +83,10 @@ export function NotificationBell() {
     const [viewingMessageId, setViewingMessageId] = useState<string | null>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const bellRef = useRef<HTMLButtonElement>(null);
+    const [confirm, confirmDialog] = useConfirm();
+    // While "Clear read" is being confirmed, a tap or Escape in that dialog
+    // must not also close the notifications panel behind it.
+    const confirmingRef = useRef(false);
     const queryClient = useQueryClient();
     const router = useRouter();
     const pathname = usePathname();
@@ -132,6 +137,7 @@ export function NotificationBell() {
     useEffect(() => {
         if (isPhone) return;
         function handleClickOutside(e: MouseEvent) {
+            if (confirmingRef.current) return;
             if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
                 setOpen(false);
             }
@@ -148,7 +154,7 @@ export function NotificationBell() {
     }
     useEffect(() => {
         if (!open) return;
-        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !selected) setOpen(false); };
+        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !selected && !confirmingRef.current) setOpen(false); };
         document.addEventListener("keydown", onKey);
         return () => document.removeEventListener("keydown", onKey);
     }, [open, selected]);
@@ -264,8 +270,20 @@ export function NotificationBell() {
         markAsReadMutation.mutate(undefined);
     };
 
-    const handleDeleteRead = (e: React.MouseEvent) => {
+    const handleDeleteRead = async (e: React.MouseEvent) => {
         e.stopPropagation();
+        const readCount = notifications.filter(n => n.is_read).length;
+        confirmingRef.current = true;
+        const ok = await confirm({
+            title: "Clear read notifications?",
+            description: `${readCount} read ${readCount === 1 ? "notification" : "notifications"} will be removed from your list. This cannot be undone.`,
+            confirmLabel: "Clear notifications",
+            variant: "warning",
+        });
+        // Let the closing tap or keypress finish (pointerdown, mousedown, click)
+        // before the panel listens again.
+        setTimeout(() => { confirmingRef.current = false; }, 300);
+        if (!ok) return;
         deleteReadMutation.mutate(undefined);
     };
 
@@ -517,6 +535,7 @@ export function NotificationBell() {
         <div ref={dropdownRef} className="relative">
             {bell}
             <MessageViewer messageId={viewingMessageId} onClose={() => setViewingMessageId(null)} />
+            {confirmDialog}
 
             {isPhone ? (
                 <>

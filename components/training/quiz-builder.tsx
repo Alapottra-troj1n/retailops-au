@@ -3,6 +3,7 @@
 import { Plus, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { QUIZ_MAX_OPTIONS, QUIZ_MAX_QUESTIONS, QUIZ_TEXT_MAX } from "@/lib/training-rules";
 
 /** A question while it is being written: `answer` is null until the manager ticks one. */
@@ -35,6 +36,7 @@ const inputClass = "h-10 w-full min-w-0 rounded-lg border border-[hsl(var(--inpu
  */
 export function QuizBuilder({ quiz, onChange }: { quiz: DraftQuestion[]; onChange: (q: DraftQuestion[]) => void }) {
     const update = (i: number, patch: Partial<DraftQuestion>) => onChange(quiz.map((q, j) => (j === i ? { ...q, ...patch } : q)));
+    const [confirm, confirmDialog] = useConfirm();
 
     return (
         <div className="space-y-3">
@@ -50,7 +52,15 @@ export function QuizBuilder({ quiz, onChange }: { quiz: DraftQuestion[]; onChang
                             aria-label={`Question ${qi + 1}`}
                             className={inputClass}
                         />
-                        <Button type="button" size="icon" variant="ghost" aria-label={`Remove question ${qi + 1}`} onClick={() => onChange(quiz.filter((_, j) => j !== qi))}>
+                        <Button type="button" size="icon" variant="ghost" aria-label={`Remove question ${qi + 1}`} onClick={async () => {
+                            if (!(await confirm({
+                                title: `Remove question ${qi + 1}?`,
+                                description: "The question and its answers will be taken out of this quiz.",
+                                confirmLabel: "Remove question",
+                                variant: "danger",
+                            }))) return;
+                            onChange(quiz.filter((_, j) => j !== qi));
+                        }}>
                             <Trash2 size={15} />
                         </Button>
                     </div>
@@ -79,10 +89,19 @@ export function QuizBuilder({ quiz, onChange }: { quiz: DraftQuestion[]; onChang
                                 {q.options.length > 2 && (
                                     <Button
                                         type="button" size="icon" variant="ghost" aria-label={`Remove answer ${oi + 1}`}
-                                        onClick={() => update(qi, {
-                                            options: q.options.filter((_, k) => k !== oi),
-                                            answer: q.answer === null || q.answer === oi ? null : q.answer > oi ? q.answer - 1 : q.answer,
-                                        })}
+                                        onClick={async () => {
+                                            // A blank answer goes straight away; one with text asks first.
+                                            if (opt.trim() && !(await confirm({
+                                                title: `Remove answer ${oi + 1}?`,
+                                                description: `"${opt.trim()}" will be taken out of question ${qi + 1}.`,
+                                                confirmLabel: "Remove answer",
+                                                variant: "danger",
+                                            }))) return;
+                                            update(qi, {
+                                                options: q.options.filter((_, k) => k !== oi),
+                                                answer: q.answer === null || q.answer === oi ? null : q.answer > oi ? q.answer - 1 : q.answer,
+                                            });
+                                        }}
                                     >
                                         <X size={15} />
                                     </Button>
@@ -108,6 +127,7 @@ export function QuizBuilder({ quiz, onChange }: { quiz: DraftQuestion[]; onChang
                     <Plus size={15} aria-hidden="true" /> {quiz.length === 0 ? "Add a quiz question" : "Add another question"}
                 </Button>
             )}
+            {confirmDialog}
         </div>
     );
 }

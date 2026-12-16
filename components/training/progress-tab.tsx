@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useBusinessTimezone } from "@/lib/timezone-context";
@@ -46,6 +47,7 @@ export function ProgressTab({ data, onAssign }: { data: TrainingHubData; onAssig
     const [openPeople, setOpenPeople] = useState<string[]>([]);
     const [dueFor, setDueFor] = useState<Row | null>(null);
     const [removing, setRemoving] = useState<Row | null>(null);
+    const [confirm, confirmDialog] = useConfirm();
 
     const itemById = useMemo(() => new Map(data.items.map(i => [i.item_id, i])), [data.items]);
 
@@ -279,7 +281,15 @@ export function ProgressTab({ data, onAssign }: { data: TrainingHubData; onAssig
                                                                         </DropdownMenuItem>
                                                                     )}
                                                                     {data.can_assign && r.signed_off_at && (
-                                                                        <DropdownMenuItem className="min-h-10" onSelect={() => patch.mutate({ id: r.assignment_id, body: { action: "undo_sign_off" } })}>
+                                                                        <DropdownMenuItem className="min-h-10" onSelect={async () => {
+                                                                            if (!(await confirm({
+                                                                                title: `Undo the sign-off for "${r.title}"?`,
+                                                                                description: `The sign-off on ${p.name}'s training will be removed. It stays marked as completed.`,
+                                                                                confirmLabel: "Undo sign-off",
+                                                                                variant: "warning",
+                                                                            }))) return;
+                                                                            patch.mutate({ id: r.assignment_id, body: { action: "undo_sign_off" } });
+                                                                        }}>
                                                                             <Undo2 size={15} aria-hidden="true" /> Undo sign-off
                                                                         </DropdownMenuItem>
                                                                     )}
@@ -328,6 +338,7 @@ export function ProgressTab({ data, onAssign }: { data: TrainingHubData; onAssig
                 variant="danger"
                 isLoading={remove.isPending}
             />
+            {confirmDialog}
         </div>
     );
 }

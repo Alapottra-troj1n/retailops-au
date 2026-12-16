@@ -9,6 +9,7 @@ import { apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { DashboardLayout } from "@/components/layout/dashboard-layout";
 import { Button } from "@/components/ui/button";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { KIND_META } from "@/components/messages/kind-meta";
 import { AnnouncementComposer } from "@/components/messages/announcement-composer";
@@ -34,6 +35,7 @@ export function AnnouncementsPage({ role }: { role: "owner" | "manager" }) {
     const [selecting, setSelecting] = useState(false);
     const [selected, setSelected] = useState<string[]>([]);
     const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string } | null>(null);
+    const [confirm, confirmDialog] = useConfirm();
 
     const { data: announcements = [], isLoading } = useQuery<Announcement[]>({
         queryKey: ["staff-messages"],
@@ -202,7 +204,15 @@ export function AnnouncementsPage({ role }: { role: "owner" | "manager" }) {
                                     onOpen={() => setDetailId(a.message_id)}
                                     onEdit={() => openEdit(a)}
                                     onRemind={() => remind.mutate(a.message_id)}
-                                    onCancel={() => cancel.mutate(a.message_id)}
+                                    onCancel={async () => {
+                                        if (!(await confirm({
+                                            title: `Don't send "${a.title}"?`,
+                                            description: "It won't go out and stays in your list as Not sent. You can't schedule it again.",
+                                            confirmLabel: "Don't send it",
+                                            variant: "warning",
+                                        }))) return;
+                                        cancel.mutate(a.message_id);
+                                    }}
                                     onDelete={() => askDelete(a)}
                                 />
                             ))}
@@ -239,6 +249,7 @@ export function AnnouncementsPage({ role }: { role: "owner" | "manager" }) {
                 variant="danger"
                 isLoading={remove.isPending}
             />
+            {confirmDialog}
         </DashboardLayout>
     );
 }

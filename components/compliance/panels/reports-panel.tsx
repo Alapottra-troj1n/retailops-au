@@ -15,7 +15,7 @@ import { Download, Search, AlertTriangle, Trash2, SlidersHorizontal, ChevronDown
 import { toDateKey, shiftDateKey } from "@/lib/calendar-period";
 import { dayLabel } from "@/lib/relative-when";
 import { ComplianceReportDetailDialog } from "@/components/compliance/compliance-report-detail-dialog";
-import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
+import { CompliancePhotoThumb, compliancePhotoGallery, isPhotoValue } from "@/components/compliance/compliance-photo";
 import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
 import { toast } from "sonner";
 import {
@@ -513,7 +513,7 @@ export function ReportsPanel({ role }: { role: "owner" | "manager" }) {
                                                             return (
                                                                 <div key={val.value_id} className="text-[10px] flex items-center gap-1.5">
                                                                     <span className="text-slate-400">{label}:</span>
-                                                                    <CompliancePhotoThumb src={val.value_text} label={label} size="sm" />
+                                                                    <CompliancePhotoThumb src={val.value_text} label={label} size="sm" gallery={compliancePhotoGallery(rep.values)} />
                                                                 </div>
                                                             );
                                                         }

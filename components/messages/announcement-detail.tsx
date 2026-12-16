@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody, DialogFooter } from "@/components/ui/dialog";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { KIND_META } from "@/components/messages/kind-meta";
 import { AnnouncementPhotos } from "@/components/messages/announcement-photos";
 import { formatWhen, type Announcement, type AnnouncementDetail } from "@/components/messages/types";
@@ -29,6 +30,7 @@ export function AnnouncementDetailSheet({
     const queryClient = useQueryClient();
     const { businessTimezone: tz } = useBusinessTimezone();
     const [filter, setFilter] = useState<Filter>("all");
+    const [confirm, confirmDialog] = useConfirm();
 
     const { data: a, isLoading } = useQuery<AnnouncementDetail>({
         queryKey: ["staff-message-detail", messageId],
@@ -150,7 +152,15 @@ export function AnnouncementDetailSheet({
                             </Button>
                             <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:gap-2">
                                 {a.status === "scheduled" && (
-                                    <Button variant="outline" className="h-11 sm:h-10" loading={cancel.isPending} onClick={() => cancel.mutate()}>
+                                    <Button variant="outline" className="h-11 sm:h-10" loading={cancel.isPending} onClick={async () => {
+                                        if (!(await confirm({
+                                            title: `Don't send "${a.title}"?`,
+                                            description: "It won't go out and stays in your list as Not sent. You can't schedule it again.",
+                                            confirmLabel: "Don't send it",
+                                            variant: "warning",
+                                        }))) return;
+                                        cancel.mutate();
+                                    }}>
                                         <CalendarX size={16} aria-hidden="true" /> Don&apos;t send
                                     </Button>
                                 )}
@@ -169,6 +179,7 @@ export function AnnouncementDetailSheet({
                         </DialogFooter>
                     </>
                 )}
+                {confirmDialog}
             </DialogContent>
         </Dialog>
     );
