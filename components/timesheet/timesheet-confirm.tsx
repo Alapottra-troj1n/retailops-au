@@ -18,8 +18,11 @@ import { formatCalendarDate, type TimesheetRecord } from "./timesheet-table";
    between two screens that do the same job.
    ============================================ */
 
+/** A record as the confirm shows it: gross may be hidden (null) for this viewer, or after hours were edited. */
+type ConfirmRecord = Omit<TimesheetRecord, "gross_pay"> & { gross_pay: number | null };
+
 export type PendingAction =
-    | { kind: "approve" | "reject" | "reopen" | "match-roster"; ts: TimesheetRecord }
+    | { kind: "approve" | "reject" | "reopen" | "match-roster"; ts: ConfirmRecord }
     | { kind: "bulk-approve" | "bulk-reject" | "bulk-match-roster"; count: number };
 
 interface Copy {
@@ -29,11 +32,11 @@ interface Copy {
     variant: "success" | "danger" | "warning";
 }
 
-const employeeName = (ts: TimesheetRecord) =>
+const employeeName = (ts: ConfirmRecord) =>
     ts.Employee ? `${ts.Employee.first_name} ${ts.Employee.last_name}` : "This employee";
 
 /** "JASMIN ckz · Mon, 13 Jul" — enough to recognise the record being decided. */
-function recordLine(ts: TimesheetRecord): string {
+function recordLine(ts: ConfirmRecord): string {
     return `${employeeName(ts)} · ${formatCalendarDate(ts.date, {
         weekday: "short", day: "numeric", month: "short",
     })}`;
@@ -43,7 +46,7 @@ function recordLine(ts: TimesheetRecord): string {
  * The figures being committed. Gross is omitted rather than shown as $0.00 when
  * the API has redacted it for this viewer — a redaction is not a zero.
  */
-function figures(ts: TimesheetRecord): string {
+function figures(ts: ConfirmRecord): string {
     const hours = formatDecimalHours(ts.actual_hours);
     const payHidden = ts.gross_pay === null || ts.gross_pay === undefined;
     return payHidden ? hours : `${hours} · $${Number(ts.gross_pay).toFixed(2)}`;

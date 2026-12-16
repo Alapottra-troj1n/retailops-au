@@ -323,7 +323,7 @@ describe('which changes each level unlocks', () => {
         ['attendance', ['correct_clock_time'], ['delete_clock_entry']],
         ['leave', ['record_leave', 'cancel_leave_request'], ['delete_leave_request']],
         ['approvals', ['decide_leave_request', 'decide_shift_swap', 'decide_attendance_correction'], ['remove_leave_request']],
-        ['sales', ['decide_sales_entry', 'correct_sales_entry'], ['delete_sales_entry']],
+        ['sales', ['add_sales_entry', 'decide_sales_entry', 'correct_sales_entry'], ['delete_sales_entry']],
         ['tasks', ['set_task_status'], ['remove_shift_task']],
         ['orders', ['update_order_line'], ['remove_order_line']],
     ];

@@ -91,7 +91,7 @@ export const ASSISTANT_MODULES = [
         ceiling: 'write',
         levels: {
             read: 'See takings per day, flagged cash variances and entries waiting for you.',
-            edit: 'Approve submitted takings, send them back with a reason, or correct sent-back figures and approve them.',
+            edit: "Add a day's takings, approve submitted takings, send them back with a reason, or correct sent-back figures and approve them.",
             write: 'Also delete a sent-back sales entry.',
         },
     },
