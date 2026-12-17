@@ -13,11 +13,10 @@ import { useModulePermissions } from "@/hooks/use-permissions";
 import { toast } from "sonner";
 import Link from "next/link";
 import { SupplierForm } from "@/components/order-guide/SupplierForm";
+import { SupplierContactRow } from "@/components/order-guide/supplier-contact";
 import {
     Plus,
     Truck,
-    Phone,
-    Mail,
     Globe,
     ShieldAlert,
     Edit2,
@@ -297,17 +296,13 @@ export default function SupplierManagement() {
 
                                     <CardContent className="p-5 space-y-4 text-xs font-semibold">
                                         {/* Contact grid */}
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-muted-foreground">
-                                            <div className="flex items-center gap-2">
-                                                <Phone className="h-3.5 w-3.5" />
-                                                <span>{supplier.phone || "No Phone"}</span>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <Mail className="h-3.5 w-3.5" />
-                                                <span className="truncate max-w-45" title={supplier.email}>{supplier.email || "No Email"}</span>
-                                            </div>
+                                        {/* Phone and email, each with Call / Email and Copy. One per line:
+                                            side by side, the buttons left no room for the address. */}
+                                        <div className="grid grid-cols-1 gap-2 text-muted-foreground">
+                                            <SupplierContactRow kind="phone" value={supplier.phone} supplierName={supplier.supplier_name} />
+                                            <SupplierContactRow kind="email" value={supplier.email} supplierName={supplier.supplier_name} />
                                             {supplier.order_cutoff_time && (
-                                                <div className="flex items-center gap-2 sm:col-span-2">
+                                                <div className="flex items-center gap-2">
                                                     <span className="text-amber-500 font-bold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
                                                         Cut-off: {supplier.order_cutoff_time.substring(0, 5)}
                                                     </span>
