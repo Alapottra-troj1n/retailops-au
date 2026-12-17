@@ -75,6 +75,8 @@ export type NotificationType =
     | 'STAFF_MESSAGE'            // An owner/manager reminder, instruction or warning (lib/staff-messages.ts)
     | 'ATTENDANCE_REQUESTED'
     | 'CHECKLIST_REMINDER'
+    | 'SHOP_TASK_DUE'            // To everyone clocked in when a shared timed check is due, repeating until done (migration 069)
+    | 'SHOP_TASK_OVERDUE'        // To owners/managers once when a shared check goes overdue, and again at the end of the day (migration 069)
     | 'SHIFT_CLOCK_IN_REMINDER'
     | 'SHIFT_CLOCK_OUT_REMINDER'
     // ---- Order Guide ----

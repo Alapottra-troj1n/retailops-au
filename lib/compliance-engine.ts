@@ -7,6 +7,7 @@ import {
     ComplianceSubmissionValueInsert
 } from '@/types/database';
 import { validateValue, FieldValueInput, orderedPair } from './compliance-validation';
+import { pushCopiesToShopTasks } from '@/lib/shop-task-server';
 
 /**
  * Compensating rollback for a partially-written compliance submission.
@@ -785,10 +786,13 @@ export async function submitComplianceLog(
             ? itemQuery.eq('checklist_item_id', checklist_item_id)
             : itemQuery.eq('compliance_template_id', template_id).is('compliance_submission_id', null);
 
-        const { error: chUpdateError } = await itemQuery;
+        const { data: linked, error: chUpdateError } = await itemQuery.select('checklist_item_id');
 
         if (chUpdateError) {
             console.error('[ComplianceEngine] Failed to link checklist item:', chUpdateError);
+        } else {
+            // A shared check (migration 069) is answered for the whole shop.
+            await pushCopiesToShopTasks((linked || []).map((r: { checklist_item_id: string }) => r.checklist_item_id), adminSupabase);
         }
     }
 

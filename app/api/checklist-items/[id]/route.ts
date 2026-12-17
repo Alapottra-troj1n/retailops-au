@@ -36,6 +36,10 @@ export async function PATCH(
 
         if (fetchError || !item) return errorResponse('Item not found', 404);
 
+        // A shared check (migration 069) is answered for the whole shop through
+        // the shift checklist (lib/shift-task-actions.ts), never from here.
+        if (item.shop_task_id) return errorResponse('This is a shared check. Update it from the shift checklist.', 400);
+
         // Security: If employee, they can only update STATUS and only for THEIR shifts
         if (authUser.role === 'employee') {
             if (item.Shift.employee_id !== authUser.user_id) {

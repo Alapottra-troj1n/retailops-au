@@ -192,10 +192,12 @@ export async function sendTaskReminders(
         const live = ((shifts ?? []) as ShiftRow[]).filter((s) => s.employee_id && s.Employee?.user_id);
         if (live.length === 0) continue;
 
-        // Pending tasks per shift, in one read.
+        // Pending tasks per shift, in one read. '*' includes shop_task_id
+        // (migration 069): shared checks have their own reminders
+        // (lib/scheduled-task-reminders.ts), so they are not counted here.
         const { data: items, error: itemError } = await client
             .from('ShiftChecklistItem')
-            .select('shift_id')
+            .select('*')
             .in('shift_id', live.map((s) => s.shift_id))
             .eq('status', 'pending');
         if (itemError) {
@@ -203,7 +205,8 @@ export async function sendTaskReminders(
             continue;
         }
         const pendingByShift = new Map<string, number>();
-        for (const i of (items ?? []) as Array<{ shift_id: string }>) {
+        for (const i of (items ?? []) as Array<{ shift_id: string; shop_task_id?: string | null }>) {
+            if (i.shop_task_id) continue;
             pendingByShift.set(i.shift_id, (pendingByShift.get(i.shift_id) ?? 0) + 1);
         }
 

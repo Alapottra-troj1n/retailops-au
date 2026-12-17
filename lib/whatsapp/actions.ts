@@ -16,6 +16,8 @@ import { copyShiftsRange, daysBetween } from '@/lib/roster-copy-actions';
 import { decideSalesEntry, ownerDiscardSentBack, ownerFixAndApprove } from '@/lib/sales-approval-server';
 import { SALES_REJECTION_REASON_MAX } from '@/lib/sales-approval';
 import { createShiftSale } from '@/lib/sales-shift-create';
+import { LATE_REASON_MAX, loadShopTask } from '@/lib/shop-task-server';
+import { canTickNow, describeDueTime, describeLateness, needsLateReason } from '@/lib/scheduled-tasks';
 import { actionFail, actionOk } from '@/lib/action-result';
 import { addDaysToDate } from '@/lib/business-time';
 import { buildShiftTimes, businessNow, hasShiftEnded, hasShiftStarted, localDateOf, moveShiftToDate } from '@/lib/business-time';
@@ -287,7 +289,7 @@ async function loadTask(ctx: ActionContext, rawId: unknown) {
     if (!id) return { error: 'I need the task id from the task list.' } as const;
     const { data: item } = await ctx.admin
         .from('ShiftChecklistItem')
-        .select('checklist_item_id, shift_id, task_text, status, item_type, is_required, compliance_submission_id, Shift:shift_id(employee_id, start_time, end_time)')
+        .select('*, Shift:shift_id(employee_id, start_time, end_time)')
         .eq('business_id', ctx.actor.business_id)
         .eq('checklist_item_id', id)
         .maybeSingle();
@@ -301,13 +303,14 @@ const setTaskStatus: ActionDef = {
     name: 'set_task_status',
     area: 'team_tasks',
     need: 'write',
-    description: 'Mark a task on a shift as done, not done (with a reason) or not applicable. Compliance logs must be filled in on the app and Sales Entry tasks cannot be ticked. Proposes the change; the owner must reply YES before anything happens.',
+    description: 'Mark a task on a shift as done, not done (with a reason) or not applicable. Compliance logs must be filled in on the app and Sales Entry tasks cannot be ticked. A shared check (shared: true in get_task_progress, e.g. a fridge check due at 12:00) is answered once for the whole shop; ticking it more than an hour after it was due needs a late_reason. Proposes the change; the owner must reply YES before anything happens.',
     parameters: {
         type: 'object',
         properties: {
             checklist_item_id: idParam('task (checklist item)'),
             status: { type: 'string', enum: ['done', 'not_done', 'not_applicable'] },
             reason: { type: 'string', description: 'Why it was not done or does not apply.' },
+            late_reason: { type: 'string', description: 'For a shared timed check answered more than an hour after it was due: why it is late. Ask the owner.' },
         },
         required: ['checklist_item_id', 'status'],
     },
@@ -326,16 +329,34 @@ const setTaskStatus: ActionDef = {
         if (status === 'not_done' && item.is_required && !reason) {
             return { ok: false, error: 'Marking a required task not done needs a reason. Ask the owner for one.' };
         }
+        // A shared check (migration 069): the same rules as the app, up front.
+        let lateReason: string | null = null;
+        let sharedNote = '';
+        const sharedId = (item as { shop_task_id?: string | null }).shop_task_id;
+        if (sharedId) {
+            const shop = await loadShopTask(ctx.actor.business_id, sharedId, ctx.admin);
+            if (shop) {
+                const now = businessNow(ctx.timezone);
+                if (!canTickNow(shop, now)) return { ok: false, error: `This check opens at ${describeDueTime(String(shop.opens_local).slice(11, 16))}, 30 minutes before it is due.` };
+                if (shop.status === status) return { ok: false, error: `This check is already ${TASK_STATUS_WORDS[status]} for the shop.` };
+                lateReason = typeof args.late_reason === 'string' && args.late_reason.trim() ? truncate(args.late_reason.trim(), LATE_REASON_MAX) : null;
+                if (needsLateReason(shop, now) && !lateReason) {
+                    return { ok: false, error: `This check was due at ${describeDueTime(String(shop.due_local).slice(11, 16))} and is ${describeLateness(shop.due_local, now)}. Ask the owner for a short reason and pass it as late_reason.` };
+                }
+                sharedNote = ' This is a shared check: it is answered for everyone on shift.';
+            }
+        }
         return {
             ok: true,
-            summary: `Mark "${truncate(item.task_text, 80)}" on ${where} as ${TASK_STATUS_WORDS[status]}?${reason ? ` Reason: "${reason}".` : ''}`,
-            args: { shift_id: item.shift_id, checklist_item_id: item.checklist_item_id, status, reason },
+            summary: `Mark "${truncate(item.task_text, 80)}" on ${where} as ${TASK_STATUS_WORDS[status]}?${reason ? ` Reason: "${reason}".` : ''}${lateReason ? ` Late reason: "${lateReason}".` : ''}${sharedNote}`,
+            args: { shift_id: item.shift_id, checklist_item_id: item.checklist_item_id, status, reason, late_reason: lateReason },
         };
     },
     async execute(ctx, args) {
         return updateShiftTask(ctx.admin, ctx.actor, args.shift_id, args.checklist_item_id, {
             status: args.status,
             ...(args.reason ? { reason: args.reason } : {}),
+            ...(args.late_reason ? { late_reason: args.late_reason } : {}),
         });
     },
 };
