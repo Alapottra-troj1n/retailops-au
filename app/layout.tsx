@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import { AppToaster } from "@/components/providers/app-toaster";
 import { QueryProvider } from "@/components/providers/query-provider";
 import { PushNotificationManager } from "@/components/push-notification-manager";
+import { APP_NAME, APP_TAGLINE, BRAND_HEX } from "@/lib/brand";
 import "./globals.css";
 
 /**
@@ -38,9 +39,10 @@ const inter = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "AU Payroll | Workforce Management",
-  description: "Modern Australian payroll & workforce management platform. Manage rosters, timesheets, leave, and payroll — all in one place.",
-  keywords: ["payroll", "workforce management", "rostering", "timesheets", "employee management", "australia"],
+  title: `${APP_NAME} | ${APP_TAGLINE}`,
+  applicationName: APP_NAME,
+  description: "Rostering and daily operations for Australian retail and hospitality. Rosters, timesheets, leave, compliance, sales and payroll — all in one place.",
+  keywords: ["retail operations", "workforce management", "rostering", "timesheets", "payroll", "employee management", "australia"],
   icons: {
     icon: "/favicon.ico",
     apple: "/icons/icon-192x192.png",
@@ -49,12 +51,12 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "AU Payroll",
+    title: APP_NAME,
   },
 };
 
 export const viewport = {
-  themeColor: "#3724B3",
+  themeColor: BRAND_HEX,
 };
 
 export default function RootLayout({

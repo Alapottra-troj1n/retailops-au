@@ -1,4 +1,7 @@
-const CACHE_NAME = 'au-payroll-cache-v3';
+// Renamed with the RetailOps AU rebrand. The name change is also what ships the
+// new icons: they are served cache-first, and `activate` deletes every cache
+// that is not this one, so installed apps drop the old artwork on next launch.
+const CACHE_NAME = 'retailops-au-cache-v1';
 const ASSETS_TO_CACHE = [
   '/manifest.json',
   '/icons/icon-192x192.png',
@@ -57,7 +60,7 @@ self.addEventListener('push', (event) => {
   try {
     const data = event.data.json();
     const options = {
-      body: data.body || 'New notification from AU Payroll',
+      body: data.body || 'New notification from RetailOps AU',
       icon: '/icons/icon-192x192.png',
       badge: '/icons/icon-192x192.png',
       vibrate: [100, 50, 100],
@@ -67,14 +70,14 @@ self.addEventListener('push', (event) => {
     };
 
     event.waitUntil(
-      self.registration.showNotification(data.title || 'AU Payroll', options)
+      self.registration.showNotification(data.title || 'RetailOps AU', options)
     );
   } catch (err) {
     console.error('Push event error:', err);
     // Fallback for non-JSON data
     const text = event.data.text();
     event.waitUntil(
-      self.registration.showNotification('AU Payroll', {
+      self.registration.showNotification('RetailOps AU', {
         body: text,
         icon: '/icons/icon-192x192.png'
       })

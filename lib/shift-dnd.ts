@@ -8,7 +8,7 @@ import { hasShiftEnded } from "./business-time";
  * drags on the same page (those use text/plain), so neither drop zone reacts
  * to the other's payload.
  */
-export const SHIFT_DRAG_MIME = "application/x-au-payroll-shift";
+export const SHIFT_DRAG_MIME = "application/x-retailops-au-shift";
 
 /** Minimal shape the helpers below need; the roster passes its raw API rows. */
 export interface DraggableShift {

@@ -14,7 +14,7 @@
  * sandbox address and only delivers to the Resend account owner's own inbox.
  */
 
-const DEFAULT_FROM = "AU Payroll <onboarding@resend.dev>";
+const DEFAULT_FROM = "RetailOps AU <onboarding@resend.dev>";
 
 let warnedAboutSandboxSender = false;
 

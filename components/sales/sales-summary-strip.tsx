@@ -10,7 +10,7 @@ import { cn, formatCurrency } from "@/lib/utils";
    line; and a thin split bar between them — how the money came in, which the
    three separate numbers never showed.
 
-   One accent (DESIGN.md "The One Blue Rule"): cash is Roster Blue, card the
+   One accent (DESIGN.md "The One Accent Rule"): cash is Ops Indigo, card the
    same blue at a light tint. No status hues — nothing here is a status.
    ============================================ */
 

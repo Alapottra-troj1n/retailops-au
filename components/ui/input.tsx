@@ -25,7 +25,7 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
                         {label} {showAsterisk && (
                             <span className={cn(
                                 "ml-0.5 transition-colors duration-200",
-                                props.value || props.defaultValue ? "text-[hsl(var(--foreground))]" : "text-[#FF4A4A]"
+                                props.value || props.defaultValue ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--danger))]"
                             )}>*</span>
                         )}
                     </label>

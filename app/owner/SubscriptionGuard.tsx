@@ -147,7 +147,7 @@ export function SubscriptionGuard({ children }: { children: React.ReactNode }) {
     if (status === 'loading') {
         return (
             <div className="min-h-screen flex items-center justify-center bg-gray-50">
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[hsl(var(--brand))]"></div>
             </div>
         );
     }
@@ -184,7 +184,7 @@ export function SubscriptionGuard({ children }: { children: React.ReactNode }) {
                     <div className="flex flex-col gap-3">
                         <button
                             onClick={() => router.push('/pricing?subscription_expired=true')}
-                            className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 font-medium transition-colors"
+                            className="px-4 py-2 bg-[hsl(var(--brand))] text-white rounded hover:bg-[hsl(var(--brand-hover))] font-medium transition-colors"
                         >
                             Renew Subscription
                         </button>
@@ -212,7 +212,7 @@ export function SubscriptionGuard({ children }: { children: React.ReactNode }) {
                     <div className="flex flex-col gap-3">
                         <button
                             onClick={() => router.push('/pricing?trial_expired=true')}
-                            className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 font-medium transition-colors"
+                            className="px-4 py-2 bg-[hsl(var(--brand))] text-white rounded hover:bg-[hsl(var(--brand-hover))] font-medium transition-colors"
                         >
                             Choose a Plan
                         </button>
@@ -234,9 +234,9 @@ export function SubscriptionGuard({ children }: { children: React.ReactNode }) {
     if (status === 'trial') {
         return (
             <>
-                <div className="bg-linear-to-r from-indigo-600 to-purple-600 text-white px-4 py-2.5 text-center text-sm font-medium">
+                <div className="bg-[hsl(var(--brand))] text-white px-4 py-2.5 text-center text-sm font-medium">
                     🚀 Free trial: <strong>{trialDaysLeft} day{trialDaysLeft !== 1 ? 's' : ''}</strong> remaining.{' '}
-                    <a href="/pricing" className="underline font-semibold hover:text-indigo-200 transition-colors">
+                    <a href="/pricing" className="underline font-semibold hover:text-white/80 transition-colors">
                         Upgrade now
                     </a>
                 </div>

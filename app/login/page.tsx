@@ -9,6 +9,8 @@ import { Input, PasswordInput } from "@/components/ui";
 import { toast } from "sonner";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, Zap, CheckCircle } from "lucide-react";
+import { AuthBrandPanel } from "@/components/brand/auth-panel";
+import { BrandLockup } from "@/components/brand/logo";
 
 export default function LoginPage() {
     const router = useRouter();
@@ -89,54 +91,34 @@ export default function LoginPage() {
     return (
         <div className="flex min-h-screen">
             {/* Left Panel — Branding */}
-            <motion.div
-                initial={{ opacity: 0, x: -30 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.5 }}
-                className="hidden lg:flex lg:w-1/2 flex-col justify-between bg-[hsl(var(--brand))] text-white p-12 relative overflow-hidden"
-            >
-                {/* Decorative Background Elements */}
-                <div className="absolute top-0 right-0 -translate-y-1/2 translate-x-1/2 w-96 h-96 bg-white/10 rounded-full blur-3xl" />
-                <div className="absolute bottom-0 left-0 translate-y-1/2 -translate-x-1/2 w-96 h-96 bg-white/10 rounded-full blur-3xl" />
-
-                <div>
-                    <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--sidebar-accent))] font-bold text-lg">
-                            AP
-                        </div>
-                        <span className="text-xl font-bold">AU Payroll</span>
-                    </div>
-                </div>
-
-                <div className="space-y-6">
-                    <h2 className="text-4xl font-bold leading-tight">
+            <AuthBrandPanel
+                title={
+                    <>
                         Workforce management,
                         <br />
-                        <span className="text-[hsl(var(--sidebar-accent))]">simplified.</span>
-                    </h2>
-                    <p className="text-lg text-white/60 max-w-md">
+                        <span className="text-white/70">simplified.</span>
+                    </>
+                }
+                description={
+                    <>
                         Rosters, timesheets, leave, payroll — all in one platform.
                         Built for Australian businesses.
-                    </p>
-
-                    <div className="flex gap-6 pt-4">
-                        {[
-                            { label: "Businesses", value: "500+" },
-                            { label: "Employees", value: "10k+" },
-                            { label: "Payrolls Run", value: "50k+" },
-                        ].map((stat) => (
-                            <div key={stat.label}>
-                                <p className="text-2xl font-bold">{stat.value}</p>
-                                <p className="text-sm text-white/50">{stat.label}</p>
-                            </div>
-                        ))}
-                    </div>
+                    </>
+                }
+            >
+                <div className="flex gap-6 pt-4">
+                    {[
+                        { label: "Businesses", value: "500+" },
+                        { label: "Employees", value: "10k+" },
+                        { label: "Payrolls Run", value: "50k+" },
+                    ].map((stat) => (
+                        <div key={stat.label}>
+                            <p className="text-2xl font-bold">{stat.value}</p>
+                            <p className="text-sm text-white/60">{stat.label}</p>
+                        </div>
+                    ))}
                 </div>
-
-                <p className="text-sm text-white/40">
-                    © {new Date().getFullYear()} AU Payroll. All rights reserved.
-                </p>
-            </motion.div>
+            </AuthBrandPanel>
 
             {/* Right Panel — Login Form */}
             <motion.div
@@ -147,15 +129,10 @@ export default function LoginPage() {
             >
                 <div className="w-full max-w-md space-y-8">
                     {/* Mobile Logo */}
-                    <div className="lg:hidden flex items-center gap-3 mb-8">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--brand))] text-white font-bold text-lg">
-                            AP
-                        </div>
-                        <span className="text-xl font-bold">AU Payroll</span>
-                    </div>
+                    <BrandLockup className="mb-8 lg:hidden" />
 
                     <div className="space-y-2">
-                        <h1 className="text-3xl font-bold tracking-tight bg-linear-to-br from-[hsl(var(--foreground))] to-[hsl(var(--brand))] bg-clip-text text-transparent">
+                        <h1 className="text-3xl font-bold tracking-tight">
                             Welcome back
                         </h1>
                         <p className="text-[hsl(var(--muted-foreground))]">
@@ -208,7 +185,7 @@ export default function LoginPage() {
                         </div>
                         <div className="relative flex justify-center text-xs uppercase">
                             <span className="bg-[hsl(var(--background))] px-2 text-[hsl(var(--muted-foreground))]">
-                                New to AU Payroll?
+                                New to RetailOps AU?
                             </span>
                         </div>
                     </div>

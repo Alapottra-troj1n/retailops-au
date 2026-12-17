@@ -1,5 +1,5 @@
 // ============================================
-// Australia Payroll System — Database TypeScript Types
+// RetailOps AU — Database TypeScript Types
 // Matches Supabase PostgreSQL schema exactly
 // ============================================
 

@@ -67,7 +67,7 @@ export function IosInstallPrompt({ isOpen, onClose }: IosInstallPromptProps) {
                     <Smartphone size={32} />
                   </div>
 
-                  <h3 className="mb-2 text-xl font-bold">Install AU Payroll</h3>
+                  <h3 className="mb-2 text-xl font-bold">Install RetailOps AU</h3>
                   <p className="mb-2 text-sm text-[hsl(var(--muted-foreground))]">
                     Install this app on your iPhone for a better experience and real-time notifications.
                   </p>

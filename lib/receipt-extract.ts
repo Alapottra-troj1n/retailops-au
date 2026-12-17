@@ -633,7 +633,7 @@ class OpenRouterReceiptExtractor implements ReceiptExtractor {
                     'Content-Type': 'application/json',
                     // ASCII only: fetch rejects any header byte above 255, and an em
                     // dash here once stopped every request from being sent at all.
-                    'X-Title': 'AU Payroll - docket reader',
+                    'X-Title': 'RetailOps AU - docket reader',
                     ...(process.env.NEXT_PUBLIC_APP_URL ? { 'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL } : {}),
                 },
                 body: JSON.stringify({

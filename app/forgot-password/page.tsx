@@ -10,6 +10,8 @@ import { toast } from "sonner";
 import { ArrowLeft, Mail } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { getPublicSiteUrl } from "@/lib/utils/url";
+import { AuthBrandPanel } from "@/components/brand/auth-panel";
+import { BrandLockup } from "@/components/brand/logo";
 
 export default function ForgotPasswordPage() {
     const router = useRouter();
@@ -51,36 +53,16 @@ export default function ForgotPasswordPage() {
     return (
         <div className="flex min-h-screen">
             {/* Left Panel — Branding (Same as Login) */}
-            <motion.div
-                initial={{ opacity: 0, x: -30 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.5 }}
-                className="hidden lg:flex lg:w-1/2 flex-col justify-between bg-[hsl(var(--sidebar))] text-white p-12"
-            >
-                <div>
-                    <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--sidebar-accent))] font-bold text-lg">
-                            AP
-                        </div>
-                        <span className="text-xl font-bold text-[hsl(var(--sidebar-accent))]">AU Payroll</span>
-                    </div>
-                </div>
-
-                <div className="space-y-6">
-                    <h2 className="text-4xl font-bold leading-tight text-[hsl(var(--sidebar-accent))]">
+            <AuthBrandPanel
+                title={
+                    <>
                         Secure access to your
                         <br />
-                        <span className="">account.</span>
-                    </h2>
-                    <p className="text-lg max-w-md text-[hsl(var(--sidebar-accent))]">
-                        Reset your password to regain access to your dashboard, rosters, and timesheets.
-                    </p>
-                </div>
-
-                <p className="text-sm text-white/40">
-                    © {new Date().getFullYear()} AU Payroll. All rights reserved.
-                </p>
-            </motion.div>
+                        account.
+                    </>
+                }
+                description="Reset your password to regain access to your dashboard, rosters, and timesheets."
+            />
 
             {/* Right Panel — Form */}
             <motion.div
@@ -91,12 +73,7 @@ export default function ForgotPasswordPage() {
             >
                 <div className="w-full max-w-md space-y-8">
                     {/* Mobile Logo */}
-                    <div className="flex lg:hidden items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--brand))] text-white font-bold text-lg">
-                            AP
-                        </div>
-                        <span className="text-xl font-bold">AU Payroll</span>
-                    </div>
+                    <BrandLockup className="lg:hidden" />
 
                     <div className="space-y-2">
                         <h1 className="text-3xl font-bold tracking-tight">Forgot password?</h1>

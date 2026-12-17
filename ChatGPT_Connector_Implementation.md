@@ -66,7 +66,7 @@ None required. Optionally set `MCP_PUBLIC_URL` to pin the issuer origin; otherwi
 ## Owner setup in ChatGPT
 
 1. ChatGPT → Settings → Apps & Connectors → Advanced → Developer mode on. This needs a paid plan, and on Business/Enterprise an admin may need to allow it.
-2. Create a connector: name "AU Payroll", URL `https://<domain>/api/mcp`, auth OAuth.
+2. Create a connector: name "RetailOps AU", URL `https://<domain>/api/mcp`, auth OAuth.
 3. Sign in, press Allow, then ask, for example, "Who's working Saturday?" or "What's waiting for my approval?"
 
 ## Phase 2: changes, confirmed first (built 2026-11-18, migration 064)
@@ -124,7 +124,7 @@ The user saw that ChatGPT stayed view-only after Roster was set to Add & edit. T
 - **There was no copy tool,** so a week copy meant 20 separate add_shift prepare-and-confirm pairs.
 
 **Fix:**
-- **Refresh the connector.** In ChatGPT on the web, Settings → Apps/Plugins → AU Payroll → Refresh, or delete and re-add it.
+- **Refresh the connector.** In ChatGPT on the web, Settings → Apps/Plugins → RetailOps AU → Refresh, or delete and re-add it.
 - **New `copy_shifts` action** in `lib/whatsapp/actions.ts`, so ChatGPT and WhatsApp both get it:
   - Area Roster, need write.
   - Copies a date range to a new start date as **drafts**, keeping the person, times and tasks.

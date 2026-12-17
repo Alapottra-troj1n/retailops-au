@@ -27,7 +27,7 @@ export function PwaInstallBanner({ isVisible, onInstall, onClose }: PwaInstallBa
             </div>
             
             <div className="flex-1 min-w-0">
-              <h4 className="font-bold text-[hsl(var(--foreground))] truncate">Install AU Payroll</h4>
+              <h4 className="font-bold text-[hsl(var(--foreground))] truncate">Install RetailOps AU</h4>
               <p className="text-xs text-[hsl(var(--muted-foreground))] line-clamp-1">
                 Add to home screen for faster access and offline support.
               </p>

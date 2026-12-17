@@ -26,6 +26,7 @@ import { cn } from "@/lib/utils";
 import { usePWA } from "@/hooks/use-pwa";
 import { IosInstallPrompt } from "@/components/pwa/ios-install-prompt";
 import { PwaInstallBanner } from "@/components/pwa/pwa-install-banner";
+import { BrandLockup } from "@/components/brand/logo";
 import {
     PaperChecklist,
     PaperDocket,
@@ -157,10 +158,7 @@ const MODULES: Array<{ group: string; items: Array<{ icon: React.ReactNode; name
 
 function Mark({ small = false }: { small?: boolean }) {
     return (
-        <span className="flex items-center gap-2.5">
-            <span className={cn("grid place-items-center rounded-lg bg-[hsl(var(--brand))] font-bold text-white", small ? "h-8 w-8 text-[11px]" : "h-9 w-9 text-xs")}>AP</span>
-            <span className={cn("whitespace-nowrap font-bold tracking-tight", small ? "text-base" : "max-[419px]:sr-only text-lg")}>AU Payroll</span>
-        </span>
+        <BrandLockup size={small ? "sm" : "md"} wordClassName={small ? undefined : "max-[419px]:sr-only"} />
     );
 }
 
@@ -264,7 +262,7 @@ export default function LandingPage() {
             {/* Nav */}
             <header className="sticky top-0 z-40 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))]/90 backdrop-blur-md">
                 <nav className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-5 sm:px-8" aria-label="Main">
-                    <Link href="/" className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand)/0.3)]" aria-label="AU Payroll home">
+                    <Link href="/" className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--brand)/0.3)]" aria-label="RetailOps AU home">
                         <Mark />
                     </Link>
                     <div className="hidden items-center gap-1 text-sm md:flex">
@@ -292,7 +290,7 @@ export default function LandingPage() {
                             <span className="block text-[hsl(var(--brand))]">All from one app.</span>
                         </h1>
                         <p className="mt-6 max-w-[34rem] text-lg leading-relaxed text-[hsl(var(--muted-foreground))] sm:text-xl">
-                            For cafés, bars and independent grocers. The roster by the till, the fridge log on the clipboard, the docket in the safe — AU Payroll moves each one onto your team&apos;s phones, and puts the result in front of you.
+                            For cafés, bars and independent grocers. The roster by the till, the fridge log on the clipboard, the docket in the safe — RetailOps AU moves each one onto your team&apos;s phones, and puts the result in front of you.
                         </p>
                         <div className="mt-9 flex flex-col gap-3 sm:flex-row">
                             <Link href="/register" className={cn(btnPrimary, "h-12 rounded-xl px-6 text-base")}>
@@ -317,7 +315,7 @@ export default function LandingPage() {
                         </p>
                     </div>
 
-                    <div className="relative mx-auto w-full max-w-[640px]" aria-label="A paper roster beside the same week in the AU Payroll app" role="img">
+                    <div className="relative mx-auto w-full max-w-[640px]" aria-label="A paper roster beside the same week in the RetailOps AU app" role="img">
                         <div className="relative min-h-[min(820px,215vw)] sm:min-h-[640px]">
                             <div className="animate-landing-rise absolute left-0 top-4 [--rise:10px]">
                                 <PaperRoster tilt={-3} />
@@ -447,7 +445,7 @@ export default function LandingPage() {
                                 On every phone, without an app store.
                             </h2>
                             <p className="mt-5 text-lg leading-relaxed text-[hsl(var(--muted-foreground))]">
-                                Staff add AU Payroll to their home screen from the browser. It opens straight to their shifts, works one-handed mid-shift, and pushes the roster, swaps and approvals to them as they happen.
+                                Staff add RetailOps AU to their home screen from the browser. It opens straight to their shifts, works one-handed mid-shift, and pushes the roster, swaps and approvals to them as they happen.
                             </p>
                             <ul className="mt-7 space-y-3 text-base">
                                 <li className="flex items-center gap-3"><MonitorSmartphone size={18} className="text-[hsl(var(--brand))]" aria-hidden="true" />iPhone, Android and desktop</li>
@@ -497,7 +495,7 @@ export default function LandingPage() {
                         <Link href="/register" className="hover:text-[hsl(var(--foreground))]">Get started</Link>
                     </nav>
                     <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                        © <span suppressHydrationWarning>{new Date().getFullYear()}</span> AU Payroll. Built by Bevarlabs.
+                        © <span suppressHydrationWarning>{new Date().getFullYear()}</span> RetailOps AU. Built by Bevarlabs.
                     </p>
                 </div>
             </footer>

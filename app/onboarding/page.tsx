@@ -10,6 +10,7 @@ import { Loader2, Store, Fan } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { PayrollDetailsFields } from "@/components/payroll/payroll-details-fields";
+import { BrandMark } from "@/components/brand/logo";
 
 export default function OnboardingPage() {
     const router = useRouter();
@@ -326,7 +327,7 @@ export default function OnboardingPage() {
     if (checkingStatus) {
         return (
             <div className="flex min-h-screen items-center justify-center bg-gray-50">
-                <Loader2 className="h-10 w-10 animate-spin text-[#3B28A2]" />
+                <Loader2 className="h-10 w-10 animate-spin text-[hsl(var(--brand))]" />
             </div>
         );
     }
@@ -334,12 +335,12 @@ export default function OnboardingPage() {
     if (accessDenied) {
         return (
             <div className="flex min-h-screen flex-col items-center justify-center bg-gray-50 px-6 text-center">
-                <Fan className="h-12 w-12 text-[#FF4A4A] mb-4" />
-                <h1 className="text-xl font-bold text-[#261C7F] mb-2">No Invitation Found</h1>
+                <Fan className="h-12 w-12 text-[hsl(var(--danger))] mb-4" />
+                <h1 className="text-xl font-bold text-[hsl(var(--foreground))] mb-2">No Invitation Found</h1>
                 <p className="text-sm text-slate-600 max-w-sm mb-6">
                     This onboarding link appears to be invalid or has expired. Please check your email or contact your manager for a new invitation.
                 </p>
-                <Button onClick={() => router.push('/login')} className="bg-[#3724B3] hover:bg-[#261C7F]">
+                <Button onClick={() => router.push('/login')}>
                     Go to Login
                 </Button>
             </div>
@@ -349,17 +350,17 @@ export default function OnboardingPage() {
     return (
         <div className="flex min-h-screen w-full lg:flex-row flex-col">
             {/* Left Panel */}
-            <div className="lg:w-1/2 w-full bg-[#261C7F] text-white flex flex-col justify-center items-center p-8 lg:p-12 min-h-[40vh]">
+            <div className="lg:w-1/2 w-full bg-[hsl(var(--brand-deep))] text-white flex flex-col justify-center items-center p-8 lg:p-12 min-h-[40vh]">
                 <div className="w-full flex flex-col items-center max-w-sm mx-auto text-center space-y-7">
                     <div className="h-40 w-fit flex flex-col items-center justify-end relative pb-4">
                         <div className="flex gap-4 opacity-80 translate-y-2 translate-x-3">
                             <div className="w-10 h-3 bg-white rounded-full"></div>
                             <div className="w-6 h-3 bg-white rounded-full"></div>
                         </div>
-                        <Store size={100} className="text-[#FBA8BA] z-10" strokeWidth={1.5} />
+                        <Store size={100} className="text-white/90 z-10" strokeWidth={1.5} />
                     </div>
                     <h2 className="text-[17px] font-medium tracking-wide">
-                        Use AU Payroll System to:
+                        Use RetailOps AU to:
                     </h2>
                     <ul className="text-left text-[14px] leading-relaxed mx-auto space-y-2 opacity-90 pl-3">
                         <li className="flex gap-3">
@@ -384,15 +385,15 @@ export default function OnboardingPage() {
                     {/* Header */}
                     <div className="mb-8 space-y-2">
                         <div className="flex justify-center mb-6">
-                            <Fan className="text-[#FF4A4A] h-[42px] w-[42px] stroke-[2.5]" />
+                            <BrandMark className="h-12 w-12" />
                         </div>
-                        <h1 className="text-[20px] font-semibold tracking-tight text-[#261C7F]">
-                            {joinMode ? "Join Your Team" : `Join ${businessName} on`} <br />AU Payroll System
+                        <h1 className="text-[20px] font-semibold tracking-tight text-[hsl(var(--foreground))]">
+                            {joinMode ? "Join Your Team" : `Join ${businessName} on`} <br />RetailOps AU
                         </h1>
                         <p className="text-[#4B5563] text-[13.5px] leading-[1.6] pt-3 px-2">
                             {joinMode
                                 ? "Enter your details below to create an account and join your business."
-                                : `Your manager has invited you to start using AU Payroll System to simplify scheduling.`}
+                                : `Your manager has invited you to start using RetailOps AU to simplify scheduling.`}
                         </p>
                     </div>
 
@@ -473,7 +474,7 @@ export default function OnboardingPage() {
                             </div>
                             */}
 
-                            <Button type="submit" className="w-full h-11 text-[14px] font-medium bg-[#3724B3] hover:bg-[#261C7F] rounded-[8px] mt-4" loading={loading}>
+                            <Button type="submit" className="w-full h-11 text-[14px] font-medium rounded-[8px] mt-4" loading={loading}>
                                 Join & Complete Onboarding
                             </Button>
                         </form>
@@ -544,7 +545,7 @@ export default function OnboardingPage() {
                             />
 
                             <div className="pt-2 flex flex-col items-center">
-                                <Button type="submit" className="w-full h-11 text-[14px] font-medium bg-[#3724B3] hover:bg-[#261C7F] rounded-[8px]" loading={loading}>
+                                <Button type="submit" className="w-full h-11 text-[14px] font-medium rounded-[8px]" loading={loading}>
                                     Join {businessName}
                                 </Button>
                                 <p className="mt-5 text-[11px] text-[#6B7280] text-center">
