@@ -1,11 +1,25 @@
 import { SupabaseClient } from '@supabase/supabase-js';
-import { ChecklistTemplateItem, ShiftChecklistItem, ShiftChecklistItemInsert, ShiftChecklistItemStatus, ShiftTaskAttachSource } from '@/types/database';
+import { ChecklistTemplateItem, ShiftChecklistItem, ShiftChecklistItemInsert, ShiftChecklistItemStatus, ShiftTaskAttachSource, ShopTask } from '@/types/database';
 import { createNotification } from '@/lib/notifications';
 import { validateOrderCompletion, fetchOrderReports, categoryOrdersOnDate } from './order-guide-engine';
 import { getBusinessTimezone } from '@/lib/auth';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
-import { businessNow, hasShiftStarted } from '@/lib/business-time';
+import { businessNow, hasShiftStarted, normalizeLocalTimestamp } from '@/lib/business-time';
+import {
+    blocksClockOut,
+    carriesOverOnto,
+    describeDueTime,
+    monthlyOccurrence,
+    monthlyOccurrenceForShift,
+    parseDueTimes,
+    parseMonthlyWindow,
+    REMIND_EVERY_DEFAULT_MINUTES,
+    shiftCopyKey,
+    timedOccurrencesForShift,
+    type ShiftSpan,
+    type TaskOccurrence,
+} from '@/lib/scheduled-tasks';
 
 /**
  * Core engine for the Shift Checklist System
@@ -118,17 +132,21 @@ export function effectiveAttachSource(item: { attach_source?: ShiftTaskAttachSou
  * wanted" can be decided without comparing text. Order tasks are one per
  * category; other template tasks are one per template item.
  */
-export function shiftTaskKey(item: { order_category_id?: string | null; source_item_id?: string | null }): string | null {
+export function shiftTaskKey(item: { order_category_id?: string | null; source_item_id?: string | null; occurrence_key?: string | null }): string | null {
     if (item.order_category_id) return `cat:${item.order_category_id}`;
-    if (item.source_item_id) return `item:${item.source_item_id}`;
+    // A timed or monthly task is one copy per occurrence (migration 069):
+    // the start-of-day and the 12:00 fridge check are two tasks on one shift.
+    if (item.source_item_id) return item.occurrence_key ? `item:${item.source_item_id}@${item.occurrence_key}` : `item:${item.source_item_id}`;
     return null;
 }
 
 /** The ChecklistTemplateItem fields the task rules read. */
 export type TemplateItemRow = Pick<ChecklistTemplateItem, 'item_id' | 'template_id' | 'task_text' | 'instructions' | 'is_required' | 'sort_order'>
-    & Partial<Pick<ChecklistTemplateItem, 'is_active' | 'proof_image_required' | 'item_type' | 'compliance_template_id'>>;
+    & Partial<Pick<ChecklistTemplateItem, 'is_active' | 'proof_image_required' | 'item_type' | 'compliance_template_id' | 'due_times' | 'remind_every_minutes'>>;
 
-type TemplateRow = { template_id: string; category?: string | null; description?: string | null; selected_categories?: string[] | null; is_active?: boolean | null };
+/** A Monthly template's deadline window (migration 069). All null = an old-style Monthly template. */
+type WindowFields = { window_start_day?: number | null; window_due_day?: number | null; window_due_time?: string | null };
+type TemplateRow = { template_id: string; category?: string | null; description?: string | null; selected_categories?: string[] | null; is_active?: boolean | null } & WindowFields;
 type CategoryRow = { category_id: string; category_name: string; responsible_role?: string | null; order_days?: string[] | null };
 
 /** Switched-off templates (ChecklistTemplate.is_active = false) give no tasks. */
@@ -144,17 +162,18 @@ export function defaultOrderTaskInstructions(categoryName: string, categoryId: s
     return `Complete product order checklist tasks for ${categoryName}. [category_id:${categoryId}]`;
 }
 type ExistingTaskRow = Pick<ShiftChecklistItem, 'checklist_item_id' | 'shift_id' | 'status' | 'task_text' | 'sort_order' | 'source_template_id' | 'source_item_id' | 'proof_image_url'>
-    & Pick<ShiftChecklistItem, 'order_category_id' | 'attach_source' | 'compliance_submission_id'>;
+    & Pick<ShiftChecklistItem, 'order_category_id' | 'attach_source' | 'compliance_submission_id' | 'occurrence_key'>;
 type ShiftRow = {
     shift_id: string;
     shift_type: string | null;
     shift_date: string;
     start_time: string | null;
+    end_time?: string | null;
     employee_id: string | null;
     Employee: { role?: string | null; user_id?: string | null } | null;
 };
 
-export interface TaskTemplateInput {
+export interface TaskTemplateInput extends WindowFields {
     template_id: string;
     category?: string | null;
     description?: string | null;
@@ -162,6 +181,37 @@ export interface TaskTemplateInput {
     /** type_default templates obey their schedule; manual ones were chosen for this shift. */
     source: 'type_default' | 'manual';
 }
+
+/** A pending monthly ShopTask from an earlier period that is carried over (migration 069). */
+export interface CarryOverTask {
+    source_item_id: string;
+    source_template_id: string | null;
+    kind: 'timed' | 'monthly';
+    period_key: string;
+    occurrence_key: string;
+    opens_local: string;
+    due_local: string;
+    overdue_local: string;
+    status: string;
+}
+
+/**
+ * What a shift needs to receive timed and monthly-window tasks (migration 069):
+ * its own times, the same-date shifts that carry each template (to find the
+ * day's opening), and unfinished monthly tasks that carry over.
+ */
+export interface ScheduleContext {
+    shift: ShiftSpan;
+    dayShiftsForTemplate: Record<string, ShiftSpan[]>;
+    carryOver: CarryOverTask[];
+}
+
+/**
+ * A task the builder wants on a shift. `occurrence` is set on timed and
+ * monthly-window tasks: linkShopTasks turns it into the shared ShopTask and
+ * drops it before the row is written.
+ */
+export type PlannedTask = ShiftChecklistItemInsert & { occurrence?: TaskOccurrence };
 
 /**
  * The template tasks a shift should carry, in display order. Pure: callers load
@@ -175,41 +225,88 @@ export function buildTemplateTasks(input: {
     templates: TaskTemplateInput[];
     templateItems: TemplateItemRow[];
     categories: CategoryRow[];
-}): ShiftChecklistItemInsert[] {
-    const { shiftId, businessId, shiftDate, empRole, templates, templateItems, categories } = input;
+    /**
+     * Needed for timed tasks and monthly-window templates (migration 069).
+     * Without it those are left out; every other task is built as before.
+     */
+    schedule?: ScheduleContext | null;
+}): PlannedTask[] {
+    const { shiftId, businessId, shiftDate, empRole, templates, templateItems, categories, schedule } = input;
     const order = templates.map(t => t.template_id);
-    const out: ShiftChecklistItemInsert[] = [];
+    const out: PlannedTask[] = [];
     let sort = 0;
 
-    // 1. General templates: copy their active items.
+    const windowOf = (t: TaskTemplateInput) => (t.category === 'monthly' ? parseMonthlyWindow(t) : null);
+
+    // 1. General templates: copy their active items. A Monthly template with a
+    //    window runs on every shift in the window instead of on one day.
     const general = templates.filter(t => t.category !== 'ordering')
-        .filter(t => t.source === 'manual' || templateRunsOnDate(t, shiftDate));
-    const generalSource = new Map(general.map(t => [t.template_id, t.source]));
+        .filter(t => {
+            if (t.source === 'manual') return true;
+            const w = windowOf(t);
+            if (w) return !!schedule && !!monthlyOccurrenceForShift(w, schedule.shift);
+            return templateRunsOnDate(t, shiftDate);
+        });
+    const generalById = new Map(general.map(t => [t.template_id, t]));
     const items = templateItems
-        .filter(i => generalSource.has(i.template_id) && i.is_active !== false)
+        .filter(i => generalById.has(i.template_id) && i.is_active !== false)
         .sort((a, b) => {
             const byTemplate = order.indexOf(a.template_id) - order.indexOf(b.template_id);
             return byTemplate !== 0 ? byTemplate : (a.sort_order ?? 0) - (b.sort_order ?? 0);
         });
+    const rowFor = (item: TemplateItemRow, source: 'type_default' | 'manual'): ShiftChecklistItemInsert => ({
+        shift_id: shiftId,
+        business_id: businessId,
+        task_text: item.task_text,
+        instructions: item.instructions,
+        is_required: item.is_required,
+        proof_image_required: item.proof_image_required || false,
+        sort_order: sort++,
+        status: 'pending',
+        reason: null,
+        completed_by: null,
+        completed_at: null,
+        source_template_id: item.template_id,
+        source_item_id: item.item_id,
+        item_type: item.item_type || 'task',
+        compliance_template_id: item.compliance_template_id || null,
+        attach_source: source,
+    });
+    const withOccurrence = (row: ShiftChecklistItemInsert, occ: TaskOccurrence): PlannedTask =>
+        ({ ...row, occurrence_key: shiftCopyKey(occ), occurrence: occ });
+
     for (const item of items) {
-        out.push({
-            shift_id: shiftId,
-            business_id: businessId,
-            task_text: item.task_text,
-            instructions: item.instructions,
-            is_required: item.is_required,
-            proof_image_required: item.proof_image_required || false,
-            sort_order: sort++,
-            status: 'pending',
-            reason: null,
-            completed_by: null,
-            completed_at: null,
-            source_template_id: item.template_id,
-            source_item_id: item.item_id,
-            item_type: item.item_type || 'task',
-            compliance_template_id: item.compliance_template_id || null,
-            attach_source: generalSource.get(item.template_id)!,
-        });
+        const t = generalById.get(item.template_id)!;
+        const w = windowOf(t);
+        const dueTimes = parseDueTimes(item.due_times);
+        if (w) {
+            // Monthly deadline task: one shared task for the month.
+            if (!schedule) continue;
+            const occ = t.source === 'manual' ? monthlyOccurrence(w, shiftDate.slice(0, 10)) : monthlyOccurrenceForShift(w, schedule.shift);
+            if (occ) out.push(withOccurrence(rowFor(item, t.source), occ));
+        } else if (dueTimes.length > 0) {
+            // Timed task: one copy per due time the shift is working at.
+            if (!schedule) continue;
+            for (const occ of timedOccurrencesForShift(dueTimes, schedule.shift, schedule.dayShiftsForTemplate[item.template_id] ?? [])) {
+                out.push(withOccurrence(rowFor(item, t.source), occ));
+            }
+        } else {
+            out.push(rowFor(item, t.source));
+        }
+    }
+
+    // 1b. Unfinished monthly tasks carried over from an earlier window, onto
+    //     shifts whose type (or a manual attachment) still brings the template.
+    if (schedule) {
+        const sourceOf = new Map(templates.map(t => [t.template_id, t.source]));
+        for (const c of schedule.carryOver) {
+            const source = c.source_template_id ? sourceOf.get(c.source_template_id) : undefined;
+            const item = templateItems.find(i => i.item_id === c.source_item_id && i.is_active !== false);
+            if (!source || !item || !carriesOverOnto(c, schedule.shift)) continue;
+            const occ: TaskOccurrence = { kind: c.kind, occurrence_key: c.occurrence_key, period_key: c.period_key, opens_local: c.opens_local, due_local: c.due_local, overdue_local: c.overdue_local };
+            if (out.some(o => o.source_item_id === item.item_id && o.occurrence_key === shiftCopyKey(occ))) continue;
+            out.push(withOccurrence(rowFor(item, source), occ));
+        }
     }
 
     // 2. Ordering templates: one task per order category the employee may do,
@@ -259,6 +356,213 @@ export function buildTemplateTasks(input: {
     return out;
 }
 
+// ============================================================================
+// Shared tasks: timed checks and monthly deadline tasks (migration 069)
+// ============================================================================
+
+type ScheduleShift = ShiftSpan & { shift_type: string | null };
+
+/** Do these templates need a ScheduleContext at all? Only when one has due times or a monthly window. */
+function needsSchedule(templates: TaskTemplateInput[] | TemplateRow[], templateItems: TemplateItemRow[]): boolean {
+    return templateItems.some(i => parseDueTimes(i.due_times).length > 0)
+        || (templates as TemplateRow[]).some(t => t.category === 'monthly' && !!parseMonthlyWindow(t));
+}
+
+/**
+ * Loads what timed and monthly-window tasks need for each shift: the
+ * same-date shifts carrying each template (for the day's opening) and the
+ * unfinished monthly tasks that carry over. Returns null — and reads nothing —
+ * when no template uses either, so every other shift is built as before.
+ */
+export async function loadScheduleContexts(input: {
+    supabase: SupabaseClient;
+    businessId: string;
+    shifts: ScheduleShift[];
+    templates: TemplateRow[];
+    templateItems: TemplateItemRow[];
+    /** shift type → mapped template ids. Read here when not given. */
+    mappedByType?: Map<string, string[]> | null;
+    /** Templates attached by hand per shift, which also count as "carrying" them. */
+    manualByShift?: Record<string, string[]>;
+}): Promise<Map<string, ScheduleContext> | null> {
+    const { supabase, businessId, shifts, templates, templateItems } = input;
+    if (shifts.length === 0 || !needsSchedule(templates, templateItems)) return null;
+
+    const startOfDayTemplates = new Set(
+        templateItems.filter(i => parseDueTimes(i.due_times).some(d => d.type === 'shift_start')).map(i => i.template_id)
+    );
+    const windowed = templates.filter(t => t.category === 'monthly' && !!parseMonthlyWindow(t)).map(t => t.template_id);
+
+    let mappedByType = input.mappedByType ?? null;
+    if (!mappedByType && startOfDayTemplates.size > 0) {
+        const { data, error } = await supabase
+            .from('ShiftTypeTemplateDefault')
+            .select('shift_type, template_id')
+            .eq('business_id', businessId);
+        if (error) throw error;
+        mappedByType = new Map();
+        for (const m of data || []) {
+            const type = String(m.shift_type).toLowerCase();
+            mappedByType.set(type, [...(mappedByType.get(type) || []), m.template_id]);
+        }
+    }
+
+    // Same-date shifts, for the day's opening. Only when a task is due at the start of the day.
+    let sameDates: ScheduleShift[] = [];
+    if (startOfDayTemplates.size > 0) {
+        const dates = Array.from(new Set(shifts.map(s => s.shift_date.slice(0, 10))));
+        const { data, error } = await supabase
+            .from('Shift')
+            .select('shift_id, shift_type, shift_date, start_time, end_time')
+            .eq('business_id', businessId)
+            .in('shift_date', dates);
+        if (error) throw error;
+        sameDates = (data || []) as ScheduleShift[];
+    }
+
+    // Unfinished monthly tasks, read with the admin client (ShopTask has no write
+    // policies, and reads are the same business either way).
+    let carry: CarryOverTask[] = [];
+    if (windowed.length > 0) {
+        const { data, error } = await createAdminClient()
+            .from('ShopTask')
+            .select('source_item_id, source_template_id, kind, period_key, occurrence_key, opens_local, due_local, overdue_local, status')
+            .eq('business_id', businessId)
+            .eq('kind', 'monthly')
+            .eq('status', 'pending')
+            .in('source_template_id', windowed);
+        if (error) throw error;
+        carry = (data || []) as CarryOverTask[];
+    }
+
+    const carries = (s: ScheduleShift, templateId: string) =>
+        (mappedByType?.get(String(s.shift_type || '').toLowerCase()) || []).includes(templateId)
+        || (input.manualByShift?.[s.shift_id] || []).includes(templateId);
+
+    const out = new Map<string, ScheduleContext>();
+    for (const shift of shifts) {
+        const date = shift.shift_date.slice(0, 10);
+        const dayShiftsForTemplate: Record<string, ShiftSpan[]> = {};
+        for (const tid of startOfDayTemplates) {
+            // The shift's own current values win over what the database had.
+            const others = sameDates.filter(o => o.shift_id !== shift.shift_id && o.shift_date.slice(0, 10) === date && carries(o, tid));
+            dayShiftsForTemplate[tid] = [shift, ...others];
+        }
+        out.set(shift.shift_id, { shift, dayShiftsForTemplate, carryOver: carry });
+    }
+    return out;
+}
+
+const shopKey = (itemId: string, o: { period_key: string; occurrence_key: string }) => `${itemId}|${o.period_key}|${o.occurrence_key}`;
+
+/**
+ * Turns planned rows into rows ready to insert. Timed and monthly-window
+ * tasks get their shared ShopTask — created if this is the first shift to
+ * need it, otherwise reused — and take its current status, so a shift added
+ * after Alex ticked the 12:00 check shows it done. Every other row passes
+ * through unchanged. Pending shared tasks follow template edits and a moved
+ * opening time.
+ */
+export async function linkShopTasks(
+    businessId: string,
+    planned: PlannedTask[],
+    templateItems: TemplateItemRow[],
+    /**
+     * Wanted tasks the shifts already have: not inserted again, but their
+     * pending shared task still follows the template and a moved opening.
+     */
+    alreadyThere: PlannedTask[] = [],
+): Promise<ShiftChecklistItemInsert[]> {
+    const strip = (p: PlannedTask): ShiftChecklistItemInsert => {
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { occurrence, ...row } = p;
+        return row;
+    };
+    const scheduled = [...planned, ...alreadyThere].filter(p => p.occurrence && p.source_item_id);
+    if (scheduled.length === 0) return planned.map(strip);
+
+    const admin = createAdminClient();
+    const wanted = new Map<string, Record<string, unknown>>();
+    for (const p of scheduled) {
+        const o = p.occurrence!;
+        const key = shopKey(p.source_item_id!, o);
+        if (wanted.has(key)) continue;
+        const item = templateItems.find(i => i.item_id === p.source_item_id);
+        wanted.set(key, {
+            business_id: businessId,
+            source_item_id: p.source_item_id,
+            source_template_id: p.source_template_id ?? null,
+            task_text: p.task_text,
+            kind: o.kind,
+            period_key: o.period_key,
+            occurrence_key: o.occurrence_key,
+            opens_local: o.opens_local,
+            due_local: o.due_local,
+            overdue_local: o.overdue_local,
+            is_required: !!p.is_required,
+            remind_every_minutes: item?.remind_every_minutes ?? REMIND_EVERY_DEFAULT_MINUTES,
+        });
+    }
+
+    const itemIds = Array.from(new Set(scheduled.map(p => p.source_item_id!)));
+    const periods = Array.from(new Set(scheduled.map(p => p.occurrence!.period_key)));
+    const load = async () => {
+        const { data, error } = await admin
+            .from('ShopTask')
+            .select('*')
+            .eq('business_id', businessId)
+            .in('source_item_id', itemIds)
+            .in('period_key', periods);
+        if (error) throw error;
+        return new Map(((data || []) as ShopTask[]).map(r => [shopKey(r.source_item_id, r), r]));
+    };
+
+    let have = await load();
+    const missing = Array.from(wanted.entries()).filter(([k]) => !have.has(k)).map(([, v]) => v);
+    if (missing.length > 0) {
+        // Two shifts saved at once both see "missing": the unique key keeps one.
+        const { error } = await admin
+            .from('ShopTask')
+            .upsert(missing, { onConflict: 'business_id,source_item_id,period_key,occurrence_key', ignoreDuplicates: true });
+        if (error) throw error;
+        have = await load();
+    }
+
+    // A pending shared task follows its template and the day's opening.
+    const FOLLOW = ['task_text', 'is_required', 'remind_every_minutes', 'opens_local', 'due_local', 'overdue_local'] as const;
+    const same = (a: unknown, b: unknown, f: string) =>
+        f.endsWith('_local') ? normalizeLocalTimestamp(String(a)) === normalizeLocalTimestamp(String(b)) : a === b;
+    for (const [key, w] of wanted) {
+        const r = have.get(key);
+        if (!r || r.status !== 'pending') continue;
+        const patch: Record<string, unknown> = {};
+        for (const f of FOLLOW) if (!same(r[f], w[f], f)) patch[f] = w[f];
+        if (Object.keys(patch).length === 0) continue;
+        const { error } = await admin
+            .from('ShopTask')
+            .update({ ...patch, updated_at: new Date().toISOString() })
+            .eq('shop_task_id', r.shop_task_id)
+            .eq('status', 'pending');
+        if (error) throw error;
+        Object.assign(r, patch);
+    }
+
+    return planned.map(p => {
+        const row = strip(p);
+        if (!p.occurrence || !p.source_item_id) return row;
+        const r = have.get(shopKey(p.source_item_id, p.occurrence));
+        if (!r) throw new Error(`[ChecklistEngine] Shared task missing for ${p.source_item_id} ${p.occurrence.period_key} ${p.occurrence.occurrence_key}`);
+        return {
+            ...row,
+            shop_task_id: r.shop_task_id,
+            status: r.status,
+            reason: r.reason ?? null,
+            completed_by: r.completed_by ?? null,
+            completed_at: r.completed_at ?? null,
+        };
+    });
+}
+
 /**
  * Copies the default template tasks for a shift's type onto a new shift.
  * The tasks are a snapshot; resyncShiftTasks brings them back in line when the
@@ -282,9 +586,10 @@ export async function copyTemplateTasksToShift(
 
         const templateIds = mappings.map(m => m.template_id);
 
+        // '*': also the monthly window (migration 069) where it exists.
         const { data: templates, error: templatesError } = await supabase
             .from('ChecklistTemplate')
-            .select('template_id, name, category, description, selected_categories, is_active')
+            .select('*')
             .eq('business_id', businessId)
             .in('template_id', templateIds);
 
@@ -297,7 +602,7 @@ export async function copyTemplateTasksToShift(
         const { data: shift, error: shiftError } = await supabase
             .from('Shift')
             .select(`
-                shift_date, employee_id,
+                shift_date, start_time, end_time, employee_id,
                 Employee:employee_id(
                     employee_id, first_name, last_name, role, user_id
                 )
@@ -358,6 +663,16 @@ export async function copyTemplateTasksToShift(
             .filter((t): t is TemplateRow => isTemplateActive(t))
             .map(t => ({ ...t, source: 'type_default' as const }));
 
+        // Timed and monthly-window tasks need the shift's times (migration 069).
+        const timed = shift as unknown as { start_time?: string | null; end_time?: string | null };
+        const contexts = await loadScheduleContexts({
+            supabase,
+            businessId,
+            shifts: [{ shift_id: shiftId, shift_type: shiftType, shift_date: String(shift.shift_date), start_time: timed.start_time ?? null, end_time: timed.end_time ?? null }],
+            templates: ordered,
+            templateItems: templateItems || [],
+        });
+
         const wanted = buildTemplateTasks({
             shiftId,
             businessId,
@@ -366,14 +681,15 @@ export async function copyTemplateTasksToShift(
             templates: ordered,
             templateItems: templateItems || [],
             categories,
+            schedule: contexts?.get(shiftId) ?? null,
         });
         if (wanted.length === 0) return;
 
         // Never add a task the shift already has (a retried create, or a task
-        // someone attached in between).
+        // someone attached in between). '*' includes occurrence_key where it exists.
         const { data: existing } = await supabase
             .from('ShiftChecklistItem')
-            .select('task_text, order_category_id, source_item_id, sort_order')
+            .select('*')
             .eq('shift_id', shiftId);
         const existingKeys = new Set((existing || []).map(e => shiftTaskKey(e)).filter(Boolean));
         const existingTexts = new Set((existing || []).map(e => e.task_text));
@@ -387,9 +703,10 @@ export async function copyTemplateTasksToShift(
             .map((w, index) => ({ ...w, sort_order: base + index }));
         if (newItems.length === 0) return;
 
+        const rows = await linkShopTasks(businessId, newItems, templateItems || []);
         const { error: insertError } = await supabase
             .from('ShiftChecklistItem')
-            .insert(newItems)
+            .insert(rows)
             .select();
 
         if (insertError) throw insertError;
@@ -582,7 +899,7 @@ export async function resyncShiftTasks(
 
         const { data: shifts, error: shiftError } = await supabase
             .from('Shift')
-            .select('shift_id, shift_type, shift_date, start_time, employee_id')
+            .select('shift_id, shift_type, shift_date, start_time, end_time, employee_id')
             .eq('business_id', businessId)
             .in('shift_id', chunk);
         if (shiftError) throw shiftError;
@@ -600,7 +917,8 @@ export async function resyncShiftTasks(
         const [existingRes, overrideRes] = await Promise.all([
             supabase
                 .from('ShiftChecklistItem')
-                .select('checklist_item_id, shift_id, status, task_text, sort_order, source_template_id, source_item_id, order_category_id, attach_source, proof_image_url, compliance_submission_id')
+                // '*': also occurrence_key (migration 069) where it exists.
+                .select('*')
                 .eq('business_id', businessId)
                 .in('shift_id', liveIds),
             supabase
@@ -679,7 +997,7 @@ export async function resyncShiftTasks(
             // through those templates (not by their own business_id, which
             // older writers may not set).
             const tplRes = await supabase.from('ChecklistTemplate')
-                .select('template_id, category, description, selected_categories, is_active')
+                .select('*') // also the monthly window (migration 069) where it exists
                 .eq('business_id', businessId)
                 .in('template_id', allTemplateIds);
             if (tplRes.error) throw tplRes.error;
@@ -708,8 +1026,20 @@ export async function resyncShiftTasks(
         }
         const templateById = new Map(templates.map(t => [t.template_id, t]));
 
+        // Timed and monthly-window tasks (migration 069). Null when no template uses them.
+        const contexts = await loadScheduleContexts({
+            supabase,
+            businessId,
+            shifts: live.map(s => ({ shift_id: s.shift_id, shift_type: s.shift_type, shift_date: String(s.shift_date), start_time: s.start_time, end_time: s.end_time ?? null })),
+            templates,
+            templateItems,
+            mappedByType,
+            manualByShift: Object.fromEntries(plan.map(p => [p.shift.shift_id, p.manual])),
+        });
+
         const toDelete: string[] = [];
-        const toInsert: ShiftChecklistItemInsert[] = [];
+        const toInsert: PlannedTask[] = [];
+        const keptScheduled: PlannedTask[] = [];
 
         for (const { shift, existing, defaults, manual } of plan) {
             const inputs: TaskTemplateInput[] = [
@@ -726,6 +1056,7 @@ export async function resyncShiftTasks(
                 templates: inputs,
                 templateItems,
                 categories,
+                schedule: contexts?.get(shift.shift_id) ?? null,
             });
 
             // "Still wanted" looks at every template, so a task another
@@ -763,6 +1094,7 @@ export async function resyncShiftTasks(
             for (const w of wanted) {
                 if (!inScopeTemplate(w.source_template_id)) continue;
                 const key = shiftTaskKey(w);
+                if (key && haveKeys.has(key) && w.occurrence) keptScheduled.push(w);
                 if (key && (haveKeys.has(key) || removedByManager.has(key))) continue;
                 if (w.order_category_id && haveTexts.has(w.task_text)) continue; // legacy unlinked twin
                 toInsert.push({ ...w, sort_order: nextSort++ });
@@ -787,7 +1119,7 @@ export async function resyncShiftTasks(
                 .in('checklist_item_id', toDelete.slice(d, d + 200));
             if (error) throw error;
         }
-        await insertTasksIgnoringDuplicates(supabase, toInsert);
+        await insertTasksIgnoringDuplicates(supabase, await linkShopTasks(businessId, toInsert, templateItems, keptScheduled));
     }
 
     return result;
@@ -852,28 +1184,48 @@ export async function getShiftChecklistProgress(shiftId: string, supabase: Supab
  * - Status is 'not_done' and reason is empty/missing
  */
 export async function validateClockOutChecklist(shiftId: string, supabase: SupabaseClient) {
-    const { data: items, error } = await supabase
+    // '*': also shop_task_id (migration 069) where it exists.
+    const { data, error } = await supabase
         .from('ShiftChecklistItem')
-        .select('task_text, status, reason, item_type')
+        .select('*')
         .eq('shift_id', shiftId)
         .eq('is_required', true);
 
     if (error) throw error;
+    const items = (data || []) as ShiftChecklistItem[];
 
-    const incompleteRequiredTasks = items?.filter(item =>
+    // Shared tasks (migration 069) follow their own rule: a monthly task never
+    // blocks; a timed check blocks only once it is overdue (15 min after it was
+    // due) and nobody has answered it. One not yet due never holds anyone.
+    const sharedIds = Array.from(new Set(items.map(i => i.shop_task_id).filter((id): id is string => !!id)));
+    const shopById = new Map<string, ShopTask>();
+    let nowLocal = '';
+    if (sharedIds.length > 0) {
+        const { data: shops } = await createAdminClient().from('ShopTask').select('*').in('shop_task_id', sharedIds);
+        for (const t of (shops || []) as ShopTask[]) shopById.set(t.shop_task_id, t);
+        nowLocal = businessNow(await getBusinessTimezone(items[0].business_id));
+    }
+
+    const incompleteRequiredTasks = items.filter(item => {
         // Sales Entry has its own gate (validateClockOutSales): it is 'pending'
         // while the owner has still to approve, which must not keep anyone at the kiosk.
-        item.item_type !== 'sales_entry' && (
-        item.status === 'pending' ||
-        (item.status === 'not_done' && (!item.reason || item.reason.trim() === '')))
-    ) || [];
+        if (item.item_type === 'sales_entry') return false;
+        const shop = item.shop_task_id ? shopById.get(item.shop_task_id) : undefined;
+        if (shop) return blocksClockOut({ ...shop, is_required: item.is_required }, nowLocal);
+        return item.status === 'pending' ||
+            (item.status === 'not_done' && (!item.reason || item.reason.trim() === ''));
+    });
 
     const pendingCount = incompleteRequiredTasks.length;
 
     return {
         blocked: pendingCount > 0,
         pendingCount,
-        pendingTasks: incompleteRequiredTasks.map(i => i.task_text)
+        // An overdue check says which one: "Fridge check (12:00 pm, overdue)".
+        pendingTasks: incompleteRequiredTasks.map(i => {
+            const shop = i.shop_task_id ? shopById.get(i.shop_task_id) : undefined;
+            return shop ? `${i.task_text} (${describeDueTime(shop.occurrence_key)}, overdue)` : i.task_text;
+        }),
     };
 }
 
@@ -1266,7 +1618,7 @@ type TemplateScope = {
     description?: string | null;
     selected_categories?: string[] | null;
     is_active?: boolean | null;
-};
+} & WindowFields;
 
 /** Did a template edit change which tasks the template gives which shifts? */
 export function templateScopeChanged(before: TemplateScope, after: TemplateScope): boolean {
@@ -1276,7 +1628,11 @@ export function templateScopeChanged(before: TemplateScope, after: TemplateScope
         // The schedule day of weekly / fortnightly / monthly templates lives in the description.
         || (before.description ?? null) !== (after.description ?? null)
         || !sameList(before.selected_categories, after.selected_categories)
-        || (before.is_active !== false) !== (after.is_active !== false);
+        || (before.is_active !== false) !== (after.is_active !== false)
+        // The monthly deadline window (migration 069).
+        || (before.window_start_day ?? null) !== (after.window_start_day ?? null)
+        || (before.window_due_day ?? null) !== (after.window_due_day ?? null)
+        || String(before.window_due_time ?? '').slice(0, 5) !== String(after.window_due_time ?? '').slice(0, 5);
 }
 
 type CategoryScope = {

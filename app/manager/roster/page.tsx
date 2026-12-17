@@ -2,6 +2,8 @@
 
 import React, { useState, useMemo, useCallback, useRef } from "react";
 import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
+import { isNewFeature } from "@/lib/new-features";
+import { withLateReason } from "@/components/shifts/late-reason-prompt";
 import { SALES_ENTRY_DEFAULT_INSTRUCTIONS, SALES_ENTRY_DEFAULT_TEXT } from "@/lib/sales-entry";
 import { SalesEntryCompact } from "@/components/sales-entry/sales-entry-compact";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -1247,7 +1249,8 @@ export default function ManagerRosterPage() {
 
     const updateTaskMutation = useMutation({
         mutationFn: ({ itemId, data }: { itemId: string, data: any }) =>
-            apiPatch(`/shift/${editingShiftId}/checklist/${itemId}`, data),
+            // A shared check ticked more than an hour late asks for a reason first (migration 069).
+            withLateReason((late_reason) => apiPatch(`/shift/${editingShiftId}/checklist/${itemId}`, late_reason ? { ...data, late_reason } : data)),
         onMutate: async ({ itemId, data }) => {
             const shiftId = editingShiftId;
             if (!shiftId) return;
@@ -2509,13 +2512,13 @@ if (noDevice.length > 0) {
                                                     })}
                                                 >
                                                     <Receipt size={15} />
-                                                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[hsl(var(--brand))] ring-2 ring-white" />
+                                                    {isNewFeature("sales_entry") && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[hsl(var(--brand))] ring-2 ring-white" />}
                                                 </Button>
                                                 <div className="pointer-events-none absolute top-full right-0 mt-1.5 z-50 hidden md:group-hover/tip:flex flex-col items-end">
                                                     <div className="w-1.5 h-1.5 bg-slate-900 rotate-45 -mb-1 mr-3" />
                                                     <span className="px-2 py-1 text-[10px] font-bold tracking-wide text-white bg-slate-900 rounded-md shadow-lg whitespace-nowrap flex items-center gap-1.5">
                                                         <span>Sales Entry</span>
-                                                        <span className="px-1 py-0.5 rounded bg-[hsl(var(--brand))] text-[8px] font-black uppercase text-white leading-none">NEW</span>
+                                                        {isNewFeature("sales_entry") && <span className="px-1 py-0.5 rounded bg-[hsl(var(--brand))] text-[8px] font-black uppercase text-white leading-none">NEW</span>}
                                                     </span>
                                                 </div>
                                             </div>

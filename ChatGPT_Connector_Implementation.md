@@ -184,3 +184,8 @@ The user saw that ChatGPT stayed view-only after Roster was set to Add & edit. T
 **After deploying:** refresh the connector in ChatGPT (or remove and re-add it) so it fetches the new tool list. Nothing was run against the live database except a read of the Business levels. A real save from ChatGPT is untested.
 
 `tsc` is clean and all 2105 tests pass.
+
+## 2026-12-17 — Shared checks (timed and monthly tasks)
+
+- `get_task_progress` returns `shared_checks`, and `set_task_status` takes `late_reason` with the same rules as the app (Task_Scheduling_Plan.md phase 5).
+- Refresh the connector in ChatGPT after deploying.

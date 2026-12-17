@@ -100,7 +100,7 @@ export function SalesEntrySettingsCard() {
             >
                 <div className="space-y-1">
                     <CardTitle className="flex items-center gap-2 text-base font-bold">
-                        <Receipt size={20} /> Sales Entry <NewFeatureBadge />
+                        <Receipt size={20} /> Sales Entry <NewFeatureBadge feature="sales_entry" />
                     </CardTitle>
                     <CardDescription>
                         {clerks} clerk{clerks === 1 ? "" : "s"} per entry. Mismatch alert at ${threshold.toFixed(2)}.{" "}

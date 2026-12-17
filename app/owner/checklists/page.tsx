@@ -3,6 +3,9 @@
 import { DashboardLayout } from "@/components/layout";
 import { type PickableTaskType } from "@/components/sales-entry/task-type-picker";
 import { AddTemplateTaskDialog } from "@/components/checklists/add-template-task-dialog";
+import { TaskDueTimesChip } from "@/components/checklists/due-times-editor";
+import { TemplateCoverageWarning } from "@/components/checklists/template-coverage-warning";
+import { DEFAULT_MONTHLY_WINDOW, MonthlyScheduleFields, windowDraftOf, windowPayload, type MonthlyWindowDraft } from "@/components/checklists/monthly-schedule-fields";
 import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
 import { ORDER_TEMPLATE_TASK_MESSAGE } from "@/lib/sales-entry";
 import { Input } from "@/components/ui";
@@ -196,6 +199,9 @@ export default function ChecklistsPage() {
     const [editSelectedCategories, setEditSelectedCategories] = useState<string[]>([]);
     const [dialogSelectedCategories, setDialogSelectedCategories] = useState<string[]>([]);
     const [newTemplateScheduleDay, setNewTemplateScheduleDay] = useState("1");
+    // Monthly deadline window (migration 069): "On one day" or "By a deadline".
+    const [newTemplateWindow, setNewTemplateWindow] = useState<MonthlyWindowDraft>(DEFAULT_MONTHLY_WINDOW);
+    const [editTemplateWindow, setEditTemplateWindow] = useState<MonthlyWindowDraft>(DEFAULT_MONTHLY_WINDOW);
     const [editTemplateScheduleDay, setEditTemplateScheduleDay] = useState("1");
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editCategoryName, setEditCategoryName] = useState("");
@@ -284,6 +290,7 @@ export default function ChecklistsPage() {
             queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
             setIsCreateDialogOpen(false);
             setNewTemplate({ name: '', category: 'morning', description: '' });
+            setNewTemplateWindow(DEFAULT_MONTHLY_WINDOW);
             setNewSelectedCategories([]);
             setSelectedTemplateId(data.template_id);
         },
@@ -376,7 +383,16 @@ export default function ChecklistsPage() {
     const addItemMutation = useMutation({
         mutationFn: ({ id, data }: { id: string, data: any }) =>
             apiPost(`/checklist-templates/${id}/items`, data),
-        onSuccess: (_, variables) => {
+        onSuccess: (created: any, variables) => {
+            // Show the new task at once: the reload below takes a second or
+            // two (the server also updates upcoming shifts), and the list
+            // used to sit unchanged under the "Task added" toast meanwhile.
+            if (created?.item_id) {
+                queryClient.setQueryData(["checklist-template", variables.id], (old: any) =>
+                    old && Array.isArray(old.items) && !old.items.some((i: any) => i.item_id === created.item_id)
+                        ? { ...old, items: [...old.items, created] }
+                        : old);
+            }
             templateChanged(variables.id);
             toast.success("Task added");
             queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
@@ -545,7 +561,8 @@ export default function ChecklistsPage() {
 
         createTemplateMutation.mutate({
             ...newTemplate,
-            selected_categories: scheduleVal
+            selected_categories: scheduleVal,
+            ...(newTemplate.category === 'monthly' ? windowPayload(newTemplateWindow) : {}),
         });
     };
 
@@ -594,6 +611,7 @@ export default function ChecklistsPage() {
         setEditTemplateCategory(selectedTemplate.category);
         setEditTemplateDescription(selectedTemplate.description || "");
         setEditSelectedCategories(selectedTemplate.selected_categories || []);
+        setEditTemplateWindow(windowDraftOf(selectedTemplate));
         if (['weekly', 'fortnightly', 'monthly'].includes(selectedTemplate.category)) {
             setEditTemplateScheduleDay(selectedTemplate.selected_categories?.[0] || "1");
         } else {
@@ -623,7 +641,8 @@ export default function ChecklistsPage() {
                 category: editTemplateCategory,
                 description: editTemplateDescription.trim() || null,
                 is_active: selectedTemplate.is_active,
-                selected_categories: scheduleVal
+                selected_categories: scheduleVal,
+                ...(editTemplateCategory === 'monthly' ? windowPayload(editTemplateWindow) : {}),
             }
         });
     };
@@ -867,6 +886,7 @@ export default function ChecklistsPage() {
                                                         className={cn("transition-transform duration-200", isCollapsed ? "-rotate-90" : "")}
                                                     />
                                                     {cat.label}
+                                                    {cat.id === 'monthly' && <NewFeatureBadge feature="monthly_window" className="ml-1.5" />}
                                                 </span>
                                                 <span className="bg-[hsl(var(--muted))] px-1.5 py-0.5 rounded text-[8px]">{catTemplates.length}</span>
                                             </h3>
@@ -1021,7 +1041,7 @@ export default function ChecklistsPage() {
                                                 >
                                                     <Receipt size={14} aria-hidden="true" />
                                                     <span>Sales entry</span>
-                                                    <NewFeatureBadge />
+                                                    <NewFeatureBadge feature="sales_entry" />
                                                 </Button>
                                             </>
                                         )}
@@ -1108,6 +1128,8 @@ export default function ChecklistsPage() {
                         </div>
 
                         <TabsContent value="editor" className="flex-1 min-h-0 overflow-hidden flex flex-col m-0 p-0">
+                            {/* Timed checks nobody is rostered for (migration 069). */}
+                            {selectedTemplateId && <TemplateCoverageWarning templateId={selectedTemplateId} />}
                             {!selectedTemplateId ? (
                                 <div className="flex-1 flex flex-col items-center justify-center text-center p-12 animate-in fade-in duration-500">
                                     <div className="bg-[hsl(var(--brand-light))] p-6 rounded-3xl mb-6">
@@ -1482,7 +1504,7 @@ export default function ChecklistsPage() {
                                                                                                 {item.item_type === 'sales_entry' && (
                                                                                                     <div className="flex items-center gap-1">
                                                                                                         <SalesEntryChip />
-                                                                                                        <NewFeatureBadge />
+                                                                                                        <NewFeatureBadge feature="sales_entry" />
                                                                                                     </div>
                                                                                                 )}
                                                                                                 {/* A textarea that grows, not an input that clips: on a
@@ -1568,6 +1590,18 @@ export default function ChecklistsPage() {
                                                                                                     <Camera size={12} className={item.proof_image_required ? "text-blue-500" : "text-slate-400 opacity-60"} />
                                                                                                     <span>{item.proof_image_required ? "Photo Req" : "No Photo"}</span>
                                                                                                 </button>
+
+                                                                                                {/* Due times (migration 069): a shared check at set times. */}
+                                                                                                {item.item_type !== 'sales_entry' && (
+                                                                                                    <TaskDueTimesChip
+                                                                                                        item={item}
+                                                                                                        onSave={(fields) => updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: fields,
+                                                                                                        })}
+                                                                                                    />
+                                                                                                )}
 
                                                                                                 {/* Link Compliance Log action if not already */}
                                                                                                 {item.item_type !== 'compliance_log' && item.item_type !== 'sales_entry' && (
@@ -1952,6 +1986,7 @@ export default function ChecklistsPage() {
                                         )}
                                     >
                                         {cat.label}
+                                        {cat.id === 'monthly' && <NewFeatureBadge feature="monthly_window" className="ml-1.5" />}
                                     </button>
                                 ))}
                             </div>
@@ -1975,18 +2010,13 @@ export default function ChecklistsPage() {
                             </div>
                         )}
                         {newTemplate.category === 'monthly' && (
-                            <div className="space-y-1.5 animate-in fade-in duration-200">
-                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Month</label>
-                                <select
-                                    value={newTemplateScheduleDay}
-                                    onChange={(e) => setNewTemplateScheduleDay(e.target.value)}
-                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
-                                >
-                                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                                        <option key={day} value={day.toString()}>{day}{day === 1 ? 'st' : day === 2 ? 'nd' : day === 3 ? 'rd' : 'th'}</option>
-                                    ))}
-                                </select>
-                            </div>
+                            <MonthlyScheduleFields
+                                day={newTemplateScheduleDay}
+                                onDayChange={setNewTemplateScheduleDay}
+                                window={newTemplateWindow}
+                                onWindowChange={setNewTemplateWindow}
+                                idPrefix="new-tpl-month"
+                            />
                         )}
                         {newTemplate.category === 'ordering' && (
                             <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-[hsl(var(--muted))]/30">
@@ -2271,6 +2301,7 @@ export default function ChecklistsPage() {
                                         )}
                                     >
                                         {cat.label}
+                                        {cat.id === 'monthly' && <NewFeatureBadge feature="monthly_window" className="ml-1.5" />}
                                     </button>
                                 ))}
                             </div>
@@ -2294,18 +2325,13 @@ export default function ChecklistsPage() {
                             </div>
                         )}
                         {editTemplateCategory === 'monthly' && (
-                            <div className="space-y-1.5 animate-in fade-in duration-200">
-                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Month</label>
-                                <select
-                                    value={editTemplateScheduleDay}
-                                    onChange={(e) => setEditTemplateScheduleDay(e.target.value)}
-                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
-                                >
-                                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                                        <option key={day} value={day.toString()}>{day}{day === 1 ? 'st' : day === 2 ? 'nd' : day === 3 ? 'rd' : 'th'}</option>
-                                    ))}
-                                </select>
-                            </div>
+                            <MonthlyScheduleFields
+                                day={editTemplateScheduleDay}
+                                onDayChange={setEditTemplateScheduleDay}
+                                window={editTemplateWindow}
+                                onWindowChange={setEditTemplateWindow}
+                                idPrefix="edit-tpl-month"
+                            />
                         )}
                         {editTemplateCategory === 'ordering' && (
                             <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-[hsl(var(--muted))]/30">

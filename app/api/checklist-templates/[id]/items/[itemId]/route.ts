@@ -5,6 +5,7 @@ import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse } from '@/lib/api-helpers';
 import { syncTemplateItemUpdate, syncTemplateItemDelete, resyncTemplateShifts } from '@/lib/checklist-engine';
+import { readScheduleFields } from '@/lib/scheduled-task-fields';
 
 /**
  * PUT /api/checklist-templates/[id]/items/[itemId]
@@ -39,6 +40,9 @@ export async function PUT(
             return errorResponse(ORDER_TEMPLATE_TASK_MESSAGE, 400);
         }
 
+        const schedule = readScheduleFields(body, { itemType: body.item_type ?? existing?.item_type ?? 'task', templateCategory: parentCategory ?? null });
+        if ('error' in schedule) return errorResponse(schedule.error, 400);
+
         const { data: item, error } = await supabase
             .from('ChecklistTemplateItem')
             .update({
@@ -49,7 +53,8 @@ export async function PUT(
                 is_active: body.is_active,
                 sort_order: body.sort_order,
                 item_type: body.item_type,
-                compliance_template_id: body.compliance_template_id
+                compliance_template_id: body.compliance_template_id,
+                ...schedule.fields,
             })
             .eq('item_id', itemId)
             .eq('business_id', authUser.business_id)

@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/auth';
 import { hasApiAccess, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
+import { pushCopiesToShopTasks } from '@/lib/shop-task-server';
 
 /**
  * GET /api/compliance-submissions/[id]
@@ -146,7 +147,7 @@ export async function DELETE(
             .eq('submission_id', id);
 
         // 6. Reset ShiftChecklistItem
-        await supabase
+        const { data: resetCopies } = await supabase
             .from('ShiftChecklistItem')
             .update({
                 compliance_submission_id: null,
@@ -154,7 +155,10 @@ export async function DELETE(
                 completed_by: null,
                 completed_at: null
             })
-            .eq('compliance_submission_id', id);
+            .eq('compliance_submission_id', id)
+            .select('checklist_item_id');
+        // A shared check (migration 069) goes back to pending for the whole shop.
+        await pushCopiesToShopTasks((resetCopies || []).map((r: { checklist_item_id: string }) => r.checklist_item_id));
 
         // 7. Delete submission header
         const { error: deleteError } = await supabase

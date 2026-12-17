@@ -18,6 +18,9 @@ import { Switch } from "@/components/ui/switch";
 import { TaskTypePicker, type PickableTaskType } from "@/components/sales-entry/task-type-picker";
 import { SALES_ENTRY_DEFAULT_INSTRUCTIONS, SALES_ENTRY_DEFAULT_TEXT } from "@/lib/sales-entry";
 import { cn } from "@/lib/utils";
+import { NewFeatureBadge } from "@/components/sales-entry/sales-entry-badges";
+import { DueTimesFields } from "./due-times-editor";
+import { REMIND_EVERY_DEFAULT_MINUTES, type DueTime } from "@/lib/scheduled-tasks";
 
 /* ============================================
    Add Task to Template — one dialog for the owner and manager Task
@@ -38,6 +41,9 @@ export interface NewTemplateTask {
     is_active: true;
     item_type: PickableTaskType;
     compliance_template_id: string | null;
+    /** Shared check at set times (migration 069); null = no due time. */
+    due_times: DueTime[] | null;
+    remind_every_minutes: number;
 }
 
 const LABEL = "text-[10px] font-black uppercase tracking-[0.1em] text-[hsl(var(--muted-foreground))]";
@@ -66,6 +72,8 @@ export function AddTemplateTaskDialog({
     const [required, setRequired] = React.useState(false);
     const [proof, setProof] = React.useState(false);
     const [complianceId, setComplianceId] = React.useState("");
+    const [dueTimes, setDueTimes] = React.useState<DueTime[]>([]);
+    const [remindEvery, setRemindEvery] = React.useState(REMIND_EVERY_DEFAULT_MINUTES);
     const [error, setError] = React.useState<string | null>(null);
 
     // Fresh form every time it opens.
@@ -78,6 +86,8 @@ export function AddTemplateTaskDialog({
         setRequired(sales);
         setProof(false);
         setComplianceId(complianceTemplates[0]?.template_id ?? "");
+        setDueTimes([]);
+        setRemindEvery(REMIND_EVERY_DEFAULT_MINUTES);
         setError(null);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, initialType]);
@@ -112,6 +122,8 @@ export function AddTemplateTaskDialog({
             is_active: true,
             item_type: type,
             compliance_template_id: isCompliance ? complianceId : null,
+            due_times: !isSales && dueTimes.length ? dueTimes : null,
+            remind_every_minutes: remindEvery,
         });
     };
 
@@ -208,6 +220,22 @@ export function AddTemplateTaskDialog({
                             </div>
                         )}
                     </section>
+
+                    {!isSales && (
+                        <section className="space-y-2.5">
+                            <h3 className={cn(LABEL, "flex items-center gap-1.5")}>
+                                When <span className="font-normal normal-case tracking-normal">(optional)</span> <NewFeatureBadge feature="timed_tasks" />
+                            </h3>
+                            <DueTimesFields
+                                value={dueTimes}
+                                onChange={setDueTimes}
+                                remindEvery={remindEvery}
+                                onRemindEveryChange={setRemindEvery}
+                                required={required}
+                                idPrefix="add-task-due"
+                            />
+                        </section>
+                    )}
 
                     {error && text.trim() && (
                         <p role="alert" className="text-xs font-medium text-[hsl(var(--danger-fg))]">{error}</p>

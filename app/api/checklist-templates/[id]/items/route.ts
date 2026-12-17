@@ -5,6 +5,7 @@ import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { syncTemplateItemInsert, syncTemplateItemsBulk } from '@/lib/checklist-engine';
+import { readScheduleFields } from '@/lib/scheduled-task-fields';
 
 /**
  * GET /api/checklist-templates/[id]/items
@@ -110,7 +111,12 @@ export async function POST(
             return errorResponse(ORDER_TEMPLATE_TASK_MESSAGE, 400);
         }
 
-        // Get current max sort_order
+        // Due times (migration 069): only plain tasks and compliance logs on
+        // non-ordering templates. A Sales Entry is the person's own end-of-shift job.
+        const schedule = readScheduleFields(body, { itemType: body.item_type || 'task', templateCategory: template.category });
+        if ('error' in schedule) return errorResponse(schedule.error, 400);
+
+                // Get current max sort_order
         const { data: lastItem } = await supabase
             .from('ChecklistTemplateItem')
             .select('sort_order')
@@ -137,7 +143,8 @@ export async function POST(
                 is_active: body.is_active !== false,
                 sort_order: body.sort_order ?? newSortOrder,
                 item_type: body.item_type || 'task',
-                compliance_template_id: isSalesEntry ? null : body.compliance_template_id || null
+                compliance_template_id: isSalesEntry ? null : body.compliance_template_id || null,
+                ...schedule.fields,
             })
             .select()
             .single();

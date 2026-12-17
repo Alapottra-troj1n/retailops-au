@@ -4,6 +4,7 @@ import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { createNotification } from '@/lib/notifications';
 import { NextRequest } from 'next/server';
+import { pushCopiesToShopTasks } from '@/lib/shop-task-server';
 
 /**
  * POST /api/compliance-submissions/[id]/approve
@@ -98,7 +99,7 @@ export async function POST(
 
         // 3.5 If rejected, reset the corresponding checklist task to pending so the employee can re-submit
         if (status === 'rejected') {
-            const { error: resetError } = await supabase
+            const { data: resetCopies, error: resetError } = await supabase
                 .from('ShiftChecklistItem')
                 .update({
                     status: 'pending',
@@ -106,11 +107,14 @@ export async function POST(
                     completed_by: null,
                     completed_at: null
                 })
-                .eq('compliance_submission_id', id);
+                .eq('compliance_submission_id', id)
+                .select('checklist_item_id');
 
             if (resetError) {
                 console.error('[Approve] Error resetting checklist item:', resetError);
             }
+            // A shared check (migration 069) goes back to pending for the whole shop.
+            await pushCopiesToShopTasks((resetCopies || []).map((r: { checklist_item_id: string }) => r.checklist_item_id));
         }
 
         // 4. Save Manager signature if provided
