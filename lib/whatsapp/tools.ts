@@ -756,6 +756,11 @@ export function isLookupTool(name: string): boolean {
     return TOOLS.some((t) => t.name === name);
 }
 
+/** The area a look-up reads, so a refusal can name it. Null for anything else. */
+export function lookupToolArea(name: string): AssistantArea | null {
+    return TOOLS.find((t) => t.name === name)?.area ?? null;
+}
+
 /** Names only, for tests and the system prompt. */
 export function toolNamesFor(actor: AuthUser, modules: AssistantModules = ALL_MODULES_ON): string[] {
     return toolsFor(actor, modules).map((t) => t.function.name);

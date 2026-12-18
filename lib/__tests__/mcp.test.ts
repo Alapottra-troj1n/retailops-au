@@ -13,10 +13,11 @@ import {
     wwwAuthenticate,
     type RegisteredClient,
 } from '@/lib/mcp/oauth';
-import { allowedActions, changeDescription, chatgptAllowed, handleBody, handleMessage, listTools, toolTitle, type McpSession } from '@/lib/mcp/server';
+import { accessReport, allowedActions, changeDescription, chatgptAllowed, handleBody, handleMessage, listTools, toolTitle, type McpSession } from '@/lib/mcp/server';
 import type { McpPending, PendingStore } from '@/lib/mcp/pending';
 import { ASSISTANT_MODULES, AREA_MODULE, normaliseAssistantModules } from '@/lib/whatsapp/access';
 import { ACTIONS, findAction } from '@/lib/whatsapp/actions';
+import { lookupToolsFor } from '@/lib/whatsapp/tools';
 
 const owner: AuthUser = {
     user_id: 'u1',
@@ -188,20 +189,79 @@ describe('MCP server', () => {
         expect(await handleBody([{ jsonrpc: '2.0', method: 'notifications/initialized' }], session())).toBeNull();
     });
 
-    it('at View only everywhere, lists look-ups only and no confirm tool', () => {
-        const names = listTools(session()).map((t) => t.name);
-        expect(names).toContain('get_roster');
-        for (const a of ACTIONS) expect(names).not.toContain(a.name);
-        expect(names).not.toContain('confirm_change');
+    /*
+     * 2026-12-18: an owner set every area to Full access and ChatGPT still said
+     * it was read-only. ChatGPT keeps the tool list and instructions from when
+     * the connector was created; both were cut to the levels of that moment
+     * (look-ups only, "this connection can only look things up"), and ChatGPT
+     * never asked again. The list and instructions no longer depend on levels.
+     */
+    /** An initialize or tools/call reply, typed for the assertions below. */
+    type Reply = { result: { isError?: boolean; content: Array<{ text: string }>; structuredContent?: Record<string, unknown>; instructions?: string } };
+    const reply = (r: object | null) => r as unknown as Reply;
+
+    const FULL = normaliseAssistantModules({ roster: 'write', attendance: 'write', leave: 'write', approvals: 'write', tasks: 'write', orders: 'write', sales: 'write' });
+    const NONE = normaliseAssistantModules({ roster: 'none', attendance: 'none', leave: 'none', approvals: 'none', tasks: 'none', orders: 'none', sales: 'none' });
+
+    it('lists the same tools at every level, so a list ChatGPT cached never goes stale', () => {
+        const names = (modules = normaliseAssistantModules({})) => listTools(session({ modules })).map((t) => t.name);
+        const viewOnly = names();
+        expect(viewOnly).toEqual(names(FULL));
+        expect(viewOnly).toEqual(names(NONE));
+        for (const a of ACTIONS) expect(viewOnly).toContain(a.name);
+        expect(viewOnly).toEqual(expect.arrayContaining(['get_access_levels', 'get_roster', 'confirm_change', 'cancel_change']));
     });
 
-    it('offers change tools by level: edit adds/changes, full access also deletes', () => {
-        const edit = listTools(session({ modules: normaliseAssistantModules({ roster: 'edit' }) })).map((t) => t.name);
-        expect(edit).toEqual(expect.arrayContaining(['add_shift', 'change_shift', 'publish_shifts', 'copy_shifts', 'confirm_change', 'cancel_change']));
-        expect(edit).not.toContain('delete_shift');
-        expect(edit).not.toContain('decide_leave_request');
-        const full = listTools(session({ modules: normaliseAssistantModules({ roster: 'write' }) })).map((t) => t.name);
-        expect(full).toContain('delete_shift');
+    it('gives the same instructions at every level, and never calls the connection read-only', async () => {
+        const instructions = async (modules: ReturnType<typeof normaliseAssistantModules>) =>
+            reply(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, session({ modules }))).result.instructions;
+        const viewOnly = await instructions(normaliseAssistantModules({}));
+        expect(viewOnly).toBe(await instructions(FULL));
+        expect(viewOnly).not.toMatch(/only look things up|View only|Full access/);
+        expect(viewOnly).toMatch(/get_access_levels/);
+    });
+
+    it('a ChatGPT that cached the list at View only can make the change once the owner raises the level', async () => {
+        const cached = listTools(session()).map((t) => t.name);
+        expect(cached).toContain('add_shift');
+
+        const store = fakeStore();
+        const action = findAction('add_shift')!;
+        const propose = vi.spyOn(action, 'propose').mockResolvedValue({ ok: true, summary: 'Add a shift for Sam?', args: { a: 1 } });
+        const call = async (modules: ReturnType<typeof normaliseAssistantModules>) =>
+            reply(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'add_shift', arguments: {} } }, session({ modules, pending: store })));
+
+        const before = await call(normaliseAssistantModules({}));
+        expect(before.result.isError).toBe(true);
+        expect(before.result.content[0].text).toBe(
+            'Roster is set to View only for AI assistants; this change needs Add & edit. The owner can raise it in Settings → ChatGPT. A new level applies to the next request; ChatGPT does not need to reconnect.'
+        );
+        expect(propose).not.toHaveBeenCalled();
+
+        const after = await call(FULL);
+        expect(after.result.structuredContent).toMatchObject({ status: 'awaiting_confirmation', confirmation: 'Add a shift for Sam?' });
+        propose.mockRestore();
+    });
+
+    it('get_access_levels reports the levels as they are now', async () => {
+        const modules = normaliseAssistantModules({ roster: 'write', sales: 'none' });
+        const r = reply(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_access_levels', arguments: {} } }, session({ modules })));
+        const report = r.result.structuredContent as ReturnType<typeof accessReport>;
+        expect(report.chatgpt_enabled).toBe(true);
+        expect(report.areas.find((a) => a.area === 'Roster')).toMatchObject({ level: 'Full access', allows: 'Also delete shifts.' });
+        expect(report.areas.find((a) => a.area === 'Sales')).toMatchObject({ level: 'No access' });
+        expect(report.areas.find((a) => a.area === 'Leave')).toMatchObject({ level: 'View only' });
+        expect(report.changes_allowed_now).toEqual(expect.arrayContaining(['add_shift', 'delete_shift', 'copy_shifts']));
+        expect(report.changes_allowed_now).not.toContain('decide_leave_request');
+        expect(accessReport({ actor: owner, modules: normaliseAssistantModules({}), enabled: true }).changes_allowed_now).toEqual([]);
+    });
+
+    it('the level still decides each call: Add & edit adds and changes but does not delete', async () => {
+        const store = fakeStore();
+        const s = session({ modules: normaliseAssistantModules({ roster: 'edit' }), pending: store });
+        const del = reply(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_shift', arguments: {} } }, s));
+        expect(del.result.content[0].text).toMatch(/^Roster is set to Add & edit for AI assistants; this change needs Full access\./);
+        expect(store.rows).toHaveLength(0);
     });
 
     it('marks only confirm_change as a write tool', () => {
@@ -228,24 +288,27 @@ describe('MCP server', () => {
         expect(d).toMatch(/confirm_change/);
     });
 
-    it('follows the shared module levels', () => {
-        const names = listTools(session({ modules: normaliseAssistantModules({ sales: 'none' }) })).map((t) => t.name);
-        expect(names).not.toContain('get_sales_summary');
-        expect(names).toContain('get_roster');
+    it('follows the shared module levels on each call, naming the area that is off', async () => {
+        const s = session({ modules: normaliseAssistantModules({ sales: 'none' }) });
+        const r = reply(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_sales_summary', arguments: {} } }, s));
+        expect(r.result.content[0].text).toMatch(/^Sales is set to No access for AI assistants\./);
     });
 
-    it('lists nothing when switched off or not the owner', () => {
-        expect(listTools(session({ enabled: false }))).toEqual([]);
+    it('lists nothing for anyone but the owner, and still lists while switched off', async () => {
         expect(listTools(session({ actor: { ...owner, role: 'manager' } }))).toEqual([]);
+        // The list ChatGPT keeps stays complete; each call says it is off.
+        expect(listTools(session({ enabled: false })).map((t) => t.name)).toEqual(listTools(session()).map((t) => t.name));
+        const r = reply(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_access_levels', arguments: {} } }, session({ enabled: false })));
+        expect(r.result.content[0].text).toMatch(/turned off/);
     });
 
     it('refuses changes above the level and switched-off areas without touching the database', async () => {
         const call = (name: string, s = session(), args: Record<string, unknown> = {}) =>
             handleMessage({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args } }, s) as Promise<any>;
         expect((await call('approve_everything')).result.content[0].text).toMatch(/Unknown tool/);
-        expect((await call('decide_leave_request')).result.content[0].text).toMatch(/isn't allowed/);
+        expect((await call('decide_leave_request')).result.content[0].text).toMatch(/^Approvals is set to View only for AI assistants; this change needs Add & edit/);
         const editOnly = session({ modules: normaliseAssistantModules({ roster: 'edit' }) });
-        expect((await call('delete_shift', editOnly)).result.content[0].text).toMatch(/isn't allowed/);
+        expect((await call('delete_shift', editOnly)).result.content[0].text).toMatch(/this change needs Full access/);
         const off = await call('get_sales_summary', session({ modules: normaliseAssistantModules({ sales: 'none' }) }));
         expect(off.result.content[0].text).toMatch(/No access/);
         const disabled = await call('get_roster', session({ enabled: false }));
@@ -350,11 +413,17 @@ describe('MCP server', () => {
 /* ── Access levels, every module (2026-12-16) ───────────────────────────────
    The owner set Sales to Full access and ChatGPT still said it was read-only:
    there was no tool to ADD takings. These pin what each level actually gives,
-   per module, so a level that grants nothing is caught here. */
+   per module, so a level that grants nothing is caught here.
+   Since server 2.2.0 the tool LIST is the same at every level and each CALL is
+   checked, so toolsAt() is what a call at that level is let through: the same
+   two checks callTool() makes (lookupToolsFor for look-ups, allowedActions for
+   changes). */
 describe('ChatGPT access levels', () => {
     const LEVELS = ['none', 'read', 'edit', 'write'] as const;
-    const toolsAt = (mod: string, level: (typeof LEVELS)[number]) =>
-        listTools(session({ modules: normaliseAssistantModules({ ...Object.fromEntries(ASSISTANT_MODULES.map((m) => [m.key, 'none'])), [mod]: level }) })).map((t) => t.name);
+    const toolsAt = (mod: string, level: (typeof LEVELS)[number]) => {
+        const s = session({ modules: normaliseAssistantModules({ ...Object.fromEntries(ASSISTANT_MODULES.map((m) => [m.key, 'none'])), [mod]: level }) });
+        return [...lookupToolsFor(s.actor, s.modules).map((t) => t.name), ...allowedActions(s).map((a) => a.name)];
+    };
 
     it('Sales: None hides it, View looks up, Add & edit adds and decides, Full also deletes', () => {
         const none = toolsAt('sales', 'none');
@@ -364,14 +433,13 @@ describe('ChatGPT access levels', () => {
         const view = toolsAt('sales', 'read');
         expect(view).toEqual(expect.arrayContaining(['get_sales_summary', 'get_sales_entries']));
         expect(view).not.toContain('add_sales_entry');
-        expect(view).not.toContain('confirm_change');
 
         const edit = toolsAt('sales', 'edit');
-        expect(edit).toEqual(expect.arrayContaining(['add_sales_entry', 'decide_sales_entry', 'correct_sales_entry', 'confirm_change']));
+        expect(edit).toEqual(expect.arrayContaining(['add_sales_entry', 'decide_sales_entry', 'correct_sales_entry']));
         expect(edit).not.toContain('delete_sales_entry');
 
         const full = toolsAt('sales', 'write');
-        expect(full).toEqual(expect.arrayContaining(['add_sales_entry', 'decide_sales_entry', 'correct_sales_entry', 'delete_sales_entry', 'confirm_change']));
+        expect(full).toEqual(expect.arrayContaining(['add_sales_entry', 'decide_sales_entry', 'correct_sales_entry', 'delete_sales_entry']));
     });
 
     for (const m of ASSISTANT_MODULES) {

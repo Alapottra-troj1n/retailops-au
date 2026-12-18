@@ -1,8 +1,16 @@
 import type { AuthUser } from '@/lib/auth';
 import { toFriendlyError } from '@/lib/friendly-error';
-import { canUseArea, describeModuleLevels, type AssistantModules } from '@/lib/whatsapp/access';
+import {
+    AREA_MODULE,
+    ASSISTANT_MODULES,
+    canUseArea,
+    normaliseAssistantModules,
+    type AssistantArea,
+    type AssistantModules,
+} from '@/lib/whatsapp/access';
+import { ACCESS_LEVEL_LABELS } from '@/lib/permissions/modules';
 import { ACTIONS, findAction, type ActionDef } from '@/lib/whatsapp/actions';
-import { isLookupTool, lookupToolsFor, runTool, type ToolContext } from '@/lib/whatsapp/tools';
+import { isLookupTool, lookupToolArea, lookupToolsFor, runTool, type ToolContext } from '@/lib/whatsapp/tools';
 import type { PendingStore } from './pending';
 
 /**
@@ -30,19 +38,54 @@ import type { PendingStore } from './pending';
  * OWNERS ONLY
  *   chatgptAllowed() is checked on every request, so a role change or the
  *   owner's switch takes effect on the next call, whatever tokens exist.
+ *
+ * THE TOOL LIST DOES NOT DEPEND ON THE LEVELS (2.2.0)
+ *   ChatGPT keeps the tool list and the instructions it was given when the
+ *   connector was created or last refreshed, and does not ask again when the
+ *   owner changes a level. Both used to be cut to the levels of that moment, so
+ *   an owner who raised an area to Full access kept a ChatGPT that listed
+ *   look-ups only and had been told "this connection can only look things up"
+ *   — and it said so. Now every tool the owner's role could ever use is
+ *   listed, the instructions name no levels, and the level is checked on each
+ *   call: a refusal says which level the area is on and what it needs.
+ *   get_access_levels reports the levels as they are now.
  */
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
-export const SERVER_INFO = { name: 'retailops-au', title: 'RetailOps AU', version: '2.1.0' };
+export const SERVER_INFO = { name: 'retailops-au', title: 'RetailOps AU', version: '2.2.0' };
 
 export const OWNER_ONLY_REASON = 'The ChatGPT connector is only available to the business owner.';
 export const TURNED_OFF_REASON = 'ChatGPT access is turned off. The owner can turn it on in Settings → ChatGPT.';
-const NO_ACCESS = 'That area is set to No access for AI assistants. The owner can change it in Settings → ChatGPT.';
-const NOT_ALLOWED_CHANGE = "That change isn't allowed: the owner's level for this area doesn't include it. They can raise it in Settings → ChatGPT.";
+const APPLIES_AT_ONCE = 'A new level applies to the next request; ChatGPT does not need to reconnect.';
+
+/** The owner's module that governs `area`, with its label. */
+function moduleFor(area: AssistantArea) {
+    const key = AREA_MODULE[area];
+    return ASSISTANT_MODULES.find((m) => m.key === key)!;
+}
+
+/** "Roster is set to No access for AI assistants. …" */
+export function noAccessReason(area: AssistantArea): string {
+    return `${moduleFor(area).label} is set to No access for AI assistants. The owner can change it in Settings → ChatGPT. ${APPLIES_AT_ONCE}`;
+}
+
+/** "Roster is set to View only for AI assistants; this change needs Add & edit. …" */
+export function notAllowedChangeReason(action: Pick<ActionDef, 'area' | 'need'>, modules: AssistantModules): string {
+    const mod = moduleFor(action.area);
+    const current = ACCESS_LEVEL_LABELS[modules[mod.key] ?? 'none'];
+    const needed = ACCESS_LEVEL_LABELS[action.need === 'delete' ? 'write' : 'edit'];
+    return `${mod.label} is set to ${current} for AI assistants; this change needs ${needed}. The owner can raise it in Settings → ChatGPT. ${APPLIES_AT_ONCE}`;
+}
 
 export const CONFIRM_TOOL = 'confirm_change';
 export const CANCEL_TOOL = 'cancel_change';
+export const ACCESS_TOOL = 'get_access_levels';
+
+/** Every module at its ceiling: what the tool LIST is built from, never what a call is allowed. */
+const EVERY_LEVEL: AssistantModules = normaliseAssistantModules(
+    Object.fromEntries(ASSISTANT_MODULES.map((m) => [m.key, m.ceiling]))
+);
 
 export function chatgptAllowed(
     user: Pick<AuthUser, 'role' | 'base_role'>,
@@ -105,17 +148,51 @@ const ACTION_ID_SCHEMA = {
     required: ['action_id'],
 };
 
+/** The live levels, for get_access_levels: what ChatGPT may do in each area right now. */
+export function accessReport(session: Pick<McpSession, 'actor' | 'modules' | 'enabled'>) {
+    return {
+        chatgpt_enabled: session.enabled,
+        areas: ASSISTANT_MODULES.map((m) => {
+            const level = session.modules[m.key];
+            const levels = m.levels as Partial<Record<string, string>>;
+            return {
+                area: m.label,
+                level: ACCESS_LEVEL_LABELS[level],
+                allows: level === 'none' ? 'Nothing: ChatGPT will not touch this area.' : levels[level] ?? '',
+            };
+        }),
+        changes_allowed_now: allowedActions(session).map((a) => a.name),
+        note: `These are the levels as of this moment. ${APPLIES_AT_ONCE}`,
+    };
+}
+
+/**
+ * Every tool this owner's role could ever use, whatever the levels are now.
+ * Built against EVERY_LEVEL on purpose — see "THE TOOL LIST DOES NOT DEPEND ON
+ * THE LEVELS" above. callTool() applies the real levels to each call.
+ *
+ * Listed even while ChatGPT is switched off: a call then says it is off, and
+ * the list ChatGPT keeps is still complete once the owner turns it on.
+ */
 export function listTools(session: McpSession) {
-    if (!chatgptAllowed(session.actor, session.enabled).allowed) return [];
-    const lookups = lookupToolsFor(session.actor, session.modules).map((t) => ({
+    if (!chatgptAllowed(session.actor, true).allowed) return [];
+    const access = {
+        name: ACCESS_TOOL,
+        title: 'Get access levels',
+        description:
+            "What the owner currently lets you look up and change, per area (Roster, Leave, Sales, ...), and which change tools are allowed right now. The owner can change these at any time, so call this whenever you are unsure what you may do, instead of relying on an earlier answer.",
+        inputSchema: { type: 'object', properties: {} },
+        annotations: { title: 'Get access levels', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    };
+    const lookups = lookupToolsFor(session.actor, EVERY_LEVEL).map((t) => ({
         name: t.name,
         title: toolTitle(t.name),
         description: t.description,
         inputSchema: { type: 'object', properties: {}, ...(t.parameters as object) },
         annotations: { title: toolTitle(t.name), readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }));
-    const actions = allowedActions(session);
-    if (!actions.length) return lookups;
+    const actions = allowedActions({ actor: session.actor, modules: EVERY_LEVEL });
+    if (!actions.length) return [access, ...lookups];
 
     // Preparing reads only and changes nothing in the business, so it is
     // read-only; the write is confirm_change, which ChatGPT asks the owner to approve.
@@ -141,19 +218,21 @@ export function listTools(session: McpSession) {
         inputSchema: ACTION_ID_SCHEMA,
         annotations: { title: 'Cancel change', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     };
-    return [...lookups, ...prepares, confirm, cancel];
+    return [access, ...lookups, ...prepares, confirm, cancel];
 }
 
+/**
+ * ChatGPT keeps these for the life of the connector, so they must stay true
+ * when the owner changes a level: they describe how access works, never what
+ * the levels are.
+ */
 function instructions(session: McpSession): string {
     const ctx = session.toolContext();
-    const canChange = allowedActions(session).length > 0;
     return [
         `You are connected to RetailOps AU for ${session.businessName}, as its owner (${session.actor.first_name || 'owner'}).`,
         `Business timezone: ${ctx.timezone}. Today is ${ctx.today}. Dates are YYYY-MM-DD in that timezone.`,
-        `Access the owner allows, per area: ${describeModuleLevels(session.modules)}.`,
-        canChange
-            ? 'Changes are two steps. A change tool only prepares the change and returns a confirmation sentence and action_id. Show the owner that exact sentence and ask them to confirm. Call confirm_change only after they clearly say yes; if they say no, call cancel_change. Never confirm on your own initiative, and prepare one change at a time.'
-            : 'The owner has not allowed any changes, so this connection can only look things up. If asked to make a change, say the owner can allow it in Settings → ChatGPT.',
+        `The owner chooses, per area, what you may look up and change, and can change it at any time; a new level applies at once. Never tell the owner you are read-only or cannot make a change because of something said earlier: call ${ACCESS_TOOL} for the levels as they are now, or call the tool. If it is not allowed, the reply says which level the area is on and what it needs.`,
+        'Changes are two steps. A change tool only prepares the change and returns a confirmation sentence and action_id. Show the owner that exact sentence and ask them to confirm. Call confirm_change only after they clearly say yes; if they say no, call cancel_change. Never confirm on your own initiative, and prepare one change at a time.',
         'Use the look-up tools to find ids (find_staff, get_roster, get_pending_approvals, ...) before preparing a change; never guess an id.',
         'To copy a week (or any range) of shifts, use copy_shifts: one prepared change and one confirmation cover the whole copy. Do not add the shifts one by one.',
         'Payroll, pay rates, tax file numbers, bank details and settings are never available here.',
@@ -171,7 +250,9 @@ function toolResult(value: unknown) {
 }
 
 async function prepareChange(session: McpSession, action: ActionDef, args: Record<string, unknown>) {
-    if (!canUseArea(session.actor, action.area, session.modules, action.need)) return { error: NOT_ALLOWED_CHANGE };
+    if (!canUseArea(session.actor, action.area, session.modules, action.need)) {
+        return { error: notAllowedChangeReason(action, session.modules) };
+    }
     try {
         const proposal = await action.propose(session.toolContext(), args);
         if (!proposal.ok) return { error: proposal.error };
@@ -237,6 +318,8 @@ async function callTool(session: McpSession, params: Record<string, unknown> | u
     const gate = chatgptAllowed(session.actor, session.enabled);
     if (!gate.allowed) return toolResult({ error: gate.reason });
 
+    if (name === ACCESS_TOOL) return toolResult(accessReport(session));
+
     if (name === CONFIRM_TOOL || name === CANCEL_TOOL) {
         const actionId = typeof args.action_id === 'string' ? args.action_id.trim() : '';
         if (!actionId) return toolResult({ error: 'action_id is required.' });
@@ -247,7 +330,9 @@ async function callTool(session: McpSession, params: Record<string, unknown> | u
     if (action) return toolResult(await prepareChange(session, action, args));
 
     if (!isLookupTool(name)) return toolResult({ error: `Unknown tool ${name}.` });
-    if (!lookupToolsFor(session.actor, session.modules).some((t) => t.name === name)) return toolResult({ error: NO_ACCESS });
+    if (!lookupToolsFor(session.actor, session.modules).some((t) => t.name === name)) {
+        return toolResult({ error: noAccessReason(lookupToolArea(name)!) });
+    }
     return toolResult(await runTool(session.toolContext(), name, args));
 }
 

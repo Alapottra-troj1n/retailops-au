@@ -235,7 +235,7 @@ export function ChatGPTConnectorSettingsCard() {
                             <section aria-labelledby="chatgpt-access-heading" className={cn("p-6", !enabled && "opacity-60")}>
                                 <h3 id="chatgpt-access-heading" className="text-sm font-semibold">What it can do</h3>
                                 <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                                    The same AI access levels as your WhatsApp assistant: change one here and it changes for both. Before any change, ChatGPT shows you exactly what it will do and waits for you to confirm. After changing a level, refresh the connector in ChatGPT (or start a new chat) so it sees the new tools.
+                                    The same AI access levels as your WhatsApp assistant: change one here and it changes for both. Before any change, ChatGPT shows you exactly what it will do and waits for you to confirm. A new level applies to ChatGPT straight away, with no need to reconnect. If ChatGPT still says it can only view, ask it to check its access levels.
                                 </p>
                                 <ul className="mt-4 divide-y divide-[hsl(var(--border))] rounded-lg border border-[hsl(var(--border))]">
                                     {ASSISTANT_MODULES.map((m) => {
