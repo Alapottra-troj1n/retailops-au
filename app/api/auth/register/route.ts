@@ -5,7 +5,7 @@ import { successResponse, errorResponse, validateRequiredFields } from '@/lib/ap
 import { syncBusinessHolidays } from '@/lib/holiday-sync';
 import { validateAbn } from '@/lib/utils/tax-id';
 import { validatePassword } from '@/lib/utils/password';
-import { AU_STATES, normaliseAuState } from '@/lib/utils/au-states';
+import { AU_STATES, AU_STATE_TIMEZONES, normaliseAuState } from '@/lib/utils/au-states';
 import { enforceRateLimitAsync, REGISTER_RULE } from '@/lib/rate-limit';
 import { reclaimOrphanAuthUser, describeReclaimFailure } from '@/lib/supabase/reclaim-auth-user';
 
@@ -94,10 +94,8 @@ export async function POST(request: NextRequest) {
     try {
         const body = await request.json();
 
-        // Validate required fields
-        const limited = await enforceRateLimitAsync(request, 'register', REGISTER_RULE);
-        if (limited) return limited;
-
+        // Validate required fields. The rate limit is applied further down, once
+        // the request has passed every check that costs nothing — see there.
         const validationError = validateRequiredFields(body, [
             'email',
             'password',
@@ -139,6 +137,15 @@ export async function POST(request: NextRequest) {
         if (!stateClean) {
             return errorResponse(`State must be one of ${AU_STATES.join(', ')}`, 400);
         }
+
+        // Rate limit only what gets past the checks above. It used to run first,
+        // so a typo — a short password, an ABN that fails its checksum — spent
+        // one of the five attempts an hour. An owner who mistyped a few times
+        // was locked out of creating their business for an hour, while nothing
+        // the limit protects (the auth provider, the database) had been touched.
+        // Everything from here on reaches Supabase, so it all counts.
+        const limited = await enforceRateLimitAsync(request, 'register', REGISTER_RULE);
+        if (limited) return limited;
 
         const { createAdminClient } = await import('@/lib/supabase/admin');
         const adminClient = createAdminClient();
@@ -212,6 +219,9 @@ export async function POST(request: NextRequest) {
                     business_name,
                     abn: abnClean,
                     state: stateClean,
+                    // Left NULL, every business ran on the Sydney fallback —
+                    // a Perth business 2–3 hours out on every shift and clock.
+                    timezone: AU_STATE_TIMEZONES[stateClean],
                 })
                 .select()
                 .single();

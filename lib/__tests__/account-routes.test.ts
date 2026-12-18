@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NextRequest } from 'next/server';
 
 /**
@@ -147,6 +147,7 @@ import { POST as LOGIN } from '@/app/api/auth/login/route';
 import { POST as JOIN } from '@/app/api/employees/join/route';
 import { POST as INVITE } from '@/app/api/employees/invite/route';
 import { PASSWORD_MIN_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/utils/password';
+import { resetRateLimits, REGISTER_RULE } from '@/lib/rate-limit';
 
 const OWNER: AuthUser = { user_id: 'u-owner', role: 'owner', business_id: 'biz-1' };
 
@@ -485,6 +486,94 @@ describe('POST /api/auth/register — the business ABN and state are validated',
 
         expect(res.status).toBe(400);
         expect(opFor('Business', 'insert')).toBeUndefined();
+    });
+
+    it("stores the state's timezone, so the business does not run on Sydney time", async () => {
+        // Left NULL, every business resolved to the Australia/Sydney fallback —
+        // a Perth business 2–3 hours out on every shift and clock-in.
+        await call(REGISTER, registration({ state: 'wa' }));
+
+        expect(opFor('Business', 'insert')!.payload).toMatchObject({ state: 'WA', timezone: 'Australia/Perth' });
+    });
+
+    it('stores Australia/Sydney explicitly for an NSW business rather than leaving it to the fallback', async () => {
+        await call(REGISTER, registration());
+
+        expect(opFor('Business', 'insert')!.payload.timezone).toBe('Australia/Sydney');
+    });
+});
+
+describe('POST /api/auth/register — the hourly attempt limit', () => {
+    const registration = (over: Record<string, unknown> = {}) => ({
+        email: 'owner@example.com',
+        password: GOOD_PASSWORD,
+        first_name: 'Sam',
+        last_name: 'Doe',
+        business_name: 'The Corner Pub',
+        abn: GOOD_ABN,
+        state: 'NSW',
+        ...over,
+    });
+
+    const previous = process.env.ENABLE_RATE_LIMIT;
+
+    beforeEach(() => {
+        tablesByOp.Business = { insert: { data: { business_id: 'biz-new' }, error: null } };
+        tablesByOp.User = { insert: { data: { user_id: 'auth-new' }, error: null } };
+        process.env.ENABLE_RATE_LIMIT = 'true';
+        resetRateLimits();
+    });
+
+    afterEach(() => {
+        if (previous === undefined) delete process.env.ENABLE_RATE_LIMIT;
+        else process.env.ENABLE_RATE_LIMIT = previous;
+        resetRateLimits();
+    });
+
+    it('does not spend an attempt on a typo, so mistakes cannot lock an owner out', async () => {
+        // The limit ran before validation: five typos — a short password, an
+        // ABN failing its checksum — and the owner was refused for an hour.
+        const typos = [
+            { password: SHORT_PASSWORD },
+            { abn: '51824753557' },
+            { state: 'Sydney' },
+            { first_name: '' },
+            { abn: '51824753557' },
+            { password: SHORT_PASSWORD },
+        ];
+        for (const typo of typos) {
+            const res = await call(REGISTER, registration(typo));
+            expect(res.status).toBe(400);
+        }
+
+        const res = await call(REGISTER, registration());
+        expect(res.status).toBe(201);
+    });
+
+    it('the reported flow: a wrong ABN first, then the corrected one, creates the business', async () => {
+        // An owner typed a wrong ABN, was told so on the last step, fixed it and
+        // pressed Create Account again. The wrong ABN must leave nothing behind
+        // that blocks the retry.
+        const wrong = await call(REGISTER, registration({ abn: '51 824 753 557' }));
+        expect(wrong.status).toBe(400);
+        expect(wrong.body.error).toMatch(/ABN checksum failed/);
+        expect(ops.filter(o => o.op !== 'select')).toEqual([]);
+        expect(adminAuthCalls).toEqual([]);
+
+        const fixed = await call(REGISTER, registration({ abn: '51 824 753 556' }));
+        expect(fixed.status).toBe(201);
+        expect(fixed.body.data.business).toMatchObject({ business_id: 'biz-new' });
+        expect(adminAuthCalls.map(c => c.method)).toEqual(['createUser']);
+    });
+
+    it('still limits attempts that reach the auth provider and the database', async () => {
+        for (let i = 0; i < REGISTER_RULE.limit; i++) {
+            expect((await call(REGISTER, registration())).status).toBe(201);
+        }
+
+        const blocked = await call(REGISTER, registration());
+        expect(blocked.status).toBe(429);
+        expect(blocked.body.error).toMatch(/Too many attempts/);
     });
 });
 

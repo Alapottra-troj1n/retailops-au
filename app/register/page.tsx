@@ -6,7 +6,8 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input, PasswordInput } from "@/components/ui";
-import { isValidPassword, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
+import { isValidPassword, PASSWORD_MIN_LENGTH, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
+import { businessDetailsError, isAbnError } from "@/lib/utils/registration";
 import { toast } from "sonner";
 import { ArrowRight, ArrowLeft, Building2, User, CheckCircle } from "lucide-react";
 import { BrandMark } from "@/components/brand/logo";
@@ -51,6 +52,8 @@ export default function RegisterPage() {
 
             if (!data.success) {
                 toast.error(data.error || "Registration failed");
+                // The ABN is on step 1; leave the person where they can fix it.
+                if (isAbnError(data.error)) setStep(0);
                 return;
             }
 
@@ -157,8 +160,9 @@ export default function RegisterPage() {
                                 className="w-full"
                                 size="lg"
                                 onClick={() => {
-                                    if (!businessName || !abn) {
-                                        toast.error("Please fill in business name and ABN");
+                                    const detailsError = businessDetailsError({ businessName, abn });
+                                    if (detailsError) {
+                                        toast.error(detailsError);
                                         return;
                                     }
                                     setStep(1);
@@ -213,10 +217,10 @@ export default function RegisterPage() {
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <PasswordInput
                                     label="Password"
-                                    placeholder="Min. 6 characters"
+                                    placeholder={`Min. ${PASSWORD_MIN_LENGTH} characters`}
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
-                                    hint="At least 6 characters"
+                                    hint={`At least ${PASSWORD_MIN_LENGTH} characters`}
                                     showAsterisk
                                 />
                                 <PasswordInput
