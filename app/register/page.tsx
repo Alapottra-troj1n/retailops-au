@@ -6,7 +6,8 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input, PasswordInput } from "@/components/ui";
-import { isValidPassword, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
+import { isValidPassword, PASSWORD_MIN_LENGTH, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
+import { validateAbn } from "@/lib/utils/tax-id";
 import { toast } from "sonner";
 import { ArrowRight, ArrowLeft, Building2, User, CheckCircle } from "lucide-react";
 import { BrandMark } from "@/components/brand/logo";
@@ -22,6 +23,9 @@ export default function RegisterPage() {
     // Business fields
     const [businessName, setBusinessName] = useState("");
     const [abn, setAbn] = useState("");
+    // Checked on Continue with the same rule the server uses (11 digits and the
+    // ATO checksum), so a typo is caught here, not after the owner details.
+    const [abnError, setAbnError] = useState<string | undefined>();
     const [state, setState] = useState("NSW");
 
     // Owner fields
@@ -137,7 +141,14 @@ export default function RegisterPage() {
                                 label="ABN (Australian Business Number)"
                                 placeholder="e.g. 51 824 753 556"
                                 value={abn}
-                                onChange={(e) => setAbn(e.target.value)}
+                                onChange={(e) => { setAbn(e.target.value); setAbnError(undefined); }}
+                                onBlur={() => {
+                                    if (!abn.trim()) return;
+                                    const check = validateAbn(abn);
+                                    setAbnError(check.valid ? undefined : check.reason);
+                                }}
+                                error={abnError}
+                                inputMode="numeric"
                                 showAsterisk
                             />
                             <div className="space-y-1.5">
@@ -159,6 +170,12 @@ export default function RegisterPage() {
                                 onClick={() => {
                                     if (!businessName || !abn) {
                                         toast.error("Please fill in business name and ABN");
+                                        return;
+                                    }
+                                    const check = validateAbn(abn);
+                                    if (!check.valid) {
+                                        setAbnError(check.reason);
+                                        toast.error(check.reason);
                                         return;
                                     }
                                     setStep(1);
@@ -213,10 +230,10 @@ export default function RegisterPage() {
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <PasswordInput
                                     label="Password"
-                                    placeholder="Min. 6 characters"
+                                    placeholder={`Min. ${PASSWORD_MIN_LENGTH} characters`}
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
-                                    hint="At least 6 characters"
+                                    hint={`At least ${PASSWORD_MIN_LENGTH} characters`}
                                     showAsterisk
                                 />
                                 <PasswordInput

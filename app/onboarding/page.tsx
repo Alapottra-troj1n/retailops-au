@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input, PasswordInput } from "@/components/ui";
-import { isValidPassword, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
+import { isValidPassword, PASSWORD_MIN_LENGTH, PASSWORD_TOO_SHORT } from "@/lib/utils/password";
 import { toast } from "sonner";
 import { Loader2, Store, Fan } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -518,7 +518,7 @@ export default function OnboardingPage() {
                                     <div className="space-y-[6px]">
                                         <PasswordInput 
                                             label="Set New Password" showAsterisk 
-                                            placeholder="Minimum 6 characters" 
+                                            placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`} 
                                             value={password} onChange={(e) => setPassword(e.target.value)} 
                                             required className="h-10 text-sm"
                                         />
