@@ -8,6 +8,7 @@ import { X, AlertCircle, CheckCircle, Search, Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { createBusinessTimestamp, getDateTimeForInput, getCurrentTimestamp } from "@/lib/timezone-utils";
 import { useBusinessTimezone } from "@/lib/timezone-context";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 interface ManualEntryModalProps {
     isOpen: boolean;
@@ -52,6 +53,7 @@ export function ManualEntryModal({
     defaultInTime,
     defaultOutTime,
 }: ManualEntryModalProps) {
+    const [confirm, confirmDialog] = useConfirm();
     const queryClient = useQueryClient();
 
     const { businessTimezone } = useBusinessTimezone();
@@ -616,7 +618,18 @@ export function ManualEntryModal({
                                                     </div>
                                                     <button
                                                         type="button"
-                                                        onClick={() => setFormData({ ...formData, breaks: formData.breaks.filter(item => item.id !== b.id) })}
+                                                        aria-label={`Remove break ${idx + 1}`}
+                                                        onClick={async () => {
+                                                            if (b.start || b.end) {
+                                                                const ok = await confirm({
+                                                                    title: `Remove break ${idx + 1}?`,
+                                                                    description: "The times typed for this break are cleared.",
+                                                                    confirmLabel: "Remove break",
+                                                                });
+                                                                if (!ok) return;
+                                                            }
+                                                            setFormData(prev => ({ ...prev, breaks: prev.breaks.filter(item => item.id !== b.id) }));
+                                                        }}
                                                         className="p-1 text-red-400 hover:text-red-600"
                                                     >
                                                         <X size={14} />
@@ -718,6 +731,7 @@ export function ManualEntryModal({
                     </div>
                 </form>
             </div>
+            {confirmDialog}
         </div>
     );
 }

@@ -2,6 +2,7 @@
 
 import { Receipt } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isNewFeature, type NewFeature } from "@/lib/new-features";
 
 /* ============================================
    The Sales Entry task's look (migration 051)
@@ -32,8 +33,12 @@ export function SalesEntryChip({ className }: { className?: string }) {
     );
 }
 
-/** "New" — a solid Ops Indigo pill, like the count badge on a selected tab. */
-export function NewFeatureBadge({ className }: { className?: string }) {
+/**
+ * "New" — a solid Roster Blue pill, like the count badge on a selected tab.
+ * Shown for 30 days after the feature's release (lib/new-features.ts), then nothing.
+ */
+export function NewFeatureBadge({ feature, className }: { feature: NewFeature; className?: string }) {
+    if (!isNewFeature(feature)) return null;
     return (
         <span
             className={cn(

@@ -42,8 +42,11 @@ import {
     DialogTitle,
     sheetHeaderClass,
 } from "@/components/ui/dialog";
+import { PhotoViewerAt, taskProofPhotos } from "@/components/ui/photo-viewer";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 export default function EmployeeShiftsPage() {
+    const [confirm, confirmDialog] = useConfirm();
     const queryClient = useQueryClient();
     const router = useRouter();
     const isMobile = useIsMobile();
@@ -549,7 +552,15 @@ export default function EmployeeShiftsPage() {
                                         </p>
                                     </div>
                                     <div className="flex items-center gap-2">
-                                        <Button size="sm" variant="outline" className="text-[hsl(var(--danger))]" onClick={() => respondSwapMutation.mutate({ id: sr.request_id, action: "decline" })}>
+                                        <Button size="sm" variant="outline" className="text-[hsl(var(--danger))]" onClick={async () => {
+                                                if (!(await confirm({
+                                                    title: sr.Requester?.first_name ? `Decline ${sr.Requester.first_name}'s shift request?` : "Decline this shift request?",
+                                                    description: "You won't take this shift and the request will close. They can send a new request if they still need cover.",
+                                                    confirmLabel: "Decline request",
+                                                    variant: "warning",
+                                                }))) return;
+                                                respondSwapMutation.mutate({ id: sr.request_id, action: "decline" });
+                                            }}>
                                             <X size={14} className="mr-1" /> Decline
                                         </Button>
                                         <Button size="sm" variant="success" onClick={() => respondSwapMutation.mutate({ id: sr.request_id, action: "accept" })}>
@@ -937,10 +948,17 @@ export default function EmployeeShiftsPage() {
                                                                                                 variant="ghost"
                                                                                                 size="sm"
                                                                                                 className="h-9 w-full text-xs text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
-                                                                                                onClick={(e) => {
+                                                                                                onClick={async (e) => {
                                                                                                     e.stopPropagation();
                                                                                                     const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
-                                                                                                    if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
+                                                                                                    if (!req) return;
+                                                                                                    if (!(await confirm({
+                                                                                                        title: "Undo your shift request?",
+                                                                                                        description: "Your request will be withdrawn and you'll keep this shift. You can send a new request later.",
+                                                                                                        confirmLabel: "Undo request",
+                                                                                                        variant: "warning",
+                                                                                                    }))) return;
+                                                                                                    respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
                                                                                                 }}
                                                                                             >
                                                                                                 <X size={13} className="mr-1" /> Undo Request
@@ -1039,10 +1057,17 @@ export default function EmployeeShiftsPage() {
                                                                                                     variant="ghost"
                                                                                                     size="sm"
                                                                                                     className="h-8 text-[10px] text-[hsl(var(--danger))] bg-[hsl(var(--danger-light))]/5 hover:bg-[hsl(var(--danger-light))]/15 border border-[hsl(var(--danger))]/10"
-                                                                                                    onClick={(e) => {
+                                                                                                    onClick={async (e) => {
                                                                                                         e.stopPropagation();
                                                                                                         const req = (swapRequests || []).find((sr: any) => String(sr.shift_id) === String(shift.shift_id) && ['pending_acceptance', 'pending_approval'].includes(sr.status));
-                                                                                                        if (req) respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
+                                                                                                        if (!req) return;
+                                                                                                        if (!(await confirm({
+                                                                                                            title: "Undo your shift request?",
+                                                                                                            description: "Your request will be withdrawn and you'll keep this shift. You can send a new request later.",
+                                                                                                            confirmLabel: "Undo request",
+                                                                                                            variant: "warning",
+                                                                                                        }))) return;
+                                                                                                        respondSwapMutation.mutate({ id: req.request_id, action: 'cancel' });
                                                                                                     }}
                                                                                                 >
                                                                                                     <X size={12} className="mr-1" /> Undo Request
@@ -1502,21 +1527,13 @@ export default function EmployeeShiftsPage() {
                 </Dialog>
             </Tabs>
 
-            {/* Lightbox Modal for Proof Images */}
-            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
-                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
-                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
-                    {activeImageUrl && (
-                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
-                            <img
-                                src={activeImageUrl}
-                                alt="Verification Proof"
-                                className="w-full h-full object-contain rounded-lg"
-                            />
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            {/* Proof photos: Previous / Next walk every photo on this page. */}
+            <PhotoViewerAt
+                photos={taskProofPhotos(detailsChecklist)}
+                src={activeImageUrl}
+                onClose={() => setActiveImageUrl(null)}
+                title="Proof photo"
+            />
 
             {/* Delete Photo Proof Confirmation Modal */}
             <Dialog open={!!deleteConfirmTask} onOpenChange={(open) => { if (!open) setDeleteConfirmTask(null); }}>
@@ -1579,6 +1596,7 @@ export default function EmployeeShiftsPage() {
                     />
                 );
             })()}
+            {confirmDialog}
         </DashboardLayout>
     );
 }

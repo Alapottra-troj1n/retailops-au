@@ -24,19 +24,31 @@ import {
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
-import {
-    Dialog,
-    DialogContent,
-    DialogTitle
-} from "@/components/ui/dialog";
+import { PhotoViewerAt, taskProofPhotos } from "@/components/ui/photo-viewer";
+import { TaskCompletedBy } from "@/components/shifts/task-completed-by";
+import { useBusinessTimezone } from "@/lib/timezone-context";
+import { formatInTimezone } from "@/lib/timezone-utils";
+import { addDaysToDate, businessToday } from "@/lib/business-time";
 
 export default function ChecklistAuditPage() {
     const router = useRouter();
     const [searchQuery, setSearchQuery] = useState("");
-    const [dateRange, setDateRange] = useState({
-        from: format(new Date(), 'yyyy-MM-dd'),
-        to: format(new Date(), 'yyyy-MM-dd')
-    });
+    // Days and times are the SHOP's (2026-12-17): "today" and "Completed at"
+    // used the viewer's own clock, so an owner abroad saw 4:27 PM for a check
+    // done at 9:27 pm in Sydney, and could land on the wrong day near midnight.
+    const { businessTimezone } = useBusinessTimezone();
+    // Until the person picks a day, it is the shop's today (the business
+    // timezone can arrive after the first render, so it is worked out each time).
+    const [pickedRange, setPickedRange] = useState<{ from: string; to: string } | null>(null);
+    const shopToday = businessToday(businessTimezone);
+    const dateRange = pickedRange ?? { from: shopToday, to: shopToday };
+    const setDateRange = setPickedRange;
+    /** A calendar date for display: noon, so no timezone can move it to another day. */
+    const day = (date: string) => new Date(`${date}T12:00:00`);
+    const stepDay = (by: number) => {
+        const next = addDaysToDate(dateRange.from, by);
+        setDateRange({ from: next, to: next });
+    };
     const [filterStatus, setFilterStatus] = useState<string>("all");
     const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
 
@@ -135,7 +147,7 @@ export default function ChecklistAuditPage() {
                                 </div>
                             </div>
                             <div className="flex flex-col">
-                                <span className="text-sm font-bold">{format(new Date(dateRange.from), 'MMM d')} - {format(new Date(dateRange.to), 'MMM d')}</span>
+                                <span className="text-sm font-bold">{format(day(dateRange.from), 'MMM d')} - {format(day(dateRange.to), 'MMM d')}</span>
                                 <p className="text-xs text-slate-500 font-bold uppercase tracking-widest mt-1">Audit Period</p>
                             </div>
                         </CardContent>
@@ -188,28 +200,18 @@ export default function ChecklistAuditPage() {
                             variant="ghost"
                             size="icon"
                             className="h-9 w-9"
-                            onClick={() => {
-                                const d = new Date(dateRange.from);
-                                d.setDate(d.getDate() - 1);
-                                const s = format(d, 'yyyy-MM-dd');
-                                setDateRange({ from: s, to: s });
-                            }}
+                            onClick={() => stepDay(-1)}
                         >
                             <ChevronLeft size={16} />
                         </Button>
                         <div className="px-3 text-xs font-black uppercase tracking-tighter">
-                            {format(new Date(dateRange.from), 'EEE, MMM d')}
+                            {format(day(dateRange.from), 'EEE, MMM d')}
                         </div>
                         <Button
                             variant="ghost"
                             size="icon"
                             className="h-9 w-9"
-                            onClick={() => {
-                                const d = new Date(dateRange.from);
-                                d.setDate(d.getDate() + 1);
-                                const s = format(d, 'yyyy-MM-dd');
-                                setDateRange({ from: s, to: s });
-                            }}
+                            onClick={() => stepDay(1)}
                         >
                             <ChevronRight size={16} />
                         </Button>
@@ -265,6 +267,8 @@ export default function ChecklistAuditPage() {
                                                 <div className="max-w-md">
                                                     <p className="font-bold text-slate-700 line-clamp-1">{record.task_text}</p>
                                                     {record.item_type === 'sales_entry' && <SalesEntryChip className="mt-0.5" />}
+                                                    {/* A shared check (migration 069): once for the shop, when it was due, who did it, on time or late. */}
+                                                    {record.shop && <TaskCompletedBy task={record} />}
                                                     {record.is_required && (
                                                         <span className="inline-flex items-center gap-1 text-[8px] font-black uppercase text-amber-500 mt-0.5">
                                                             <Info size={10} /> Required Task
@@ -324,8 +328,8 @@ export default function ChecklistAuditPage() {
                                             <td className="px-6 py-4">
                                                 {record.completed_at ? (
                                                     <div>
-                                                        <p className="font-bold text-slate-700">{format(new Date(record.completed_at), 'h:mm a')}</p>
-                                                        <p className="text-[10px] text-slate-400 font-medium">{format(new Date(record.completed_at), 'MMM d, yyyy')}</p>
+                                                        <p className="font-bold text-slate-700">{formatInTimezone(record.completed_at, { hour: 'numeric', minute: '2-digit', hour12: true }, businessTimezone)}</p>
+                                                        <p className="text-[10px] text-slate-400 font-medium">{formatInTimezone(record.completed_at, { day: 'numeric', month: 'short', year: 'numeric' }, businessTimezone)}</p>
                                                     </div>
                                                 ) : (
                                                     <span className="text-slate-300 italic font-medium">Not completed</span>
@@ -340,21 +344,13 @@ export default function ChecklistAuditPage() {
                 </Card>
             </div>
 
-            {/* Lightbox Modal for Proof Images */}
-            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
-                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-100">
-                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
-                    {activeImageUrl && (
-                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
-                            <img
-                                src={activeImageUrl}
-                                alt="Verification Proof"
-                                className="w-full h-full object-contain rounded-lg"
-                            />
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            {/* Proof photos: Previous / Next walk every photo on this page. */}
+            <PhotoViewerAt
+                photos={taskProofPhotos(filteredRecords)}
+                src={activeImageUrl}
+                onClose={() => setActiveImageUrl(null)}
+                title="Proof photo"
+            />
         </DashboardLayout>
     );
 }

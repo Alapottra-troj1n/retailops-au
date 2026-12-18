@@ -6,7 +6,8 @@ import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { successResponse, errorResponse, validateRequiredFields } from '@/lib/api-helpers';
 import { assertBelongsToBusiness } from '@/lib/tenant';
 import { businessNow, hasShiftEnded, localDateOf } from '@/lib/business-time';
-import { buildTemplateTasks, rememberAttachedTemplates, roleMayOrderCategory, shiftTaskKey } from '@/lib/checklist-engine';
+import { describeDueTime, parseDueTimes } from '@/lib/scheduled-tasks';
+import { buildTemplateTasks, linkShopTasks, loadScheduleContexts, rememberAttachedTemplates, roleMayOrderCategory, shiftTaskKey } from '@/lib/checklist-engine';
 import { categoryOrdersOnDate } from '@/lib/order-guide-engine';
 import { callerEmployeeId, canManageShiftTasks } from '@/lib/roster-guards';
 
@@ -40,7 +41,7 @@ function listDays(days: string[]): string {
  */
 function explainNoTasks(
     templates: { template_id: string; name: string; category: string | null; selected_categories?: string[] | null }[],
-    templateItems: { template_id: string }[],
+    templateItems: { template_id: string; due_times?: unknown }[],
     categories: { category_id: string; category_name: string; responsible_role?: string | null; order_days?: string[] | null }[],
     shiftDate: string,
     empRole: string
@@ -51,8 +52,13 @@ function explainNoTasks(
 
     for (const t of templates) {
         if (t.category !== 'ordering') {
-            if (!templateItems.some(i => i.template_id === t.template_id)) {
+            const own = templateItems.filter(i => i.template_id === t.template_id);
+            if (own.length === 0) {
                 details.push(`"${t.name}" has no tasks in it yet. Add tasks to it in Task Management.`);
+            } else if (own.every(i => parseDueTimes(i.due_times).length > 0)) {
+                // Timed tasks (migration 069) go only on shifts working at their due time.
+                const times = Array.from(new Set(own.flatMap(i => parseDueTimes(i.due_times).map(d => describeDueTime(d)))));
+                details.push(`"${t.name}" only has timed tasks (${times.join(', ')}), and this shift is not working at those times.`);
             }
             continue;
         }
@@ -88,6 +94,19 @@ function explainNoTasks(
         : 'No tasks added for this shift.';
 
     return { message, details };
+}
+
+/**
+ * Timed checks first, by due time (the owner's "sorted by time"), then every
+ * other task in its own order, then monthly tasks by deadline. A list with
+ * no shared tasks comes back exactly as it was.
+ */
+function orderBySchedule<T extends { shop?: Record<string, unknown> | null }>(items: T[]): T[] {
+    const due = (t: T) => String(t.shop?.due_local ?? '');
+    const timed = items.filter(t => t.shop?.kind === 'timed').sort((a, b) => due(a).localeCompare(due(b)));
+    const monthly = items.filter(t => t.shop?.kind === 'monthly').sort((a, b) => due(a).localeCompare(due(b)));
+    if (timed.length + monthly.length === 0) return items;
+    return [...timed, ...items.filter(t => !t.shop), ...monthly];
 }
 
 /**
@@ -165,12 +184,26 @@ export async function GET(
                 }
             }
         }
-        const withNames = items.map((i: { completed_by: string | null }) => ({
+        // Shared tasks (migration 069): when each is due, and the late reason.
+        // Read with the admin client: the copies were already filtered above.
+        const shopIds = Array.from(new Set(items.map((i: { shop_task_id?: string | null }) => i.shop_task_id).filter(Boolean))) as string[];
+        const shopById = new Map<string, Record<string, unknown>>();
+        if (shopIds.length > 0) {
+            const { data: shops } = await createAdminClient()
+                .from('ShopTask')
+                .select('shop_task_id, kind, occurrence_key, period_key, opens_local, due_local, overdue_local, late_reason')
+                .eq('business_id', authUser.business_id)
+                .in('shop_task_id', shopIds);
+            for (const t of shops || []) shopById.set(t.shop_task_id, t);
+        }
+
+        const withNames = items.map((i: { completed_by: string | null; shop_task_id?: string | null }) => ({
             ...i,
             completed_by_name: i.completed_by ? nameById.get(i.completed_by) || null : null,
+            shop: i.shop_task_id ? shopById.get(i.shop_task_id) ?? null : null,
         }));
 
-        return successResponse(withNames, `Found ${items.length} task(s)`);
+        return successResponse(orderBySchedule(withNames), `Found ${items.length} task(s)`);
     } catch (err) {
         console.error('Fetch shift checklist error:', err);
         return errorResponse('Internal server error', 500);
@@ -316,7 +349,7 @@ export async function PUT(
         const { data: shift, error: shiftError } = await supabase
             .from('Shift')
             .select(`
-                shift_status, start_time, end_time, business_id, shift_date, employee_id,
+                shift_status, shift_type, start_time, end_time, business_id, shift_date, employee_id,
                 Employee:employee_id(
                     employee_id, first_name, last_name, role, user_id
                 )
@@ -373,9 +406,10 @@ export async function PUT(
         }
 
         // Fetch templates (this business's only)
+        // '*': also the monthly window (migration 069) where it exists.
         const { data: templates, error: templatesError } = await supabase
             .from('ChecklistTemplate')
-            .select('template_id, name, category, description, selected_categories, is_active')
+            .select('*')
             .eq('business_id', authUser.business_id)
             .in('template_id', template_ids);
 
@@ -439,6 +473,15 @@ export async function PUT(
         // days and always linked by order_category_id, so a later re-sync
         // keeps exactly what was attached here.
         const templateOrder = new Map<string, number>(template_ids.map((tid: string, i: number) => [tid, i]));
+        // Timed and monthly-window tasks need the shift's times (migration 069).
+        const contexts = await loadScheduleContexts({
+            supabase,
+            businessId: authUser.business_id,
+            shifts: [{ shift_id: id, shift_type: shift.shift_type ?? null, shift_date: shiftDate, start_time: shift.start_time ?? null, end_time: shift.end_time ?? null }],
+            templates,
+            templateItems: itemsRes.data || [],
+            manualByShift: { [id]: template_ids },
+        });
         const built = buildTemplateTasks({
             shiftId: id,
             businessId: authUser.business_id,
@@ -451,10 +494,14 @@ export async function PUT(
                     category: t.category,
                     description: t.description,
                     selected_categories: t.selected_categories,
+                    window_start_day: t.window_start_day ?? null,
+                    window_due_day: t.window_due_day ?? null,
+                    window_due_time: t.window_due_time ?? null,
                     source: 'manual' as const,
                 })),
             templateItems: (itemsRes.data || []) as any[],
             categories,
+            schedule: contexts?.get(id) ?? null,
         });
 
         // Get current max sort_order, and append after it
@@ -474,9 +521,10 @@ export async function PUT(
             return errorResponse(message, 400, { details });
         }
 
+        const rows = await linkShopTasks(authUser.business_id, newItems, itemsRes.data || []);
         const { data: insertedItems, error: insertError } = await supabase
             .from('ShiftChecklistItem')
-            .insert(newItems)
+            .insert(rows)
             .select();
 
         if (insertError) return errorResponse(insertError.message, 400);

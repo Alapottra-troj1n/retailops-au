@@ -9,6 +9,8 @@ import { businessNow, hasShiftEnded, hasShiftStarted } from '@/lib/business-time
 import { isTaskWindowOpen } from '@/lib/roster-rules';
 import { callerEmployeeId, canManageShiftTasks } from '@/lib/roster-guards';
 import { actionFail, actionOk, type ActionResult } from '@/lib/action-result';
+import { applySharedTaskStatus } from '@/lib/shop-task-server';
+import { formatInTimezone } from '@/lib/timezone-utils';
 
 /**
  * Updating and removing a task on a shift — the rules, outside the route.
@@ -36,6 +38,8 @@ export interface ShiftTaskUpdate {
     status?: 'pending' | 'done' | 'not_done' | 'not_applicable' | string;
     reason?: string | null;
     proof_image_url?: string | null;
+    /** Shared timed task answered more than an hour after it was due (migration 069). */
+    late_reason?: string | null;
     task_text?: string;
     instructions?: string | null;
     is_required?: boolean;
@@ -217,6 +221,26 @@ export async function updateShiftTask(
         if (body.status !== undefined && body.status !== 'done') {
             updates.proof_image_url = null;
         }
+    }
+
+    // 4. A shared task (a timed check or monthly task, migration 069) is
+    //    answered once for the shop: its own rules, then the shared task and
+    //    every shift's copy in one statement. Only non-status edits are left
+    //    for this copy below.
+    if (currentItem.shop_task_id && body.status !== undefined) {
+        const shared = await applySharedTaskStatus({
+            businessId: authUser.business_id,
+            userId: authUser.user_id,
+            shopTaskId: currentItem.shop_task_id,
+            status: body.status,
+            reason: body.reason ?? null,
+            lateReason: body.late_reason ?? null,
+            proofImageUrl: body.proof_image_url,
+            nowLocal,
+            timeOf: (iso) => formatInTimezone(iso, { hour: 'numeric', minute: '2-digit', hour12: true }, tz).toLowerCase(),
+        });
+        if (!shared.ok) return shared;
+        for (const k of ['status', 'completed_by', 'completed_at', 'reason', 'proof_image_url']) delete updates[k];
     }
 
     const { data: item, error } = await supabase

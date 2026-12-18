@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { DESCRIPTION_MAX, PACK_NAME_MAX, type AudienceRole, type TrainingItem, type TrainingPack } from "@/lib/training-rules";
 import { CONTENT_ICON } from "@/components/training/content-icon";
 import { RoleChips } from "@/components/training/role-chips";
@@ -38,6 +39,7 @@ export function PackEditor({
     const [autoAssign, setAutoAssign] = useState(editing?.auto_assign ?? false);
     const [autoDue, setAutoDue] = useState(editing?.auto_due_days ? String(editing.auto_due_days) : "");
     const [search, setSearch] = useState("");
+    const [confirm, confirmDialog] = useConfirm();
 
     const byId = new Map(items.map(i => [i.item_id, i]));
     const q = search.trim().toLowerCase();
@@ -118,7 +120,15 @@ export function PackEditor({
                                             </span>
                                             <IconBtn label="Move up" disabled={idx === 0} onClick={() => move(idx, -1)}><ArrowUp size={15} /></IconBtn>
                                             <IconBtn label="Move down" disabled={idx === itemIds.length - 1} onClick={() => move(idx, 1)}><ArrowDown size={15} /></IconBtn>
-                                            <IconBtn label="Remove" onClick={() => setItemIds(l => l.filter(x => x !== id))}><X size={15} /></IconBtn>
+                                            <IconBtn label="Remove" onClick={async () => {
+                                                if (!(await confirm({
+                                                    title: item ? `Remove "${item.title}" from this pack?` : "Remove this item from the pack?",
+                                                    description: "It stays in the training library. Nothing is saved until you save the pack.",
+                                                    confirmLabel: "Remove item",
+                                                    variant: "danger",
+                                                }))) return;
+                                                setItemIds(l => l.filter(x => x !== id));
+                                            }}><X size={15} /></IconBtn>
                                         </li>
                                     );
                                 })}
@@ -200,6 +210,7 @@ export function PackEditor({
                         {problem ?? (editing ? "Save changes" : "Add pack")}
                     </Button>
                 </DialogFooter>
+                {confirmDialog}
             </DialogContent>
         </Dialog>
     );

@@ -1,8 +1,10 @@
 import { approvedSalesQuery } from '@/lib/sales-approval';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthUser } from '@/lib/auth';
-import { addDaysToDate, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
-import { createBusinessTimestamp, getTimeInTimezone } from '@/lib/timezone-utils';
+import { addDaysToDate, businessNow, localDateOf, normalizeLocalTimestamp } from '@/lib/business-time';
+import { createBusinessTimestamp, getDateInTimezone, getTimeInTimezone } from '@/lib/timezone-utils';
+import { describeDueTime, describeLateness, shopTaskState } from '@/lib/scheduled-tasks';
+import type { ShopTask } from '@/types/database';
 import { canUseArea, normaliseAssistantModules, type AssistantArea, type AssistantModules } from './access';
 import { ACTIONS, findAction } from './actions';
 import { createPending } from './pending';
@@ -112,6 +114,58 @@ async function publishedShiftsOn(ctx: ToolContext, date: string, employeeId?: st
     const { data, error } = await q;
     if (error) fail('shifts', error);
     return data ?? [];
+}
+
+
+/** First and last names by login (user) id: staff from Employee, owners without one from User. */
+async function namesForUsers(ctx: ToolContext, userIds: string[]): Promise<Map<string, string>> {
+    const ids = Array.from(new Set(userIds));
+    const out = new Map<string, string>();
+    if (ids.length === 0) return out;
+    const { data: emps } = await ctx.admin.from('Employee').select('user_id, first_name, last_name').eq('business_id', ctx.actor.business_id).in('user_id', ids);
+    for (const e of emps ?? []) if (e.user_id) out.set(e.user_id, `${e.first_name ?? ''} ${e.last_name ?? ''}`.trim());
+    const missing = ids.filter((id) => !out.has(id));
+    if (missing.length) {
+        const { data: users } = await ctx.admin.from('User').select('user_id, first_name, last_name').eq('business_id', ctx.actor.business_id).in('user_id', missing);
+        for (const u of users ?? []) out.set(u.user_id, `${u.first_name ?? ''} ${u.last_name ?? ''}`.trim());
+    }
+    return out;
+}
+
+/**
+ * The shared checks (migration 069) relevant to a day: that day's timed
+ * checks, and monthly deadline tasks that are open or still undone — each
+ * done once for the shop. "state": upcoming / open / overdue / done / answered.
+ */
+async function sharedChecksFor(ctx: ToolContext, date: string) {
+    const nowLocal = businessNow(ctx.timezone);
+    const [timedRes, monthlyRes] = await Promise.all([
+        ctx.admin.from('ShopTask').select('*').eq('business_id', ctx.actor.business_id).eq('kind', 'timed').eq('period_key', date),
+        ctx.admin.from('ShopTask').select('*').eq('business_id', ctx.actor.business_id).eq('kind', 'monthly')
+            .lte('opens_local', `${date}T23:59:59`).or(`status.eq.pending,period_key.eq.${date.slice(0, 7)}`),
+    ]);
+    const rows = [...(timedRes.data ?? []), ...(monthlyRes.data ?? [])] as ShopTask[];
+    const doers = await namesForUsers(ctx, rows.map((r) => r.completed_by).filter((id): id is string => !!id));
+    const list = rows
+        .sort((a, b) => String(a.due_local).localeCompare(String(b.due_local)))
+        .map((r) => {
+            const doneLocal = r.completed_at ? `${getDateInTimezone(r.completed_at, ctx.timezone)}T${getTimeInTimezone(r.completed_at, ctx.timezone)}:00` : null;
+            const dueClock = describeDueTime(String(r.due_local).slice(11, 16));
+            return {
+                shop_task_id: r.shop_task_id,
+                task: r.task_text,
+                kind: r.kind,
+                due: r.kind === 'monthly' ? `${String(r.due_local).slice(0, 10)} ${dueClock}` : (r.occurrence_key === 'start' ? `start of day (${dueClock})` : dueClock),
+                required: r.is_required,
+                state: shopTaskState(r, nowLocal),
+                done_by: r.completed_by ? doers.get(r.completed_by) ?? 'someone' : null,
+                done_at: doneLocal ? describeDueTime(doneLocal.slice(11, 16)) : null,
+                lateness: r.status === 'done' && doneLocal ? describeLateness(r.due_local, doneLocal) : null,
+                late_reason: r.late_reason ?? null,
+                reason: r.reason ?? null,
+            };
+        });
+    return { list, byId: new Map(list.map((c) => [c.shop_task_id, c])) };
 }
 
 const TOOLS: ToolDef[] = [
@@ -492,21 +546,23 @@ const TOOLS: ToolDef[] = [
     {
         name: 'get_task_progress',
         area: 'team_tasks',
-        description: 'Task, compliance log and sales entry progress on every published shift for a day, with what is still pending. Default: today.',
+        description: "Task, compliance log and sales entry progress on every published shift for a day, with what is still pending. Also shared_checks: the day's timed checks (e.g. a fridge check at 12:00) and monthly deadline tasks, each done ONCE for the shop, with when it is due, whether it is overdue, who did it and whether it was late. Default: today.",
         parameters: { type: 'object', properties: { date: dateParam('The day.') } },
         async run(ctx, args) {
             const date = argDate(args.date, ctx.today);
             const shifts = await publishedShiftsOn(ctx, date);
-            if (shifts.length === 0) return { date, shifts: [] };
+            const shared = await sharedChecksFor(ctx, date);
+            if (shifts.length === 0) return { date, shifts: [], shared_checks: shared.list };
             const { data, error } = await ctx.admin
                 .from('ShiftChecklistItem')
-                .select('checklist_item_id, shift_id, task_text, status, item_type, is_required')
+                .select('checklist_item_id, shift_id, task_text, status, item_type, is_required, shop_task_id')
                 .eq('business_id', ctx.actor.business_id)
                 .in('shift_id', shifts.map((s: any) => s.shift_id));
             if (error) fail('task progress', error);
             const names = await namesFor(ctx, shifts.map((s: any) => s.employee_id));
             return {
                 date,
+                shared_checks: shared.list,
                 shifts: shifts.map((s: any) => {
                     const items = (data ?? []).filter((t: any) => t.shift_id === s.shift_id);
                     const pending = items.filter((t: any) => t.status === 'pending');
@@ -518,12 +574,16 @@ const TOOLS: ToolDef[] = [
                         not_done: items.filter((t: any) => t.status === 'not_done').length,
                         pending: pending.length,
                         shift_id: s.shift_id,
-                        pending_items: pending.slice(0, 10).map((t: any) => ({
-                            checklist_item_id: t.checklist_item_id,
-                            task: t.task_text,
-                            kind: t.item_type ?? 'task',
-                            required: t.is_required,
-                        })),
+                        pending_items: pending.slice(0, 10).map((t: any) => {
+                            const check = t.shop_task_id ? shared.byId.get(t.shop_task_id) : undefined;
+                            return {
+                                checklist_item_id: t.checklist_item_id,
+                                task: t.task_text,
+                                kind: t.item_type ?? 'task',
+                                required: t.is_required,
+                                ...(check ? { shared: true, due: check.due, state: check.state } : {}),
+                            };
+                        }),
                     };
                 }),
             };
@@ -694,6 +754,11 @@ export function lookupToolsFor(actor: AuthUser, modules: AssistantModules = ALL_
 /** Is `name` one of the read-only look-ups (not a change action)? */
 export function isLookupTool(name: string): boolean {
     return TOOLS.some((t) => t.name === name);
+}
+
+/** The area a look-up reads, so a refusal can name it. Null for anything else. */
+export function lookupToolArea(name: string): AssistantArea | null {
+    return TOOLS.find((t) => t.name === name)?.area ?? null;
 }
 
 /** Names only, for tests and the system prompt. */

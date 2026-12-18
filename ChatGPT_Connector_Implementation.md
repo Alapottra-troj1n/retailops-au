@@ -155,3 +155,58 @@ The user saw that ChatGPT stayed view-only after Roster was set to Add & edit. T
 **Tests:** the whatsapp tests were updated to the new rule (the old "Sales never unlocks a change" test was replaced). The full suite of 1,997 passes and tsc is clean. The ShiftSale columns the look-up reads were checked against the live database.
 
 **Not verified:** a real sales approve, correct or delete from ChatGPT or WhatsApp.
+
+## 2026-12-16 — "Full access but it says read-only" (sales)
+
+**Report:** with Sales set to Full access, ChatGPT replied "I haven't saved these entries yet. My AU Roster connection currently provides read-only access to sales records" when asked to save a day's takings.
+
+**Cause:**
+- The levels were stored correctly: Genesis Prime had `sales: write`, and Fresh Drink had `sales: read`.
+- But no tool could *add* takings. Sales offered look-ups, approve/send back, fix sent-back, and (Full) delete sent-back. Saving new figures was impossible at any level, so ChatGPT called itself read-only.
+- A cached tool list in ChatGPT can cause the same symptom after a level change (see 2026-11-18).
+
+**Fix:**
+| File | Change |
+|---|---|
+| `lib/sales-shift-create.ts` (new) | `createShiftSale(db, { businessId, userId, body })`. The owner's "Add sales" insert moved out of the route: validation, insert, duplicate (409) message, `syncDailySales` rollup and audit row. Owner entries are approved on creation (054 default). |
+| `app/api/sales/shifts/route.ts` | POST now calls `createShiftSale`, with the same responses as before. Unused imports were removed. |
+| `lib/whatsapp/actions.ts` | New `add_sales_entry` (area sales, need `write`, so **Add & edit** and up). Args: `trading_date` and `clerks[{ clerk, cash_sales, eftpos_sales, notes }]` (1–10). Propose refuses a future date, missing or negative figures, and an exact repeat of what is already on that day. It names existing entries for the day and gives the total. Execute inserts one row per clerk and reports a partial save. It is shared by WhatsApp and ChatGPT. |
+| `lib/whatsapp/access.ts` | The Sales "Add & edit" text now starts "Add a day's takings, …". |
+| `lib/__tests__/mcp.test.ts` | A level matrix: for every module, None and View give no change tools, Add & edit gives that module's add/edit tools but no deletes, Full adds deletes, and no level leaks another module's tools. Also Sales levels explicitly, and `add_sales_entry` validation. |
+| `lib/__tests__/whatsapp.test.ts` | The sales case lists `add_sales_entry`. |
+
+**Levels, as tested** (every module, both assistants):
+- **No access:** nothing.
+- **View only:** look-ups only, with no confirm tool.
+- **Add & edit:** add, change and decide tools, plus confirm/cancel.
+- **Full access:** also the delete tools.
+
+**After deploying:** refresh the connector in ChatGPT (or remove and re-add it) so it fetches the new tool list. Nothing was run against the live database except a read of the Business levels. A real save from ChatGPT is untested.
+
+`tsc` is clean and all 2105 tests pass.
+
+## 2026-12-17 — Shared checks (timed and monthly tasks)
+
+- `get_task_progress` returns `shared_checks`, and `set_task_status` takes `late_reason` with the same rules as the app (Task_Scheduling_Plan.md phase 5).
+- Refresh the connector in ChatGPT after deploying.
+
+## 2026-12-18: "Full access, but ChatGPT says it is read-only" (server 2.2.0)
+
+**Report:** every area was set to Full access, and ChatGPT still answered that it was read-only.
+
+**Cause:** the same one as on 2026-11-18, made permanent by the design. ChatGPT keeps the tool list and the `initialize` instructions it was given when the connector was created or last refreshed, and does not ask again when a level changes. Both were cut to the levels of that moment: at View only, the list was look-ups only and the instructions said "this connection can only look things up". Raising a level in Settings changed nothing ChatGPT could see. With Full access the server already offered all 21 change tools and `confirm_change`; it just never got asked.
+
+**Fix (`lib/mcp/server.ts`):**
+- **The tool list no longer depends on the levels.** It lists every tool the owner's role could ever use (built against every module at its ceiling). It is also listed while ChatGPT is switched off; each call then says it is off. Non-owners still get an empty list.
+- **The levels are checked on every call,** as they already were. A refusal now names the area, its current level and the level needed, e.g. "Roster is set to View only for AI assistants; this change needs Add & edit. The owner can raise it in Settings → ChatGPT. A new level applies to the next request; ChatGPT does not need to reconnect."
+- **The instructions name no levels.** They tell ChatGPT never to call itself read-only from something said earlier, and to check instead.
+- **New look-up `get_access_levels`:** the levels per area as they are now, what each allows, and `changes_allowed_now`.
+- **Server version 2.2.0.** The settings card text no longer asks the owner to refresh ChatGPT after each level change.
+
+**Trade-off:** ChatGPT now sees change tools for areas the owner has not allowed. Calling one is refused with the reason above, and changes nothing.
+
+**One refresh is still needed.** A connector created before 2.2.0 holds the old, level-cut list. Refresh it once in ChatGPT (Settings → Apps → RetailOps AU → Refresh), or delete and re-add it. After that, level changes need no refresh.
+
+**Tests (`lib/__tests__/mcp.test.ts`, 33):** the list and the instructions are identical at No access, View only and Full access. A list cached at View only can prepare `add_shift` once the level is raised. `get_access_levels` reports live levels. Add & edit still cannot delete. Eight of these fail against the 2.1.0 server.
+
+**Not verified:** a real ChatGPT session. The Supabase project in `.env.local` has no businesses or connections, so the levels and connections of the affected business could not be checked.

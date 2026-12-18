@@ -10,6 +10,8 @@ import {
     DialogFooter, Button, Input, Label, NativeSelect, sheetHeaderClass,
 } from "@/components/ui";
 import { SignaturePad, SignaturePadHandle } from "@/components/ui/signature-pad";
+import { ConfirmationModal } from "@/components/ui/confirmation-modal";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
 import { RequiredMark } from "@/components/ui/required-mark";
 import { TimeSearchPicker } from "@/components/ui/time-field";
 import { apiGet, apiPost, apiUpload } from "@/lib/api-client";
@@ -60,6 +62,9 @@ export function RecordVisitorDialog({ open, onClose, recordedByName }: RecordVis
     // Kept on the phone until Save, then uploaded once; the same photos go on
     // every visitor recorded from them (a visitor-book page with several people).
     const [photos, setPhotos] = React.useState<AttachedPhoto[]>([]);
+    /** The photo open full size, and the one waiting for its remove to be confirmed. */
+    const [viewAt, setViewAt] = React.useState<number | null>(null);
+    const [photoToRemove, setPhotoToRemove] = React.useState<{ id: string; index: number } | null>(null);
     const [preparing, setPreparing] = React.useState(false);
     const [reading, setReading] = React.useState(false);
     const [readNote, setReadNote] = React.useState<{ tone: "ok" | "warn"; text: string } | null>(null);
@@ -294,11 +299,13 @@ export function RecordVisitorDialog({ open, onClose, recordedByName }: RecordVis
                         <div className="flex flex-wrap gap-2">
                             {photos.map((p, i) => (
                                 <div key={p.id} className="relative h-24 w-[4.5rem] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]">
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img src={p.preview} alt={`Attached photo ${i + 1}`} className={cn("h-full w-full object-cover", reading && "opacity-60")} />
+                                    <button type="button" onClick={() => setViewAt(i)} aria-label={`View attached photo ${i + 1}`} className="block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[hsl(var(--ring))]">
+                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                        <img src={p.preview} alt={`Attached photo ${i + 1}`} className={cn("h-full w-full object-cover", reading && "opacity-60")} />
+                                    </button>
                                     <button
                                         type="button"
-                                        onClick={() => removePhoto(p.id)}
+                                        onClick={() => setPhotoToRemove({ id: p.id, index: i + 1 })}
                                         disabled={busy || reading}
                                         aria-label={`Remove photo ${i + 1}`}
                                         className="absolute right-0 top-0 flex h-9 w-9 items-start justify-end p-1 disabled:opacity-40"
@@ -557,6 +564,25 @@ export function RecordVisitorDialog({ open, onClose, recordedByName }: RecordVis
                     </Button>
                 </DialogFooter>
             </DialogContent>
+
+            <PhotoViewer
+                photos={photos.map((p, i) => ({ src: p.preview, label: `Attached photo ${i + 1}` }))}
+                openAt={viewAt}
+                onClose={() => setViewAt(null)}
+                title="Attached photo"
+            />
+            <ConfirmationModal
+                isOpen={photoToRemove !== null}
+                onClose={() => setPhotoToRemove(null)}
+                onConfirm={() => {
+                    if (photoToRemove) removePhoto(photoToRemove.id);
+                    setPhotoToRemove(null);
+                }}
+                variant="danger"
+                title={`Remove photo ${photoToRemove?.index ?? ""}?`}
+                description="It will not be saved with this visitor. Details already filled in from it stay as they are."
+                confirmLabel="Remove photo"
+            />
         </Dialog>
     );
 }

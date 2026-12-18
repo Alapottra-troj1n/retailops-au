@@ -7,7 +7,8 @@ import {
     sheetHeaderClass,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
+import { CompliancePhotoThumb, compliancePhotoGallery, isPhotoValue } from "@/components/compliance/compliance-photo";
+import type { ViewerPhoto } from "@/components/ui/photo-viewer";
 import { formatComplianceValue, formatGridRow, isNumericFieldType } from "@/lib/compliance-units";
 import { cn } from "@/lib/utils";
 
@@ -57,7 +58,7 @@ function readingText(val: Reading): string {
     return formatComplianceValue(val.field?.field_type, val.value_text);
 }
 
-function ReadingTile({ val }: { val: Reading }) {
+function ReadingTile({ val, gallery }: { val: Reading; gallery: ViewerPhoto[] }) {
     const label = val.field?.label || "Reading";
     const type = val.field?.field_type;
     const photo = isPhotoValue(type, val.value_text);
@@ -81,7 +82,7 @@ function ReadingTile({ val }: { val: Reading }) {
             </p>
 
             {photo ? (
-                <CompliancePhotoThumb src={val.value_text!} label={label} className="mt-0.5" />
+                <CompliancePhotoThumb src={val.value_text!} label={label} className="mt-0.5" gallery={gallery} />
             ) : (
                 <p
                     className={cn(
@@ -125,6 +126,7 @@ export function ComplianceReportDetailDialog({
         (a, b) => (a.field?.sort_order ?? 0) - (b.field?.sort_order ?? 0)
     );
     const outOfRange = readings.filter(r => r.is_valid === false).length;
+    const photoGallery = compliancePhotoGallery(readings);
 
     return (
         <Dialog open={!!report} onOpenChange={(o) => !o && onClose()}>
@@ -202,7 +204,7 @@ export function ComplianceReportDetailDialog({
 
                         {readings.length > 0 ? (
                             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
-                                {readings.map(val => <ReadingTile key={val.value_id} val={val} />)}
+                                {readings.map(val => <ReadingTile key={val.value_id} val={val} gallery={photoGallery} />)}
                             </div>
                         ) : (
                             <p className="rounded-xl border border-slate-200 px-4 py-3 text-xs text-slate-400">No readings recorded.</p>

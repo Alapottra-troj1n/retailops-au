@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, Camera, CheckCircle2, ChevronLeft, ChevronRight, Keyboard, Pencil, PencilLine, Trash2, User } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, Keyboard, Pencil, PencilLine, Trash2, User } from "lucide-react";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
 import {
     Dialog,
     DialogBody,
@@ -136,7 +137,6 @@ export function SalesDaySheet({
     // share the same receipts, so each clerk shows only the ones not shown yet.
     const allPhotos = dayPhotos(records);
     const shownPhotos = new Set<string>();
-    const openPhoto = photoIndex !== null ? allPhotos[photoIndex] ?? null : null;
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -286,40 +286,12 @@ export function SalesDaySheet({
             </DialogContent>
 
             {/* The photo, full size, with Previous / Next through the day's photos. */}
-            <Dialog open={!!openPhoto} onOpenChange={(v) => { if (!v) setPhotoIndex(null); }}>
-                <DialogContent className="max-w-[min(92vw,40rem)] p-2">
-                    <DialogTitle className="sr-only">Receipt photo</DialogTitle>
-                    {openPhoto && (
-                        <div className="space-y-2">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={openPhoto.url} alt={`Receipt photo for ${openPhoto.clerk}`} className="max-h-[75vh] w-full rounded-lg object-contain" />
-                            <div className="flex items-center justify-between gap-2 px-1 pb-1">
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled={photoIndex === 0}
-                                    onClick={() => setPhotoIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
-                                    aria-label="Previous photo"
-                                >
-                                    <ChevronLeft size={16} aria-hidden="true" /> Previous
-                                </Button>
-                                <p className="min-w-0 truncate text-center text-xs text-[hsl(var(--muted-foreground))]">
-                                    {openPhoto.clerk} · {(photoIndex ?? 0) + 1} of {allPhotos.length}
-                                </p>
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled={photoIndex === allPhotos.length - 1}
-                                    onClick={() => setPhotoIndex((i) => (i !== null && i < allPhotos.length - 1 ? i + 1 : i))}
-                                    aria-label="Next photo"
-                                >
-                                    Next <ChevronRight size={16} aria-hidden="true" />
-                                </Button>
-                            </div>
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            <PhotoViewer
+                photos={allPhotos.map((p, i) => ({ src: p.url, label: `${p.clerk} · receipt ${i + 1}` }))}
+                openAt={photoIndex}
+                onClose={() => setPhotoIndex(null)}
+                title="Receipt photo"
+            />
         </Dialog>
     );
 }

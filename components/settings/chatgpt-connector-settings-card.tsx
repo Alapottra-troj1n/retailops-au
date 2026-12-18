@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { apiDelete, apiGet, apiPatch } from "@/lib/api-client";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { Bot, ChevronDown, ChevronUp, Copy, ShieldCheck, Unplug } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { whenLabel } from "@/lib/relative-when";
@@ -69,6 +70,7 @@ function summaryFor(data: Status | undefined, modules: WhatsAppSettings["whatsap
 export function ChatGPTConnectorSettingsCard() {
     const queryClient = useQueryClient();
     const [expanded, setExpanded] = React.useState(false);
+    const [confirm, confirmDialog] = useConfirm();
 
     React.useEffect(() => {
         if (window.location.hash === `#${CHATGPT_SETTINGS_ANCHOR}`) setExpanded(true);
@@ -211,7 +213,15 @@ export function ChatGPTConnectorSettingsCard() {
                                                     variant="outline"
                                                     size="sm"
                                                     disabled={disconnect.isPending}
-                                                    onClick={() => disconnect.mutate(c.connection_id)}
+                                                    onClick={async () => {
+                                                        if (!(await confirm({
+                                                            title: `Disconnect ${c.client_name}?`,
+                                                            description: "Its access to your business is revoked straight away. To use it again you'll need to reconnect it in ChatGPT.",
+                                                            confirmLabel: "Disconnect ChatGPT",
+                                                            variant: "danger",
+                                                        }))) return;
+                                                        disconnect.mutate(c.connection_id);
+                                                    }}
                                                 >
                                                     <Unplug size={14} aria-hidden="true" /> Disconnect
                                                 </Button>
@@ -225,7 +235,7 @@ export function ChatGPTConnectorSettingsCard() {
                             <section aria-labelledby="chatgpt-access-heading" className={cn("p-6", !enabled && "opacity-60")}>
                                 <h3 id="chatgpt-access-heading" className="text-sm font-semibold">What it can do</h3>
                                 <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                                    The same AI access levels as your WhatsApp assistant: change one here and it changes for both. Before any change, ChatGPT shows you exactly what it will do and waits for you to confirm. After changing a level, refresh the connector in ChatGPT (or start a new chat) so it sees the new tools.
+                                    The same AI access levels as your WhatsApp assistant: change one here and it changes for both. Before any change, ChatGPT shows you exactly what it will do and waits for you to confirm. A new level applies to ChatGPT straight away, with no need to reconnect. If ChatGPT still says it can only view, ask it to check its access levels.
                                 </p>
                                 <ul className="mt-4 divide-y divide-[hsl(var(--border))] rounded-lg border border-[hsl(var(--border))]">
                                     {ASSISTANT_MODULES.map((m) => {
@@ -264,6 +274,7 @@ export function ChatGPTConnectorSettingsCard() {
                     )}
                 </CardContent>
             )}
+            {confirmDialog}
         </Card>
     );
 }

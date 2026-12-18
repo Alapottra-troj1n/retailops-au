@@ -9,6 +9,7 @@ import { apiGet, apiPost } from "@/lib/api-client";
 import { toast } from "sonner";
 import { Link2, CheckCircle, XCircle, MonitorSmartphone, Calendar, Bell, CreditCard, ShieldCheck } from "lucide-react";
 import Link from "next/link";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { NotificationSettings } from "@/components/settings/notification-settings";
 import { PushPermissionCard } from "@/components/settings/push-permission-card";
 import { ManagerAttendanceSetting } from "@/components/settings/manager-attendance-setting";
@@ -20,6 +21,7 @@ import { ChatGPTConnectorSettingsCard } from "@/components/settings/chatgpt-conn
 
 export default function OwnerSettingsPage() {
     const queryClient = useQueryClient();
+    const [confirm, confirmDialog] = useConfirm();
 
     const { data: xeroStatus, isLoading: xeroLoading } = useQuery({
         queryKey: ["xero-status"],
@@ -60,6 +62,12 @@ export default function OwnerSettingsPage() {
 
 
     const handleXeroDisconnect = async () => {
+        if (!(await confirm({
+            title: "Disconnect Xero?",
+            description: "Pay runs can no longer be synced to Xero until you connect it again.",
+            confirmLabel: "Disconnect Xero",
+            variant: "danger",
+        }))) return;
         try {
             // ✅ Fix Bug 1 — correct endpoint is /xero/disconnect
             await apiPost("/xero/disconnect");
@@ -265,6 +273,7 @@ export default function OwnerSettingsPage() {
                     </div>
                 </CardContent>
             </Card>
+            {confirmDialog}
         </DashboardLayout>
     );
 }

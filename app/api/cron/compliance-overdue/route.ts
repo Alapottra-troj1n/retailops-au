@@ -65,7 +65,10 @@ export async function POST(request: NextRequest) {
             `)
             .eq('item_type', 'compliance_log')
             .eq('status', 'pending')
-            .not('compliance_template_id', 'is', null);
+            .not('compliance_template_id', 'is', null)
+            // Shared checks (migration 069) get their own overdue alert, once
+            // for the shop (lib/scheduled-task-reminders.ts), not one per shift.
+            .is('shop_task_id', null);
 
         if (error) throw error;
 

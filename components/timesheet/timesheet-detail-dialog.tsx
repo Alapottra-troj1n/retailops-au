@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { cn, formatDecimalHours } from "@/lib/utils";
 import { calculateSuper } from "@/lib/timesheet-settings";
 import { TimesheetFlags } from "./timesheet-flags";
+import { TimesheetConfirm, type PendingAction } from "./timesheet-confirm";
 import {
     formatStoredTime, formatCalendarDate, type TimesheetRecord,
 } from "./timesheet-table";
@@ -71,6 +72,14 @@ export function TimesheetDetailDialog({
     const [localMatchedBy, setLocalMatchedBy] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
 
+    /*
+      Approve, Reject and Reopen ask first, the same TimesheetConfirm (and so
+      the same words) the table's row and bulk buttons use. Asked here rather
+      than in the pages so the owner and manager screens both get it. `run`
+      holds the call with the notes and hours as they were when pressed.
+    */
+    const [pendingDecision, setPendingDecision] = useState<{ action: PendingAction; run: () => void } | null>(null);
+
     // Keep editableNotes and editableHours in sync when timesheet changes (new timesheet opened)
     const prevTsIdRef = useRef(timesheet?.timesheet_id);
     useEffect(() => {
@@ -84,6 +93,7 @@ export function TimesheetDetailDialog({
             setIsMatchedLocally(false);
             setLocalMatchedBy(null);
             setIsSaving(false);
+            setPendingDecision(null);
         } else {
             if (!hasUnsavedNote && !isStagedMatch && timesheet?.notes !== undefined) {
                 setEditableNotes(timesheet?.notes ?? "");
@@ -98,11 +108,13 @@ export function TimesheetDetailDialog({
     useEffect(() => {
         if (!timesheet) return;
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
+            // Esc while the confirm is up answers the confirm only; it must
+            // not also close the drawer behind it.
+            if (e.key === "Escape" && !pendingDecision) onClose();
         };
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [timesheet, onClose]);
+    }, [timesheet, onClose, pendingDecision]);
 
     if (!timesheet) return null;
 
@@ -548,7 +560,10 @@ export function TimesheetDetailDialog({
                             </span>
                             <Button
                                 variant="outline"
-                                onClick={() => onUnapprove!(ts)}
+                                onClick={() => setPendingDecision({
+                                    action: { kind: "reopen", ts },
+                                    run: () => onUnapprove!(ts),
+                                })}
                                 className="h-9 gap-1.5 text-xs text-[hsl(var(--muted-foreground))]"
                                 title="Return this timesheet to pending so it can be edited"
                             >
@@ -619,7 +634,13 @@ export function TimesheetDetailDialog({
                                 {onReject && (
                                     <Button
                                         variant="outline"
-                                        onClick={() => onReject(ts, editableNotes)}
+                                        onClick={() => {
+                                            const notes = editableNotes;
+                                            setPendingDecision({
+                                                action: { kind: "reject", ts },
+                                                run: () => onReject(ts, notes),
+                                            });
+                                        }}
                                         className="h-9 px-3 sm:px-3.5 gap-1.5 border-[hsl(var(--danger))]/40 text-[hsl(var(--danger-fg))] hover:bg-rose-50 text-xs font-semibold shrink-0"
                                     >
                                         <XCircle size={14} aria-hidden="true" /> Reject
@@ -630,7 +651,20 @@ export function TimesheetDetailDialog({
                                 {onApprove && (
                                     <Button
                                         variant="success"
-                                        onClick={() => onApprove(ts, editableNotes, hasUnsavedHours ? parsedHours : undefined)}
+                                        onClick={() => {
+                                            const notes = editableNotes;
+                                            const hours = hasUnsavedHours ? parsedHours : undefined;
+                                            setPendingDecision({
+                                                // Edited hours are what gets approved, so they are what
+                                                // the confirm shows; the stored gross no longer matches
+                                                // them, so it is left out rather than shown wrong.
+                                                action: {
+                                                    kind: "approve",
+                                                    ts: hours === undefined ? ts : { ...ts, actual_hours: hours, gross_pay: null },
+                                                },
+                                                run: () => onApprove(ts, notes, hours),
+                                            });
+                                        }}
                                         className="h-9 px-3.5 sm:px-4 gap-1.5 text-xs font-bold shadow-sm shrink-0"
                                     >
                                         <CheckCircle size={14} aria-hidden="true" /> Approve
@@ -649,6 +683,16 @@ export function TimesheetDetailDialog({
                     )}
                 </div>
             </div>
+
+            <TimesheetConfirm
+                action={pendingDecision?.action ?? null}
+                onCancel={() => setPendingDecision(null)}
+                onConfirm={() => {
+                    const decision = pendingDecision;
+                    setPendingDecision(null);
+                    decision?.run();
+                }}
+            />
         </>
     );
 }

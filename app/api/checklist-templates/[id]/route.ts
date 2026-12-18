@@ -4,6 +4,7 @@ import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
 import { detachTemplateTasks, resyncTemplateShifts, templateScopeChanged } from '@/lib/checklist-engine';
+import { readWindowFields } from '@/lib/scheduled-task-fields';
 
 function packDescription(description: string | null | undefined, category: string, selected_categories: any): string | null {
     const rawDesc = (description || '').replace(/\s*\[schedule:[0-9]+\]\s*/g, '').trim();
@@ -96,7 +97,7 @@ export async function PUT(
         // First get the current template to check if category is changing
         const { data: currentTemplate, error: fetchError } = await supabase
             .from('ChecklistTemplate')
-            .select('category, sort_order, description, selected_categories, is_active')
+            .select('*') // also the monthly window (migration 069)
             .eq('template_id', id)
             .eq('business_id', authUser.business_id)
             .single();
@@ -105,6 +106,8 @@ export async function PUT(
         if (!currentTemplate) return errorResponse('Template not found', 404);
 
         const packedDesc = packDescription(body.description, body.category, body.selected_categories);
+        const window = readWindowFields(body, body.category);
+        if ('error' in window) return errorResponse(window.error, 400);
 
         const { data: template, error } = await supabase
             .from('ChecklistTemplate')
@@ -114,6 +117,7 @@ export async function PUT(
                 description: packedDesc,
                 is_active: body.is_active,
                 selected_categories: body.category === 'ordering' ? (body.selected_categories || null) : null,
+                ...window.fields,
                 updated_at: new Date().toISOString()
             })
             .eq('template_id', id)

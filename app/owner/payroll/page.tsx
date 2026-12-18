@@ -16,6 +16,11 @@ import { toast } from "sonner";
 import { DollarSign, CheckCircle, Send, FileText, Plus, Trash2, CreditCard, ChevronRight } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
+import { useConfirm } from "@/components/ui/use-confirm";
+
+/** "1/12/2026 – 14/12/2026": names the pay run being acted on in a confirm. */
+const payPeriod = (p: any) =>
+    `${new Date(p.period_start).toLocaleDateString("en-AU")} – ${new Date(p.period_end).toLocaleDateString("en-AU")}`;
 
 export default function OwnerPayrollPage() {
     const isMobile = useIsMobile();
@@ -23,6 +28,7 @@ export default function OwnerPayrollPage() {
     const [generateOpen, setGenerateOpen] = useState(false);
     const [periodStart, setPeriodStart] = useState("");
     const [periodEnd, setPeriodEnd] = useState("");
+    const [confirm, confirmDialog] = useConfirm();
 
     // Reset form when dialog closes
     React.useEffect(() => {
@@ -160,10 +166,14 @@ export default function OwnerPayrollPage() {
                                                     variant="ghost"
                                                     size="sm"
                                                     className="text-[hsl(var(--danger))]"
-                                                    onClick={() => {
-                                                        if (confirm("Delete this draft payroll?")) {
-                                                            deleteMutation.mutate(p.payroll_id);
-                                                        }
+                                                    onClick={async () => {
+                                                        if (!(await confirm({
+                                                            title: "Delete this draft payroll?",
+                                                            description: `${payPeriod(p)}. The draft pay run is removed. This cannot be undone.`,
+                                                            confirmLabel: "Delete payroll",
+                                                            variant: "danger",
+                                                        }))) return;
+                                                        deleteMutation.mutate(p.payroll_id);
                                                     }}
                                                     loading={deleteMutation.isPending}
                                                 >
@@ -171,7 +181,19 @@ export default function OwnerPayrollPage() {
                                                 </Button>
                                             )}
                                             {canWrite && (
-                                                <Button variant="success" onClick={() => approveMutation.mutate(p.payroll_id)} loading={approveMutation.isPending}>
+                                                <Button
+                                                    variant="success"
+                                                    onClick={async () => {
+                                                        if (!(await confirm({
+                                                            title: "Approve this payroll?",
+                                                            description: `${payPeriod(p)}. Approving moves it to Ready for Payment, where it can be synced to Xero and marked paid.`,
+                                                            confirmLabel: "Approve payroll",
+                                                            variant: "success",
+                                                        }))) return;
+                                                        approveMutation.mutate(p.payroll_id);
+                                                    }}
+                                                    loading={approveMutation.isPending}
+                                                >
                                                     <CheckCircle size={16} /> Approve
                                                 </Button>
                                             )}
@@ -213,14 +235,30 @@ export default function OwnerPayrollPage() {
                                             <Button
                                                 variant="outline"
                                                 size="sm"
-                                                onClick={() => syncXeroMutation.mutate(p.payroll_id)}
+                                                onClick={async () => {
+                                                    if (!(await confirm({
+                                                        title: "Sync this payroll to Xero?",
+                                                        description: `${payPeriod(p)}. Sends this pay run to Xero.`,
+                                                        confirmLabel: "Sync to Xero",
+                                                        variant: "info",
+                                                    }))) return;
+                                                    syncXeroMutation.mutate(p.payroll_id);
+                                                }}
                                                 loading={syncXeroMutation.isPending}
                                             >
                                                 <Send size={14} /> Sync to Xero
                                             </Button>
                                             <Button
                                                 size="sm"
-                                                onClick={() => markPaidMutation.mutate(p.payroll_id)}
+                                                onClick={async () => {
+                                                    if (!(await confirm({
+                                                        title: "Mark this payroll as paid?",
+                                                        description: `${payPeriod(p)}. Records this pay run as paid. It can't be changed after.`,
+                                                        confirmLabel: "Mark paid",
+                                                        variant: "success",
+                                                    }))) return;
+                                                    markPaidMutation.mutate(p.payroll_id);
+                                                }}
                                                 loading={markPaidMutation.isPending}
                                             >
                                                 <CreditCard size={14} /> Mark Paid
@@ -342,6 +380,7 @@ export default function OwnerPayrollPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {confirmDialog}
         </DashboardLayout>
     );
 }

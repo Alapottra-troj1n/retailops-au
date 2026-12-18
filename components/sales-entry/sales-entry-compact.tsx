@@ -34,13 +34,10 @@ function money(v: unknown): number {
 export function SalesEntryCompact({
     shiftId,
     itemId,
-    onOpenImage,
     className,
 }: {
     shiftId: string;
     itemId: string;
-    /** Open a receipt in the page's own image viewer (passed through to the details). */
-    onOpenImage?: (url: string) => void;
     className?: string;
 }) {
     const [open, setOpen] = React.useState(false);
@@ -144,7 +141,6 @@ export function SalesEntryCompact({
                             shiftId={shiftId}
                             itemId={itemId}
                             showLoadError
-                            onOpenImage={onOpenImage ? (url) => { setOpen(false); onOpenImage(url); } : undefined}
                             onDecided={() => setOpen(false)}
                         />
                     </DialogBody>
