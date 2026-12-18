@@ -22,6 +22,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { getDateInTimezone, formatInTimezone } from "@/lib/timezone-utils";
+import { PhotoViewerAt } from "@/components/ui/photo-viewer";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 export default function EmployeeCategoryOrdering({ params }: { params: Promise<{ categoryId: string }> }) {
     const queryClient = useQueryClient();
@@ -77,6 +79,7 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
     const [localProofUrl, setLocalProofUrl] = useState<string | null>(null);
     const [isUploadingProof, setIsUploadingProof] = useState(false);
     const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null);
+    const [confirm, confirmDialog] = useConfirm();
     const [isMounted, setIsMounted] = useState(false);
     useEffect(() => {
         setIsMounted(true);
@@ -355,7 +358,13 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
         }
     };
 
-    const handleDeleteProof = (targetUrl: string) => {
+    const handleDeleteProof = async (targetUrl: string) => {
+        if (!(await confirm({
+            title: "Remove this proof photo?",
+            description: "The photo will be taken off this order. You can add another one before you finish.",
+            confirmLabel: "Remove photo",
+            variant: "danger",
+        }))) return;
         const currentUrls = localProofUrl ? localProofUrl.split(',') : [];
         const nextUrls = currentUrls.filter((u: string) => u !== targetUrl).join(',');
         setLocalProofUrl(nextUrls || null);
@@ -1472,21 +1481,14 @@ export default function EmployeeCategoryOrdering({ params }: { params: Promise<{
                 </DialogContent>
             </Dialog>
 
-            {/* Lightbox Modal for Proof Images */}
-            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
-                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
-                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
-                    {activeImageUrl && (
-                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
-                            <img
-                                src={activeImageUrl}
-                                alt="Verification Proof"
-                                className="w-full h-full object-contain rounded-lg"
-                            />
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            {/* Proof photos: Previous / Next walk every photo on this page. */}
+            <PhotoViewerAt
+                photos={(localProofUrl ? localProofUrl.split(",").filter(Boolean).map((src, i) => ({ src, label: `Proof photo ${i + 1}` })) : [])}
+                src={activeImageUrl}
+                onClose={() => setActiveImageUrl(null)}
+                title="Proof photo"
+            />
+            {confirmDialog}
         </DashboardLayout>
     );
 }

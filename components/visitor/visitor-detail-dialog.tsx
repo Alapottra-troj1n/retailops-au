@@ -2,17 +2,18 @@
 
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Camera, ChevronLeft, ChevronRight, PenLine } from "lucide-react";
+import { Camera, PenLine } from "lucide-react";
 
 import {
     Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription,
-    StatusBadge, sheetHeaderClass, Button,
+    StatusBadge, sheetHeaderClass,
 } from "@/components/ui";
 import { apiGet } from "@/lib/api-client";
 import { useBusinessTimezone } from "@/lib/timezone-context";
 import { formatInTimezone } from "@/lib/timezone-utils";
 import { VISITOR_TYPE_LABELS } from "@/lib/visitor-utils";
 import { VisitorLog } from "@/types/database";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
 
 type VisitorRow = VisitorLog & {
     recorded_by_name?: string | null;
@@ -209,28 +210,12 @@ function VisitorPhotos({ visit }: { visit: VisitorRow }) {
                 ))}
             </div>
 
-            <Dialog open={open !== null} onOpenChange={(v) => { if (!v) setOpen(null); }}>
-                <DialogContent className="max-w-[min(92vw,40rem)] p-2">
-                    <DialogTitle className="sr-only">Visitor photo</DialogTitle>
-                    {open !== null && (
-                        <div className="space-y-2">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={url(open)} alt={`Photo ${open + 1} for ${visit.visitor_name}`} className="max-h-[75vh] w-full rounded-lg object-contain" />
-                            {count > 1 && (
-                                <div className="flex items-center justify-between gap-2 px-1 pb-1">
-                                    <Button variant="ghost" size="sm" disabled={open === 0} onClick={() => setOpen(i => (i !== null && i > 0 ? i - 1 : i))}>
-                                        <ChevronLeft size={16} aria-hidden="true" /> Previous
-                                    </Button>
-                                    <p className="text-xs text-[hsl(var(--muted-foreground))]">{open + 1} of {count}</p>
-                                    <Button variant="ghost" size="sm" disabled={open === count - 1} onClick={() => setOpen(i => (i !== null && i < count - 1 ? i + 1 : i))}>
-                                        Next <ChevronRight size={16} aria-hidden="true" />
-                                    </Button>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            <PhotoViewer
+                photos={Array.from({ length: count }, (_, i) => ({ src: url(i), label: `Photo ${i + 1} for ${visit.visitor_name}` }))}
+                openAt={open}
+                onClose={() => setOpen(null)}
+                title="Visitor photo"
+            />
         </div>
     );
 }

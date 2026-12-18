@@ -15,6 +15,9 @@ import { createShift, deleteShift, publishShifts, updateShift } from '@/lib/shif
 import { copyShiftsRange, daysBetween } from '@/lib/roster-copy-actions';
 import { decideSalesEntry, ownerDiscardSentBack, ownerFixAndApprove } from '@/lib/sales-approval-server';
 import { SALES_REJECTION_REASON_MAX } from '@/lib/sales-approval';
+import { createShiftSale } from '@/lib/sales-shift-create';
+import { LATE_REASON_MAX, loadShopTask } from '@/lib/shop-task-server';
+import { canTickNow, describeDueTime, describeLateness, needsLateReason } from '@/lib/scheduled-tasks';
 import { actionFail, actionOk } from '@/lib/action-result';
 import { addDaysToDate } from '@/lib/business-time';
 import { buildShiftTimes, businessNow, hasShiftEnded, hasShiftStarted, localDateOf, moveShiftToDate } from '@/lib/business-time';
@@ -286,7 +289,7 @@ async function loadTask(ctx: ActionContext, rawId: unknown) {
     if (!id) return { error: 'I need the task id from the task list.' } as const;
     const { data: item } = await ctx.admin
         .from('ShiftChecklistItem')
-        .select('checklist_item_id, shift_id, task_text, status, item_type, is_required, compliance_submission_id, Shift:shift_id(employee_id, start_time, end_time)')
+        .select('*, Shift:shift_id(employee_id, start_time, end_time)')
         .eq('business_id', ctx.actor.business_id)
         .eq('checklist_item_id', id)
         .maybeSingle();
@@ -300,13 +303,14 @@ const setTaskStatus: ActionDef = {
     name: 'set_task_status',
     area: 'team_tasks',
     need: 'write',
-    description: 'Mark a task on a shift as done, not done (with a reason) or not applicable. Compliance logs must be filled in on the app and Sales Entry tasks cannot be ticked. Proposes the change; the owner must reply YES before anything happens.',
+    description: 'Mark a task on a shift as done, not done (with a reason) or not applicable. Compliance logs must be filled in on the app and Sales Entry tasks cannot be ticked. A shared check (shared: true in get_task_progress, e.g. a fridge check due at 12:00) is answered once for the whole shop; ticking it more than an hour after it was due needs a late_reason. Proposes the change; the owner must reply YES before anything happens.',
     parameters: {
         type: 'object',
         properties: {
             checklist_item_id: idParam('task (checklist item)'),
             status: { type: 'string', enum: ['done', 'not_done', 'not_applicable'] },
             reason: { type: 'string', description: 'Why it was not done or does not apply.' },
+            late_reason: { type: 'string', description: 'For a shared timed check answered more than an hour after it was due: why it is late. Ask the owner.' },
         },
         required: ['checklist_item_id', 'status'],
     },
@@ -325,16 +329,34 @@ const setTaskStatus: ActionDef = {
         if (status === 'not_done' && item.is_required && !reason) {
             return { ok: false, error: 'Marking a required task not done needs a reason. Ask the owner for one.' };
         }
+        // A shared check (migration 069): the same rules as the app, up front.
+        let lateReason: string | null = null;
+        let sharedNote = '';
+        const sharedId = (item as { shop_task_id?: string | null }).shop_task_id;
+        if (sharedId) {
+            const shop = await loadShopTask(ctx.actor.business_id, sharedId, ctx.admin);
+            if (shop) {
+                const now = businessNow(ctx.timezone);
+                if (!canTickNow(shop, now)) return { ok: false, error: `This check opens at ${describeDueTime(String(shop.opens_local).slice(11, 16))}, 30 minutes before it is due.` };
+                if (shop.status === status) return { ok: false, error: `This check is already ${TASK_STATUS_WORDS[status]} for the shop.` };
+                lateReason = typeof args.late_reason === 'string' && args.late_reason.trim() ? truncate(args.late_reason.trim(), LATE_REASON_MAX) : null;
+                if (needsLateReason(shop, now) && !lateReason) {
+                    return { ok: false, error: `This check was due at ${describeDueTime(String(shop.due_local).slice(11, 16))} and is ${describeLateness(shop.due_local, now)}. Ask the owner for a short reason and pass it as late_reason.` };
+                }
+                sharedNote = ' This is a shared check: it is answered for everyone on shift.';
+            }
+        }
         return {
             ok: true,
-            summary: `Mark "${truncate(item.task_text, 80)}" on ${where} as ${TASK_STATUS_WORDS[status]}?${reason ? ` Reason: "${reason}".` : ''}`,
-            args: { shift_id: item.shift_id, checklist_item_id: item.checklist_item_id, status, reason },
+            summary: `Mark "${truncate(item.task_text, 80)}" on ${where} as ${TASK_STATUS_WORDS[status]}?${reason ? ` Reason: "${reason}".` : ''}${lateReason ? ` Late reason: "${lateReason}".` : ''}${sharedNote}`,
+            args: { shift_id: item.shift_id, checklist_item_id: item.checklist_item_id, status, reason, late_reason: lateReason },
         };
     },
     async execute(ctx, args) {
         return updateShiftTask(ctx.admin, ctx.actor, args.shift_id, args.checklist_item_id, {
             status: args.status,
             ...(args.reason ? { reason: args.reason } : {}),
+            ...(args.late_reason ? { late_reason: args.late_reason } : {}),
         });
     },
 };
@@ -1106,6 +1128,121 @@ const discardSalesEntryAction: ActionDef = {
 };
 
 /**
+ * Add & edit on Sales: record a day's takings the way the owner does on the
+ * Sales page ("Add sales"), one row per clerk, through the same shared insert
+ * (lib/sales-shift-create.ts). The owner's own entry is approved at once and
+ * counts in the totals. Added 2026-12-16: the owner asked ChatGPT to save a
+ * day's takings and there was no tool for it, so it called itself read-only.
+ */
+const ADD_SALES_MAX_CLERKS = 10;
+
+function salesAmount(raw: unknown): number | null | 'bad' {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = typeof raw === 'number' ? raw : Number(String(raw).replace(/[$,\s]/g, ''));
+    if (!Number.isFinite(n) || n < 0 || n > 10_000_000) return 'bad';
+    return Math.round(n * 100) / 100;
+}
+
+const addSalesEntryAction: ActionDef = {
+    name: 'add_sales_entry',
+    area: 'sales',
+    need: 'write',
+    description:
+        "Record a day's takings (cash and EFTPOS) for one or more clerks or registers, as the owner does with Add sales on the Sales page. " +
+        'Owner-entered takings are approved straight away and count in the sales totals. Use it when the owner gives figures or a docket to save. ' +
+        'Check get_sales_summary for that day first so the same takings are not added twice. Proposes the change; the owner must reply YES before anything happens.',
+    parameters: {
+        type: 'object',
+        properties: {
+            trading_date: { type: 'string', description: 'The trading day, YYYY-MM-DD, in the business timezone.' },
+            clerks: {
+                type: 'array',
+                minItems: 1,
+                maxItems: ADD_SALES_MAX_CLERKS,
+                description: 'One entry per clerk or register.',
+                items: {
+                    type: 'object',
+                    properties: {
+                        clerk: { type: 'string', description: 'Clerk or register name as on the docket, e.g. "Clerk 1" or "Sarah".' },
+                        cash_sales: { type: 'number', description: 'Cash sales in dollars (the safe drop).' },
+                        eftpos_sales: { type: 'number', description: 'EFTPOS / card sales in dollars.' },
+                        notes: { type: 'string', description: 'Optional note.' },
+                    },
+                    required: ['clerk'],
+                },
+            },
+        },
+        required: ['trading_date', 'clerks'],
+    },
+    async propose(ctx, args) {
+        const date = typeof args.trading_date === 'string' ? args.trading_date.trim() : '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(new Date(`${date}T00:00:00Z`).getTime())) {
+            return { ok: false, error: 'Give the trading day as YYYY-MM-DD.' };
+        }
+        if (date > ctx.today) return { ok: false, error: `${formatLeaveDay(date)} has not happened yet. Takings can only be added for today or earlier.` };
+
+        const raw = Array.isArray(args.clerks) ? args.clerks : [];
+        if (!raw.length) return { ok: false, error: 'Give at least one clerk with their cash and/or EFTPOS figures.' };
+        if (raw.length > ADD_SALES_MAX_CLERKS) return { ok: false, error: `Add at most ${ADD_SALES_MAX_CLERKS} clerks at a time.` };
+
+        const clerks: Array<{ clerk: string; cash_sales: number | null; eftpos_sales: number | null; notes: string | null }> = [];
+        for (const [i, c] of raw.entries()) {
+            const clerk = typeof c?.clerk === 'string' ? c.clerk.trim() : '';
+            if (!clerk || clerk.length > 80) return { ok: false, error: `Clerk ${i + 1} needs a name of up to 80 characters (e.g. "Clerk 1").` };
+            const cash = salesAmount(c?.cash_sales);
+            const card = salesAmount(c?.eftpos_sales);
+            if (cash === 'bad' || card === 'bad') return { ok: false, error: `${clerk}: the figures must be dollar amounts of 0 or more.` };
+            if (cash === null && card === null) return { ok: false, error: `${clerk}: give the cash sales, the EFTPOS sales, or both.` };
+            const notes = typeof c?.notes === 'string' && c.notes.trim() ? c.notes.trim().slice(0, 500) : null;
+            clerks.push({ clerk, cash_sales: cash, eftpos_sales: card, notes });
+        }
+
+        // Takings already on that day: named in the question, so a repeat is caught before YES.
+        const { data: existing } = await ctx.admin
+            .from('ShiftSale')
+            .select('operator_label, cash_sales, eftpos_sales')
+            .eq('business_id', ctx.actor.business_id)
+            .eq('trading_date', date);
+        const dupes = clerks.filter((c) => (existing ?? []).some((e) =>
+            (e.operator_label || '').trim().toLowerCase() === c.clerk.toLowerCase()
+            && Number(e.cash_sales ?? 0) === (c.cash_sales ?? 0)
+            && Number(e.eftpos_sales ?? 0) === (c.eftpos_sales ?? 0)));
+        if (dupes.length === clerks.length) {
+            return { ok: false, error: `These takings are already recorded for ${formatLeaveDay(date)} (${dupes.map((d) => d.clerk).join(', ')}). Nothing to add.` };
+        }
+
+        const lines = clerks.map((c) =>
+            `${c.clerk}: cash ${c.cash_sales === null ? '—' : money(c.cash_sales)}, EFTPOS ${c.eftpos_sales === null ? '—' : money(c.eftpos_sales)}`).join('; ');
+        const total = clerks.reduce((sum, c) => sum + (c.cash_sales ?? 0) + (c.eftpos_sales ?? 0), 0);
+        const already = existing?.length
+            ? ` That day already has ${existing.length} entr${existing.length === 1 ? 'y' : 'ies'}${dupes.length ? `, and ${dupes.map((d) => d.clerk).join(', ')} with the same figures looks like a repeat` : ''}; these are added alongside.`
+            : '';
+        return {
+            ok: true,
+            summary: `Add takings for ${formatLeaveDay(date)}: ${lines} (total ${money(total)})? They are approved and count in your sales totals straight away.${already}`,
+            args: { trading_date: date, clerks },
+        };
+    },
+    async execute(ctx, args) {
+        const clerks = args.clerks as Array<{ clerk: string; cash_sales: number | null; eftpos_sales: number | null; notes: string | null }>;
+        let added = 0;
+        for (const c of clerks) {
+            const r = await createShiftSale(ctx.admin, {
+                businessId: ctx.actor.business_id,
+                userId: ctx.actor.user_id,
+                body: { trading_date: args.trading_date, operator_label: c.clerk, cash_sales: c.cash_sales, eftpos_sales: c.eftpos_sales, notes: c.notes },
+            });
+            if (!r.ok) {
+                const why = r.status === 409 ? r.error : `${c.clerk} could not be saved. Please try again or add it on the Sales page.`;
+                return actionFail(r.status, added ? `${added} of ${clerks.length} clerks were saved. ${why}` : why);
+            }
+            added += 1;
+        }
+        return actionOk(null, `Takings saved for ${formatLeaveDay(args.trading_date)} (${added} clerk${added === 1 ? '' : 's'})`);
+    },
+};
+
+/**
  * Full access on Approvals: take a leave request out of the queue. The same
  * propose/execute as Leave's delete_leave_request (same rules, same refusal
  * once paid), offered under Approvals so that level means something.
@@ -1203,6 +1340,7 @@ export const ACTIONS: ActionDef[] = [
     cancelLeave,
     deleteLeaveAction,
     removeLeaveFromQueueAction,
+    addSalesEntryAction,
     decideSalesEntryAction,
     correctSalesEntryAction,
     discardSalesEntryAction,

@@ -16,7 +16,7 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatComplianceValue, formatGridRow } from "@/lib/compliance-units";
 import { whenLabel } from "@/lib/relative-when";
-import { CompliancePhotoThumb, isPhotoValue } from "@/components/compliance/compliance-photo";
+import { CompliancePhotoThumb, compliancePhotoGallery, isPhotoValue } from "@/components/compliance/compliance-photo";
 
 /**
  * "Approvals" tab of the compliance hub — the sign-off queue.
@@ -203,6 +203,12 @@ export function ApprovalsPanel() {
                                             src={val.value_text}
                                             label={val.field?.label || "Photo"}
                                             onView={() => setViewedPhotoIds(prev => new Set(prev).add(val.value_id))}
+                                            gallery={compliancePhotoGallery(selectedSub.values)}
+                                            onViewPhoto={(src) => {
+                                                // Walking to another photo with Next reviews that one too.
+                                                const seen = selectedSub.values?.find((v: any) => v.value_text === src);
+                                                if (seen) setViewedPhotoIds(prev => (prev.has(seen.value_id) ? prev : new Set(prev).add(seen.value_id)));
+                                            }}
                                         />
                                     </div>
                                 ) : (

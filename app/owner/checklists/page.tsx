@@ -3,6 +3,9 @@
 import { DashboardLayout } from "@/components/layout";
 import { type PickableTaskType } from "@/components/sales-entry/task-type-picker";
 import { AddTemplateTaskDialog } from "@/components/checklists/add-template-task-dialog";
+import { TaskDueTimesChip } from "@/components/checklists/due-times-editor";
+import { TemplateCoverageWarning } from "@/components/checklists/template-coverage-warning";
+import { DEFAULT_MONTHLY_WINDOW, MonthlyScheduleFields, windowDraftOf, windowPayload, type MonthlyWindowDraft } from "@/components/checklists/monthly-schedule-fields";
 import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
 import { ORDER_TEMPLATE_TASK_MESSAGE } from "@/lib/sales-entry";
 import { Input } from "@/components/ui";
@@ -59,6 +62,7 @@ import {
 import Link from "next/link";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { useApplyToOngoingPrompt } from "@/components/shifts/apply-to-ongoing-prompt";
 import { useRealtimeInvalidator } from "@/hooks/use-realtime-invalidator";
 
@@ -157,6 +161,7 @@ const getCategoryColor = (category?: string) => {
 const SHIFT_TYPES = ['morning', 'afternoon', 'evening', 'closing', 'delivery', 'ordering', 'manager', 'daily'];
 
 export default function ChecklistsPage() {
+    const [confirm, confirmDialog] = useConfirm();
     const queryClient = useQueryClient();
     const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
@@ -194,6 +199,9 @@ export default function ChecklistsPage() {
     const [editSelectedCategories, setEditSelectedCategories] = useState<string[]>([]);
     const [dialogSelectedCategories, setDialogSelectedCategories] = useState<string[]>([]);
     const [newTemplateScheduleDay, setNewTemplateScheduleDay] = useState("1");
+    // Monthly deadline window (migration 069): "On one day" or "By a deadline".
+    const [newTemplateWindow, setNewTemplateWindow] = useState<MonthlyWindowDraft>(DEFAULT_MONTHLY_WINDOW);
+    const [editTemplateWindow, setEditTemplateWindow] = useState<MonthlyWindowDraft>(DEFAULT_MONTHLY_WINDOW);
     const [editTemplateScheduleDay, setEditTemplateScheduleDay] = useState("1");
     const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
     const [editCategoryName, setEditCategoryName] = useState("");
@@ -282,6 +290,7 @@ export default function ChecklistsPage() {
             queryClient.invalidateQueries({ queryKey: ["checklist-templates"] });
             setIsCreateDialogOpen(false);
             setNewTemplate({ name: '', category: 'morning', description: '' });
+            setNewTemplateWindow(DEFAULT_MONTHLY_WINDOW);
             setNewSelectedCategories([]);
             setSelectedTemplateId(data.template_id);
         },
@@ -374,7 +383,16 @@ export default function ChecklistsPage() {
     const addItemMutation = useMutation({
         mutationFn: ({ id, data }: { id: string, data: any }) =>
             apiPost(`/checklist-templates/${id}/items`, data),
-        onSuccess: (_, variables) => {
+        onSuccess: (created: any, variables) => {
+            // Show the new task at once: the reload below takes a second or
+            // two (the server also updates upcoming shifts), and the list
+            // used to sit unchanged under the "Task added" toast meanwhile.
+            if (created?.item_id) {
+                queryClient.setQueryData(["checklist-template", variables.id], (old: any) =>
+                    old && Array.isArray(old.items) && !old.items.some((i: any) => i.item_id === created.item_id)
+                        ? { ...old, items: [...old.items, created] }
+                        : old);
+            }
             templateChanged(variables.id);
             toast.success("Task added");
             queryClient.invalidateQueries({ queryKey: ["checklist-template", selectedTemplateId] });
@@ -543,7 +561,8 @@ export default function ChecklistsPage() {
 
         createTemplateMutation.mutate({
             ...newTemplate,
-            selected_categories: scheduleVal
+            selected_categories: scheduleVal,
+            ...(newTemplate.category === 'monthly' ? windowPayload(newTemplateWindow) : {}),
         });
     };
 
@@ -592,6 +611,7 @@ export default function ChecklistsPage() {
         setEditTemplateCategory(selectedTemplate.category);
         setEditTemplateDescription(selectedTemplate.description || "");
         setEditSelectedCategories(selectedTemplate.selected_categories || []);
+        setEditTemplateWindow(windowDraftOf(selectedTemplate));
         if (['weekly', 'fortnightly', 'monthly'].includes(selectedTemplate.category)) {
             setEditTemplateScheduleDay(selectedTemplate.selected_categories?.[0] || "1");
         } else {
@@ -621,7 +641,8 @@ export default function ChecklistsPage() {
                 category: editTemplateCategory,
                 description: editTemplateDescription.trim() || null,
                 is_active: selectedTemplate.is_active,
-                selected_categories: scheduleVal
+                selected_categories: scheduleVal,
+                ...(editTemplateCategory === 'monthly' ? windowPayload(editTemplateWindow) : {}),
             }
         });
     };
@@ -865,6 +886,7 @@ export default function ChecklistsPage() {
                                                         className={cn("transition-transform duration-200", isCollapsed ? "-rotate-90" : "")}
                                                     />
                                                     {cat.label}
+                                                    {cat.id === 'monthly' && <NewFeatureBadge feature="monthly_window" className="ml-1.5" />}
                                                 </span>
                                                 <span className="bg-[hsl(var(--muted))] px-1.5 py-0.5 rounded text-[8px]">{catTemplates.length}</span>
                                             </h3>
@@ -1019,7 +1041,7 @@ export default function ChecklistsPage() {
                                                 >
                                                     <Receipt size={14} aria-hidden="true" />
                                                     <span>Sales entry</span>
-                                                    <NewFeatureBadge />
+                                                    <NewFeatureBadge feature="sales_entry" />
                                                 </Button>
                                             </>
                                         )}
@@ -1106,6 +1128,8 @@ export default function ChecklistsPage() {
                         </div>
 
                         <TabsContent value="editor" className="flex-1 min-h-0 overflow-hidden flex flex-col m-0 p-0">
+                            {/* Timed checks nobody is rostered for (migration 069). */}
+                            {selectedTemplateId && <TemplateCoverageWarning templateId={selectedTemplateId} />}
                             {!selectedTemplateId ? (
                                 <div className="flex-1 flex flex-col items-center justify-center text-center p-12 animate-in fade-in duration-500">
                                     <div className="bg-[hsl(var(--brand-light))] p-6 rounded-3xl mb-6">
@@ -1350,7 +1374,13 @@ export default function ChecklistsPage() {
                                                                                         variant="ghost"
                                                                                         size="icon"
                                                                                         className="h-6.5 w-6.5 sm:h-7 sm:w-7 rounded-lg text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-500 hover:bg-red-500/10 transition-colors"
-                                                                                        onClick={() => {
+                                                                                        onClick={async () => {
+                                                                                            if (!(await confirm({
+                                                                                                title: item.task_text ? `Remove "${item.task_text}" from this template?` : "Remove this category from this template?",
+                                                                                                description: "Its order task will be deleted from this template. You can add the category back later from Manage Categories.",
+                                                                                                confirmLabel: "Remove category",
+                                                                                                variant: "danger",
+                                                                                            }))) return;
                                                                                             const updatedSelected = (selectedTemplate.selected_categories || []).filter(
                                                                                                 (id: string) => id !== catId
                                                                                             );
@@ -1474,7 +1504,7 @@ export default function ChecklistsPage() {
                                                                                                 {item.item_type === 'sales_entry' && (
                                                                                                     <div className="flex items-center gap-1">
                                                                                                         <SalesEntryChip />
-                                                                                                        <NewFeatureBadge />
+                                                                                                        <NewFeatureBadge feature="sales_entry" />
                                                                                                     </div>
                                                                                                 )}
                                                                                                 {/* A textarea that grows, not an input that clips: on a
@@ -1561,6 +1591,18 @@ export default function ChecklistsPage() {
                                                                                                     <span>{item.proof_image_required ? "Photo Req" : "No Photo"}</span>
                                                                                                 </button>
 
+                                                                                                {/* Due times (migration 069): a shared check at set times. */}
+                                                                                                {item.item_type !== 'sales_entry' && (
+                                                                                                    <TaskDueTimesChip
+                                                                                                        item={item}
+                                                                                                        onSave={(fields) => updateItemMutation.mutate({
+                                                                                                            id: selectedTemplate.template_id,
+                                                                                                            itemId: item.item_id,
+                                                                                                            data: fields,
+                                                                                                        })}
+                                                                                                    />
+                                                                                                )}
+
                                                                                                 {/* Link Compliance Log action if not already */}
                                                                                                 {item.item_type !== 'compliance_log' && item.item_type !== 'sales_entry' && (
                                                                                                     <button
@@ -1637,7 +1679,14 @@ export default function ChecklistsPage() {
                                                                                                 type="button"
                                                                                                 variant="ghost"
                                                                                                 size="icon"
-                                                                                                onClick={() => {
+                                                                                                onClick={async () => {
+                                                                                                    const formName = complianceTemplates.find((ct) => ct.template_id === item.compliance_template_id)?.name;
+                                                                                                    if (!(await confirm({
+                                                                                                        title: formName ? `Remove "${formName}" from this task?` : "Remove the compliance form from this task?",
+                                                                                                        description: "The task will no longer ask staff to fill in this form. You can link a form again at any time.",
+                                                                                                        confirmLabel: "Remove form",
+                                                                                                        variant: "danger",
+                                                                                                    }))) return;
                                                                                                     updateItemMutation.mutate({
                                                                                                         id: selectedTemplate.template_id,
                                                                                                         itemId: item.item_id,
@@ -1754,12 +1803,18 @@ export default function ChecklistsPage() {
                                                                             variant="ghost"
                                                                             size="icon"
                                                                             className="h-6 w-6 text-[hsl(var(--muted-foreground))] hover:text-red-600 hover:bg-red-500/10 rounded-full shrink-0 transition-colors"
-                                                                            onClick={(e) => {
+                                                                            onClick={async (e) => {
                                                                                 e.stopPropagation();
                                                                                 if (typeMappings.length > 0) {
                                                                                     toast.error("Please unassign all templates first before deleting this shift type.");
                                                                                     return;
                                                                                 }
+                                                                                if (!(await confirm({
+                                                                                    title: `Delete the "${shiftType}" shift type?`,
+                                                                                    description: "It will be removed from your list of shift types.",
+                                                                                    confirmLabel: "Delete shift type",
+                                                                                    variant: "danger",
+                                                                                }))) return;
                                                                                 setCustomShiftTypes(prev => prev.filter(t => t !== shiftType));
                                                                                 toast.success(`Shift type "${shiftType}" deleted.`);
                                                                             }}
@@ -1777,7 +1832,13 @@ export default function ChecklistsPage() {
                                                                         return (
                                                                             <button
                                                                                 key={t.template_id}
-                                                                                onClick={() => {
+                                                                                onClick={async () => {
+                                                                                    if (isAssigned && !(await confirm({
+                                                                                        title: `Unassign "${t.name}" from ${shiftType} shifts?`,
+                                                                                        description: `New ${shiftType} shifts will no longer get this template's tasks automatically. You can assign it again at any time.`,
+                                                                                        confirmLabel: "Unassign template",
+                                                                                        variant: "warning",
+                                                                                    }))) return;
                                                                                     updateMappingMutation.mutate({
                                                                                         shiftType,
                                                                                         templateId: t.template_id,
@@ -1925,6 +1986,7 @@ export default function ChecklistsPage() {
                                         )}
                                     >
                                         {cat.label}
+                                        {cat.id === 'monthly' && <NewFeatureBadge feature="monthly_window" className="ml-1.5" />}
                                     </button>
                                 ))}
                             </div>
@@ -1948,18 +2010,13 @@ export default function ChecklistsPage() {
                             </div>
                         )}
                         {newTemplate.category === 'monthly' && (
-                            <div className="space-y-1.5 animate-in fade-in duration-200">
-                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Month</label>
-                                <select
-                                    value={newTemplateScheduleDay}
-                                    onChange={(e) => setNewTemplateScheduleDay(e.target.value)}
-                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
-                                >
-                                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                                        <option key={day} value={day.toString()}>{day}{day === 1 ? 'st' : day === 2 ? 'nd' : day === 3 ? 'rd' : 'th'}</option>
-                                    ))}
-                                </select>
-                            </div>
+                            <MonthlyScheduleFields
+                                day={newTemplateScheduleDay}
+                                onDayChange={setNewTemplateScheduleDay}
+                                window={newTemplateWindow}
+                                onWindowChange={setNewTemplateWindow}
+                                idPrefix="new-tpl-month"
+                            />
                         )}
                         {newTemplate.category === 'ordering' && (
                             <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-[hsl(var(--muted))]/30">
@@ -2158,6 +2215,19 @@ export default function ChecklistsPage() {
                                 const nextSelected = dialogSelectedCategories;
                                 const addedCats = nextSelected.filter(id => !prevSelected.includes(id));
                                 const removedCats = prevSelected.filter(id => !nextSelected.includes(id));
+                                if (removedCats.length > 0) {
+                                    const removedNames = removedCats.map(id => orderCategories.find((c) => c.category_id === id)?.category_name || "Unnamed category");
+                                    if (!(await confirm({
+                                        title: removedCats.length === 1
+                                            ? `Remove "${removedNames[0]}" from this template?`
+                                            : `Remove ${removedCats.length} categories from this template?`,
+                                        description: removedCats.length === 1
+                                            ? "Its order task will be deleted from this template. You can add the category back later."
+                                            : `${removedNames.join(", ")} and their order tasks will be deleted from this template. You can add them back later.`,
+                                        confirmLabel: removedCats.length === 1 ? "Remove category" : "Remove categories",
+                                        variant: "danger",
+                                    }))) return;
+                                }
 
                                 updateTemplateMutation.mutate({
                                     id: selectedTemplateId,
@@ -2231,6 +2301,7 @@ export default function ChecklistsPage() {
                                         )}
                                     >
                                         {cat.label}
+                                        {cat.id === 'monthly' && <NewFeatureBadge feature="monthly_window" className="ml-1.5" />}
                                     </button>
                                 ))}
                             </div>
@@ -2254,18 +2325,13 @@ export default function ChecklistsPage() {
                             </div>
                         )}
                         {editTemplateCategory === 'monthly' && (
-                            <div className="space-y-1.5 animate-in fade-in duration-200">
-                                <label className="text-xs font-bold text-[hsl(var(--muted-foreground))] uppercase tracking-widest block">Scheduled Day of Month</label>
-                                <select
-                                    value={editTemplateScheduleDay}
-                                    onChange={(e) => setEditTemplateScheduleDay(e.target.value)}
-                                    className="w-full rounded-xl border border-[hsl(var(--border))] bg-transparent p-2.5 text-sm focus:ring-2 focus:ring-[hsl(var(--brand))]/20 focus:border-[hsl(var(--brand))] outline-none font-bold"
-                                >
-                                    {Array.from({ length: 31 }, (_, i) => i + 1).map(day => (
-                                        <option key={day} value={day.toString()}>{day}{day === 1 ? 'st' : day === 2 ? 'nd' : day === 3 ? 'rd' : 'th'}</option>
-                                    ))}
-                                </select>
-                            </div>
+                            <MonthlyScheduleFields
+                                day={editTemplateScheduleDay}
+                                onDayChange={setEditTemplateScheduleDay}
+                                window={editTemplateWindow}
+                                onWindowChange={setEditTemplateWindow}
+                                idPrefix="edit-tpl-month"
+                            />
                         )}
                         {editTemplateCategory === 'ordering' && (
                             <div className="space-y-2 border border-dashed border-[hsl(var(--border))] rounded-2xl p-4 bg-[hsl(var(--muted))]/30">
@@ -2365,6 +2431,7 @@ export default function ChecklistsPage() {
                 </DialogContent>
             </Dialog>
             {applyOngoingPrompt}
+            {confirmDialog}
         </DashboardLayout>
     );
 }

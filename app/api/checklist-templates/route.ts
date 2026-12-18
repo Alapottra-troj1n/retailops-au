@@ -3,6 +3,7 @@ import { requireRole } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase/server';
 import { NextRequest } from 'next/server';
+import { readWindowFields } from '@/lib/scheduled-task-fields';
 
 function packDescription(description: string | null | undefined, category: string, selected_categories: any): string | null {
     const rawDesc = (description || '').replace(/\s*\[schedule:[0-9]+\]\s*/g, '').trim();
@@ -117,6 +118,9 @@ export async function POST(request: NextRequest) {
         const nextSortOrder = (maxOrderData?.sort_order ?? -1) + 1;
 
         const packedDesc = packDescription(description, category, selected_categories);
+        // A Monthly template may have a deadline window (migration 069).
+        const window = readWindowFields(body, category);
+        if ('error' in window) return errorResponse(window.error, 400);
 
         const { data: template, error } = await supabase
             .from('ChecklistTemplate')
@@ -128,6 +132,7 @@ export async function POST(request: NextRequest) {
                 is_active: is_active !== false,
                 sort_order: nextSortOrder,
                 created_by: authUser.user_id,
+                ...window.fields,
                 selected_categories: category === 'ordering' ? (selected_categories || null) : null
             })
             .select()

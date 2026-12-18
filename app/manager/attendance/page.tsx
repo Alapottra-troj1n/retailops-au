@@ -10,11 +10,6 @@ import { ComplianceReportDetailDialog } from "@/components/compliance/compliance
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
 import { DashboardLayout } from "@/components/layout";
-import {
-    Dialog,
-    DialogContent,
-    DialogTitle
-} from "@/components/ui/dialog";
 import { DataTable, Column } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/badge";
 import { apiGet } from "@/lib/api-client";
@@ -141,6 +136,8 @@ function formatTime(iso: string | null, timezone: string) {
 }
 
 import { useSearchParams } from "next/navigation";
+import { PhotoViewerAt, taskProofPhotos } from "@/components/ui/photo-viewer";
+import { TaskCompletedBy } from "@/components/shifts/task-completed-by";
 
 /* ===== Component ===== */
 
@@ -1892,6 +1889,8 @@ function ManagerAttendanceContent() {
                                                                                         </p>
                                                                                     )}
 
+                                                                                    <TaskCompletedBy task={item} />
+
                                                                                     {/* Proof Image in Attendance Drawer */}
                                                                                     {item.proof_image_url && (
                                                                                         <div className="mt-2.5">
@@ -1969,7 +1968,6 @@ function ManagerAttendanceContent() {
                                                                                 <SalesEntryCompact
                                                                                     shiftId={item.shift_id}
                                                                                     itemId={item.checklist_item_id}
-                                                                                    onOpenImage={setActiveImageUrl}
                                                                                 />
                                                                             )}
 
@@ -2151,21 +2149,13 @@ function ManagerAttendanceContent() {
             <OrderReportDetailDialog report={viewingOrder?.report ?? null} kindLabel={viewingOrder?.kind} onClose={() => setViewingOrder(null)} />
             <ComplianceReportDetailDialog report={viewingComplianceLog} onClose={() => setViewingComplianceLog(null)} />
 
-            {/* Lightbox Modal for Proof Images */}
-            <Dialog open={!!activeImageUrl} onOpenChange={(open) => { if (!open) setActiveImageUrl(null); }}>
-                <DialogContent className="max-w-3xl p-1 bg-black border-none shadow-2xl rounded-xl flex items-center justify-center overflow-hidden z-9999">
-                    <DialogTitle className="sr-only">Verification Proof</DialogTitle>
-                    {activeImageUrl && (
-                        <div className="relative w-full h-[60vh] sm:h-[80vh] flex items-center justify-center">
-                            <img
-                                src={activeImageUrl}
-                                alt="Verification Proof"
-                                className="w-full h-full object-contain rounded-lg"
-                            />
-                        </div>
-                    )}
-                </DialogContent>
-            </Dialog>
+            {/* Proof photos: Previous / Next walk every photo on this page. */}
+            <PhotoViewerAt
+                photos={taskProofPhotos(groupedChecklist.flatMap((g) => g.items))}
+                src={activeImageUrl}
+                onClose={() => setActiveImageUrl(null)}
+                title="Proof photo"
+            />
         </DashboardLayout>
     );
 }

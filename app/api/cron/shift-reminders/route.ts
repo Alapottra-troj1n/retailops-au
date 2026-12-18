@@ -7,6 +7,8 @@ import { businessNow, normalizeLocalTimestamp } from '@/lib/business-time';
 import { assertCronRequest } from '@/lib/cron-auth';
 import { dispatchDueMessages } from '@/lib/staff-messages';
 import { sendTaskReminders } from '@/lib/task-reminders';
+import { sendSharedTaskReminders } from '@/lib/scheduled-task-reminders';
+import { resyncTemplateShifts } from '@/lib/checklist-engine';
 import { sendSalesEntryReminders } from '@/lib/sales-entry-server';
 import { sendTrainingReminders } from '@/lib/training-reminders';
 import { sweepForgottenClockOuts } from '@/lib/forgotten-clock-out';
@@ -75,6 +77,20 @@ async function handleReminders(request: NextRequest) {
             taskReminders = { error: taskErr instanceof Error ? taskErr.message : String(taskErr) };
         }
 
+        // Shared timed checks (migration 069, lib/scheduled-task-reminders.ts):
+        // everyone on shift every N minutes from the due time until done, one
+        // overdue alert to the owner and managers, one at the end of the day.
+        // Isolated like the others.
+        let sharedChecks: { staff: number; overdue: number; final: number; monthly: number } | { error: string } = { staff: 0, overdue: 0, final: 0, monthly: 0 };
+        try {
+            // A monthly task that just went overdue is carried onto upcoming shifts.
+            sharedChecks = await sendSharedTaskReminders(supabase, createNotification, now,
+                (businessId, templateId) => resyncTemplateShifts([templateId], businessId, supabase).then(() => undefined));
+        } catch (sharedErr) {
+            console.error('[shift-reminders] Shared check reminders failed:', sharedErr);
+            sharedChecks = { error: sharedErr instanceof Error ? sharedErr.message : String(sharedErr) };
+        }
+
         // "Enter your sales" push, 30 minutes before a shift with an
         // unsubmitted Sales Entry task ends (migration 051). Isolated likewise.
         let salesReminders: { sent: number } | { error: string } = { sent: 0 };
@@ -105,7 +121,7 @@ async function handleReminders(request: NextRequest) {
 
         if (bizError) throw bizError;
         if (!businesses || businesses.length === 0) {
-            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages, taskReminders, salesReminders, trainingReminders, forgottenClockOuts }, 'No businesses found');
+            return successResponse({ notifiedClockIn: 0, notifiedClockOut: 0, staffMessages, taskReminders, sharedChecks, salesReminders, trainingReminders, forgottenClockOuts }, 'No businesses found');
         }
 
         let notifiedClockIn = 0;
@@ -265,7 +281,7 @@ async function handleReminders(request: NextRequest) {
             forgottenClockOuts = { error: forgotErr instanceof Error ? forgotErr.message : String(forgotErr) };
         }
 
-        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages, taskReminders, salesReminders, trainingReminders, forgottenClockOuts }, 'Reminders check complete');
+        return successResponse({ notifiedClockIn, notifiedClockOut, staffMessages, taskReminders, sharedChecks, salesReminders, trainingReminders, forgottenClockOuts }, 'Reminders check complete');
     } catch (err: any) {
         console.error('[cron/shift-reminders] Error:', err);
         return errorResponse(err.message || 'Internal server error', 500);

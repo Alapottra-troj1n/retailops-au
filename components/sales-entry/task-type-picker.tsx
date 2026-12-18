@@ -3,6 +3,7 @@
 import { Check, ClipboardCheck, ListChecks, Receipt } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NewFeatureBadge } from "./sales-entry-badges";
+import type { NewFeature } from "@/lib/new-features";
 
 /* ============================================
    The "Task Type" choice in Task Management's Add Task dialog.
@@ -22,7 +23,8 @@ const OPTIONS: Array<{
     label: string;
     description: string;
     icon: typeof Receipt;
-    isNew?: boolean;
+    /** Shows a NEW badge for 30 days after this feature's release. */
+    newFeature?: NewFeature;
 }> = [
     { value: "task", label: "Standard task", description: "Tick it off on the shift, with an optional photo.", icon: ListChecks },
     { value: "compliance_log", label: "Compliance log", description: "Opens a compliance form for the person to fill in.", icon: ClipboardCheck },
@@ -31,7 +33,7 @@ const OPTIONS: Array<{
         label: "Sales entry",
         description: "Photograph the end-of-shift docket and safe-drop slip; the figures are read automatically. Required before clock-out.",
         icon: Receipt,
-        isNew: true,
+        newFeature: "sales_entry",
     },
 ];
 
@@ -91,7 +93,7 @@ export function TaskTypePicker({
                                 )}>
                                     {o.label}
                                 </span>
-                                {o.isNew && <NewFeatureBadge />}
+                                {o.newFeature && <NewFeatureBadge feature={o.newFeature} />}
                             </span>
                             <span className="mt-0.5 block text-xs leading-snug text-[hsl(var(--muted-foreground))]">
                                 {disabled && disabledReason ? disabledReason : o.description}

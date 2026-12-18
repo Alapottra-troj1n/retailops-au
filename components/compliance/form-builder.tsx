@@ -7,6 +7,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Plus, Trash2, Settings2, ShieldAlert, GripVertical, ChevronUp, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { FormRunner } from "@/components/compliance/form-runner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { SignedNumberInput } from "@/components/compliance/signed-number-input";
 import { allowsNegative, unitFor } from "@/lib/compliance-units";
 import { useQuery } from "@tanstack/react-query";
@@ -88,6 +89,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
     const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
     const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
     const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+    const [confirm, confirmDialog] = useConfirm();
 
     const handleDrop = (targetIndex: number) => {
         if (draggedIndex === null || draggedIndex === targetIndex) {
@@ -136,8 +138,15 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
         setFields([...fields, newField]);
     };
 
-    const removeField = (id: string) => {
-        setFields(fields.filter(f => f.id !== id));
+    const removeField = async (id: string) => {
+        const label = fields.find(f => f.id === id)?.label?.trim();
+        if (!(await confirm({
+            title: label ? `Remove "${label}"?` : "Remove this field?",
+            description: "The field and its settings will be taken off this form. Nothing is saved until you save the template.",
+            confirmLabel: "Remove field",
+            variant: "danger",
+        }))) return;
+        setFields(prev => prev.filter(f => f.id !== id));
         if (activeSettingsFieldId === id) setActiveSettingsFieldId(null);
     };
 
@@ -190,8 +199,15 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
         }));
     };
 
-    const handleRemoveFieldOption = (fieldId: string, index: number) => {
-        setFields(fields.map(f =>
+    const handleRemoveFieldOption = async (fieldId: string, index: number) => {
+        const option = fields.find(f => f.id === fieldId)?.options_json?.[index]?.trim();
+        if (!(await confirm({
+            title: option ? `Remove the option "${option}"?` : "Remove this option?",
+            description: "Staff will no longer be able to pick it. Nothing is saved until you save the template.",
+            confirmLabel: "Remove option",
+            variant: "danger",
+        }))) return;
+        setFields(prev => prev.map(f =>
             f.id === fieldId
                 ? { ...f, options_json: (f.options_json || []).filter((_: string, i: number) => i !== index) }
                 : f
@@ -214,8 +230,15 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
         }));
     };
 
-    const handleRemoveFieldGridColumn = (fieldId: string, colId: string) => {
-        setFields(fields.map(f => {
+    const handleRemoveFieldGridColumn = async (fieldId: string, colId: string) => {
+        const column = fields.find(f => f.id === fieldId)?.grid_columns_json?.find((c: any) => c.id === colId)?.name?.trim();
+        if (!(await confirm({
+            title: column ? `Remove the "${column}" column?` : "Remove this column?",
+            description: "The column will be taken off this table. Nothing is saved until you save the template.",
+            confirmLabel: "Remove column",
+            variant: "danger",
+        }))) return;
+        setFields(prev => prev.map(f => {
             if (f.id === fieldId) {
                 const cols = (f.grid_columns_json || []).filter((c: any) => c.id !== colId);
                 return { ...f, grid_columns_json: cols };
@@ -1080,6 +1103,7 @@ export function FormBuilder({ initialData, onSave, isSaving = false }: FormBuild
                     </div>
                 </div>
             </div>
+            {confirmDialog}
         </form>
     );
 }

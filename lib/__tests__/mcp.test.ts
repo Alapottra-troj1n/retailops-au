@@ -15,7 +15,7 @@ import {
 } from '@/lib/mcp/oauth';
 import { allowedActions, changeDescription, chatgptAllowed, handleBody, handleMessage, listTools, toolTitle, type McpSession } from '@/lib/mcp/server';
 import type { McpPending, PendingStore } from '@/lib/mcp/pending';
-import { normaliseAssistantModules } from '@/lib/whatsapp/access';
+import { ASSISTANT_MODULES, AREA_MODULE, normaliseAssistantModules } from '@/lib/whatsapp/access';
 import { ACTIONS, findAction } from '@/lib/whatsapp/actions';
 
 const owner: AuthUser = {
@@ -344,5 +344,98 @@ describe('MCP server', () => {
 
     it('titles tools for people', () => {
         expect(toolTitle('get_pending_approvals')).toBe('Get pending approvals');
+    });
+});
+
+/* ── Access levels, every module (2026-12-16) ───────────────────────────────
+   The owner set Sales to Full access and ChatGPT still said it was read-only:
+   there was no tool to ADD takings. These pin what each level actually gives,
+   per module, so a level that grants nothing is caught here. */
+describe('ChatGPT access levels', () => {
+    const LEVELS = ['none', 'read', 'edit', 'write'] as const;
+    const toolsAt = (mod: string, level: (typeof LEVELS)[number]) =>
+        listTools(session({ modules: normaliseAssistantModules({ ...Object.fromEntries(ASSISTANT_MODULES.map((m) => [m.key, 'none'])), [mod]: level }) })).map((t) => t.name);
+
+    it('Sales: None hides it, View looks up, Add & edit adds and decides, Full also deletes', () => {
+        const none = toolsAt('sales', 'none');
+        expect(none).not.toContain('get_sales_summary');
+        expect(none).not.toContain('add_sales_entry');
+
+        const view = toolsAt('sales', 'read');
+        expect(view).toEqual(expect.arrayContaining(['get_sales_summary', 'get_sales_entries']));
+        expect(view).not.toContain('add_sales_entry');
+        expect(view).not.toContain('confirm_change');
+
+        const edit = toolsAt('sales', 'edit');
+        expect(edit).toEqual(expect.arrayContaining(['add_sales_entry', 'decide_sales_entry', 'correct_sales_entry', 'confirm_change']));
+        expect(edit).not.toContain('delete_sales_entry');
+
+        const full = toolsAt('sales', 'write');
+        expect(full).toEqual(expect.arrayContaining(['add_sales_entry', 'decide_sales_entry', 'correct_sales_entry', 'delete_sales_entry', 'confirm_change']));
+    });
+
+    for (const m of ASSISTANT_MODULES) {
+        it(`${m.label}: each level adds what it says and never leaks another module`, () => {
+            const own = (need: 'write' | 'delete') => ACTIONS.filter((a) => AREA_MODULE[a.area] === m.key && a.need === need).map((a) => a.name);
+            const others = ACTIONS.filter((a) => AREA_MODULE[a.area] !== m.key).map((a) => a.name);
+            const adds = own('write');
+            const deletes = own('delete');
+
+            expect(toolsAt(m.key, 'none').some((n) => adds.includes(n) || deletes.includes(n))).toBe(false);
+            expect(toolsAt(m.key, 'read').some((n) => adds.includes(n) || deletes.includes(n))).toBe(false);
+
+            const edit = toolsAt(m.key, 'edit');
+            expect(edit).toEqual(expect.arrayContaining(adds));
+            for (const d of deletes) expect(edit).not.toContain(d);
+
+            const full = toolsAt(m.key, 'write');
+            expect(full).toEqual(expect.arrayContaining([...adds, ...deletes]));
+
+            // Add & edit and Full access must each give something View does not.
+            expect(adds.length).toBeGreaterThan(0);
+            expect(deletes.length).toBeGreaterThan(0);
+            for (const level of LEVELS) for (const o of others) expect(toolsAt(m.key, level)).not.toContain(o);
+        });
+    }
+});
+
+describe('add_sales_entry', () => {
+    const add = findAction('add_sales_entry')!;
+    /** A fake admin client whose ShiftSale select returns `existing`. */
+    const adminWith = (existing: unknown[]) => ({
+        from: () => ({ select: () => ({ eq: () => ({ eq: async () => ({ data: existing, error: null }) }) }) }),
+    }) as any;
+    const ctx = (existing: unknown[] = []) => ({ admin: adminWith(existing), actor: owner, timezone: 'Australia/Sydney', today: '2026-12-16', modules: normaliseAssistantModules({ sales: 'edit' }) });
+
+    it('needs Add & edit, not Full access', () => {
+        expect(add.need).toBe('write');
+        expect(add.area).toBe('sales');
+    });
+
+    it('refuses bad input before asking', async () => {
+        expect(await add.propose(ctx(), { trading_date: '16/12/2026', clerks: [{ clerk: 'Clerk 1', cash_sales: 10 }] })).toMatchObject({ ok: false });
+        expect(await add.propose(ctx(), { trading_date: '2026-12-17', clerks: [{ clerk: 'Clerk 1', cash_sales: 10 }] })).toMatchObject({ ok: false, error: expect.stringMatching(/not happened/) });
+        expect(await add.propose(ctx(), { trading_date: '2026-12-16', clerks: [] })).toMatchObject({ ok: false });
+        expect(await add.propose(ctx(), { trading_date: '2026-12-16', clerks: [{ clerk: 'Clerk 1' }] })).toMatchObject({ ok: false, error: expect.stringMatching(/cash/) });
+        expect(await add.propose(ctx(), { trading_date: '2026-12-16', clerks: [{ clerk: 'Clerk 1', cash_sales: -5 }] })).toMatchObject({ ok: false });
+        expect(await add.propose(ctx(), { trading_date: '2026-12-16', clerks: [{ clerk: '', cash_sales: 5 }] })).toMatchObject({ ok: false });
+    });
+
+    it('asks with the figures and total, and keeps dollars as given', async () => {
+        const p = await add.propose(ctx(), { trading_date: '2026-12-15', clerks: [{ clerk: 'Clerk 1', cash_sales: '$1,200.50', eftpos_sales: 800 }, { clerk: 'Clerk 2', eftpos_sales: 99.999 }] });
+        expect(p).toMatchObject({ ok: true });
+        if (!p.ok) return;
+        expect(p.summary).toMatch(/Clerk 1: cash \$1200\.50, EFTPOS \$800\.00/);
+        expect(p.summary).toMatch(/Clerk 2: cash —, EFTPOS \$100\.00/);
+        expect(p.summary).toMatch(/total \$2100\.50/);
+        expect((p.args.clerks as any[])[0]).toMatchObject({ clerk: 'Clerk 1', cash_sales: 1200.5, eftpos_sales: 800 });
+    });
+
+    it('names takings already on that day and refuses an exact repeat', async () => {
+        const existing = [{ operator_label: 'Clerk 1', cash_sales: 100, eftpos_sales: 50 }];
+        const repeat = await add.propose(ctx(existing), { trading_date: '2026-12-15', clerks: [{ clerk: 'clerk 1', cash_sales: 100, eftpos_sales: 50 }] });
+        expect(repeat).toMatchObject({ ok: false, error: expect.stringMatching(/already recorded/) });
+        const more = await add.propose(ctx(existing), { trading_date: '2026-12-15', clerks: [{ clerk: 'Clerk 2', cash_sales: 70 }] });
+        expect(more).toMatchObject({ ok: true, summary: expect.stringMatching(/already has 1 entry/) });
     });
 });

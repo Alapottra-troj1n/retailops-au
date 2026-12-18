@@ -39,10 +39,14 @@ export default function EmployeeAttendancePage() {
         }
     });
 
-    // Fetch employee's own edit requests
+    // The person's own edit requests, pending and decided, so each session
+    // shows "Requested for Edit" or "Request Rejected". The route limits a
+    // staff member to their own. (Was a placeholder, "/api/notifications?…",
+    // which apiGet prefixed to "/api/api/…" — a 404 on every visit, so the
+    // badges never showed.)
     const { data: editRequests } = useQuery({
         queryKey: ["attendance-requests-me"],
-        queryFn: () => apiGet<any[]>("/api/notifications?type=attendance_request") // Placeholder if we use notifications or a specific route
+        queryFn: () => apiGet<any[]>("/attendance/requests", { status: "all" }),
     });
 
     const sessions = attendanceData?.sessions || [];

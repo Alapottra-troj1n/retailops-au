@@ -3,6 +3,7 @@
 import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiPatch } from "@/lib/api-client";
+import { LateReasonCancelled, withLateReason } from "./late-reason-prompt";
 
 /* ============================================
    Marking a shift task Done / Not Done / N/A — instantly.
@@ -43,6 +44,10 @@ function patchOf(change: TaskStatusChange): Row {
     const patch: Row = { status: change.status };
     if (change.reason !== undefined) patch.reason = change.reason;
     if (change.proof_image_url !== undefined) patch.proof_image_url = change.proof_image_url;
+    // The tick's time shows at once ("Done · 2:15 pm"); the refetch swaps in the
+    // server's own time and the name. Pending clears it, as the server does.
+    if (change.status === "done") patch.completed_at = new Date().toISOString();
+    else if (change.status === "pending") { patch.completed_at = null; patch.completed_by_name = null; }
     return patch;
 }
 
@@ -71,8 +76,9 @@ export function useTaskStatusMutation(options: { onSuccess?: (change: TaskStatus
 
     return useMutation({
         mutationKey: MUTATION_KEY,
+        // A shared check ticked more than an hour late asks for a reason first.
         mutationFn: ({ shiftId, id, status, reason, proof_image_url }: TaskStatusChange) =>
-            apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason, proof_image_url }),
+            withLateReason((late_reason) => apiPatch(`/shift/${shiftId}/checklist/${id}`, { status, reason, proof_image_url, late_reason })),
 
         onMutate: async (change) => {
             const checklistKey: QueryKey = ["shift-checklist", change.shiftId];
@@ -96,7 +102,9 @@ export function useTaskStatusMutation(options: { onSuccess?: (change: TaskStatus
                 queryClient.setQueryData(context.checklistKey, context.previousChecklist);
                 for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
             }
-            toast.error(err?.message || "The task could not be updated.");
+            // Cancelling the late-reason prompt is a choice, not an error.
+            if (err instanceof LateReasonCancelled) toast.message(err.message);
+            else toast.error(err?.message || "The task could not be updated.");
         },
 
         onSuccess: (_data, change) => options.onSuccess?.(change),

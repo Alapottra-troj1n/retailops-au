@@ -2,6 +2,8 @@
 
 import React, { useState, useMemo, useCallback } from "react";
 import { NewFeatureBadge, SalesEntryChip, SALES_ENTRY_ROW_CLASS } from "@/components/sales-entry/sales-entry-badges";
+import { isNewFeature } from "@/lib/new-features";
+import { withLateReason } from "@/components/shifts/late-reason-prompt";
 import { SALES_ENTRY_DEFAULT_INSTRUCTIONS, SALES_ENTRY_DEFAULT_TEXT } from "@/lib/sales-entry";
 import { SalesEntryCompact } from "@/components/sales-entry/sales-entry-compact";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -43,6 +45,7 @@ import { describeSkipReasons } from "@/lib/roster-rules";
 import { useEffect } from "react";
 import { toast } from "sonner";
 import { showErrorToast } from "@/components/ui/error-toast";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { FormRunner } from "@/components/compliance/form-runner";
 import { OrderReportDetailDialog, findOrderReportForTask, isOrderTaskItem, type OrderReportRow } from "@/components/order-guide/order-report-detail-dialog";
 import { ShiftOrdersPanel } from "@/components/order-guide/shift-orders-panel";
@@ -136,6 +139,7 @@ function formatDate(d: Date | string) {
    shared with the manager roster and the employee picker. */
 
 export default function OwnerRosterPage() {
+    const [confirm, confirmDialog] = useConfirm();
     const queryClient = useQueryClient();
     const searchParams = useSearchParams();
     const [activeDialogTab, setActiveDialogTab] = useState("details");
@@ -1250,7 +1254,8 @@ if (noDevice.length > 0) {
 
     const updateTaskMutation = useMutation({
         mutationFn: ({ itemId, data }: { itemId: string, data: any }) =>
-            apiPatch(`/shift/${editingShiftId}/checklist/${itemId}`, data),
+            // A shared check ticked more than an hour late asks for a reason first (migration 069).
+            withLateReason((late_reason) => apiPatch(`/shift/${editingShiftId}/checklist/${itemId}`, late_reason ? { ...data, late_reason } : data)),
         onMutate: async ({ itemId, data }) => {
             const shiftId = editingShiftId;
             if (!shiftId) return;
@@ -1780,6 +1785,7 @@ if (noDevice.length > 0) {
                 onConfirm={(ids) => bulkDeleteMutation.mutate(ids)}
             />
             <RosterConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+            {confirmDialog}
             <Dialog open={addShiftOpen} onOpenChange={setAddShiftOpen}>
                 <DialogContent variant="sheet" className="sm:max-w-xl">
                     <Tabs value={activeDialogTab} onValueChange={setActiveDialogTab} className="flex flex-col flex-1 min-h-0 w-full">
@@ -2055,7 +2061,15 @@ if (noDevice.length > 0) {
                                                     <Button
                                                         variant="outline"
                                                         className="h-11 sm:h-10 w-full sm:w-auto rounded-xl border-[hsl(var(--brand))]/30 text-[hsl(var(--brand))] hover:bg-[hsl(var(--brand))]/10"
-                                                        onClick={() => handleAddShift(false, 'draft')}
+                                                        onClick={async () => {
+                                                            if (currentEditingShift?.shift_status === 'published' && !(await confirm({
+                                                                title: "Move this shift back to draft?",
+                                                                description: "Staff will no longer see this shift until you publish it again.",
+                                                                confirmLabel: "Save as draft",
+                                                                variant: "warning",
+                                                            }))) return;
+                                                            handleAddShift(false, 'draft');
+                                                        }}
                                                         loading={isSavingDraft}
                                                         disabled={isEditingShiftLocked || isSavingDraft || isSavingPublish || isSavingUpdate}
                                                     >
@@ -2175,13 +2189,13 @@ if (noDevice.length > 0) {
                                                     })}
                                                 >
                                                     <Receipt size={15} />
-                                                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[hsl(var(--brand))] ring-2 ring-white" />
+                                                    {isNewFeature("sales_entry") && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[hsl(var(--brand))] ring-2 ring-white" />}
                                                 </Button>
                                                 <div className="pointer-events-none absolute top-full right-0 mt-1.5 z-50 hidden md:group-hover/tip:flex flex-col items-end">
                                                     <div className="w-1.5 h-1.5 bg-slate-900 rotate-45 -mb-1 mr-3" />
                                                     <span className="px-2 py-1 text-[10px] font-bold tracking-wide text-white bg-slate-900 rounded-md shadow-lg whitespace-nowrap flex items-center gap-1.5">
                                                         <span>Sales Entry</span>
-                                                        <span className="px-1 py-0.5 rounded bg-[hsl(var(--brand))] text-[8px] font-black uppercase text-white leading-none">NEW</span>
+                                                        {isNewFeature("sales_entry") && <span className="px-1 py-0.5 rounded bg-[hsl(var(--brand))] text-[8px] font-black uppercase text-white leading-none">NEW</span>}
                                                     </span>
                                                 </div>
                                             </div>
@@ -2269,8 +2283,14 @@ if (noDevice.length > 0) {
                                                                             variant="ghost"
                                                                             size="icon"
                                                                             className="h-7 w-7 text-red-500 md:text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                                                            onClick={(e) => {
+                                                                            onClick={async (e) => {
                                                                                 e.stopPropagation();
+                                                                                if (!(await confirm({
+                                                                                    title: `Remove "${group.name}" tasks from this shift?`,
+                                                                                    description: "Every task from this template will be taken off the shift's checklist. You can attach the template again later.",
+                                                                                    confirmLabel: "Remove tasks",
+                                                                                    variant: "danger",
+                                                                                }))) return;
                                                                                 removeTemplateTasksMutation.mutate(group.id);
                                                                             }}
                                                                             disabled={isEditingShiftLocked}
@@ -2398,7 +2418,15 @@ if (noDevice.length > 0) {
                                                                                     variant="ghost"
                                                                                     size="icon"
                                                                                     className="h-7 w-7 rounded-full text-red-500 md:text-slate-300 hover:text-red-600 hover:bg-red-50 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all shrink-0"
-                                                                                    onClick={() => deleteTaskMutation.mutate(item.checklist_item_id)}
+                                                                                    onClick={async () => {
+                                                                                        if (!(await confirm({
+                                                                                            title: item.task_text ? `Delete "${item.task_text}"?` : "Delete this task?",
+                                                                                            description: "This task will be removed from the shift's checklist. This cannot be undone.",
+                                                                                            confirmLabel: "Delete task",
+                                                                                            variant: "danger",
+                                                                                        }))) return;
+                                                                                        deleteTaskMutation.mutate(item.checklist_item_id);
+                                                                                    }}
                                                                                     title="Delete task"
                                                                                     aria-label="Delete task"
                                                                                 >

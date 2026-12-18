@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { apiGet, apiPost, apiDelete } from "@/lib/api-client";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/ui/use-confirm";
 import { MessageCircle, CheckCircle, Copy, ChevronRight, Loader2 } from "lucide-react";
 
 /* ============================================
@@ -69,6 +70,7 @@ export function WhatsAppConnectPanel({ enabled, onChange }: PanelProps) {
     const queryClient = useQueryClient();
     const [pending, setPending] = React.useState<LinkCode | null>(null);
     const { data: status, isLoading } = useLinkStatus(!!pending);
+    const [confirm, confirmDialog] = useConfirm();
 
     React.useEffect(() => {
         if (pending && status?.linked) {
@@ -142,11 +144,20 @@ export function WhatsAppConnectPanel({ enabled, onChange }: PanelProps) {
                     variant="outline"
                     size="sm"
                     className="h-11 sm:h-8"
-                    onClick={() => disconnect.mutate()}
+                    onClick={async () => {
+                        if (!(await confirm({
+                            title: "Disconnect WhatsApp?",
+                            description: `The assistant stops answering messages from ${status.phone ?? "this number"}. You can connect it again later.`,
+                            confirmLabel: "Disconnect WhatsApp",
+                            variant: "danger",
+                        }))) return;
+                        disconnect.mutate();
+                    }}
                     loading={disconnect.isPending}
                 >
                     Disconnect
                 </Button>
+                {confirmDialog}
             </div>
         );
     }

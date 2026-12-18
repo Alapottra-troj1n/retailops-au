@@ -3,6 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { BusinessTimezoneProvider } from "@/lib/timezone-context";
+import { LateReasonPromptHost } from "@/components/shifts/late-reason-prompt";
 
 export function QueryProvider({ children }: { children: React.ReactNode }) {
     const [queryClient] = useState(
@@ -27,6 +28,8 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
         <QueryClientProvider client={queryClient}>
             <BusinessTimezoneProvider>
                 {children}
+                {/* "Add a reason" for a check ticked more than an hour late (migration 069). */}
+                <LateReasonPromptHost />
             </BusinessTimezoneProvider>
         </QueryClientProvider>
     );

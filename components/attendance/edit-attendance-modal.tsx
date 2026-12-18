@@ -17,6 +17,7 @@ import {
     DialogDescription,
     DialogFooter,
 } from "@/components/ui/dialog";
+import { useConfirm } from "@/components/ui/use-confirm";
 
 interface EditAttendanceModalProps {
     isOpen: boolean;
@@ -49,6 +50,7 @@ export function EditAttendanceModal({
     fromDate,
     toDate,
 }: EditAttendanceModalProps) {
+    const [confirm, confirmDialog] = useConfirm();
     const queryClient = useQueryClient();
     const { businessTimezone } = useBusinessTimezone();
 
@@ -352,10 +354,22 @@ export function EditAttendanceModal({
                                         <div key={b.tempId} className="p-3 rounded-xl bg-[hsl(var(--muted))]/30 border border-[hsl(var(--border))]/50 relative group animate-in slide-in-from-left-2">
                                             <button
                                                 type="button"
-                                                onClick={() => {
+                                                aria-label={`Remove break ${idx + 1}`}
+                                                onClick={async () => {
+                                                    // A saved break, or one with a time typed, asks first.
+                                                    if (b.start.log_id || b.end.log_id || b.start.time || b.end.time) {
+                                                        const ok = await confirm({
+                                                            title: `Remove break ${idx + 1}?`,
+                                                            description: b.start.log_id || b.end.log_id
+                                                                ? "This break is deleted from the session when you press Update Session. Paid hours change."
+                                                                : "The times typed for this break are cleared.",
+                                                            confirmLabel: "Remove break",
+                                                        });
+                                                        if (!ok) return;
+                                                    }
                                                     if (b.start.log_id) setDeletedLogIds(prev => [...prev, b.start.log_id!]);
                                                     if (b.end.log_id) setDeletedLogIds(prev => [...prev, b.end.log_id!]);
-                                                    setBreaks(breaks.filter((_, i) => i !== idx));
+                                                    setBreaks(prev => prev.filter(x => x.tempId !== b.tempId));
                                                 }}
                                                 className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-white border border-red-100 text-red-500 flex items-center justify-center shadow-sm hover:bg-red-50 transition-colors"
                                             >
@@ -575,6 +589,7 @@ export function EditAttendanceModal({
                 variant="danger"
                 isLoading={deleteMutation.isPending}
             />
+            {confirmDialog}
         </Dialog>
     );
 }

@@ -155,3 +155,37 @@ The user saw that ChatGPT stayed view-only after Roster was set to Add & edit. T
 **Tests:** the whatsapp tests were updated to the new rule (the old "Sales never unlocks a change" test was replaced). The full suite of 1,997 passes and tsc is clean. The ShiftSale columns the look-up reads were checked against the live database.
 
 **Not verified:** a real sales approve, correct or delete from ChatGPT or WhatsApp.
+
+## 2026-12-16 — "Full access but it says read-only" (sales)
+
+**Report:** with Sales set to Full access, ChatGPT replied "I haven't saved these entries yet. My AU Roster connection currently provides read-only access to sales records" when asked to save a day's takings.
+
+**Cause:**
+- The levels were stored correctly: Genesis Prime had `sales: write`, and Fresh Drink had `sales: read`.
+- But no tool could *add* takings. Sales offered look-ups, approve/send back, fix sent-back, and (Full) delete sent-back. Saving new figures was impossible at any level, so ChatGPT called itself read-only.
+- A cached tool list in ChatGPT can cause the same symptom after a level change (see 2026-11-18).
+
+**Fix:**
+| File | Change |
+|---|---|
+| `lib/sales-shift-create.ts` (new) | `createShiftSale(db, { businessId, userId, body })`. The owner's "Add sales" insert moved out of the route: validation, insert, duplicate (409) message, `syncDailySales` rollup and audit row. Owner entries are approved on creation (054 default). |
+| `app/api/sales/shifts/route.ts` | POST now calls `createShiftSale`, with the same responses as before. Unused imports were removed. |
+| `lib/whatsapp/actions.ts` | New `add_sales_entry` (area sales, need `write`, so **Add & edit** and up). Args: `trading_date` and `clerks[{ clerk, cash_sales, eftpos_sales, notes }]` (1–10). Propose refuses a future date, missing or negative figures, and an exact repeat of what is already on that day. It names existing entries for the day and gives the total. Execute inserts one row per clerk and reports a partial save. It is shared by WhatsApp and ChatGPT. |
+| `lib/whatsapp/access.ts` | The Sales "Add & edit" text now starts "Add a day's takings, …". |
+| `lib/__tests__/mcp.test.ts` | A level matrix: for every module, None and View give no change tools, Add & edit gives that module's add/edit tools but no deletes, Full adds deletes, and no level leaks another module's tools. Also Sales levels explicitly, and `add_sales_entry` validation. |
+| `lib/__tests__/whatsapp.test.ts` | The sales case lists `add_sales_entry`. |
+
+**Levels, as tested** (every module, both assistants):
+- **No access:** nothing.
+- **View only:** look-ups only, with no confirm tool.
+- **Add & edit:** add, change and decide tools, plus confirm/cancel.
+- **Full access:** also the delete tools.
+
+**After deploying:** refresh the connector in ChatGPT (or remove and re-add it) so it fetches the new tool list. Nothing was run against the live database except a read of the Business levels. A real save from ChatGPT is untested.
+
+`tsc` is clean and all 2105 tests pass.
+
+## 2026-12-17 — Shared checks (timed and monthly tasks)
+
+- `get_task_progress` returns `shared_checks`, and `set_task_status` takes `late_reason` with the same rules as the app (Task_Scheduling_Plan.md phase 5).
+- Refresh the connector in ChatGPT after deploying.

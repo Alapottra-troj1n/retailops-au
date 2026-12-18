@@ -631,6 +631,10 @@ export interface ChecklistTemplate {
   created_at: string;
   updated_at: string;
   selected_categories?: string[] | null;
+  /** Monthly deadline window (migration 069): from day X to day Y, due at a time. Null = old-style Monthly. */
+  window_start_day?: number | null;
+  window_due_day?: number | null;
+  window_due_time?: string | null;
 }
 
 export interface ChecklistTemplateItem {
@@ -647,6 +651,10 @@ export interface ChecklistTemplateItem {
   item_type?: 'task' | 'order' | 'compliance_log' | 'sales_entry';
   compliance_template_id?: string | null;
   order_category_id?: string | null;
+  /** Due times (migration 069): [{ type: 'shift_start' } | { type: 'clock', time: 'HH:MM' }]. Null = no due time. */
+  due_times?: unknown;
+  /** Reminder repeat for a timed task, minutes (migration 069, default 15). */
+  remind_every_minutes?: number;
 }
 
 export interface ShiftTypeTemplateDefault {
@@ -780,6 +788,42 @@ export interface ShiftChecklistItem {
    * type_default with one.
    */
   attach_source?: ShiftTaskAttachSource | null;
+  /** The shared task this copy mirrors (migration 069): ticking one ticks all. */
+  shop_task_id?: string | null;
+  /** '<period_key> <occurrence_key>', e.g. '2026-12-17 12:00' or '2026-12 month' (migration 069). */
+  occurrence_key?: string | null;
+}
+
+/**
+ * A task done once per shop (migration 069): a timed check on one day, or a
+ * monthly deadline task. Times are business-local, like Shift.start_time.
+ */
+export interface ShopTask {
+  shop_task_id: string;
+  business_id: string;
+  source_item_id: string;
+  source_template_id: string | null;
+  task_text: string;
+  kind: 'timed' | 'monthly';
+  period_key: string;
+  occurrence_key: string;
+  opens_local: string;
+  due_local: string;
+  overdue_local: string;
+  is_required: boolean;
+  remind_every_minutes: number;
+  status: ShiftChecklistItemStatus;
+  reason: string | null;
+  late_reason: string | null;
+  completed_by: string | null;
+  completed_at: string | null;
+  proof_image_url: string | null;
+  compliance_submission_id: string | null;
+  last_reminded_at: string | null;
+  overdue_alerted_at: string | null;
+  final_alerted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export type ShiftTaskAttachSource = 'type_default' | 'manual' | 'adhoc';

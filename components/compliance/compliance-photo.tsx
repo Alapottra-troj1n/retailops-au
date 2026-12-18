@@ -1,12 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { Camera, ExternalLink } from "lucide-react";
-import {
-    Dialog, DialogContent, DialogBody, DialogHeader, DialogTitle, DialogDescription,
-    DialogFooter, sheetHeaderClass,
-} from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
+import { Camera } from "lucide-react";
+import { PhotoViewerAt, type ViewerPhoto } from "@/components/ui/photo-viewer";
 import { cn } from "@/lib/utils";
 
 /**
@@ -28,51 +24,12 @@ export function isPhotoValue(fieldType: string | null | undefined, value: string
     return /^https?:\/\/.+\/storage\/v1\/object\//i.test(value) && IMAGE_URL.test(value);
 }
 
-export function CompliancePhotoViewer({
-    src,
-    label,
-    open,
-    onClose,
-}: {
-    src: string;
-    label: string;
-    open: boolean;
-    onClose: () => void;
-}) {
-    return (
-        <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-            <DialogContent variant="sheet" className="sm:max-w-3xl">
-                <DialogHeader className={sheetHeaderClass}>
-                    <DialogTitle className="flex items-center gap-2">
-                        <Camera size={18} aria-hidden="true" className="text-[hsl(var(--brand))]" />
-                        {label}
-                    </DialogTitle>
-                    <DialogDescription>
-                        <span className="text-xs">Photo logged with this compliance entry</span>
-                    </DialogDescription>
-                </DialogHeader>
-
-                <DialogBody className="py-3">
-                    {/* Plain <img>: a storage URL on another origin that next/image cannot optimise. */}
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                        src={src}
-                        alt={label}
-                        className="mx-auto max-h-[70vh] w-auto max-w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 object-contain"
-                    />
-                </DialogBody>
-
-                <DialogFooter className="border-t border-[hsl(var(--border))] pt-3">
-                    <Button variant="outline" className="h-11" onClick={onClose}>Close</Button>
-                    <Button
-                        className="h-11 gap-1.5"
-                        onClick={() => window.open(src, "_blank", "noopener,noreferrer")}
-                    >
-                        <ExternalLink size={15} aria-hidden="true" /> Open in new tab
-                    </Button>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
+/** Every photo of one report, in field order, for Previous / Next in the viewer. */
+export function compliancePhotoGallery(
+    values: { field?: { field_type?: string | null; label?: string | null } | null; value_text?: string | null }[] | null | undefined,
+): ViewerPhoto[] {
+    return (values ?? []).flatMap((v) =>
+        isPhotoValue(v.field?.field_type, v.value_text) ? [{ src: v.value_text as string, label: v.field?.label || "Photo" }] : [],
     );
 }
 
@@ -87,6 +44,8 @@ export function CompliancePhotoThumb({
     size = "md",
     className,
     onView,
+    gallery,
+    onViewPhoto,
 }: {
     src: string;
     label: string;
@@ -95,6 +54,10 @@ export function CompliancePhotoThumb({
     className?: string;
     /** Fires when the viewer opens — the approvals queue counts it as reviewed. */
     onView?: () => void;
+    /** The other photos of the same report: the viewer walks them with Previous / Next. */
+    gallery?: ViewerPhoto[];
+    /** Fires for every photo looked at while walking the gallery. */
+    onViewPhoto?: (src: string) => void;
 }) {
     const [open, setOpen] = useState(false);
 
@@ -120,7 +83,13 @@ export function CompliancePhotoThumb({
                     <Camera size={10} /> View
                 </span>
             </button>
-            {open && <CompliancePhotoViewer src={src} label={label} open onClose={() => setOpen(false)} />}
+            <PhotoViewerAt
+                photos={gallery?.length ? gallery : [{ src, label }]}
+                src={open ? src : null}
+                onClose={() => setOpen(false)}
+                title={label}
+                onShow={onViewPhoto ? (p) => onViewPhoto(p.src) : undefined}
+            />
         </>
     );
 }
